@@ -384,32 +384,6 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
         .as_deref()
         .map(|token| HistoryResumeToken::parse(token, &request, &root))
         .transpose()?;
-    // An unborn repository has a valid branch name but no commit object. Git
-    // exits non-zero for `git log HEAD` in that state; expose it as an empty
-    // history instead of repeatedly surfacing a console error while the user
-    // is preparing the first commit.
-    if request.cursor.is_none() && request.reference.as_deref() == Some("HEAD") {
-        let head_probe = readonly_command(GitCommandRequest {
-            root: root.clone(),
-            arguments: vec![
-                "rev-parse".to_string(),
-                "--verify".to_string(),
-                "HEAD^{commit}".to_string(),
-            ],
-            input: None,
-        })?;
-        if head_probe.exit_code != 0 && super::commit_state::is_unborn(&root)? {
-            return Ok(GitHistoryPageResponse {
-                commits: Vec::new(),
-                next_cursor: None,
-                resume_token: None,
-                history_changed: false,
-                next_offset: None,
-                has_more: false,
-                limit_reached: false,
-            });
-        }
-    }
     cleanup_expired_history_sessions();
 
     let deadline = Instant::now() + HISTORY_PAGE_DEADLINE;
@@ -446,6 +420,30 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             (None, None) => request.max_commits.unwrap_or(DEFAULT_MAX_HISTORY_COMMITS),
         };
         cancellation::check()?;
+        // Git cannot walk an unborn HEAD. A fresh reader sees empty history;
+        // a recovering reader must replace the prefix it already loaded.
+        if request.reference.as_deref() == Some("HEAD") {
+            let head_probe = readonly_command(GitCommandRequest {
+                root: root.clone(),
+                arguments: vec![
+                    "rev-parse".to_string(),
+                    "--verify".to_string(),
+                    "HEAD^{commit}".to_string(),
+                ],
+                input: None,
+            })?;
+            if head_probe.exit_code != 0 && super::commit_state::is_unborn(&root)? {
+                return Ok(GitHistoryPageResponse {
+                    commits: Vec::new(),
+                    next_cursor: None,
+                    resume_token: None,
+                    history_changed: token.is_some(),
+                    next_offset: None,
+                    has_more: false,
+                    limit_reached: false,
+                });
+            }
+        }
         let lease = reserve_history_session_slot(request.cursor.as_deref())?;
         let mut session = HistorySession::start(
             root,
@@ -1939,6 +1937,41 @@ mod tests {
             serde_json::to_value(changed).unwrap(),
             fixture["historyChangedResponse"]
         );
+
+        let first = repo.page(fixture["openRequest"].clone());
+        let cursor = first.next_cursor.as_deref().expect("tracked HEAD cursor");
+        let token = first.resume_token.as_deref().expect("tracked HEAD prefix");
+        assert!(repo.close(cursor));
+        git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        let fresh = repo.page(fixture["openRequest"].clone());
+        assert!(fresh.commits.is_empty());
+        assert!(!fresh.has_more);
+        assert!(!fresh.history_changed);
+        fixture["resumeRequest"]["cursor"] = json!(cursor);
+        fixture["resumeRequest"]["resumeToken"] = json!(token);
+        let changed = repo.page(fixture["resumeRequest"].clone());
+        assert_eq!(
+            serde_json::to_value(changed).unwrap(),
+            fixture["historyChangedResponse"]
+        );
+
+        let _deadline = cancellation::Scope::begin(None, Some(3_000));
+        let untracked = super::history_page(
+            crate::test_request(json!({
+                "root": repo.root, "reference": "HEAD", "order": "date", "limit": 1, "cursor": cursor,
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(untracked.code, ErrorCode::InvalidRequest));
+        let missing_ref = super::history_page(
+            crate::test_request(json!({
+                "root": repo.root, "reference": "refs/heads/missing", "limit": 1,
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(missing_ref.code, ErrorCode::ProcessFailed));
     }
 
     #[test]
