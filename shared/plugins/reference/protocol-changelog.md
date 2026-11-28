@@ -9,10 +9,14 @@
 
 时间线的两列这样读：
 
-- **API 编号**：这个 PR 涉及的 API-01–44 规划编号，来自 [API 实施计划](https://github.com/1lck/Lithe-IDEA/blob/main/docs/development/macos-plugin-api-plan.md)，和协议版本、能力版本分开记录。— 表示没有改到具体 API，例如清单、市场、包信任、SDK 或契约文档整理。
+- **API 编号**：这个 PR 涉及的 API-01–45 规划编号，来自 [API 实施计划](https://github.com/1lck/Lithe-IDEA/blob/main/docs/development/macos-plugin-api-plan.md)，和协议版本、能力版本分开记录。— 表示没有改到具体 API，例如清单、市场、包信任、SDK 或契约文档整理。
 - **协议 / 能力**：**加粗**的是这个 PR 新增的版本号；没有加粗的，是同一版本内的补充、宿主接入或说明修正。
 
 ## 待合入
+
+- [#223](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/223)（待合入），[@xiaoyumuxi](https://github.com/xiaoyumuxi)，`agents` 0 内补充（API-45）：Agent 资源库与逐条调用列表。清单 `agents[]` 新增可选 `configuration {instructions?, skills?, files?, read?, edit?}`：`instructions`、`skills` 是 CLI 的用户指令文件和用户技能目录，`files` 是最多 8 个保存 MCP 服务器与 Hooks 的 CLI 配置文件（`{id, roots}`），路径写法同会话来源的根目录（每处 1–4 个候选，变量后至少一段）；三者至少声明一个，声明了 `files` 就必须有后端函数 `read`，没有 `files` 时不能有 `read`，`edit` 需要 `read`。新增权限 `agents.configuration`（有 `configuration` 时必须声明，没有时声明即拒绝），带 `read` 的 Agent 需要后端和 `onAgent:<id>`。安装审查新增 `agentConfiguration` 程序，列出全部路径和是否可编辑；Agent 目录条目新增 `configuration {instructions, skills, files, editable}` 和 `mayConfigure`，`sessionRootVariables` 也包括配置路径用到的变量。`read`、`edit` 是普通插件函数：`read` 回答 `litheAgentConfiguration` 快照（MCP 服务器、Hooks、Hook 事件、CLI 自带的技能，以及每类改动写进哪个文件；环境变量和请求头只给名称），`edit` 只改 Core 给的暂存副本、保留文件里其他内容并回答 `litheAgentConfigurationEdit`，Core 校验后原子替换，文件在此期间被改动就拒绝。Core 新增宿主命令 `agentLibrary.configure`、`read`、`save`、`apply`、`importSkill`、`removeSkill`：资源库（MCP 服务器、Hooks、指令集和技能）存放在平台应用数据目录，`read` 带修订号，`save` 只在修订号未变时替换，`apply` 把用户选中的一项改动写进一个 Agent（指令文件整份写成当前指令集加该 Agent 的附加文字，技能用符号链接），`save`、`apply`、`importSkill`、`removeSkill` 只接受用户发起的请求；新增 `agentLibrary.*` 错误码（逐个见契约 Agent configuration 一节）和日志事件 `agent.library.*`。同一 PR 里新增宿主命令 `agentSessions.calls`：按时间倒序分页列出 `scan` 报告的调用，可按 Agent、会话、时间、模型和成败筛选，每行带 Core 算出的费用、缓存命中率和速度，超出范围的翻页拒绝为 `agentSessions.invalidPage`。旧 Core 以 `plugin.manifest.invalid` 拒绝声明了 `configuration` 或 `agents.configuration` 的清单，也不回答 `agentLibrary.*` 和 `agentSessions.calls`。fixture `agents/agents.plugin.json` 补充配置声明，`manifest/invalid-manifests.json` 新增 10 个拒绝用例，四种官方 SDK 的说明补充配置函数。同一 PR 回填 #220 的合入日期。没有新增宿主方法、通知或能力版本。
+
+- [#207](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/207)（待合入），[@1lck](https://github.com/1lck)，`debugAdapters` 0（API-30）增加可选 `launch.executableSetting`。命令型适配器可读取用户全局文件路径，留空沿用原命令查找；旧宿主会拒绝包含该声明的清单。无新增方法、通知或能力版本。
 
 - [#198](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/198)（2026-11-24），[@1lck](https://github.com/1lck)，`pluginAPIVersion` 0 / `litheFunctions` 0 内补充（API-27）：`editor/registerActions` 的 `services.editor.options.actionIcons` 新增四个通用行首导航图标 token：`navigate-implemented`（接口/契约有子实现，向下）、`navigate-implementing`（实现接口/契约，向上）、`navigate-overridden`（父类/方法被覆写，向下）、`navigate-overriding`（覆写父类声明，向上），保留已有 `navigate-super` 与 `navigate-implementations` 向后兼容。`plugins.editorActions.decode` 仍由宿主声明的 `actionIcons` 列表动态校验，插件通过 `getCapabilities` 发现是否支持新 token，在旧宿主上回退到原有图标；契约 README、领域参考与 `fixtures/editor/editor-actions.json` 同步更新。没有新增能力版本、协议版本、宿主方法、通知或 SDK 版本。
 
@@ -67,6 +71,7 @@
 | 能力 | 版本 | 日期 | PR |
 | --- | --- | --- | --- |
 | `backend` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
+| `agents` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | `buildModelInputs` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | `buildProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | `buildProviders` | 1 | 2026-11-18 | [#89](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/89) |
@@ -116,7 +121,7 @@
 
 ### 宿主方法（按 API 编号）
 
-向后兼容地新增宿主方法、通知或可选字段时不升版本（见契约 [Extending the host services](../contract/v1/README.md#extending-the-host-services)），上面的版本表看不出某个方法是什么时候加的，所以宿主方法和通知在这里逐个登记。一个 API 编号下可以有多个方法，每个方法一行，记首次加入的日期和 PR；后续的执行或行为补充另加一行，保留首次记录。方法名省略前缀 `lithe/host/`；用途和权限见 [API 总表](api-catalog.md#已公开的宿主方法)。`keymapImport/*` 属于 `litheKeymapImport` 协议，不在 API-01–44 内。`functions/providers`、`functions/invoke` 是 `litheFunctions` 里的跨插件调用，只对声明了至少一个 `calls` 的后端开放。
+向后兼容地新增宿主方法、通知或可选字段时不升版本（见契约 [Extending the host services](../contract/v1/README.md#extending-the-host-services)），上面的版本表看不出某个方法是什么时候加的，所以宿主方法和通知在这里逐个登记。一个 API 编号下可以有多个方法，每个方法一行，记首次加入的日期和 PR；后续的执行或行为补充另加一行，保留首次记录。方法名省略前缀 `lithe/host/`；用途和权限见 [API 总表](api-catalog.md#已公开的宿主方法)。`keymapImport/*` 属于 `litheKeymapImport` 协议，不在 API-01–45 内。`functions/providers`、`functions/invoke` 是 `litheFunctions` 里的跨插件调用，只对声明了至少一个 `calls` 的后端开放。
 
 | API | 方法 | 协议 | 日期 | PR |
 | --- | --- | --- | --- | --- |
@@ -130,6 +135,8 @@
 | API-05 | `workspace/listContexts` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-05 | `workspace/getContext` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-05 | `workspace/getFolders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
+| API-05 | `workspace/setDirectoryTypes` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
+| API-05 | `workspace/setDirectoryMarks` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
 | API-06 | `workspace/readDirectory` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-06 | `workspace/readDirectory` | 0（执行/校验补充） | 待合入 | [#190](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/190) |
 | API-06 | `workspace/stat` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -215,10 +222,37 @@
 | API-35 | `functions/invoke` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-38 | `network/request` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-40 | `workspace/getHostPaths` | 0 | 待合入 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
+| API-45 | `agents/write` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/report` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/report` | 0（事件新增 `configOptions`） | 2026-11-28 | [#220](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/220) |
+| API-45 | `agents/usage` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/usage` | 0（回答新增 `speeds`） | 2026-11-28 | [#217](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/217) |
+| API-45 | `agents/didStart`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/didOutput`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/didPrompt`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/didCancel`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/didDecidePermission`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/didSetConfigOption`（通知） | 0 | 2026-11-28 | [#220](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/220) |
+| API-45 | `agents/didExit`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | — | `keymapImport/listInputs` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | — | `keymapImport/readChunk` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 
 ## 时间线（新的在上）
+
+### 2026-11-28
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#220](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/220) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 / `litheFunctions` 0 | 原生会话可以报告用户可改的会话设置，用户在宿主里切换模型、推理等级或模式。会话事件新增 `configOptions`（对应 ACP 的 session config options，ACP 的 `thought_level` 写作 `thoughtLevel`）：最多 16 个 `{id, name, description?, category?, currentValue, options}`，`category` 为 `model`、`thoughtLevel`、`mode` 之一，`options` 为 1–128 个 `{value, name, description?}`；设置 ID 唯一、同一设置的值唯一、`currentValue` 必须在 `options` 里，`thoughtLevel` 的值从低到高排列；每次报告替换上一次，空列表撤回全部设置；这个事件不属于任何回合，随时可以报告。新增宿主命令 `agents.setConfigOption {session, option, value}` → `{}`：只接受用户发起的请求（`agents.userActionRequired`），回合进行中也可以调用；设置或值不在后端最近一次报告里时分别拒绝为新错误码 `agents.unknownConfigOption`、`agents.unknownConfigValue`，后端没有接收时为 `agents.backendUnavailable`。`litheFunctions` 0 内新增通知 `agents/didSetConfigOption {session, option, value}`（`agents.native`），后端在 CLI 能接受时应用，再报告一次 `configOptions`；CLI 拒绝时报告未改变的设置和一条 `notice`。fixture `agents/native-session.json` 补充这条通知和一个 `configOptions` 报告，四种官方 SDK 新增会话处理器方法（Rust `set_config_option`、Go `SetConfigOption`、Node `setConfigOption`、Java `setConfigOption`，默认什么都不做），Go SDK 的宿主通知改为统一走 Agent 通知分发。旧 Core 以未知事件拒绝 `configOptions` 报告（`-32602`），插件在旧宿主上应忽略这次拒绝、照常运行。没有新增能力版本、协议版本或宿主方法。 |
+| [#219](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/219) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 | 宿主命令 `agentSessions.list` 新增 `cwdUnder`（最多 64 个目录，会话的 `cwd` 是其中之一或在它下面才保留，末尾的 `/`、`\` 不影响匹配，没有 `cwd` 的会话不在任何目录下）、`order`（`updated` 最近活动在前，默认；`started` 最近开始在前）和 `counts`；`counts: true` 时回答多出 `total`（不受 `offset`、`limit` 影响）、`groups`（每个目录 `{cwd?, count, updatedAtMs?}`，最近活动在前，最多 500 组）和 `groupsTruncated`。每个会话多出 `messageCount`（插件后端在会话自己文件里报的可搜索片段数，子代理文件不计）、`lastMessageRange`（最后一个片段的范围，用 `agentSessions.read` 读出该条消息，Core 不缓存正文）、`subagentCount`（调用里不同 `threadID` 的个数）和 `model`（最近一次主线程调用的 `model`，没有时用 `requestedModel`；全部调用都带 `threadID` 时取最近一次调用的）。旧 Core 以未知字段拒绝三个新参数，也不回答四个新字段，宿主应显示不带它们的列表。没有新增宿主方法、通知、错误码或能力版本。 |
+| [#217](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/217) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45、API-23 | `agents` 0 / `commandInstallers` 0 | `agents/usage` 与 `agentSessions.stats` 的回答新增 `speeds`，按模型列出同一批调用首个令牌之后输出速度的中位数（`{model, calls, medianTokensPerSecond, lowerBound}`，最快的在前），四种官方 SDK 的说明同步。旧宿主不返回该字段，插件应按缺失处理。契约同时写明 `scan` 的一个既有行为：之后的扫描可以用同一个 `key` 再报一次调用（`range` 在它自己的块里），后报的替换先报的，所以到一轮结束才知道计时的后端可以那时补上 `firstTokenMs` 和 `durationMs`；自 #199 起的 Core 都这样处理。同一 PR 里，会话记录的读取支持分页：`agentSessions.list` 可按 `sessionID` 查找、每个会话带 `readBytes`，`agentSessions.read` 回答 `end`（下一页的起点）；读取范围在行中间结束时，Core 只把完整的行交给插件后端的 `read`，并说明后端 `messages` 回答整体不能超过 1 MiB 的函数结果上限。旧 Core 不认 `sessionID`、不回答 `readBytes` 和 `end`，并可能把被截断的行交给后端，后端应跳过不是完整 JSON 的行。同一 PR 里，`commandInstallers` 0 内补充（API-23）：[命令安装](../contract/v1/README.md#command-installers)也服务 Agent 的命令行工具：安装声明的 `commands` 可以由本插件某个 Agent 的 `tool` 所指工具定义的 `commands` 提供，`plugins.commandInstallers.requirements` 在 `systemCommand` 启动之后按声明顺序列出 `kind: "agent"`、`id` 为 Agent ID 的使用方；宿主把插件的受管命令目录和记录的默认目录也用于解析 Agent 工具的 `kind: "command"` 候选（先查 `PATH`）。旧 Core 以 `plugin.manifest.invalid`（`commandInstallers[].commands[]`）拒绝只有 Agent 工具用到的安装声明；需要它的插件同时要求 `agents` 0。同一 PR 里，[IDE 连接](../../../rust/contracts/ide-api/v1.md#agent-sessions)新增两个只读 MCP 工具 `lithe_sessions_search`、`lithe_sessions_read`（API-45），让 MCP 客户端搜索和分页读取用户同意读取的 Agent 会话；宿主只在用户打开 IDE 连接、打开“允许 MCP 客户端搜索本地会话”并同意读取至少一个 Agent 的会话时声明它们，没有声明工具清单的宿主不提供这两个工具。它们是 IDE 连接的工具，不是插件宿主方法。没有新增宿主方法、通知或错误码。 |
+
+### 2026-11-27
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | **`agents` 0** | 清单 `agents[]` 声明用户自己安装的 Agent CLI、它的运行形式（`native`、`acp`、`terminal`、`update`）和会话来源 `sessionSources`；新增权限 `agents.run`、`agents.native`、`agents.sessions.read`、`agents.usage.read` 与激活事件 `onAgent:<id>`，多声明或少声明都拒绝。`litheFunctions` 0 内新增宿主方法 `agents/write`、`agents/report`、`agents/usage`（Core 直接回答，宿主收不到）和通知 `agents/didStart`、`didOutput`、`didPrompt`、`didCancel`、`didDecidePermission`、`didExit`。Core 新增 `agent-runtime`（启动和回收 CLI 进程、校验会话事件、有界事件队列）与宿主命令 `agents.*`、`agentSessions.*`，会话记录的分组键改为 `sessionID`；安装审查新增 `agent`、`agentSessions` 两类程序；新增 `fixtures/agents/` 两个清单和 23 个拒绝用例，四种官方 SDK 同步封装。版本 0 不运行 ACP 客户端，会话只在可信的本地工作区运行。 |
+| [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-05 | `pluginAPIVersion` 0 / `litheFunctions` 0 | 新增宿主方法 `workspace/setDirectoryTypes` 与 `workspace/setDirectoryMarks`（新权限 `workspace.directoryMarks`），允许插件后端在当前工作区上下文注册自定义目录类型（最多 32 个，`id` 以 `plugin.` 开头）与动态目录标记（最多 500 条）；`workspace.resolveDirectoryPresentation` 新增可选 `pluginTypes` 与 `pluginMarks` 字段及输出可选 `pluginId`，按 `user > shared > plugin > glob > vcs > plain` 确定性合并呈现与索引排除，并允许用户手动分配 `plugin.*` 角色；插件提交时的校验与解析器一致，宿主保存下来的登记不会让整次解析失败；清单 schema 与四种官方 SDK（Rust、Go、Node、Java）同步补齐。无新增能力版本、协议版本或 SDK 版本。 |
 
 ### 2026-11-23
 
@@ -332,7 +366,7 @@
 修改 `shared/plugins/contract/v1/`、`rust/crates/plugin-model/src/capabilities.rs` 或 `rust/crates/plugin-rpc/src/` 的 Core PR，在**同一个 PR** 里更新本页：
 
 1. 把这个 PR 补到时间线最上面（按合入日期分组）：PR、修改人、API 编号、协议 / 能力、改了什么。不升版的兼容扩展同样登记；是否允许引入新版本，先按契约 [Versioning](../contract/v1/README.md#versioning) 和 [API PR 提交指南](../guides/plugin-api-pr-guide.zh-CN.md#3-api-版本怎么处理) 判断，不能照搬历史升版先例。确有新版本时才加粗，并写进“按协议查首次出现”里的对应表；所属能力与进程协议保持一致。
-2. “API 编号”填这个 PR 涉及的全部 API-01–44 编号，取自 PR 描述里的“原计划编号”。PR 没写时按 [API 实施计划](https://github.com/1lck/Lithe-IDEA/blob/main/docs/development/macos-plugin-api-plan.md) 判断，不要自编新号；不属于任何编号的写 —。
+2. “API 编号”填这个 PR 涉及的全部 API-01–45 编号，取自 PR 描述里的“原计划编号”。PR 没写时按 [API 实施计划](https://github.com/1lck/Lithe-IDEA/blob/main/docs/development/macos-plugin-api-plan.md) 判断，不要自编新号；不属于任何编号的写 —。
 3. PR 新增或修改了宿主方法或通知时，每个方法在“宿主方法（按 API 编号）”表里加一行，写明 API 编号、协议、日期和 PR；同时在 [API 总表](api-catalog.md#已公开的宿主方法)的中英两张方法表里各加一行，写明用途、权限和协议。同一个 API 下的方法分几个 PR 加入时，各自登记自己的 PR。
 4. “修改人”填 PR 作者的 GitHub 账号，写成 `[@账号](https://github.com/账号)`。账号可以这样查：
 

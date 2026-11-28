@@ -11,6 +11,9 @@ use crate::contracts::{
 };
 use lithe_protocol::{cancellation, CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{hash_map::RandomState, HashSet};
+use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStderr, ChildStdout, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +48,8 @@ const LOCATE_TARGET_LENGTH: usize = 40;
 static HISTORY_SESSIONS: OnceLock<Mutex<HistorySessionRegistry>> = OnceLock::new();
 static HISTORY_REAPER: OnceLock<()> = OnceLock::new();
 static NEXT_HISTORY_CURSOR: AtomicU64 = AtomicU64::new(1);
+// Tokens belong to the Core process that owned the original cursor.
+static HISTORY_RESUME_KEY: OnceLock<RandomState> = OnceLock::new();
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,10 +92,16 @@ pub struct GitHistoryPageRequest {
     /// continuation omits it or repeats the same value.
     #[serde(default)]
     pub(crate) max_commits: Option<usize>,
+    /// Enables issuing resume tokens when opening a new cursor.
+    #[serde(default)]
+    pub(crate) track_resume: bool,
+    /// The token from the last page paired with its cursor.
+    #[serde(default)]
+    pub(crate) resume_token: Option<String>,
 }
 
 /// Git-native ordering policies that both preserve child-before-parent order.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryOrder {
     /// Group branch histories, preserving the original API behavior.
@@ -183,6 +194,8 @@ pub fn history(request: GitHistoryRequest) -> Result<GitHistoryResponse, CoreErr
         offset: None,
         limit: request.limit,
         max_commits: None,
+        track_resume: false,
+        resume_token: None,
     })?;
     if let Some(cursor) = page.next_cursor.as_deref() {
         if let Err(error) = close_history_cursor(GitHistoryCursorCloseRequest {
@@ -349,6 +362,12 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             ));
         }
     }
+    if (request.track_resume || request.resume_token.is_some()) && request.offset.is_some() {
+        return Err(invalid_history_resume());
+    }
+    if request.resume_token.is_some() && request.cursor.as_deref().is_none_or(str::is_empty) {
+        return Err(invalid_history_resume());
+    }
     if let Some(offset) = request.offset {
         return offset_history_page(
             request.root,
@@ -360,65 +379,111 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
     }
     let root = validate_root(&request.root)?;
     validate_reference(request.reference.as_deref())?;
-    // An unborn repository has a valid branch name but no commit object. Git
-    // exits non-zero for `git log HEAD` in that state; expose it as an empty
-    // history instead of repeatedly surfacing a console error while the user
-    // is preparing the first commit.
-    if request.cursor.is_none() && request.reference.as_deref() == Some("HEAD") {
-        let head_probe = readonly_command(GitCommandRequest {
-            root: root.clone(),
-            arguments: vec![
-                "rev-parse".to_string(),
-                "--verify".to_string(),
-                "HEAD^{commit}".to_string(),
-            ],
-            input: None,
-        })?;
-        if head_probe.exit_code != 0 && super::commit_state::is_unborn(&root)? {
-            return Ok(GitHistoryPageResponse {
-                commits: Vec::new(),
-                next_cursor: None,
-                next_offset: None,
-                has_more: false,
-                limit_reached: false,
-            });
-        }
-    }
+    let token = request
+        .resume_token
+        .as_deref()
+        .map(|token| HistoryResumeToken::parse(token, &request, &root))
+        .transpose()?;
     cleanup_expired_history_sessions();
 
-    let (mut session, lease) = if let Some(cursor) = request.cursor.as_deref() {
-        take_history_session(cursor)?.ok_or_else(|| invalid_history_cursor(cursor))?
+    let deadline = Instant::now() + HISTORY_PAGE_DEADLINE;
+    let live = request
+        .cursor
+        .as_deref()
+        .map(take_history_session)
+        .transpose()?
+        .flatten();
+    let (mut session, lease) = if let Some((session, lease)) = live {
+        if session.root != root
+            || session.host_key != lithe_workspace::identity_key(std::path::Path::new(&root))
+            || session.reference != request.reference
+            || session.order != request.order
+            || request
+                .max_commits
+                .is_some_and(|max_commits| max_commits != session.max_commits)
+        {
+            let cursor = session.cursor.clone();
+            lease.store(session)?;
+            return Err(invalid_history_cursor(&cursor));
+        }
+        if (request.track_resume && session.prefix.is_none())
+            || token.is_some_and(|token| !session.matches_resume(token))
+        {
+            lease.store(session)?;
+            return Err(invalid_history_resume());
+        }
+        (session, lease)
     } else {
-        let lease = reserve_history_session_slot()?;
-        let session = HistorySession::start(
-            root.clone(),
-            request.reference.clone(),
+        let max_commits = match (request.cursor.as_deref(), token) {
+            (_, Some(token)) => token.max_commits,
+            (Some(cursor), None) => return Err(invalid_history_cursor(cursor)),
+            (None, None) => request.max_commits.unwrap_or(DEFAULT_MAX_HISTORY_COMMITS),
+        };
+        cancellation::check()?;
+        // Git cannot walk an unborn HEAD. A fresh reader sees empty history;
+        // a recovering reader must replace the prefix it already loaded.
+        if request.reference.as_deref() == Some("HEAD") {
+            let head_probe = readonly_command(GitCommandRequest {
+                root: root.clone(),
+                arguments: vec![
+                    "rev-parse".to_string(),
+                    "--verify".to_string(),
+                    "HEAD^{commit}".to_string(),
+                ],
+                input: None,
+            })?;
+            if head_probe.exit_code != 0 && super::commit_state::is_unborn(&root)? {
+                return Ok(GitHistoryPageResponse {
+                    commits: Vec::new(),
+                    next_cursor: None,
+                    resume_token: None,
+                    history_changed: token.is_some(),
+                    next_offset: None,
+                    has_more: false,
+                    limit_reached: false,
+                });
+            }
+        }
+        let lease = reserve_history_session_slot(request.cursor.as_deref())?;
+        let mut session = HistorySession::start(
+            root,
+            request.reference,
             request.order,
-            request.max_commits.unwrap_or(DEFAULT_MAX_HISTORY_COMMITS),
+            max_commits,
+            request.track_resume || token.is_some(),
         )?;
+        if let Some(token) = token {
+            let matches = session.replay_prefix(token, deadline)?;
+            cancellation::check()?;
+            if !matches {
+                return Ok(GitHistoryPageResponse {
+                    commits: Vec::new(),
+                    next_cursor: None,
+                    resume_token: None,
+                    history_changed: true,
+                    next_offset: None,
+                    has_more: false,
+                    limit_reached: false,
+                });
+            }
+        }
         (session, lease)
     };
-    if session.root != root
-        || session.host_key != lithe_workspace::identity_key(std::path::Path::new(&root))
-        || session.reference != request.reference
-        || session.order != request.order
-        || request
-            .max_commits
-            .is_some_and(|max_commits| max_commits != session.max_commits)
-    {
-        let cursor = session.cursor.clone();
-        lease.store(session)?;
-        return Err(invalid_history_cursor(&cursor));
-    }
 
     let limit = request.limit.clamp(
         1,
         session.max_commits.saturating_sub(session.emitted).max(1),
     );
-    let page = session.read_page(limit);
+    let page = session.read_page(limit, deadline);
     match page {
         Ok((commits, has_more, limit_reached)) => {
             let next_cursor = has_more.then(|| session.cursor.clone());
+            let resume_token = if has_more {
+                cancellation::check()?;
+                session.resume_token()
+            } else {
+                None
+            };
             if has_more {
                 session.last_access = Instant::now();
                 lease.store(session)?;
@@ -428,6 +493,8 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             Ok(GitHistoryPageResponse {
                 commits,
                 next_cursor,
+                resume_token,
+                history_changed: false,
                 next_offset: None,
                 has_more,
                 limit_reached,
@@ -476,6 +543,8 @@ pub fn history_locate(
             offset: None,
             limit: request.limit,
             max_commits: None,
+            track_resume: false,
+            resume_token: None,
         }) {
             Ok(page) => page,
             Err(error) => {
@@ -579,6 +648,8 @@ fn offset_history_page(
         return Ok(GitHistoryPageResponse {
             commits: Vec::new(),
             next_cursor: None,
+            resume_token: None,
+            history_changed: false,
             next_offset: None,
             has_more: false,
             limit_reached: false,
@@ -600,6 +671,8 @@ fn offset_history_page(
             return Ok(GitHistoryPageResponse {
                 commits: Vec::new(),
                 next_cursor: None,
+                resume_token: None,
+                history_changed: false,
                 next_offset: None,
                 has_more: false,
                 limit_reached: false,
@@ -650,6 +723,8 @@ fn offset_history_page(
     Ok(GitHistoryPageResponse {
         commits,
         next_cursor: None,
+        resume_token: None,
+        history_changed: false,
         next_offset,
         has_more,
         limit_reached: false,
@@ -706,6 +781,8 @@ struct HistorySession {
     stderr_reader: Option<JoinHandle<Vec<u8>>>,
     pending: Option<GitCommitResponse>,
     emitted: usize,
+    /// Digest of only the commits sent to an opted-in reader, in traversal order.
+    prefix: Option<Sha256>,
     /// Most commits the stream reads, fixed by its first page.
     max_commits: usize,
     last_access: Instant,
@@ -719,23 +796,36 @@ struct HistorySessionRegistry {
     sessions: std::collections::HashMap<String, HistorySession>,
     /// Sessions that are starting or temporarily checked out for a page read.
     in_flight: usize,
+    /// An active tracked cursor is unavailable for replay until its request finishes.
+    reading: HashSet<String>,
 }
 
 /// Accounts for a live session while it is outside the registry map.
 struct HistorySessionLease {
     active: bool,
+    cursor: Option<String>,
 }
 
 impl HistorySessionLease {
-    fn new() -> Self {
-        Self { active: true }
+    fn new(cursor: Option<String>) -> Self {
+        Self {
+            active: true,
+            cursor,
+        }
+    }
+
+    fn release(&self, registry: &mut HistorySessionRegistry) {
+        registry.in_flight = registry.in_flight.saturating_sub(1);
+        if let Some(cursor) = &self.cursor {
+            registry.reading.remove(cursor);
+        }
     }
 
     fn store(mut self, session: HistorySession) -> Result<(), CoreError> {
         let mut registry = history_sessions()
             .lock()
             .map_err(history_session_lock_error)?;
-        registry.in_flight = registry.in_flight.saturating_sub(1);
+        self.release(&mut registry);
         registry.sessions.insert(session.cursor.clone(), session);
         self.active = false;
         Ok(())
@@ -748,8 +838,94 @@ impl Drop for HistorySessionLease {
             return;
         }
         if let Ok(mut registry) = history_sessions().lock() {
-            registry.in_flight = registry.in_flight.saturating_sub(1);
+            self.release(&mut registry);
         }
+    }
+}
+
+#[derive(Clone, Copy, Hash)]
+struct HistoryResumeToken {
+    emitted: usize,
+    max_commits: usize,
+    fingerprint: [u8; 32],
+}
+
+impl HistoryResumeToken {
+    fn parse(value: &str, request: &GitHistoryPageRequest, root: &str) -> Result<Self, CoreError> {
+        if value.len() > 100 {
+            return Err(invalid_history_resume());
+        }
+        let parts = value.split(':').collect::<Vec<_>>();
+        let ["1", emitted, max_commits, hash, tag] = parts.as_slice() else {
+            return Err(invalid_history_resume());
+        };
+        let emitted: usize = emitted.parse().map_err(|_| invalid_history_resume())?;
+        let max_commits: usize = max_commits.parse().map_err(|_| invalid_history_resume())?;
+        if !(1..max_commits).contains(&emitted)
+            || max_commits > MAX_LOG_COMMITS
+            || request
+                .max_commits
+                .is_some_and(|limit| limit != max_commits)
+            || hash.len() != 64
+            || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || tag.len() != 16
+        {
+            return Err(invalid_history_resume());
+        }
+        let mut fingerprint = [0; 32];
+        for (offset, byte) in fingerprint.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hash[offset * 2..offset * 2 + 2], 16)
+                .map_err(|_| invalid_history_resume())?;
+        }
+        let token = Self {
+            emitted,
+            max_commits,
+            fingerprint,
+        };
+        let tag = u64::from_str_radix(tag, 16).map_err(|_| invalid_history_resume())?;
+        if tag
+            != token.tag(
+                root,
+                request.reference.as_deref(),
+                request.order,
+                request
+                    .cursor
+                    .as_deref()
+                    .ok_or_else(invalid_history_resume)?,
+            )
+        {
+            return Err(invalid_history_resume());
+        }
+        Ok(token)
+    }
+
+    /// A process-local keyed tag binds the prefix, cursor, repository and transport scope
+    /// so an arbitrary missing cursor or a different host cannot start a recovery walk.
+    fn tag(self, root: &str, reference: Option<&str>, order: HistoryOrder, cursor: &str) -> u64 {
+        let host = lithe_workspace::current();
+        HISTORY_RESUME_KEY.get_or_init(RandomState::new).hash_one((
+            self,
+            root,
+            host.as_ref().map(lithe_workspace::Host::session_id),
+            reference,
+            order,
+            cursor,
+        ))
+    }
+}
+
+fn invalid_history_resume() -> CoreError {
+    CoreError::new(
+        ErrorCode::InvalidRequest,
+        "Invalid Git history resume token",
+    )
+}
+
+/// Length framing preserves commit boundaries and exact decoration text in the fingerprint.
+fn hash_history_commit(prefix: &mut Sha256, commit: &GitCommitResponse) {
+    for field in [commit.hash.as_bytes(), commit.decorations.as_bytes()] {
+        prefix.update((field.len() as u64).to_be_bytes());
+        prefix.update(field);
     }
 }
 
@@ -761,6 +937,7 @@ impl HistorySession {
         reference: Option<String>,
         order: HistoryOrder,
         max_commits: usize,
+        track_resume: bool,
     ) -> Result<Self, CoreError> {
         cancellation::check()?;
         let mut arguments = vec!["log".to_string()];
@@ -808,6 +985,7 @@ impl HistorySession {
                 stderr_reader: None,
                 pending: None,
                 emitted: 0,
+                prefix: track_resume.then(Sha256::new),
                 max_commits,
                 last_access: Instant::now(),
                 finished: false,
@@ -855,6 +1033,7 @@ impl HistorySession {
             stderr_reader: Some(stderr_reader),
             pending: None,
             emitted: 0,
+            prefix: track_resume.then(Sha256::new),
             max_commits,
             last_access: Instant::now(),
             finished: false,
@@ -867,8 +1046,8 @@ impl HistorySession {
     fn read_page(
         &mut self,
         limit: usize,
+        deadline: Instant,
     ) -> Result<(Vec<GitCommitResponse>, bool, bool), CoreError> {
-        let deadline = Instant::now() + HISTORY_PAGE_DEADLINE;
         let mut commits = Vec::with_capacity(limit);
         if let Some(commit) = self.pending.take() {
             commits.push(commit);
@@ -880,6 +1059,11 @@ impl HistorySession {
             commits.push(commit);
         }
         self.emitted += commits.len();
+        if let Some(prefix) = &mut self.prefix {
+            for commit in &commits {
+                hash_history_commit(prefix, commit);
+            }
+        }
         if self.finished {
             return Ok((commits, false, false));
         }
@@ -891,6 +1075,52 @@ impl HistorySession {
         }
         self.pending = self.next_commit(deadline)?;
         Ok((commits, self.pending.is_some(), false))
+    }
+
+    /// Replays the previous window under the same deadline as its requested next page.
+    /// Only the running digest survives each iteration.
+    fn replay_prefix(
+        &mut self,
+        token: HistoryResumeToken,
+        deadline: Instant,
+    ) -> Result<bool, CoreError> {
+        let mut prefix = Sha256::new();
+        for _ in 0..token.emitted {
+            let Some(commit) = self.next_commit(deadline)? else {
+                return Ok(false);
+            };
+            hash_history_commit(&mut prefix, &commit);
+        }
+        self.prefix = Some(prefix);
+        self.emitted = token.emitted;
+        Ok(self.matches_resume(token))
+    }
+
+    fn matches_resume(&self, token: HistoryResumeToken) -> bool {
+        self.emitted == token.emitted
+            && self.max_commits == token.max_commits
+            && self.prefix.as_ref().is_some_and(|prefix| {
+                <[u8; 32]>::from(prefix.clone().finalize()) == token.fingerprint
+            })
+    }
+
+    fn resume_token(&self) -> Option<String> {
+        let hash = self.prefix.as_ref()?.clone().finalize();
+        let token = HistoryResumeToken {
+            emitted: self.emitted,
+            max_commits: self.max_commits,
+            fingerprint: hash.into(),
+        };
+        let tag = token.tag(
+            &self.root,
+            self.reference.as_deref(),
+            self.order,
+            &self.cursor,
+        );
+        Some(format!(
+            "1:{}:{}:{hash:x}:{tag:016x}",
+            token.emitted, token.max_commits
+        ))
     }
 
     fn next_commit(&mut self, deadline: Instant) -> Result<Option<GitCommitResponse>, CoreError> {
@@ -1179,11 +1409,18 @@ fn take_history_session(
     let mut registry = history_sessions()
         .lock()
         .map_err(history_session_lock_error)?;
+    if registry.reading.contains(cursor) {
+        return Err(invalid_history_cursor(cursor));
+    }
     let Some(session) = registry.sessions.remove(cursor) else {
         return Ok(None);
     };
     registry.in_flight += 1;
-    Ok(Some((session, HistorySessionLease::new())))
+    let reading = session.prefix.is_some().then(|| cursor.to_owned());
+    if let Some(cursor) = &reading {
+        registry.reading.insert(cursor.clone());
+    }
+    Ok(Some((session, HistorySessionLease::new(reading))))
 }
 
 fn cleanup_expired_history_sessions() {
@@ -1212,17 +1449,27 @@ fn take_expired_history_sessions(
         .collect()
 }
 
-fn reserve_history_session_slot() -> Result<HistorySessionLease, CoreError> {
+fn reserve_history_session_slot(reopening: Option<&str>) -> Result<HistorySessionLease, CoreError> {
     let evicted = {
         let mut registry = history_sessions()
             .lock()
             .map_err(history_session_lock_error)?;
-        reserve_history_session_slot_from(&mut registry)?
+        if let Some(cursor) = reopening {
+            if registry.reading.contains(cursor) {
+                return Err(invalid_history_cursor(cursor));
+            }
+        }
+        let evicted = reserve_history_session_slot_from(&mut registry)?;
+        if let Some(cursor) = reopening {
+            registry.reading.insert(cursor.to_owned());
+        }
+        evicted
     };
+    let lease = HistorySessionLease::new(reopening.map(str::to_owned));
     for session in evicted {
         session.stop();
     }
-    Ok(HistorySessionLease::new())
+    Ok(lease)
 }
 
 fn reserve_history_session_slot_from(
@@ -1555,6 +1802,210 @@ mod tests {
     }
 
     #[test]
+    fn expired_history_replays_the_exact_prefix_and_keeps_the_original_cap() {
+        use super::{cancellation, GitHistoryPageResponse};
+        use serde_json::{json, Value};
+
+        struct Repo {
+            root: String,
+            cursors: std::cell::RefCell<Vec<String>>,
+        }
+        impl Repo {
+            fn page(&self, mut payload: Value) -> GitHistoryPageResponse {
+                payload["root"] = json!(self.root);
+                let _deadline = cancellation::Scope::begin(None, Some(3_000));
+                let page = super::history_page(crate::test_request(payload).unwrap())
+                    .expect("history page");
+                if let Some(cursor) = page.next_cursor.as_ref() {
+                    self.cursors.borrow_mut().push(cursor.clone());
+                }
+                page
+            }
+
+            fn close(&self, cursor: &str) -> bool {
+                super::close_history_cursor(super::GitHistoryCursorCloseRequest {
+                    root: self.root.clone(),
+                    cursor: cursor.to_owned(),
+                })
+                .expect("close history cursor")
+                .closed
+            }
+        }
+        impl Drop for Repo {
+            fn drop(&mut self) {
+                for cursor in self.cursors.get_mut() {
+                    let _ = super::close_history_cursor(super::GitHistoryCursorCloseRequest {
+                        root: self.root.clone(),
+                        cursor: cursor.clone(),
+                    });
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "lithe-history-resume-{}-{}",
+            std::process::id(),
+            super::NEXT_HISTORY_CURSOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let repo = Repo {
+            root: root.to_string_lossy().into_owned(),
+            cursors: std::cell::RefCell::new(Vec::new()),
+        };
+        std::fs::create_dir_all(&root).expect("create repository fixture");
+        let git = |args: &[&str]| {
+            let _deadline = cancellation::Scope::begin(None, Some(3_000));
+            let result = crate::execute_git_with_environment(
+                &repo.root,
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                None,
+                true,
+                &[],
+            )
+            .expect("bounded Git fixture command");
+            assert_eq!(result.exit_code, 0, "{args:?}: {}", result.output);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Lithe Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        for name in ["first", "second", "third", "fourth"] {
+            git(&["commit", "--allow-empty", "--no-gpg-sign", "-qm", name]);
+        }
+
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/git/history-page-resume-v1.json"
+        ))
+        .expect("history resume fixture");
+        let first = repo.page(fixture["openRequest"].clone());
+        let cursor = first.next_cursor.as_deref().expect("tracked cursor");
+        let token = first.resume_token.as_deref().expect("prefix token");
+        assert_eq!(first.commits[0].subject, "fourth");
+        let resume_request = &mut fixture["resumeRequest"];
+        resume_request["cursor"] = json!(cursor);
+        resume_request["resumeToken"] = json!(token);
+        let second = repo.page(resume_request.clone());
+        assert_eq!(second.next_cursor.as_deref(), Some(cursor));
+        assert_eq!(second.commits[0].subject, "third");
+        let next_token = second
+            .resume_token
+            .as_deref()
+            .expect("extended prefix token");
+        assert_ne!(next_token, token);
+        resume_request["resumeToken"] = json!(next_token);
+
+        // A page read that checked out the cursor still owns the stream. Closing cannot
+        // find it in the registry, and a second reader cannot start a replacement.
+        {
+            let (session, lease) = super::take_history_session(cursor).unwrap().unwrap();
+            assert!(!repo.close(cursor));
+            let mut busy_request = resume_request.clone();
+            busy_request["root"] = json!(repo.root);
+            let error =
+                super::history_page(crate::test_request(busy_request).unwrap()).unwrap_err();
+            assert!(matches!(error.code, ErrorCode::InvalidRequest));
+            lease.store(session).expect("publish checked-out cursor");
+        }
+
+        // Removing the cursor follows the same missing-session path as expiry, with no sleep.
+        assert!(repo.close(cursor));
+        {
+            let id = format!("cancel-recovery-{cursor}");
+            let _scope = cancellation::Scope::begin(Some(id.clone()), Some(3_000));
+            assert!(cancellation::cancel(&id));
+            let mut cancelled = resume_request.clone();
+            cancelled["root"] = json!(repo.root);
+            let error = super::history_page(crate::test_request(cancelled).unwrap()).unwrap_err();
+            assert!(matches!(error.code, ErrorCode::Cancelled));
+        }
+        let third = repo.page(resume_request.clone());
+        assert_eq!(third.commits[0].subject, "second");
+        assert!(third.limit_reached, "the original cap was three commits");
+        assert!(!third.history_changed);
+        assert!(third.next_cursor.is_none());
+        assert!(third.resume_token.is_none());
+
+        let first = repo.page(fixture["openRequest"].clone());
+        let cursor = first.next_cursor.as_deref().expect("tracked cursor");
+        let token = first.resume_token.as_deref().expect("prefix token");
+        assert!(repo.close(cursor));
+        // The revision and order still match. Moving only a decoration on the already-read
+        // commit invalidates the cached view just as rewriting that commit would.
+        git(&["tag", "new-decoration", "HEAD"]);
+        fixture["resumeRequest"]["cursor"] = json!(cursor);
+        fixture["resumeRequest"]["resumeToken"] = json!(token);
+        let changed = repo.page(fixture["resumeRequest"].clone());
+        assert_eq!(
+            serde_json::to_value(changed).unwrap(),
+            fixture["historyChangedResponse"]
+        );
+
+        let first = repo.page(fixture["openRequest"].clone());
+        let cursor = first.next_cursor.as_deref().expect("tracked HEAD cursor");
+        let token = first.resume_token.as_deref().expect("tracked HEAD prefix");
+        assert!(repo.close(cursor));
+        git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        let fresh = repo.page(fixture["openRequest"].clone());
+        assert!(fresh.commits.is_empty());
+        assert!(!fresh.has_more);
+        assert!(!fresh.history_changed);
+        fixture["resumeRequest"]["cursor"] = json!(cursor);
+        fixture["resumeRequest"]["resumeToken"] = json!(token);
+        let changed = repo.page(fixture["resumeRequest"].clone());
+        assert_eq!(
+            serde_json::to_value(changed).unwrap(),
+            fixture["historyChangedResponse"]
+        );
+
+        let _deadline = cancellation::Scope::begin(None, Some(3_000));
+        let untracked = super::history_page(
+            crate::test_request(json!({
+                "root": repo.root, "reference": "HEAD", "order": "date", "limit": 1, "cursor": cursor,
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(untracked.code, ErrorCode::InvalidRequest));
+        let missing_ref = super::history_page(
+            crate::test_request(json!({
+                "root": repo.root, "reference": "refs/heads/missing", "limit": 1,
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(missing_ref.code, ErrorCode::ProcessFailed));
+    }
+
+    #[test]
+    fn resume_token_rejects_wrong_cursor_repository_traversal_and_cap() {
+        use serde_json::json;
+
+        let root = "/test/repository";
+        let token = super::HistoryResumeToken {
+            emitted: 1,
+            max_commits: 3,
+            fingerprint: [0; 32],
+        };
+        let tag = token.tag(root, Some("HEAD"), super::HistoryOrder::Date, "the-cursor");
+        let text = format!("1:1:3:{:064x}:{tag:016x}", 0);
+        let mut request: super::GitHistoryPageRequest = serde_json::from_value(json!({
+            "root": root, "reference": "HEAD", "order": "date", "cursor": "the-cursor",
+        }))
+        .unwrap();
+        assert!(super::HistoryResumeToken::parse(&text, &request, root).is_ok());
+        assert!(super::HistoryResumeToken::parse(&text, &request, "/another/root").is_err());
+        request.max_commits = Some(4);
+        assert!(super::HistoryResumeToken::parse(&text, &request, root).is_err());
+        request.max_commits = None;
+        request.order = super::HistoryOrder::Topo;
+        assert!(super::HistoryResumeToken::parse(&text, &request, root).is_err());
+        request.order = super::HistoryOrder::Date;
+        request.reference = Some("refs/heads/another".into());
+        assert!(super::HistoryResumeToken::parse(&text, &request, root).is_err());
+        request.reference = Some("HEAD".into());
+        request.cursor = Some("different-cursor".into());
+        assert!(super::HistoryResumeToken::parse(&text, &request, root).is_err());
+    }
+
+    #[test]
     fn locate_request_defaults_and_response_shape_match_the_shared_fixture() {
         use serde_json::Value;
         use std::collections::BTreeSet;
@@ -1672,6 +2123,7 @@ mod tests {
             stderr_reader: None,
             pending: None,
             emitted: 0,
+            prefix: None,
             max_commits: super::DEFAULT_MAX_HISTORY_COMMITS,
             last_access,
             finished: true,
@@ -1702,8 +2154,8 @@ mod tests {
     #[test]
     fn session_limit_counts_requests_that_are_still_in_flight() {
         let mut registry = HistorySessionRegistry {
-            sessions: Default::default(),
             in_flight: MAX_HISTORY_SESSIONS,
+            ..HistorySessionRegistry::default()
         };
 
         let error = match reserve_history_session_slot_from(&mut registry) {

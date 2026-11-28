@@ -32,6 +32,18 @@ pub(super) fn dispatch(
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),
         },
+        EditorCommand::RenderDocComment => {
+            match lithe_editor::doc_render::render_doc_comment_command(payload, document) {
+                Ok(data) => CoreResponse::success(id, data),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
+        EditorCommand::RenderHoverDoc => {
+            match lithe_editor::doc_render::render_hover_doc_command(payload, document) {
+                Ok(data) => CoreResponse::success(id, data),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         EditorCommand::PreferencesResolve => plugin_response(id, payload, |payload| {
             lithe_editor::preferences::resolve_command_with_fallback(payload, |palette| {
                 let fields = std::collections::BTreeMap::from([
@@ -49,6 +61,16 @@ pub(super) fn dispatch(
                 }
             })
         }),
+        EditorCommand::FileTypeMappingsNormalize => plugin_response(
+            id,
+            payload,
+            lithe_editor::file_type_mappings::normalize_command,
+        ),
+        EditorCommand::FileTypeMappingsResolve => plugin_response(
+            id,
+            payload,
+            lithe_editor::file_type_mappings::resolve_command,
+        ),
         EditorCommand::RainbowBrackets => {
             plugin_response(id, payload, lithe_editor::rainbow_brackets::color_command)
         }

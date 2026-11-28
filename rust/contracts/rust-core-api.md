@@ -480,6 +480,30 @@ or removing a command fails until the table changes in the same commit.
 | `ai.pullRequest.decode` | Decode a strict pull request title and description |
 | `ai.inlineEdit.plan` | Plan a credential-free inline edit request |
 | `ai.inlineEdit.decode` | Decode the replacement text of an inline edit response |
+| `agents.configure` | Load the agents enabled plugins declare, with the permissions the user granted |
+| `agents.catalog` | List the configured agents |
+| `agents.sessions` | List the live agent sessions |
+| `agents.start` | Start a native agent session the user asked for |
+| `agents.prompt` | Send the user's prompt to a live agent session |
+| `agents.cancel` | Ask the agent backend to cancel the turn in progress |
+| `agents.respondPermission` | Answer a pending agent permission request |
+| `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
+| `agents.close` | End a live agent session |
+| `agents.waitEvents` | Wait, bounded, for agent session events after a sequence |
+| `agentSessions.configure` | Open the agent session record cache |
+| `agentSessions.sync` | Read one agent's changed session files through its plugin |
+| `agentSessions.forget` | Drop one agent's cached session records |
+| `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity and the whole list's counts, or find one by its ID |
+| `agentSessions.search` | Search recorded agent session text |
+| `agentSessions.read` | Read one recorded range as messages and where the next page starts |
+| `agentSessions.stats` | Sum recorded agent usage with the latest rate limits |
+| `agentSessions.calls` | List a page of recorded agent calls, most recent first, with their cost, cache hit rate and speed |
+| `agentLibrary.configure` | Open the agent library in the platform's application data |
+| `agentLibrary.read` | Read the library and what each configurable agent's instructions, skills, MCP servers and hooks hold |
+| `agentLibrary.save` | Replace the library the user edited if it is still at the revision read |
+| `agentLibrary.apply` | Apply one library change the user chose to one agent's configuration |
+| `agentLibrary.importSkill` | Copy a skill from an agent or a directory the user chose into the library |
+| `agentLibrary.removeSkill` | Remove a library skill and its links from agents |
 | `plugins.declarative.validate` | Validate and normalize a declarative plugin manifest |
 | `plugins.ui.applyResult` | Check a backend result for a plugin view and return the whole view to draw |
 | `plugins.web.open` | Register a plugin page for a web tool window |
@@ -617,7 +641,7 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.readDirectory` | Return one bounded no-follow disk directory page for API-06; see Workspace disk reads below |
 | `workspace.stat` | Stat a workspace leaf without following it or any ancestor link (API-06) |
 | `workspace.readFile` | Read at most 128 KiB of regular-file disk bytes without following links (API-06) |
-| `workspace.listDirectories` | Return one visible level of children for each requested workspace-relative directory (`""` is the root); missing, hidden, external/cyclic symlink, or nested-worktree paths are omitted; workspace-internal aliases are browsable and each listing reports `linked: true` when reached through an alias, and each listing reports the nested worktrees it left out. Child directories have `children: []` only when a shallow probe proves them visibly empty; otherwise children remain omitted (unloaded), with no recursive tree allocation. Children list directories first, then names in IDEA's natural file-name order (digit runs compare by value, case-insensitive, `-` next to `_`; fixture `rust/fixtures/workspace/file-name-order-v1.json`) |
+| `workspace.listDirectories` | Return one visible level of children for each requested workspace-relative directory (`""` is the root); missing, hidden, external/cyclic symlink, or nested-worktree paths are omitted; workspace-internal aliases are browsable and each listing reports `linked: true` when reached through an alias, and each listing reports the nested worktrees it left out. Child directories have `children: []` only when a shallow probe proves them visibly empty; otherwise children remain omitted (unloaded), with no recursive tree allocation. With `deferEmptyCheck: true`, every child directory is returned unloaded and its empty state is resolved when the host requests its own listing. Children list directories first, then names in IDEA's natural file-name order (digit runs compare by value, case-insensitive, `-` next to `_`; fixture `rust/fixtures/workspace/file-name-order-v1.json`) |
 | `workspace.orderEntries` | Order natively enumerated directory siblings |
 | `workspace.projectTree.rows` | Say which loaded project tree nodes show as rows, keep the selection on a row that shows, and find the row the top of the view was on, without reading the disk (from `lithe-project-tree`) |
 | `workspace.rowSelection.reduce` | Apply one plain, Cmd/Ctrl or Shift click, or the end of a batch, to the multi-selection of rows of workspace paths and return what a batch acts on (from `lithe-row-selection`) |
@@ -628,10 +652,11 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.renameEntry` | Rename one entry to a new path of the same root without replacing anything; a link is renamed as a link |
 | `workspace.copyEntry` | Copy one entry, a directory with everything in it, to a new path of the same root without replacing anything; links stay links |
 | `workspace.resolveEntry` | Name one existing entry below a workspace root without following it |
-| `workspace.reduceDirectoryAction` | Apply "set role", "exclude" or "cancel exclusion" to a root's persisted directory rules and return the complete state to persist |
+| `workspace.reduceDirectoryAction` | Apply role, custom type, color override, exclusion, clear mark or cancel exclusion to a root's persisted directory rules and return the complete state to persist |
 | `workspace.relocateDirectoryRules` | Move (or drop, after a delete) the directory rule keys of a renamed, moved or deleted subtree, optionally into another workspace root's rules |
+| `workspace.resolveDirectoryPresentation` | Resolve deterministic per-path presentation (icon, color, background tint, tag, source, exclusion) and manual indexing exclusions across user rules, shared rules, plugin-contributed types and marks, glob matches and Git ignores |
 | `workspace.repositories` | Discover deterministic Git repository roots for an opened workspace |
-| `workspace.recentProjects.reduce` | Apply one record, remove, pin, import, or normalize action to the recent project list and return the retained order |
+| `workspace.recentProjects.reduce` | Apply one history mutation or compute a recent project filter projection |
 | `workspace.searchIndex.warm` | Build or reuses the workspace search index |
 | `workspace.searchIndex.update` | Apply changed paths to the search index |
 | `workspace.searchIndex.invalidate` | Drop a workspace's cached search index |
@@ -723,7 +748,11 @@ or removing a command fails until the table changes in the same commit.
 | `editor.lineEdit` | Apply a deterministic line-level text transform and return the replacement plus selection to restore |
 | `editor.copyReferenceLocation` | Format a one-based line reference from normalized document symbols; fall back to a file path when no containing symbol exists |
 | `editor.find` | Find text or plans bounded replacements in a borrowed document |
+| `editor.renderDocComment` | Parse one confirmed documentation comment slice (Javadoc-HTML, Markdown-HTML, or HTML) into bounded native document IR |
+| `editor.renderHoverDoc` | Parse one hover payload (`plaintext` or Markdown with embedded HTML) into bounded native document IR |
 | `editor.preferences.resolve` | Resolve persisted editor presentation preferences |
+| `editor.fileTypeMappings.normalize` | Validate and normalize global and project file type mappings alongside built-in mappings |
+| `editor.fileTypeMappings.resolve` | Resolve the mapped language identifier for one file path across project, global, and built-in rules |
 | `editor.rainbowBrackets` | Match bounded structural bracket tokens and assign their nesting depths |
 | `editor.rainbowVariables` | Assign stable palette values to bounded variable tokens |
 | `editor.recent.reduce` | Reduce and queries bounded recent-file history |
@@ -947,21 +976,52 @@ opened workspace is a subdirectory of the repository; all Git change paths are
 relative to that repository root. `git.status.ahead` and `behind` report the
 current branch's tracking counts and are zero when no upstream is configured.
 `workspace.recentProjects.reduce` accepts `{ entries, action, capacity? }` and
-returns `{ entries, added, removed }`. Entries are `{ path, lastOpenedAt, pinned }`
-where `path` is the host's normalized root identity compared byte for byte and
-`lastOpenedAt` is non-negative Unix milliseconds from the host clock (missing
-means oldest). `action.kind` is `record { path, openedAt }` (moves the project
-first and keeps its pin), `remove { paths }`, `togglePinned { path }` (unknown
-paths are ignored), `import { paths, openedAt }` (adds only unlisted paths, the
-first stamped `openedAt` and each later one a millisecond older), or `normalize`.
-Core keeps the newest record of duplicated paths, orders pinned projects first
-and then by descending `lastOpenedAt` with ties in caller order, and keeps at
-most `capacity` unpinned projects (default 20, range 1–200); pins never count
-against it. `added` and `removed` list paths the reduction introduced or dropped
-so hosts attach or discard their own metadata (names, icons, branches). Empty,
-NUL-containing or over-4,096-byte paths, negative times and out-of-range
-capacities return `invalid_request`. Hosts own persistence and which roots are
-worth recording; menus may show fewer rows than are retained. See
+returns `{ entries, added, removed }`. A local entry has its normalized root
+`path`, `lastOpenedAt` in Unix milliseconds (missing means oldest) and
+`pinned`. Optional entry fields are `pinOrder`, `tags`, and `remote`.
+The host treats remote `path` as opaque. Core derives it from the full
+transport identity (up to 1024 UTF-8 bytes) and the absolute POSIX folder (up to
+4096 UTF-8 bytes). Both reject NUL. The derived key may be longer than a local
+path. A `remote` record includes
+`connectionId`, `name`, `folder`, and a combination of `sshConnectionId`, `wsl`
+(distribution and optional user), and `container` (engine, identifier,
+optional context and user). New SSH records include the saved connection's
+opaque `sshTargetFingerprint`, which is part of the history key. The host
+checks it against the current saved route before reopening the folder. Legacy
+SSH entries remain readable and removable. Reopening a legacy entry requires
+choosing the folder again through Remote Development so the host can record
+its current route. Authentication settings and session tokens stay in their
+existing stores.
+
+`action.kind` accepts `record { path, openedAt }`,
+`recordRemote { remote, openedAt }`, `remove { paths }`, `togglePinned { path }`,
+`setPinned { path, pinned }`,
+`setTags { path, tags, expectedTags? }`, `import { paths, openedAt }`,
+`importEntries { entries: [{ path, lastOpenedAt }] }`, `normalize`, or
+`filter { query, tag }`. Setting a pin to its current state preserves its rank. Explicit pins sort by descending pin order. Existing
+pins without one keep their recency order after explicit pins. Reopening
+preserves pin order and tags, and an older open event cannot replace a newer
+open time or its remote route. Setting tags trims and deduplicates labels
+case-insensitively and supports clearing them with an empty array. At most 16
+non-empty, comma-free labels of up to 64 UTF-8 bytes each are retained per
+entry. When `expectedTags` is supplied, it must match the current ordered
+labels exactly. A missing entry or changed labels returns
+`recent_project_tags_changed` without a write. Importing dated local entries
+preserves metadata already in the list.
+
+The filter is read-only and returns `visible` offsets into the supplied entries
+and the distinct `tags` across the entire list. It combines a case-insensitive
+substring of path, connection display name, or tags with an optional
+case-insensitive exact tag. If the requested tag exists, `selectedTag` returns
+its current display spelling even when the text query matches no rows. With a filter, `entries`, `added`, and `removed`
+are empty.
+
+Core keeps the newest record of duplicated paths, sorts unpinned projects by
+most recently opened with ties in caller order, and keeps at most `capacity`
+unpinned projects (default 20, range 1–200). Pins are exempt. `added` and
+`removed` name the paths introduced or dropped by a mutation. Invalid paths,
+timestamps, routes, labels, or capacities return `invalid_request`. Hosts own
+persistence and decide which successfully opened projects to record. See
 `rust/fixtures/workspace/recent-projects-v1.json`.
 
 `workspace.rowSelection.reduce` accepts `{ rows, selection?, action }` and returns
@@ -983,6 +1043,10 @@ sent. `targets` is what a batch acts on: the marked paths without those inside a
 marked folder, empty when nothing is marked. A marked or anchored root, more than
 2^20 rows or marks, and unknown fields or actions return `invalid_request`. See
 `rust/fixtures/workspace/row-selection-v1.json`.
+
+For `workspace.listDirectories`, `rust/fixtures/workspace/directory-listing-leaves-v1.json`
+shows the difference between an unloaded child in its parent's listing and the empty
+`children` array returned when that same directory is listed directly.
 
 `workspace.projectTree.rows` accepts `{ nodes, selection?, top? }` and returns
 `{ rows, selection, selectionMoved, topRow, targets }`. `nodes` are the project tree
@@ -2198,7 +2262,26 @@ a finished one and offer a larger bound; the field is omitted otherwise. Clients
 call `git.historyCursorClose` with `root` and `cursor` when abandoning an
 unfinished stream, and discard and close a late page when its repository,
 selected reference, or owning `operationId` is stale. Core also expires idle
-cursors and caps the number of live streams. Commit parents are explicit so
+cursors and caps the number of live streams.
+
+Set `trackResume: true` on the first cursor request to allow recovery after a
+cursor expires or leaves the registry. A tracked page with `nextCursor` also
+returns an opaque `resumeToken`. Save the pair from the same page and send it as
+`cursor` and `resumeToken` when requesting the next page. The token is scoped to
+the Core process, repository, reference, order, and remote workspace session.
+The first page's `maxCommits` applies after recovery. An invalid pair returns
+`invalid_request`.
+
+When the cursor is gone, Core starts one fresh walk and verifies the ordered
+commit hashes and decorations already returned. If the prefix still matches,
+Core returns the next page and issues a new cursor and token if more commits
+remain. If the prefix changed, Core closes the replacement stream and returns
+`commits: []`, `hasMore: false`, and `historyChanged: true`. Replace the loaded
+history with a fresh first page in that case. Recovery fields require cursor
+pagination. Example requests and the changed-history response are in
+[`history-page-resume-v1.json`](../fixtures/git/history-page-resume-v1.json).
+
+Commit parents are explicit so
 clients can render merge topology without re-parsing Git output. The optional
 effective `userName` and `userEmail` returned by `git.references` let clients
 implement a stable `me` filter without guessing from recent commits. Each
@@ -5843,7 +5926,7 @@ validates the document and applies every edit.
 `remote.connections` accepts `{ document: string|null }` and returns
 `{ connections, sections, storage: { relativePath: "remote/connections.json",
 maximumBytes: 262144 } }`. `connections` is the list in the user's order;
-each entry is `{ id, name, connection, color?, group?, recentFolders? }`,
+each entry is `{ id, name, connection, targetFingerprint, color?, group?, recentFolders? }`,
 where `connection` is the object `remote.probe` takes and `recentFolders`
 holds at most 10 normalized absolute host paths, most recent first. `color`
 is one of `red`, `orange`, `yellow`, `green`, `blue` and `purple`; clients
@@ -5860,7 +5943,10 @@ given and do not regroup or reorder the entries.
 
 An entry also carries `lastConnectedAt`, seconds since the Unix epoch of the
 last session opened over it, once one has. Replacing the entry's target
-clears it with the recent folders.
+clears it with the recent folders. `targetFingerprint` is a derived, lowercase
+hex digest of the saved host, port, user and proxy jump, shared by the list and
+edit responses. The connection document does not contain it. The fingerprint
+identifies saved routing settings. OpenSSH still authenticates the server.
 
 `remote.connections` also takes an optional `query` of at most 256
 characters. With one, `sections` keeps only the entries whose name, group
@@ -7605,14 +7691,34 @@ and releases only the last holder; window destruction also revokes late registra
 
 `workspace.reduceDirectoryAction` takes `{ path, action, caseInsensitive?, rules }`, where
 `path` is workspace-relative (`.` is the root), `action` is `{ kind: "setRole", role }`,
-`{ kind: "exclude" }` or `{ kind: "cancelExclusion" }`, and `rules` is the root's persisted
-`{ marks, includedDirectories, previousRoles }`. It returns `{ changed, rules }`; hosts persist
-`rules` verbatim and skip the write when `changed` is false. Excluding remembers the replaced role in
-`previousRoles` and canceling a manual exclusion restores it. `workspace.relocateDirectoryRules`
-takes `{ source, destination?, caseInsensitive?, rules, target? }` and returns `{ rules, target }`:
-keys at or below `source` leave `rules`, reappear under `destination` (in `target` for a move across
-workspace roots) and are dropped when there is no destination. Request and response pairs are pinned
-by `rust/fixtures/workspace/directory-rules-v1.json`.
+`{ kind: "exclude" }`, `{ kind: "cancelExclusion" }`, `{ kind: "clearMark" }`,
+`{ kind: "setColor", color }`, `{ kind: "upsertCustomType", directoryType }` or
+`{ kind: "deleteCustomType", id }`, and `rules` is the root's persisted
+`{ marks, includedDirectories, previousRoles, customTypes?, colors? }`. Built-in roles are
+`plain`, `sources`, `tests`, `resources`, `testResources`, `generated`, `excluded`, `module`,
+and `package`; `setRole` also accepts any `custom.*` ID defined in `customTypes` and any
+well-formed `plugin.*` ID, which a plugin may contribute later or never. It returns
+`{ changed, rules }`; hosts persist `rules` verbatim and skip the write when `changed` is false.
+Excluding remembers the replaced role in `previousRoles` and canceling a manual exclusion
+restores it. `workspace.relocateDirectoryRules` takes
+`{ source, destination?, caseInsensitive?, rules, target? }` and returns `{ rules, target }`:
+keys at or below `source` (including `colors`) leave `rules`, reappear under `destination`
+(in `target` for a move across workspace roots) and are dropped when there is no destination.
+`workspace.resolveDirectoryPresentation` takes
+`{ rules, sharedRules?, pluginTypes?, pluginMarks?, gitExcluded?, caseInsensitive?, paths? }`
+and returns `{ entries, manualExcludedDirectories }`, merging layers in order
+`user > shared > plugin > glob > vcs` with ancestor background tint and exclusion inheritance.
+`pluginTypes` holds at most 256 `{ pluginId, id, name, tag?, icon, color, tintBg?, tintText?,
+inheritBg?, excludeIndexing?, readOnlyHint?, matchGlob? }` entries whose `id` starts with
+`plugin.`; `pluginMarks` holds `{ pluginId, path, role, color? }` entries whose `role` is a
+built-in role or a `plugin.*` ID. Both are what live plugin sessions registered through
+`workspace/setDirectoryTypes` and `workspace/setDirectoryMarks`; Core never persists them.
+When two plugins contribute the same type ID or path, the plugin ID that sorts first wins.
+Each entry carries `pluginId` when its role or type came from a plugin. `paths` may be omitted
+or empty, but not `null`: `manualExcludedDirectories` still lists every explicitly marked
+directory whose effective role excludes indexing, and adds glob-matched directories only for
+the `paths` given. Request and response pairs, including the plugin layers, are pinned by
+`rust/fixtures/workspace/directory-rules-v1.json`.
 
 `workspace.planDuplicate` takes `{ name, isDirectory, existing?, caseInsensitive? }` and returns
 `{ name }`; `workspace.planPaste` takes `{ items: [{ name, isDirectory }], existing?, caseInsensitive? }`
@@ -8711,7 +8817,12 @@ replacement fails atomically. Invalid requests return `invalid_request` with sta
 `source_too_large`, `source_too_large_or_invalid`, `replacement_too_large`, `too_many_matches`.
 Source, query and replacement are never included in errors or diagnostic logs.
 
+`editor.renderDocComment` executes through `lithe_core_execute_document_json(request, bytes, length)` (or inline `payload.source` for fixtures). Payload fields: `shellKind` (`block-star`, `line-slash`, `raw`), `dialect` (`javadoc-html`, `markdown-html`, `html`, `markdown`), and optional `language`. Core strips the comment shell according to dialect, preserves protected inline tags (`{@code}`, `{@literal}`, `{@link}`, `{@linkplain}`) across HTML5 fragment parsing via a bounded `html5ever` `TreeSink`, and returns `{ fallbackToSource, fallbackReason?, blocks, anchors }`. Exceeding input (64 KiB), DOM node (2048), depth (16), text (128 KiB), or IR budgets, or failing slot fidelity checks, returns `fallbackToSource: true` with a stable `fallbackReason` so the host keeps showing raw source.
+
+`editor.renderHoverDoc` parses a hover payload (`isMarkdown`, optional `language`, and borrowed bytes or `contents`) into the same structured native IR. Plaintext (`isMarkdown: false`) is returned verbatim as a single code block without HTML or Markdown interpretation. Markdown (`isMarkdown: true`) recursively expands Comrak container and inline nodes while escaping text nodes, protects code spans and code blocks in opaque slots, merges embedded raw HTML via the bounded `html5ever` `TreeSink`, and falls back directly from the unmodified Comrak AST if a budget or fidelity check fails. Shared vectors: `rust/fixtures/editor/doc-render-v1.json`.
+
 `editor.preferences.resolve` accepts optional `lineNumbers`, `whitespace`, `inlayHints`,
+`renderDocComments`, `renderDocCommentsInReadOnly`,
 `indentGuides`, `rainbowIndentGuides`,
 `cursorStyle` (`line`, `block`, `underline`), `cursorBlink`, `autoSaveDelayMilliseconds`,
 `rainbowBrackets`, `rainbowVariables`, `rainbowLightColors` and
@@ -8733,6 +8844,22 @@ the default palette for that theme, independently of the other theme.
 An explicitly malformed palette records the WARN catalog fact
 `editor.preferences.palette_fallback_selected`, with only `palette: light|dark`
 and `reason: invalid_palette`; absence uses the normal default without a warning.
+
+`editor.fileTypeMappings.normalize` accepts optional `global` and `project` arrays of
+`{pattern, languageID}` entries plus optional `knownLanguageIDs`. It normalizes path
+separators to `/`, trims patterns, lowercases language identifiers, enforces bounded
+pattern/ID lengths and at most four wildcards per pattern, caps each scope at 256 entries,
+deduplicates case-folded patterns within a scope (last valid entry wins), and returns
+`{builtins, global, project, issues}`. Rejected entries appear in `issues` with
+`scope`, `index`, `code` (`invalid_pattern`, `invalid_language`, `unknown_language`,
+`too_many_entries`), `pattern`, and `languageID`.
+
+`editor.fileTypeMappings.resolve` accepts `{path, global?, project?, includeBuiltins?}`
+(`includeBuiltins` defaults to `true`). Matching is case-insensitive with scope precedence
+`project > global > builtin`. Within a scope, exact relative path beats exact basename,
+which beats glob relative path, which beats glob basename (ranked by literal byte length).
+It returns `{languageID, source, pattern}` (`null` fields when unmatched). Shared vectors:
+`rust/fixtures/editor/file-type-mappings-v1.json`.
 
 `editor.rainbowBrackets` accepts `{brackets:[{offset,bracket}]}` and returns
 `{colors:[{offset,depth,matchOffset?}]}` in input order, omitting unmatched closers.

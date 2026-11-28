@@ -34,6 +34,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/run/` | Run sessions and console links: `tool-reference-launch` names its runtimes by tool-definition ID and declares output link matchers; `run-start.json` holds what `run.decodeStart` returns for each case, including the rejections, and `output-link-matchers.json` the golden matches and resolutions |
 | `fixtures/vcs/` | A version control provider |
 | `fixtures/keymap-import/` | Two independent shortcut import providers sharing one packaged backend |
+| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests |
 | `fixtures/project-generators/` | Project generators: template files (`templates/`), a scaffolding command, and an archive download; `project-generator-tool-field.plugin.json` with `templates/tool-field/` picks tool installations with `tool` fields; `project-plans.json` holds golden `project.*` form evaluations, generation plans, and name checks, and a case's optional `manifest` names the fixture it runs against (`project-generator.plugin.json` by default) |
 | `fixtures/toolchains/` | Production-shape fixtures for tool definitions and a packaged toolchain provider; they require `toolDefinitions` and `toolchainProviders`, which a host advertises only when it implements them |
 | `fixtures/package-trust/` | `publisher-bundled.plugin.json` and `signature-vectors.json`: public cross-platform vectors for the package publisher signature: the RFC 8032 test key, a fixed package with non-ASCII file names, its canonical payload, RFC 8032 deterministic signature, and content digest. Both platforms must build the same canonical payload and digest and accept the recorded signature; signers that add randomness, such as CryptoKit, check the signature by verification instead of byte comparison |
@@ -181,7 +182,7 @@ symbolic links. A host treats an installed package as read-only.
 | `settings` | User-adjustable plugin options. |
 | `ui` | Host-rendered tool windows and commands. |
 | `buildSystems` | Project-level build tools. |
-| `commandInstallers` | How the host installs a bare command a `systemCommand` launch needs; requires `commandInstallers: 0` and `commands.install`; see [Command installers](#command-installers). |
+| `commandInstallers` | How the host installs a bare command a `systemCommand` launch or an agent's CLI needs; requires `commandInstallers: 0` and `commands.install`; see [Command installers](#command-installers). |
 | `managedRuntimes` | Pinned dependencies qualified by a packaged backend and installed in host-owned storage independent of plugin version; requires `managedRuntimes: 0` and `runtimes.install`; see [Managed runtimes](#managed-runtimes). |
 | `toolDefinitions` | Plugin-owned tool policy ([Core foundation](toolchains/README.md)); requires `toolDefinitions: 0`, or `1` when a definition sets the settings-list `category` or `audience`; a host may offer read-only discovery and resolve Build and run tools. |
 | `toolchainProviders` | Backend fact-provider declarations ([Core foundation](toolchains/README.md)); requires `toolchainProviders: 0` or `1`, `backend: 0` and `toolchains.provide`. Version 1 uses distinct permission and authority error numbers. |
@@ -979,7 +980,7 @@ what it needs and a host states what it runs, each per capability.
    all the others are `0`.
 3. **A host declares a capability version when it can serve every form of
    it.** See [Host capabilities](#host-capabilities).
-4. **Reuse and compatible extension come first.** API-01–44 classify domains,
+4. **Reuse and compatible extension come first.** API-01–45 classify domains,
    not a closed method list. Add general methods, notifications, optional fields,
    or declarations within the appropriate domain when existing interfaces are
    insufficient. An additive optional field preserves its omission behavior
@@ -1068,13 +1069,14 @@ belongs to one capability:
 | `debugAdapters` | [`debugAdapters[]`](#debug-adapters) | — | Starts the adapter and applies its [declared features and defaults](#adapter-features-and-defaults). |
 | `outputLinkMatchers` | [`outputLinkMatchers[]`](#output-link-matchers) | — | Turns Run and Test console text into links through the declared patterns. |
 | `projectGenerators` | [`projectGenerators[]`](#project-generators), including [`tool` fields](#tool-fields) | — | Lists the entries in the New Project window and generates the project. |
-| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches and installs them after the user confirms the command line, the network use and the target. |
+| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches and of agents' tools, and installs them after the user confirms the command line, the network use and the target. |
 | `managedRuntimes` | [`managedRuntimes`](#managed-runtimes) | Existing backend functions | Qualifies external and cached dependencies before committing an approved install/update, downloads only missing pinned artifacts, and repairs missing state before a server starts. |
 | `backend` | [`backend`](#plugin-backend): the plugin's own long-lived process | `litheFunctions` | Starts the backend with or without a page, serves the host services its permissions grant, and speaks `litheFunctions`. |
 | `toolDefinitions` | `toolDefinitions[]`: [tool identities, layouts, discovery and four-layer candidates](toolchains/README.md) | — | Resolves the definitions through the four layers. |
 | `toolchainProviders` | `toolchainProviders[]`: [provider declarations and permission-bound answer validation](toolchains/README.md) | toolchain provider protocol (`litheToolchains`) | Starts the provider and validates its answers. |
 | `pluginFunctions` | [`pluginFunctions`](#cross-plugin-calls): exported functions and declared calls between plugins | — (the relay methods are part of `litheFunctions`) | Relays calls between plugins. |
 | `keymapImportProviders` | `keymapImportProviders[]`: [independent shortcut import providers](#shortcut-import-providers-core-foundation) | `litheKeymapImport` | Starts the provider and imports the shortcuts it reads. |
+| `agents` | [`agents[]`](#agents): agent command-line tools, their forms and session sources | Existing backend functions and the [`agents` host service](#native-sessions) | Runs the agents' tools in Core after the user starts a session, relays native sessions through the backend, and reads session records after the user consents. |
 
 ### Host capabilities
 
@@ -1479,7 +1481,7 @@ downloads a pinned archive (a **download installer**). The section requires
 | Field | Meaning |
 | --- | --- |
 | `id` | Lowercase letters, digits and `-`, at most 64 characters; unique within the plugin. |
-| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend) and by no other installer. |
+| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), or by the `commands` of the tool definition of one of its [agents](#agents), and by no other installer. |
 | `tool` | Tool installer: the tool-definition ID, listed in `requiresTools`, whose executable runs the installation and the directory probes. |
 | `minimumVersion` | Tool installer, optional: lowest version of `tool`, one to three dotted numbers. |
 | `arguments` | Tool installer: arguments after the tool's executable, used by a target that does not replace them. Literal: no template variables. |
@@ -1511,8 +1513,16 @@ The user chooses the target when installing:
 At most 16 installers, 64 arguments per list, 16 environment variables per
 target, and 4096 bytes per argument or value. An environment name is uppercase
 letters, digits and `_`, not starting with a digit. Only `systemCommand`
-launches are served: a build system's or execution provider's executable
-resolved through `invocation.executables` is not.
+launches and the CLIs of agents are served: a build system's or execution
+provider's executable resolved through `invocation.executables` is not. An
+agent is served when this manifest defines its `tool`; the installer then
+installs the `commands` of that tool definition.
+
+Agent CLIs are an addition within `commandInstallers: 0`. A Core that predates
+it refuses an installer whose commands only an agent's tool names, with
+`plugin.manifest.invalid` on `commandInstallers[].commands[]`; a plugin that
+needs it also requires `agents: 0`, which no host offers without it. See
+[`command-installer-agent.plugin.json`](fixtures/command-installers/command-installer-agent.plugin.json).
 
 ### Download installers
 
@@ -1577,7 +1587,9 @@ The host never installs on its own:
 
 1. `plugins.commandInstallers.requirements` accepts `{manifest, platform?}`
    and lists each `systemCommand` launch with its commands and their
-   installer, `null` when none provides it, and the installers offered. Each
+   installer, `null` when none provides it, then each agent whose `tool` this
+   manifest defines (`kind: "agent"`, `id` the agent ID) with the `commands`
+   of that definition, and the installers offered. Each
    installer entry has `id`, `commands`, `tool`, `minimumVersion`,
    `download` (`null` for a tool installer, `{version}` for a download
    installer), `mayUseNetwork` and `targets`. With `platform: {os, arch}` a
@@ -1616,7 +1628,9 @@ The host never installs on its own:
      `download.commandDirectory` below the extracted root.
 5. Later launches of the plugin find the commands there: the host adds the
    plugin's managed command directories and the default directories it
-   recorded to the lookup of that plugin's `systemCommand` launches.
+   recorded to the lookup of that plugin's `systemCommand` launches, and
+   resolves the `kind: "command"` executables of its agents' tools in them
+   when the command is not on `PATH`.
 
 Every installer is a program of the [install review](#trust-and-install-review)
 (`kind: "commandInstaller"` with its fields), so a change to what it runs is
@@ -1626,7 +1640,8 @@ mirror, digest or version is approved again too. A host that declares only
 `commandInstallers: 0` refuses a plugin with a download installer before
 installing it. See
 [`command-installer.plugin.json`](fixtures/command-installers/command-installer.plugin.json),
-[`command-installer-download.plugin.json`](fixtures/command-installers/command-installer-download.plugin.json)
+[`command-installer-download.plugin.json`](fixtures/command-installers/command-installer-download.plugin.json),
+[`command-installer-agent.plugin.json`](fixtures/command-installers/command-installer-agent.plugin.json)
 and the golden cases in
 [`command-installer-plans.json`](fixtures/command-installers/command-installer-plans.json).
 
@@ -1826,6 +1841,11 @@ Older hosts that do not advertise this capability reject
 | `debug.start` | the backend starts a [debug session](#run-and-debug-sessions) on one of its own adapters; grants only `lithe/host/debug/start`; requires `backend` and a declared `debugAdapters` entry |
 | `languageServer.request` | a language server lists `requestMethods` or `forwardNotifications`, and only then; requires `backend`. Grants the [`languageServer` host methods](#language-server-host-methods) for the plugin's own servers and their two notifications, nothing else |
 | `documents.contentProvider` | the backend registers a [content provider](#content-providers); requires `backend`. Grants `documents/registerContentProvider` only, not reading or editing documents |
+| `agents.run` | `agents` is not empty (and only then); permits Core to run each agent's tool in its declared forms after the user starts a session or confirms an update. See [Agent permissions and activation](#agent-permissions-and-activation) |
+| `agents.native` | an agent declares `native` (and only then); grants `lithe/host/agents/write`, `lithe/host/agents/report` and the `lithe/host/agents/did*` notifications for the plugin's own sessions |
+| `agents.sessions.read` | an agent declares `sessionSources` (and only then); after the user consents, Core reads the declared session files and hands their lines to the backend |
+| `agents.usage.read` | the backend reads [usage totals](#native-sessions) with `lithe/host/agents/usage`; requires `backend`. Grants numbers and model names only, no conversation text, titles, session IDs or directories |
+| `agents.configuration` | an agent declares `configuration` (and only then); after the user consents, Core reads and changes the declared instruction file and skills directory, and the backend reads the declared configuration files and edits staged copies of them. See [Agent configuration](#agent-configuration) |
 
 | Activation event | Meaning |
 | --- | --- |
@@ -1836,6 +1856,7 @@ Older hosts that do not advertise this capability reject
 | `onVcsRoot:<id>` | Start the VCS provider once a root of its VCS is detected in the workspace. |
 | `onDebug:<id>` | Start the debug adapter when a debug session needs it. |
 | `onWorkspaceOpen` | Start the [`backend`](#backend-lifecycle-and-workspace-contexts) process once a workspace is open. Optional, names no ID, refused without `backend`. |
+| `onAgent:<id>` | Start the backend before a native session of the agent starts, its session records sync or its configuration files are read. Required for, and only for, an agent that declares `native`, `sessionSources` or a `configuration` with `read`. |
 
 Each provider needs its event and each event needs a provider; the only
 optional event is `onWorkspaceOpen`. There is no event that starts a plugin
@@ -3368,6 +3389,26 @@ adapter serves `attach`), and one `onDebug:<id>` activation event per adapter.
 | `launch.endpoint` for `tcpAnnounced` | The host reads the adapter's `stream` line by line. The first line that contains `prefix` is the announcement: the rest of that line after the prefix, without surrounding whitespace, is a port from 1 to 65535 (`port`, on `127.0.0.1`) or `host:port` with a loopback host, IPv6 in brackets (`hostPort`, for example Delve's `DAP server listening at: 127.0.0.1:54321`). Any other announcement fails the start, and so does no announcement within 10 seconds. The adapter's other output goes to the Debug Console. |
 | `launch.endpoint` for `tcpLanguageServer` | For an adapter that lives inside a language server and has no process of its own (the Java Debug Server runs in JDT LS). `languageID` names a `languageServers[]` entry of the same plugin; `command` (1–128 characters of letters, digits, `.`, `_`, `:`, `-`) is the `workspace/executeCommand` the host sends to that server for each session. The server answers with the loopback port to connect to, as an integer or a numeric string from 1 to 65535. The host starts the language server for the workspace first, as it does for editing. The command is part of what the user reviews at install and update, and changing it asks again. |
 
+### Adapter executable setting
+
+`launch.executableSetting` can name a global `file` setting of the plugin
+with an empty default and effect `reload` or `nextRun`. It is valid for a
+`systemCommand` adapter process. See the
+[executable setting fixture](fixtures/debug-adapters/debug-adapter-executable-setting.plugin.json).
+
+Core reads the user settings layer and adds `launch.configuredExecutable` to
+the system-command plan for a nonempty absolute path. An invalid stored value
+returns `plugin.launch.invalidRequest` on `settings.<id>`. The host checks that
+the file is executable on its platform. An unusable path fails the start.
+Omitting the field or leaving the setting empty preserves the declared command
+lookup and command installers. The process uses the same arguments and
+lifecycle. The setting is included in install and update review under
+`debug.launch`.
+
+The setting selects the adapter process on the machine that starts it. Remote
+attach keeps the debuggee's separate endpoint and confirmation rules. Hosts
+that predate this declaration reject the manifest.
+
 ### Adapter features and defaults
 
 A host never recognizes an adapter by its ID. What is specific to an adapter
@@ -3609,9 +3650,11 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
   tool window (first page call), a `ui.commands[]` entry
   (its `onCommand:<id>` also starts the backend), the `onWorkspaceOpen`
   event, or a provider the host queries: a toolchain or keymap import
-  provider, or a language server with `launch.kind: "backend"`, whose start
-  asks the backend for its command line. A backend with none of them is
-  `plugin.manifest.invalid`.
+  provider, a language server with `launch.kind: "backend"`, whose start
+  asks the backend for its command line, or an [agent](#agents) whose native
+  sessions, session records or configuration files the backend serves
+  (`onAgent:<id>`). A backend
+  with none of them is `plugin.manifest.invalid`.
 - It is one process per plugin, shared by every open workspace and
   window, on the machine that runs Lithe, also for remote workspaces. No
   workspace is process state: each call names its workspace explicitly
@@ -3631,6 +3674,720 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
   workspace (see [Workspace trust](#workspace-trust)); any other operation that
   runs or changes something asks the user per operation, as the host's own
   controls do.
+
+## Agents
+
+`agents` (requires `agents: 0` in `requires` and the `agents.run`
+permission) declares the agent command-line tools a plugin drives: coding
+agents such as a chat CLI that edits the workspace. Core knows no agent.
+The plugin names the tool, how a session of it starts, and where the tool
+keeps its own session files; Core owns every process, every consent and
+every record. `fixtures/agents/agents.plugin.json` is the example,
+`fixtures/agents/terminal-agent.plugin.json` an agent without a backend, and
+the agent cases of `fixtures/manifest/invalid-manifests.json` are the
+rejections.
+
+```json
+"requires": { "agents": 0, "backend": 0 },
+"requiresTools": ["example-agent"],
+"permissions": ["agents.run", "agents.native", "agents.sessions.read", "backend.launch"],
+"activationEvents": ["onAgent:example"],
+"agents": [{
+  "id": "example",
+  "displayName": "Example Agent",
+  "tool": "example-agent",
+  "native": { "function": "example.launch" },
+  "terminal": { "arguments": [] },
+  "update": { "arguments": ["update"] },
+  "sessionSources": [{
+    "id": "projects",
+    "roots": ["${env:EXAMPLE_HOME}/sessions", "${userHome}/.example/sessions"],
+    "include": ["**/*.jsonl"],
+    "format": "jsonLines",
+    "scan": "example.sessions.scan",
+    "read": "example.sessions.read"
+  }]
+}]
+```
+
+### Agent declarations
+
+| Field | Meaning |
+| --- | --- |
+| `id` | 1–64 bytes of lowercase ASCII letters, digits and `-`, not starting or ending with `-`; unique in the plugin. |
+| `displayName` | 1–64 characters without leading or trailing spaces or control characters. |
+| `icon` | Optional [UI icon](#ui-icons). |
+| `tool` | One of the plugin's `requiresTools`: the only executable any form of the agent runs. The host discovers it and probes its version like any other tool, so a session always runs the CLI the user installed, never a path the plugin chooses. |
+| `native` | `{function, timeoutMilliseconds?}`: a [native session](#native-sessions). `function` is a backend function that answers the command line; Core waits `timeoutMilliseconds` (1000–120000, default 15000) for it. |
+| `acp` | `{arguments}`: runs `tool` with these arguments as an Agent Client Protocol server. See [Limits of version 0](#limits-of-version-0). |
+| `terminal` | `{arguments}`: runs `tool` with these arguments in a host terminal, the CLI's own interactive interface. |
+| `update` | `{arguments}`, nonempty: runs `tool` with these arguments to update the CLI, after the user confirms. A CLI without a self-update command declares none. |
+| `sessionSources` | Up to four [session sources](#session-records): where the CLI keeps its session files and the backend functions that parse them. |
+| `configuration` | Where the CLI keeps the instructions, skills, MCP servers and hooks the [agent library](#agent-configuration) manages, and the backend functions that read and edit its files. |
+
+- A plugin declares at most eight agents; the host shows them sorted by
+  `id`. Each agent declares at least one of `native`, `acp` and `terminal`.
+- `acp`, `terminal` and `update` hold at most 64 arguments of at most 4 KiB
+  each, without NUL. Arguments are fixed: they take no templates.
+- A function ID is dot-separated lowerCamelCase segments, as in
+  [plugin functions](#plugin-functions). `native`, `sessionSources` and the
+  `read` and `edit` of `configuration` are served by the plugin backend, so
+  they need `backend`.
+- Every rejection is `plugin.manifest.invalid` with `field` naming the
+  place, such as `agents[0].tool` or `agents[0].sessionSources[1].include[0]`.
+
+The install review lists one program per form: `kind: "agent"` with
+`agentID`, `tool`, `form` (`native`, `acp`, `terminal` or `update`), and
+`launchFunction` for `native` or the fixed `arguments` otherwise; and one
+`kind: "agentSessions"` entry per source with `agentID`, `tool`, `source`,
+`roots` and `include`; and one `kind: "agentConfiguration"` entry per agent
+that declares `configuration`, with `agentID`, `tool`, `instructions?`,
+`skills?` (their roots), `files` (`{id, roots}`) and `editable` (whether it
+declares `edit`). The user sees every directory and file the plugin asks to
+read or change before installing it.
+
+### Agent permissions and activation
+
+| Permission | Required when | Grants |
+| --- | --- | --- |
+| `agents.run` | `agents` is not empty | Core may run each agent's tool in the declared forms, after the user starts a session or confirms an update |
+| `agents.native` | an agent declares `native` | `lithe/host/agents/write`, `lithe/host/agents/report` and the `lithe/host/agents/did*` notifications, only for the plugin's own sessions |
+| `agents.sessions.read` | an agent declares `sessionSources` | after the user consents, Core reads the declared session files and the backend parses them |
+| `agents.usage.read` | the backend sums agent usage; needs `backend` | `lithe/host/agents/usage`: numbers and model names of the agents the user enabled, no conversation text, titles, session IDs or directories |
+| `agents.configuration` | an agent declares `configuration` | after the user consents, Core reads and changes the declared instruction file and skills directory, the backend reads the declared files and edits staged copies; every change is one the user chose |
+
+A missing permission is `plugin.permission.undeclared`; a permission no
+agent needs is `plugin.manifest.invalid` (`"<permission> is declared, but no
+agent needs it."`). `agents.usage.read` is the exception, since a plugin
+without agents of its own may read the totals. Every agent that declares
+`native`, `sessionSources` or a `configuration` with `read` needs the
+activation event `onAgent:<id>`, and
+the event is refused for an agent that needs no backend
+(`plugin.activation.invalid` either way): a terminal-only or
+ACP-only agent runs only its tool, and a plugin of such agents alone needs no
+`backend`. `onAgent:<id>` is one of the ways a
+[backend](#backend-lifecycle-and-workspace-contexts) starts: the host starts
+the backend before it starts a native session of the agent, syncs its
+records or reads its configuration files.
+
+### Host commands
+
+The host loads every installed plugin with `agents.configure { plugins:
+[{manifest, grantedPermissions}] }` (at most 1024), again whenever a plugin
+is installed, updated, enabled, disabled, removed or its grants change. Core
+validates each manifest itself, keeps the grants the manifest declares, and
+answers `{agents, rejected: [{pluginID, code, message}]}`. `agents.catalog`
+answers `{agents}` again. Each entry is `{pluginID, agentID, displayName,
+tool, modes, forms, readsSessions, mayRun, mayReadSessions, icon?,
+terminalArguments?, update?, sessionRootVariables?, configuration?,
+mayConfigure?}`: `modes` lists `native` and `acp`, `forms` lists
+`conversation` and `terminal`, and `sessionRootVariables` names the
+environment variables the session and configuration roots read. An agent
+that declares `configuration` gives `configuration: {instructions, skills,
+files, editable}`, which of them it declares and whether it declares `edit`,
+and `mayConfigure`, whether its plugin is granted `agents.configuration`.
+
+| Command | Payload | Result |
+| --- | --- | --- |
+| `agents.start` | `{pluginID, agentID, cwd, toolPath, rootURI?, resume?, workspaceTrusted, environment}` | `{session, mode: "native"}` |
+| `agents.prompt` | `{session, text}` | `{turn}` |
+| `agents.cancel` | `{session}` | `{turn}` |
+| `agents.respondPermission` | `{session, permission, option}` | `{turn}` |
+| `agents.setConfigOption` | `{session, option, value}` | `{}` |
+| `agents.close` | `{session}` | `{}` |
+| `agents.sessions` | `{}` | `{sessions}`: the live sessions |
+| `agents.waitEvents` | `{after?, timeoutMilliseconds?, limit?}` | `{events: [{sequence, session, event}], next, missed}` |
+
+- `agents.start`, `agents.prompt`, `agents.respondPermission` and
+  `agents.setConfigOption` run only for a request whose origin is the user
+  (`agents.userActionRequired`): a plugin cannot start a session, send a
+  prompt, answer a permission request or change a session setting.
+- `agents.start` refuses, in this order: a request not from the user; a
+  remote workspace (`agents.remoteWorkspace`); an untrusted one
+  (`agents.untrustedWorkspace`); an agent no configured plugin declares
+  (`agents.unknownAgent`); a plugin not granted `agents.run`
+  (`agents.runNotGranted`); an agent without `native`
+  (`agents.noNativeMode`); a fifth live session of the agent
+  (`agents.tooManySessions`); a `cwd` that is not an existing absolute
+  directory (`agents.invalidDirectory`); a `toolPath` that is not an
+  executable file (`agents.toolNotFound`); a malformed `environment`
+  (`agents.invalidEnvironment`); a `resume` outside 1–1024 bytes
+  (`agents.invalidResume`); and a backend that is not running
+  (`agents.backendUnavailable`).
+- `toolPath` is the host's resolution of the agent's `tool`; Core never
+  takes an executable from the plugin. `environment` is the environment the
+  host gives tools (at most 256 variables; a name is 1–256 bytes without `=`
+  or NUL, a value at most 32 KiB without NUL). The backend cannot add to it.
+- `agents.prompt` takes 1 byte to 1 MiB of text and refuses a second turn
+  while one runs (`agents.invalidPrompt`, `agents.turnInProgress`);
+  `agents.cancel` refuses when no turn runs (`agents.noTurnInProgress`);
+  `agents.respondPermission` refuses a request that is not pending or an
+  option it does not offer (`agents.permissionNotPending`,
+  `agents.unknownPermissionOption`). `agents.setConfigOption` picks a value
+  of a setting the backend last reported with `configOptions`, also while a
+  turn runs; it refuses a setting the backend did not report or a value it
+  does not list (`agents.unknownConfigOption`, `agents.unknownConfigValue`).
+  A prompt, cancel, answer or setting the backend does not take is
+  `agents.backendUnavailable`. An unknown session is `agents.unknownSession`.
+- `agents.close` closes the CLI's standard input and ends the process after
+  three seconds.
+- `agents.waitEvents` waits at most `timeoutMilliseconds` (default 0, at
+  most 30000) for events after `after` and returns at most `limit` (default
+  256, at most 512). Core keeps the latest 8192 events; `missed` counts those
+  dropped before the host read them. The host calls it off its UI thread.
+
+The `terminal` form needs no command: the host runs `toolPath` with
+`terminalArguments` in its own terminal, in the workspace directory, with
+the same trust and remote checks. `update` runs `toolPath` with the update
+arguments in a host terminal after the user confirms the command line.
+
+### Native sessions
+
+A native session runs the CLI's own machine interface, such as a JSON-lines
+stream on standard input and output. Core starts and owns the process; the
+plugin backend only translates between the CLI's lines and Lithe's events:
+
+1. Core calls `native.function` through `lithe/function/invoke` with params
+   `{agentID, cwd, resume?}`. The backend answers `{executable: {kind:
+   "tool", tool}, arguments}`: `tool` must be the agent's `tool`, and
+   `arguments` holds at most 1024 strings of at most 32 KiB without NUL. An
+   answer with `environment` or `env` is `plugin.agents.launchEnvironment`,
+   another tool is `plugin.agents.undeclaredTool`, any other malformed
+   answer is `plugin.agents.invalidLaunch`; a function that fails or times
+   out is `agents.launchFailed` or `agents.launchTimeout`. The launch carries
+   no environment, so a plugin cannot redirect the CLI's model traffic or
+   inject credentials.
+2. Core starts `toolPath` with the arguments in `cwd` and the host's
+   environment (`agents.processStartFailed` when it cannot), then sends
+   `lithe/host/agents/didStart`. If the backend does not take it, Core ends
+   the process and refuses with `agents.backendUnavailable`.
+3. Core forwards each line the CLI writes to standard output with
+   `didOutput`; the backend translates them and reports events with
+   `lithe/host/agents/report`. It writes to the CLI's standard input with
+   `lithe/host/agents/write`.
+4. A prompt, cancel, permission decision or setting change of the user
+   reaches the backend as `didPrompt`, `didCancel`, `didDecidePermission` or
+   `didSetConfigOption`; the backend writes what the CLI expects. `didExit`
+   follows the end of the process.
+
+Notifications Core sends (the host may not send them):
+
+| Notification | Params |
+| --- | --- |
+| `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?}` |
+| `lithe/host/agents/didOutput` | `{session, lines}` |
+| `lithe/host/agents/didPrompt` | `{session, turn, text}` |
+| `lithe/host/agents/didCancel` | `{session, turn}` |
+| `lithe/host/agents/didDecidePermission` | `{session, turn, permission, option}` |
+| `lithe/host/agents/didSetConfigOption` | `{session, option, value}` |
+| `lithe/host/agents/didExit` | `{session, exitCode?}` |
+
+- `didOutput` carries at most 64 lines or 4 MiB per notification, in order.
+  A line longer than 16 MiB is dropped and the host receives the event
+  `outputLineDropped`; a notification the backend does not take ends the
+  session as failed.
+- `didSetConfigOption` carries a setting and value the backend last
+  reported. The backend applies it when the CLI can take it, which may be
+  the next turn, and reports `configOptions` again with the new current
+  value; when the CLI refuses it, the backend reports the unchanged settings
+  and a `notice`.
+- `didExit` is not sent when the session ended because the backend did.
+- The official SDKs route these notifications to one handler per session,
+  in order, and report `turnEnded` with reason `failed` when the handler
+  cannot be made or a prompt fails. Fixture:
+  `fixtures/agents/native-session.json`.
+
+Host methods the backend sends (service `agents`; Core answers them, the
+host never sees them):
+
+| Method | Permission | Params | Result |
+| --- | --- | --- | --- |
+| `lithe/host/agents/write` | `agents.native` | `{session, lines}` | `{}` |
+| `lithe/host/agents/report` | `agents.native` | `{session, events}` | `{}` |
+| `lithe/host/agents/usage` | `agents.usage.read` | `{sinceMs?, untilMs?, groupBy, utcOffsetSeconds?}` | `{sinceMs, untilMs, summaries, speeds, rateLimits}` |
+
+- `write` takes 1–256 lines of at most 16 MiB together, none with a line
+  break; Core adds the newline. More than 64 writes waiting for the CLI is
+  `-32014`; a session that ended, or one another backend owns, is `-32016`.
+- `report` takes exactly `session` and 1–256 `events`. The events are
+  checked together: when one is refused, none is applied (`-32602`). An
+  event of a turn that is not the active one is `-32019`; more than 16
+  pending permission requests is `-32014`.
+- `usage` sums the [session records](#session-records) of the agents whose
+  records the user enabled, grouped by `day`, `agent` or `model`, between
+  `sinceMs` and `untilMs` (default the 30 days before tomorrow, at most 366
+  days; `utcOffsetSeconds` within ±14 hours sets the day boundary).
+  `speeds` ranks the models of the same calls by median output speed.
+  `rateLimits` holds the latest quota windows of the agents the user may run
+  or read. While the records are being written the answer is `-32020`; before
+  they are opened, `-32601`; a failed read, `-32603`. It never carries
+  conversation text, titles, session IDs or working directories.
+- Other refusals follow [Host services](#host-services): an ungranted
+  method is `-32010`, malformed params `-32602`.
+
+Session events (`report`'s `events[]`, each tagged by `kind`):
+
+| Kind | Fields |
+| --- | --- |
+| `session` | `agentSessionID, model?, effort?, agentVersion?`: the CLI's own session, for resume and the records |
+| `message` | `turn, role` (`assistant` or `thought`), `messageID, text, delta`: `delta: true` appends `text` to the message |
+| `toolCall` | `turn, toolCallID, status` (`pending`, `inProgress`, `completed`, `failed`), `toolKind?` (`read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`), `title?, locations?` (at most 64 `{path, line?}`), `diff?` (`{path, oldText?, newText}`), `output?` |
+| `plan` | `turn, entries`: at most 256 `{content, status}` |
+| `permissionRequested` | `turn, permission, title, toolCallID?, options`: 1–8 `{id, label, optionKind}` with unique IDs, `optionKind` one of `allowOnce`, `allowAlways`, `rejectOnce`, `rejectAlways` |
+| `usage` | `turn?, model?, tokens, contextUsed?, contextWindow?, costUsd?` (finite, not negative) |
+| `rateLimits` | `windows`: 1–8 `{id, label?, usedPercent (0–100), windowMinutes?, resetsAtMs?}`, `plan?` |
+| `turnEnded` | `turn, reason` (`completed`, `cancelled`, `maxTokens`, `maxTurns`, `refused`, `failed`), `message?` |
+| `notice` | `level` (`info`, `warning`, `error`), `text, code?` |
+| `configOptions` | `configOptions`: at most 16 `{id, name, description?, category?, currentValue, options}`, `category` one of `model`, `thoughtLevel`, `mode`, `options` 1–128 `{value, name, description?}` |
+
+- Labels and IDs are 1 byte to 1 KiB; texts at most 1 MiB.
+- `configOptions` lists the settings of the session the user may change,
+  as the session config options of the Agent Client Protocol (ACP's
+  `thought_level` is `thoughtLevel`). Setting IDs are unique, values unique
+  within a setting, and `currentValue` is one of the setting's values; a
+  `thoughtLevel` setting lists its values from least to most. Each report
+  replaces the last; an empty list withdraws them. The event names no turn
+  and may come at any time. The host shows `model` and `thoughtLevel`
+  settings by the model picker and the others as menus.
+- `message`, `toolCall`, `plan`, `permissionRequested` and `turnEnded` name
+  the active turn; a `usage` turn is at most the latest one. `turnEnded`
+  ends the turn and drops its pending permission requests.
+- Only the user answers a permission request, with one of its options.
+  Core sends the decision to the backend; the backend never decides.
+
+Besides the backend's events, `agents.waitEvents` carries Core's own:
+`started {pluginID, agentID, mode, resume?}`, `turnStarted {turn}`,
+`permissionDecided {turn, permission, option}`, `outputLineDropped`, a
+`turnEnded` with reason `failed` when `didPrompt` cannot be delivered, and
+`exited {reason, exitCode?, stderrTail?}`, where `reason` is `exited`,
+`closed`, `failed` or `backendEnded` and `stderrTail` is the last 8 KiB the
+CLI wrote to standard error.
+
+### Session records
+
+An agent's CLI keeps its sessions in its own files. `sessionSources` lets
+Lithe list, search and sum them without the CLI running:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Source ID, as an agent ID; unique in the agent. |
+| `roots` | 1–4 candidates. Each starts with `${userHome}` or `${env:NAME}` (`NAME` is 1–64 uppercase ASCII letters, digits and `_`, not starting with a digit) and continues with relative segments without `.`, `..`, `$`, `\` or NUL. The first candidate whose variable resolves to a nonempty value is the root. |
+| `include` | 1–16 root-relative glob patterns without `..`. Only matching regular files are read; symbolic links are not followed. |
+| `format` | `jsonLines`: one JSON value per line. |
+| `scan` | Backend function that turns new lines of one file into records. |
+| `read` | Backend function that turns recorded ranges into titles or messages. |
+
+- Nothing is read before the user consents. The host grants
+  `agents.sessions.read` only after the user enables the plugin's records,
+  and syncs only the agents the user enabled. Core reads the files; the
+  backend sees only the lines Core hands it.
+- The host opens the cache with `agentSessions.configure {cacheDirectory,
+  userHome, environment?, pricesFile?}`. `cacheDirectory` is a writable
+  platform cache directory, never in the package or the installation. The
+  answer reports `pricedModels` or `pricesError`.
+- `agentSessions.sync {pluginID, agentID}` reads the files that changed since
+  the last sync and answers the counts, `truncatedSources` and
+  `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
+  longer than 16 MiB is skipped. `agentSessions.forget {pluginID, agentID}`
+  drops the agent's records and answers `{files}`.
+- `agentSessions.list {agents?, cwd?, cwdUnder?, sessionID?, activeSinceMs?,
+  order?, offset, limit, titles, counts?}` (at most 500), `agentSessions.search {text, agents?,
+  sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
+  range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
+  groupBy, utcOffsetSeconds}` serve the host's own views; `agent` is
+  `<pluginID>/<agentID>`, and `stats` groups by `day`, `agent`, `model`,
+  `session` or `cwd`.
+- `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
+  failed?, offset?, limit}` serves the host's request table: the calls the
+  filter keeps, most recent first, `limit` 1–500 at an `offset` of at most
+  50000, with `total`, how many the filter keeps. `model` matches the model
+  that answered, or the one asked for when the answer did not name it;
+  `failed` keeps only failed (`true`) or only successful (`false`) calls. Each
+  row gives `agent`, `pluginID`, `agentID`, `path`, `cwd?` and `call`, the
+  call as `scan` reported it, plus what Core derives: `cost {usd,
+  approximate}` at API prices when the model is priced, `cacheHitRate` when
+  the call reports a cache count, and `speed {kind: measured|atLeast,
+  tokensPerSecond}` when its timing allows. `path` and `call.range` are what
+  `agentSessions.read` takes to show the call's messages. Another page or
+  limit refuses with `agentSessions.invalidPage`. It was added within
+  `agents` 0; an older Core refuses it as an unknown command.
+- A listed session gives `readBytes`, how many bytes of `path` the cache has
+  read; a read range ends at most there and spans at most 16 MiB. `read`
+  answers `{changed, messages, end}`. `end` is where the next page starts: the
+  range end when the range ends a line, otherwise the start of the line the
+  range cuts, whose bytes the backend never sees. A range inside one line
+  answers `end` equal to its start and no messages; ask again with a larger
+  range. `changed` is true, with no messages and no `end`, when the file
+  changed since the cache read it; sync and list again. A backend's whole
+  `messages` answer must fit the 1 MiB function result bound, so a host pages
+  a long record with ranges well below it.
+- `sessionID`, `readBytes` and `end` were added within `agents` 0. A Core
+  that predates them refuses `sessionID` as an unknown field, answers neither
+  `readBytes` nor `end`, and may hand `read` a range that ends inside a line;
+  the backend skips a line that is not a whole JSON value.
+- `cwdUnder` keeps the sessions whose `cwd` is one of at most 64 directories
+  or lies below one; each is 1–4096 bytes without control characters, and a
+  trailing `/` or `\` changes nothing. A session without `cwd` is under none.
+  `order` is `updated` (the default: most recently active first) or
+  `started` (most recently started first). With `counts: true` the answer
+  also gives `total`, how many sessions the filter keeps regardless of
+  `offset` and `limit`, and `groups`: `{cwd?, count, updatedAtMs?}` per
+  directory, most recently active first, at most 500, with
+  `groupsTruncated` true when more exist.
+- A listed session also gives `messageCount`, how many searchable spans the
+  backend reported for the session in its own file (a subagent's file counts
+  toward neither); `lastMessageRange`, the range of the last of them, which
+  `agentSessions.read` turns into that message; `subagentCount`, how many
+  distinct `threadID`s its calls carry; and `model`, the `model` or else
+  `requestedModel` of its latest main-thread call, or of its latest call
+  when every call carries a `threadID`. Core keeps no conversation text for
+  them: the message is read from the file on request.
+- `cwdUnder`, `order`, `counts` and the four session fields above were added
+  within `agents` 0. A Core that predates them refuses the three fields as
+  unknown and answers none of the four session fields; a host shows the list
+  without them.
+
+`scan` receives `{agentID, sourceID, path, lines: [{offset, length, text}],
+state?}` and has 30 seconds. It answers:
+
+- `sessions`: `{sessionID, parentSessionID?, cwd?, startedAtMs?,
+  updatedAtMs?, agentVersion?, titleRange?}`;
+- `calls`: one per model call, `{key, sessionID, threadID?, startedAtMs,
+  requestedModel?, model?, contextWindow?, effort?, provider?, tokens:
+  {input?, output?, cacheRead?, cacheWrite5m?, cacheWrite1h?, reasoning?},
+  firstTokenMs?, durationMs?, compaction, requestID?, errorCategory?, range:
+  {start, end}}`, `key` unique in the file. A later scan of the file may
+  report a call again under its key, with a range in its own chunk, and the
+  later report replaces the earlier one: a backend that learns a call's
+  timing only when the turn ends reports the call again then;
+- `spans`: `{sessionID, atMs?, range, text}`, the searchable text, of which
+  Core indexes at most 256 KiB per span;
+- `state`: at most 64 KiB the next scan of the file receives, never
+  conversation text;
+- `rateLimits`: `{atMs, windows, plan?}`, the latest quota the file shows.
+
+`read` receives `{agentID, sourceID, mode, items: [{path, lines}]}` and has
+15 seconds. It answers exactly `{items}`, one per request item: in `titles`
+mode `{title}` (cut to 512 bytes), in `messages` mode `{messages}`, at most
+2048 `{role, text, atMs?, toolName?}` with `role` one of `user`,
+`assistant`, `thought` and `tool`, `text` at most 1 MiB and `toolName` 1–256
+bytes.
+
+A summary is `{key, calls, failedCalls, compactionCalls, tokens: {input,
+output, cacheRead, cacheWrite5m, cacheWrite1h, reasoning}, cacheHitRate?,
+cost?, firstStartedAtMs, lastStartedAtMs}`. `key` is `{kind: "day", date}`,
+`{kind: "agent", agent}`, `{kind: "model", model?}`, `{kind: "session",
+agent, sessionID}` or `{kind: "cwd", cwd?}`. `cost` is `{usd, basis:
+"apiPriceEquivalent", pricedCalls, unpricedCalls, approximateCalls}`: what
+the tokens would cost at the API prices of `pricesFile`, not what the user
+paid. `stats` and `usage` also answer `speeds`, the models ranked fastest
+first by the median output speed of their calls, each `{model, calls,
+medianTokensPerSecond, lowerBound}`. A call's speed is its output tokens per
+second after the first token; a call without a first-token time counts only
+with at least 1000 output tokens over at least a second, as a lower bound, and
+then `lowerBound` is true. Calls with fewer than 100 output tokens, failed
+calls and speeds above 10000 tokens per second are left out. Rate limits are
+`{atMs, windows, plan?, pluginID, agentID}`; Core keeps the latest per agent
+in `rate-limits.json` in the cache directory.
+
+`agentSessions.*` refusals: `agentSessions.notConfigured`,
+`agentSessions.invalidDirectory`, `agentSessions.invalidEnvironment`,
+`agentSessions.unknownAgent`, `agentSessions.outsideSources` (a read path not
+under the agent's roots), `agentSessions.discoveryFailed`,
+`agentSessions.backendUnavailable`, `agentSessions.scanFailed`,
+`agentSessions.invalidScan`, `agentSessions.readFailed`,
+`agentSessions.invalidRead` and `agentSessions.invalidGroup`.
+
+### Agent configuration
+
+An agent's CLI keeps the user's instructions, skills, MCP servers and hooks
+in its own files. `configuration` says where, so the host's agent library
+can show what each agent has and, when the user asks, turn an item of the
+library on or off for it. The library is Lithe's own data; the host draws
+every view of it. The host shows an agent by its `displayName` and `icon`
+and keeps no name or icon of its own for any agent.
+
+```json
+"configuration": {
+  "instructions": {"roots": ["${env:SAMPLE_HOME}/INSTRUCTIONS.md", "${userHome}/.sample/INSTRUCTIONS.md"]},
+  "skills": {"roots": ["${userHome}/.sample/skills"]},
+  "files": [{"id": "main", "roots": ["${userHome}/.sample/config.json"]}],
+  "read": "configuration.read",
+  "edit": "configuration.edit"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `instructions` | `{roots}`: the Markdown file the CLI reads as the user's own instructions. Core reads and writes it. |
+| `skills` | `{roots}`: the directory of the CLI's user skills, one directory with a `SKILL.md` per skill. Core reads it and links library skills into it. |
+| `files` | At most 8 `{id, roots}`: the files in the CLI's own format that hold its MCP servers and hooks. `id` is 1–64 bytes of lowercase ASCII letters, digits and `-`, not starting or ending with `-`, unique in the agent. Only the backend reads their format. |
+| `read` | Backend function that reports what `files` hold. Required with `files` and refused without them. |
+| `edit` | Backend function that applies one change to a staged copy of one of `files`. Needs `read`. Without it the agent's MCP servers and hooks are shown, never changed. |
+
+- A configuration declares at least one of `instructions`, `skills` and
+  `files`. A function ID is dot-separated lowerCamelCase segments.
+- Roots are written like [session roots](#session-records): 1–4 candidates,
+  each `${userHome}` or `${env:NAME}` followed by at least one relative
+  segment. The first candidate whose variable resolves to a nonempty value
+  is the path, whether or not anything is there yet.
+- The plugin declares `agents.configuration`. Until the user grants it, the
+  agent is listed with `mayConfigure: false` and nothing of it is read or
+  changed.
+- `configuration` was added within `agents` 0. A Core that predates it
+  refuses a manifest that declares it as invalid (`configuration` is an
+  unknown field of the agent), and answers none of the `agentLibrary.*`
+  commands.
+
+#### The library
+
+The host opens the library with `agentLibrary.configure {directory,
+userHome, environment?}`. `directory` is a directory of the platform's
+application data, never in the package or the installation, and both paths
+are absolute (`agentLibrary.invalidDirectory`). `environment` gives the
+values of the catalog's `sessionRootVariables`: at most 256, each name 1–256
+bytes and each value at most 32 KiB (`agentLibrary.invalidEnvironment`). In
+`directory`, created owner-only, Core keeps `library.json` (the servers,
+hooks and instruction sets), `skills/<name>/` (one directory per skill),
+`state.json` (a digest of what Core last wrote to each agent's instruction
+file) and `staging/` (the copies plugins edit).
+
+The library is `{mcpServers, hooks, instructions}`:
+
+- `mcpServers`: at most 256 `{name, transport, command?, args?, url?}`,
+  names unique. A `stdio` server has a nonblank `command` and at most 64
+  `args`; an `http` or `sse` server has an `http://` or `https://` `url` and
+  neither. Version 0 keeps no environment variables or headers, whose values
+  are secrets.
+- `hooks`: at most 256 `{id, event, matcher?, command, timeoutSeconds?}`.
+  The host chooses `id` (1–64 bytes of lowercase ASCII letters, digits and
+  `-`, unique); `event` is 1–64 ASCII letters, digits and `_`, as the CLIs
+  name their hook events; `command` is nonblank; `timeoutSeconds` is
+  1–86400.
+- `instructions`: `{sets, active?, agents}`. `sets` holds at most 64 `{id,
+  name, text}`, `id` like a hook's and `text` at most 256 KiB; `active`
+  names one set. `agents` maps at most 256 agent keys `<pluginID>/<agentID>`
+  to `{enabled, extra?}`: whether the agent's instruction file follows the
+  library, and at most 64 KiB of text only that agent gets.
+
+A name is 1–128 characters without leading or trailing spaces or control
+characters. A command, URL, matcher or argument is at most 4 KiB without
+NUL.
+
+An agent's instructions are the active set's text, then, after a blank
+line, the agent's `extra`, ending with one line break; they are empty when
+neither has text.
+
+#### Library commands
+
+| Command | Payload | Result |
+| --- | --- | --- |
+| `agentLibrary.configure` | `{directory, userHome, environment?}` | `{}` |
+| `agentLibrary.read` | `{}` | `{revision, library, skills, states, agents}` |
+| `agentLibrary.save` | `{revision, library}` | `{revision}` |
+| `agentLibrary.apply` | `{agent, change}` | `{changed}` |
+| `agentLibrary.importSkill` | `{agent, name}` or `{directory}` | `{name, files, skipped}` |
+| `agentLibrary.removeSkill` | `{name}` | `{unlinked}` |
+
+- `save`, `apply`, `importSkill` and `removeSkill` run only for a request
+  whose origin is the user (`agentLibrary.userActionRequired`): a plugin
+  never changes the library or an agent's configuration.
+- `revision` is the SHA-256 of `library.json` in lowercase hex, or `empty`
+  before the first save. `save` replaces the library only while the file is
+  still at `revision` (`agentLibrary.revisionChanged`) and never replaces a
+  file it cannot read. A `library.json` Core cannot read as a library is
+  `agentLibrary.invalidLibraryFile`; Core never rewrites it on its own.
+- `agent` is `<pluginID>/<agentID>` of an agent that declares
+  `configuration` (`agentLibrary.unknownAgent`) and whose plugin is granted
+  `agents.configuration` (`agentLibrary.notGranted`).
+
+`read` answers the library, `skills`, `states` and `agents`:
+
+- `skills`: the library's skills, `{name, description?, agents}`, sorted by
+  name. `agents` maps each agent key to `on` (the agent's skills directory
+  has a link of that name into the library), `conflict` (an entry of that
+  name that is not) or `off`.
+- `states.mcpServers` maps each library server's name, and
+  `states.hooks` each library hook's `id`, to the same kind of map. A server
+  is `on` when the agent has a server of that name that is the same server
+  (transport, `command`, `args` and `url`) with no environment variables or
+  headers, `conflict` when its server of that name differs, `unsupported`
+  when the plugin names no file for servers, otherwise `off`. A hook is `on`
+  when the agent has a hook with the same `event`, `matcher` and `command`
+  (an empty matcher is no matcher), `unsupported` when the plugin names no
+  file for hooks or the agent runs no hooks for the event, otherwise `off`.
+  An agent whose plugin is not granted, whose `read` failed or that declares
+  no `files` is in neither map; one whose skills directory Lithe could not
+  read, or that declares no `skills`, is in no skill's `agents`.
+- `agents`: one entry per agent that declares `configuration`, in catalog
+  order: `{agent, pluginID, agentID, displayName, icon?, mayConfigure,
+  editable, instructions?, skills?, mcpServers?, hooks?, hookEvents?,
+  providedSkills?, targets?, readError?}`. An agent whose plugin is not
+  granted gives only the fields up to `editable`.
+  - `instructions`: `{path, state}`, `state` being `absent`, `empty` (only
+    whitespace), `current` (exactly the agent's instructions), `written`
+    (what Lithe last wrote, since changed in the library), `other` (text
+    Lithe did not write), `tooLarge` or `unreadable`.
+  - `skills`: `{path, items}` with up to 512 `{name, kind, description?}`,
+    `kind` being `library` (a link into the library), `own` (a directory of
+    the agent's own) or `link` (a link elsewhere); or `{path, error:
+    "agentLibrary.unreadable"}`. Entries without a readable `SKILL.md`,
+    hidden entries and plain files are left out.
+  - `mcpServers` and `hooks` are what `read` reported, each with
+    `inLibrary`, whether the library holds the same item; `hookEvents` and
+    `providedSkills` likewise; `targets` is `{mcpServers, hooks}`, whether
+    the plugin names a file for each.
+  - `readError` is the code of a failed `read` (`agentLibrary.backendUnavailable`,
+    `agentLibrary.readFailed` or `agentLibrary.invalidSnapshot`); the rest
+    of the entry still answers.
+
+`apply` makes one `change`, and answers `changed: false` when the agent
+already had what it asks for:
+
+| `change` | Effect |
+| --- | --- |
+| `{category: "mcpServers", op: "put", name}` | puts the library server `name` into the agent |
+| `{category: "mcpServers", op: "remove", name}` | removes the agent's own server `name` |
+| `{category: "hooks", op: "put", id}` | puts the library hook `id` into the agent |
+| `{category: "hooks", op: "remove", hook: {event, matcher?, command, timeoutSeconds?}}` | removes the agent's own hook that is this hook |
+| `{category: "skills", op: "link", name}` | links the library skill `name` into the agent's skills directory |
+| `{category: "skills", op: "unlink", name}` | removes the agent's link of that name into the library |
+| `{category: "instructions", op: "write", replace?}` | writes the agent's instructions to its instruction file |
+
+Any other combination is `agentLibrary.invalidChange`; a library item that
+does not exist is `agentLibrary.unknownItem`.
+
+A server or hook changes through the plugin, on a copy:
+
+1. Core asks `read` for what the files hold now and takes the file its
+   `targets` names for the category (`agentLibrary.noTarget`; an agent
+   without `edit` is `agentLibrary.notEditable`). Removing an item the
+   user's own configuration does not hold, including one the CLI installed
+   itself, is `agentLibrary.notInAgent`; putting a hook for an event the
+   agent does not run is `agentLibrary.unsupportedEvent`.
+2. Core follows links in the file's path to the file itself (a link to
+   nothing is `agentLibrary.brokenLink`), copies the file, or nothing when it
+   does not exist, into an owner-only file in `staging/`, and calls `edit`
+   on the copy.
+3. When `edit` answers `changed` and the copy differs from the file, Core
+   calls `read` again with the copy in place of the file. The change must
+   show there (`agentLibrary.editNotApplied`).
+4. Core replaces the file only if it still holds the bytes it copied
+   (`agentLibrary.fileChanged`): a new file next to it, with the old file's
+   permissions (owner-only for a new file), written to disk and renamed over
+   it. The copy is removed either way.
+
+A skill is linked as a symbolic link to `skills/<name>` of the library.
+Unlinking removes only a link into the library
+(`agentLibrary.notLibraryLink`); linking over an entry of the agent's own is
+`agentLibrary.agentSkillExists`. On Windows a link needs Developer Mode or
+an elevated process, otherwise `agentLibrary.linkFailed`. An agent without
+`skills` is `agentLibrary.noSkills`.
+
+Instructions are written only while the agent's `enabled` is true
+(`agentLibrary.instructionsOff`). Text Lithe did not write is replaced only
+with `replace: true` (`agentLibrary.otherInstructions`); an empty file and
+the text Lithe last wrote are replaced without it. The file is replaced the
+same way as a configuration file. An agent without `instructions` is
+`agentLibrary.noInstructions`.
+
+`importSkill` copies a skill into the library: `{agent, name}` the agent's
+own skill directory `name` (a link is `agentLibrary.notOwnSkill`),
+`{directory}` an absolute directory the user chose
+(`agentLibrary.invalidSkillDirectory`); any other shape is
+`agentLibrary.invalidImport`. The directory needs a readable `SKILL.md`
+(`agentLibrary.notSkill`). The skill's name is `name`, else the `name` of the
+`SKILL.md` front matter, else the directory's name, and is 1–64 bytes of
+ASCII letters, digits, `.`, `_` and `-`, not starting with `.`
+(`agentLibrary.invalidSkillName`). Core copies the regular files and
+directories, counting the links and other entries it skips in `skipped`,
+within 1024 files, 16 MiB and 16 levels (`agentLibrary.skillTooLarge`), and
+moves the copy into the library without replacing a skill
+(`agentLibrary.skillExists`). Of the front matter Core reads only `name` and
+`description`, as plain, quoted or block scalars; a description is cut to
+1024 characters.
+
+`removeSkill` removes the skill's links from the skills directory of every
+agent whose plugin is granted, then the skill, and answers how many links it
+removed. A link in an agent whose plugin is not granted is left, and leads
+nowhere.
+
+#### Configuration functions
+
+`read` receives `{agentID, files: [{id, path, exists}]}`, one item per
+declared file whose path resolves. `path` may be a staged copy standing in
+for the file, with the same extension; `exists` says whether anything is at
+`path`. It has 10 seconds and answers exactly:
+
+- `format: "litheAgentConfiguration"` and `version: 0`;
+- `mcpServers`: at most 256 `{name, transport, command?, args?, url?,
+  environmentNames?, headerNames?, origin, provider?}`, the servers the
+  files configure. `environmentNames` and `headerNames` are at most 64 names
+  each of ASCII letters, digits, `_` and `-`, never values. `origin` is
+  `user` for the user's own configuration, which `edit` changes, or `agent`
+  for what the CLI installed itself, such as through a CLI plugin, which
+  `provider` (1–128 characters) names and Lithe only shows;
+- `hooks`: at most 256 `{event, matcher?, command, timeoutSeconds?, origin,
+  provider?}`;
+- `hookEvents`: at most 64 distinct events the CLI runs hooks for; empty
+  when the plugin does not say, and then every event is allowed;
+- `skills`: at most 512 `{name, description?, provider?}`, skills the CLI
+  installed itself outside the skills directory, `description` at most 1024
+  characters;
+- `targets`: `{mcpServers?, hooks?}`, the `id` of the declared file a
+  change of each category goes to. A category without one is only shown.
+
+Any other answer is `agentLibrary.invalidSnapshot`; a failed call is
+`agentLibrary.readFailed`.
+
+`edit` receives `{agentID, file: {id, staging, exists}, change}`, with
+`change` one of `{category: "mcpServers", op: "put", server: {name,
+transport, command?, args?, url?}}`, `{category: "mcpServers", op:
+"remove", name}`, `{category: "hooks", op: "put", hook: {event, matcher?,
+command, timeoutSeconds?}}` and `{category: "hooks", op: "remove", hook}`.
+`put` makes the user's configuration hold exactly that server, replacing a
+server of the same name, or that hook; `remove` takes the item out. The
+backend changes only the file at `staging`, empty when `exists` is false, in
+the CLI's own format, keeping everything else the file holds, and answers
+`{format: "litheAgentConfigurationEdit", version: 0, changed}` within 10
+seconds. Any other answer is `agentLibrary.invalidEdit`; a failed call is
+`agentLibrary.editFailed`. The backend never learns the file's own path from
+`edit`.
+
+#### Limits, refusals and logging
+
+- Core reads at most 8 MiB of `library.json`, 16 MiB of a configuration
+  file, 1 MiB of an instruction file (`agentLibrary.fileTooLarge`) and 64
+  KiB of a `SKILL.md`; a larger `SKILL.md` is a skill without a description.
+  A file Core cannot read is `agentLibrary.unreadable`, one it cannot write
+  `agentLibrary.writeFailed`.
+- A request before `agentLibrary.configure` is `agentLibrary.notConfigured`.
+  A `save` whose library breaks a rule above is `agentLibrary.invalidLibrary`,
+  its message naming the field. A backend that is not running is
+  `agentLibrary.backendUnavailable`.
+- Changes never interleave: Core checks and replaces one file at a time,
+  never while waiting for a backend.
+- Core logs plugin and agent IDs, categories, operations, counts, durations
+  and refusal codes, never names, commands, paths or text.
+
+### Privacy and logging
+
+- Core and the host log only session IDs, plugin and agent IDs, counts,
+  durations and outcomes. Prompts, messages, tool arguments and output, CLI
+  output, titles, accounts and credentials are never logged.
+- No part of the contract reads a CLI's credential files. A backend that
+  reads them is outside the contract; the review lists every directory a
+  source reads.
+- A plugin never learns another plugin's sessions. `usage` gives a plugin
+  without agents of its own numbers and model names only.
+
+### Limits of version 0
+
+- `acp` is validated, listed in the review and in the catalog's `modes`, but
+  version 0 of Core runs no Agent Client Protocol client: `agents.start` of
+  an agent without `native` is `agents.noNativeMode`. An agent that offers
+  only ACP today should also declare `terminal`.
+- Sessions run only in trusted local workspaces.
 
 ## Project generators
 
@@ -4515,6 +5272,8 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `clipboard/readText` | `clipboard.read` | none | `{text}` |
 | `clipboard/writeText` | `clipboard.write` | `text` | `null` |
 | `workspace/reveal` | `workspace.reveal` | `resource` | `null` |
+| `workspace/setDirectoryTypes` | `workspace.directoryMarks` | `types` (`[{id,name,tag?,icon,color,tintBg?,tintText?,inheritBg?,excludeIndexing?,readOnlyHint?,matchGlob?}]`, max 32; `id` starts with `plugin.`) | `{count}` |
+| `workspace/setDirectoryMarks` | `workspace.directoryMarks` | `marks` (`[{path,role,color?}]`, max 500; `role` is a built-in role or `plugin.*` type ID) | `{count}` |
 | `network/request` | `network.request` | `url,method?,headers?,body?,timeoutMilliseconds?,maximumResponseBytes?` | `{status,headers,body,encoding}` |
 
 Quick-pick `items` contains at most 1000 objects `{id,label,description?,detail?,picked?}`.
@@ -4562,6 +5321,36 @@ local event route. Status IDs are opaque and namespaced by session/context;
 text is nonempty and at most 256 bytes, tooltip 1024, priority an integer in
 -1000–1000 (default 0). Higher priority displays first, ties use host-stable IDs.
 A `commandID`, if present, names a command declared by the same plugin.
+
+`workspace/setDirectoryTypes` and `workspace/setDirectoryMarks` each replace
+the whole list this session registered in this context: a new call overwrites
+the previous list and an empty list removes it. Each method holds one of the
+16 limited registrations from its first call; context closure, disable, update
+and backend end remove what it registered. Nothing is persisted or written to
+project files. `count` is the number of entries in the call. A type has a
+unique `id`: `plugin.` followed by lowercase ASCII letters, digits, `.`, `_` or
+`-`, at most 64 bytes in total. `name` is nonempty after trimming, single-line,
+at most 64 bytes; `tag` is at most 24 bytes; `icon` is one of `folder`,
+`sources`, `tests`, `resources`, `generated`, `excluded`, `star`, `book`,
+`archive`, `database` or `gear`; `color` is `#rrggbb`. `matchGlob` is at most
+256 bytes of comma-separated patterns with `*`, `?` and `**`; a pattern with a
+`/` matches the workspace-relative path, one without matches the directory name.
+A mark has a unique workspace-relative `path`: nonempty, at most 1024 bytes,
+`/`-separated, without a leading or trailing `/`, an empty, `.` or `..`
+segment, `\`, `:` or a control character. Its `role` is `plain`, `sources`,
+`tests`, `resources`, `testResources`, `generated`, `excluded` or a `plugin.*`
+ID, which may name a type another plugin registers; a mark whose type no live
+session registered displays as a plain folder. `color` is optional `#rrggbb`.
+
+The host merges every live registration below the user's own marks, colors and
+cancelled exclusions and the project's shared directory rules, and above
+glob-matched types and `.gitignore`. When two plugins register the same type ID
+or mark the same path, the registration of the plugin whose ID sorts first wins.
+A directory marked `excluded`, or with a type whose `excludeIndexing` is true,
+leaves indexing and project search; so does a directory such a type's
+`matchGlob` matches. The permission prompt states this. Users may also assign a
+plugin type from the project tree; that assignment is the user's own mark and
+remains after the plugin stops.
 
 `views/refresh` only invalidates that plugin/session/context's visible instance;
 unknown or closed instances return `notFound`. Refreshes coalesce with in-flight
@@ -5581,6 +6370,9 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.launch.invalidRequest` | Core | A launch plan request has an unusable directory or an unknown architecture |
 | `plugin.launch.untrustedWorkspace` | Core | The process would run project code and the user has not trusted the workspace; see [Workspace trust](#workspace-trust) |
 | `plugin.launch.notBackend` | Core | `decodeLaunch` named a language server that the plugin backend does not launch |
+| `plugin.agents.launchEnvironment` | Core | An agent's native launch function answered environment variables (`environment` or `env`) |
+| `plugin.agents.undeclaredTool` | Core | An agent's native launch function answered a tool other than the agent's `tool` |
+| `plugin.agents.invalidLaunch` | Core | An agent's native launch function answered another malformed command line |
 | `plugin.launch.invalidResult` | Core | A [backend-resolved launch](#backend-resolved-launch) answer is malformed, unknown in a field, or over a bound |
 | `plugin.launch.outsidePackage` | Core | The answer's packaged executable leaves the plugin package |
 | `plugin.launch.undeclaredTool` | Core | The answer's tool is not one of the plugin's tool definitions |

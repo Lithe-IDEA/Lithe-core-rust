@@ -71,6 +71,8 @@ const COMMAND_INSTALLER_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer.plugin.json");
 const COMMAND_INSTALLER_DOWNLOAD_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer-download.plugin.json");
+const COMMAND_INSTALLER_AGENT_FIXTURE: &str =
+    contract_file!("fixtures/command-installers/command-installer-agent.plugin.json");
 const COMMAND_INSTALLER_PLANS: &str =
     contract_file!("fixtures/command-installers/command-installer-plans.json");
 const RUN_CONFIGURATION_TYPES_FIXTURE: &str =
@@ -78,6 +80,8 @@ const RUN_CONFIGURATION_TYPES_FIXTURE: &str =
 const BEFORE_LAUNCH_TASKS_FIXTURE: &str =
     contract_file!("fixtures/before-launch-tasks/before-launch-tasks.plugin.json");
 const INVALID_MANIFESTS: &str = contract_file!("fixtures/manifest/invalid-manifests.json");
+const AGENTS_FIXTURE: &str = contract_file!("fixtures/agents/agents.plugin.json");
+const TERMINAL_AGENT_FIXTURE: &str = contract_file!("fixtures/agents/terminal-agent.plugin.json");
 const COMMAND_PLANS: &str = contract_file!("fixtures/languages/command-plans.json");
 
 fn fixture(name: &str) -> Value {
@@ -112,8 +116,11 @@ fn fixture(name: &str) -> Value {
         "project-generator-tool-field.plugin.json" => PROJECT_GENERATOR_TOOL_FIXTURE,
         "command-installer.plugin.json" => COMMAND_INSTALLER_FIXTURE,
         "command-installer-download.plugin.json" => COMMAND_INSTALLER_DOWNLOAD_FIXTURE,
+        "command-installer-agent.plugin.json" => COMMAND_INSTALLER_AGENT_FIXTURE,
         "run-configuration-types.plugin.json" => RUN_CONFIGURATION_TYPES_FIXTURE,
         "before-launch-tasks.plugin.json" => BEFORE_LAUNCH_TASKS_FIXTURE,
+        "agents.plugin.json" => AGENTS_FIXTURE,
+        "terminal-agent.plugin.json" => TERMINAL_AGENT_FIXTURE,
         other => panic!("unknown fixture {other}"),
     };
     serde_json::from_str(source).expect("fixture manifest is JSON")
@@ -148,8 +155,11 @@ fn contract_fixtures_and_official_plugins_validate() {
         PROJECT_GENERATOR_TOOL_FIXTURE,
         COMMAND_INSTALLER_FIXTURE,
         COMMAND_INSTALLER_DOWNLOAD_FIXTURE,
+        COMMAND_INSTALLER_AGENT_FIXTURE,
         RUN_CONFIGURATION_TYPES_FIXTURE,
         BEFORE_LAUNCH_TASKS_FIXTURE,
+        AGENTS_FIXTURE,
+        TERMINAL_AGENT_FIXTURE,
     ] {
         let outcome = validate(serde_json::from_str(source).unwrap());
         assert_eq!(outcome["status"], "ok", "{outcome}");
@@ -275,6 +285,66 @@ fn invalid_manifest_fixtures_report_their_stable_codes() {
             );
         }
     }
+}
+
+/// The install review shows every form an agent runs, every directory its
+/// session sources read and every configuration path the agent library
+/// reads or changes, so the user sees them before installing.
+#[test]
+fn agents_are_reviewed_programs() {
+    let review = |name: &str| {
+        let outcome = lithe_plugin_marketplace::install_review_command(json!({
+            "manifest": fixture(name),
+        }))
+        .expect("payload is well formed");
+        outcome["review"]["programs"].as_array().unwrap().clone()
+    };
+    let programs: Vec<Value> = review("agents.plugin.json")
+        .iter()
+        .filter(|program| {
+            matches!(
+                program["kind"].as_str(),
+                Some("agent") | Some("agentSessions") | Some("agentConfiguration")
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        programs,
+        vec![
+            json!({"kind": "agent", "agentID": "example", "tool": "example-agent", "form": "native", "launchFunction": "example.launch"}),
+            json!({"kind": "agent", "agentID": "example", "tool": "example-agent", "form": "terminal", "arguments": []}),
+            json!({"kind": "agent", "agentID": "example", "tool": "example-agent", "form": "update", "arguments": ["update"]}),
+            json!({
+                "kind": "agentConfiguration",
+                "agentID": "example",
+                "tool": "example-agent",
+                "files": [{"id": "main", "roots": ["${userHome}/.example/config.json"]}],
+                "editable": true,
+                "instructions": ["${env:EXAMPLE_HOME}/INSTRUCTIONS.md", "${userHome}/.example/INSTRUCTIONS.md"],
+                "skills": ["${userHome}/.example/skills"]
+            }),
+            json!({
+                "kind": "agentSessions",
+                "agentID": "example",
+                "tool": "example-agent",
+                "source": "projects",
+                "roots": ["${env:EXAMPLE_HOME}/sessions", "${userHome}/.example/sessions"],
+                "include": ["**/*.jsonl"]
+            }),
+        ]
+    );
+
+    let forms: Vec<Value> = review("terminal-agent.plugin.json")
+        .into_iter()
+        .filter(|program| program["kind"] == "agent")
+        .collect();
+    assert_eq!(
+        forms,
+        vec![
+            json!({"kind": "agent", "agentID": "example", "tool": "example-agent", "form": "terminal", "arguments": ["--interactive"]})
+        ]
+    );
 }
 
 /// The command-installer commands answer the golden cases for this host's
@@ -1362,6 +1432,55 @@ fn debug_adapter_launch_plan_carries_the_process_and_the_descriptor() {
         descriptor["disabledCapabilities"],
         json!(["supportsStepBack"])
     );
+}
+
+#[test]
+fn debug_adapter_launch_plan_reads_only_its_global_executable_setting() {
+    let manifest: Value = serde_json::from_str(contract_file!(
+        "fixtures/debug-adapters/debug-adapter-executable-setting.plugin.json"
+    ))
+    .unwrap();
+    let plan = |settings: Value| {
+        language_server_launch_plan_command(json!({
+            "manifest": manifest,
+            "debugAdapterID": "example",
+            "request": {
+                "pluginDirectory": "/plugins/example", "stateDirectory": "/state/example",
+                "architecture": "arm64", "settings": settings,
+                "projectSettings": { "debuggerPath": "/project/untrusted" }
+            },
+        }))
+        .expect("payload is well formed")
+    };
+    for settings in [json!({}), json!({ "debuggerPath": "" })] {
+        let result = plan(settings);
+        assert_eq!(result["status"], "ok", "{result}");
+        assert_eq!(
+            result["plan"]["launch"],
+            json!({ "kind": "systemCommand", "commands": ["example-dap"] })
+        );
+    }
+    for path in ["/tools/my debugger", r"C:\Tools\my debugger.exe"] {
+        let result = plan(json!({ "debuggerPath": path }));
+        assert_eq!(result["status"], "ok", "{result}");
+        assert_eq!(result["plan"]["launch"]["configuredExecutable"], path);
+    }
+    let result = plan(json!({ "debuggerPath": "relative/adapter" }));
+    assert_eq!(
+        result["error"]["code"], "plugin.launch.invalidRequest",
+        "{result}"
+    );
+    assert_eq!(result["error"]["field"], "settings.debuggerPath");
+
+    for (field, value) in [("scope", json!("project")), ("effect", json!("restart"))] {
+        let mut invalid = manifest.clone();
+        invalid["settings"][0][field] = value;
+        let result = validate_command(json!({ "manifest": invalid })).unwrap();
+        assert_eq!(
+            result["error"]["field"], "debugAdapters[0].launch.executableSetting",
+            "{result}"
+        );
+    }
 }
 
 #[test]
