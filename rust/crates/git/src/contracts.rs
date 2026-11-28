@@ -211,6 +211,12 @@ pub struct GitHistoryPageResponse {
     /// Opaque cursor for the next page, or `None` when this page reaches the end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Opaque snapshot of the prefix served to an opted-in cursor, paired with `nextCursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
+    /// An expired cursor's replacement history no longer matches the loaded prefix.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_changed: bool,
     /// Deprecated offset emitted only for compatibility with offset-based requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,

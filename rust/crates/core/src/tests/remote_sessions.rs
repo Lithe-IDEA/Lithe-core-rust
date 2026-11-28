@@ -552,6 +552,21 @@ fn real_remote_git_status_stage_commit_and_history_never_touch_the_placeholder()
     if let Some(cursor) = second["nextCursor"].as_str() {
         host.call("git.historyCursorClose", json!({"cursor": cursor}));
     }
+    let tracked = host.call("git.historyPage", json!({"limit": 1, "trackResume": true}));
+    let cursor = tracked["nextCursor"]
+        .as_str()
+        .expect("remote history cursor");
+    let token = tracked["resumeToken"]
+        .as_str()
+        .expect("remote resume token");
+    let closed = host.call("git.historyCursorClose", json!({"cursor": cursor}));
+    assert_eq!(closed["closed"], true);
+    let resumed = host.call(
+        "git.historyPage",
+        json!({"limit": 1, "cursor": cursor, "resumeToken": token}),
+    );
+    assert_eq!(resumed["commits"][0]["subject"], "first remote commit");
+    assert_eq!(resumed["hasMore"], false);
     assert_eq!(
         std::fs::read_dir(host.root.join("placeholder"))
             .unwrap()

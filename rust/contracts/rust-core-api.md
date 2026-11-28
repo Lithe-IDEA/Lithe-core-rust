@@ -2257,7 +2257,26 @@ a finished one and offer a larger bound; the field is omitted otherwise. Clients
 call `git.historyCursorClose` with `root` and `cursor` when abandoning an
 unfinished stream, and discard and close a late page when its repository,
 selected reference, or owning `operationId` is stale. Core also expires idle
-cursors and caps the number of live streams. Commit parents are explicit so
+cursors and caps the number of live streams.
+
+Set `trackResume: true` on the first cursor request to allow recovery after a
+cursor expires or leaves the registry. A tracked page with `nextCursor` also
+returns an opaque `resumeToken`. Save the pair from the same page and send it as
+`cursor` and `resumeToken` when requesting the next page. The token is scoped to
+the Core process, repository, reference, order, and remote workspace session.
+The first page's `maxCommits` applies after recovery. An invalid pair returns
+`invalid_request`.
+
+When the cursor is gone, Core starts one fresh walk and verifies the ordered
+commit hashes and decorations already returned. If the prefix still matches,
+Core returns the next page and issues a new cursor and token if more commits
+remain. If the prefix changed, Core closes the replacement stream and returns
+`commits: []`, `hasMore: false`, and `historyChanged: true`. Replace the loaded
+history with a fresh first page in that case. Recovery fields require cursor
+pagination. Example requests and the changed-history response are in
+[`history-page-resume-v1.json`](../fixtures/git/history-page-resume-v1.json).
+
+Commit parents are explicit so
 clients can render merge topology without re-parsing Git output. The optional
 effective `userName` and `userEmail` returned by `git.references` let clients
 implement a stable `me` filter without guessing from recent commits. Each
