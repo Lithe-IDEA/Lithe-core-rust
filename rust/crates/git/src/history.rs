@@ -530,7 +530,7 @@ fn history_reference_missing(
     reference: &str,
     deadline: Instant,
 ) -> Result<bool, CoreError> {
-    let inspect = |args: &[&str]| {
+    history_reference_missing_with(reference, |args| {
         cancellation::check()?;
         if Instant::now() >= deadline {
             return Err(CoreError::new(
@@ -543,7 +543,13 @@ fn history_reference_missing(
             &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
             None,
         )
-    };
+    })
+}
+
+fn history_reference_missing_with(
+    reference: &str,
+    inspect: impl Fn(&[&str]) -> Result<super::GitCommandResponse, CoreError>,
+) -> Result<bool, CoreError> {
     let exact = inspect(&["show-ref", "--exists", reference])?;
     match exact.exit_code {
         0 => return Ok(false),
@@ -551,53 +557,45 @@ fn history_reference_missing(
         1 | 129 => {}
         _ => return Err(history_failure(exact.stderr.as_bytes())),
     }
+    let quiet_revision =
+        |name| inspect(&["rev-parse", "--verify", "--quiet", "--end-of-options", name]);
     // The older quiet probe reports absence with no diagnostics. Its exit 1
     // can also carry diagnostics for broken refs, which must not request a reload.
-    let probe = inspect(&[
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        reference,
-    ])?;
+    let probe = quiet_revision(reference)?;
     let absent = match probe.exit_code {
         0 => false,
         1 if probe.stderr.is_empty() => true,
         _ => return Err(history_failure(probe.stderr.as_bytes())),
     };
-    if exact.exit_code == 129 {
-        // Older supported Git releases do not implement --exists.
-        return Ok(absent);
-    }
     if absent {
         // A loose ancestor ref makes the files backend report a lookup error
-        // for a missing descendant. Require an actual ref and its object.
+        // for a missing descendant. Older Git's quiet probe also reports that
+        // descendant as absent, even when the ancestor itself is broken.
         let mut descendant = reference;
         while let Some((ancestor, _)) = descendant.rsplit_once('/') {
             if !ancestor.starts_with("refs/") {
                 break;
             }
-            let ancestor_probe = inspect(&["show-ref", "--exists", ancestor])?;
-            match ancestor_probe.exit_code {
-                0 => {
-                    let object = format!("{ancestor}^{{object}}");
-                    let resolved = inspect(&[
-                        "rev-parse",
-                        "--verify",
-                        "--quiet",
-                        "--end-of-options",
-                        &object,
-                    ])?;
-                    if resolved.exit_code == 0 && resolved.stderr.is_empty() {
-                        return Ok(true);
-                    }
-                    break;
-                }
-                1 => descendant = ancestor,
-                2 => break,
-                _ => return Err(history_failure(ancestor_probe.stderr.as_bytes())),
+            descendant = ancestor;
+            let candidate = quiet_revision(ancestor)?;
+            match candidate.exit_code {
+                0 if candidate.stderr.is_empty() => {}
+                1 if candidate.stderr.is_empty() => continue,
+                _ => return Err(history_failure(candidate.stderr.as_bytes())),
+            }
+            // The exact verification checks that the ref's object exists.
+            // rev-parse can also resolve other refs by abbreviation.
+            let verified = inspect(&["show-ref", "--verify", "--quiet", ancestor])?;
+            match verified.exit_code {
+                0 => return Ok(true),
+                1 if verified.stderr.is_empty() => continue,
+                _ => return Err(history_failure(verified.stderr.as_bytes())),
             }
         }
+    }
+    if exact.exit_code == 129 {
+        // Older supported Git releases do not implement --exists.
+        return Ok(absent);
     }
     Err(history_failure(exact.stderr.as_bytes()))
 }
@@ -2147,6 +2145,23 @@ mod tests {
             serde_json::to_value(changed).unwrap(),
             fixture["historyChangedResponse"]
         );
+        let legacy_missing = |reference| {
+            let _deadline = cancellation::Scope::begin(None, Some(3_000));
+            super::history_reference_missing_with(reference, |args| {
+                let mut args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+                if args[0] == "show-ref" && args[1] == "--exists" {
+                    // Model the unsupported option returned by Git before 2.46.
+                    // The replacement option produces the genuine Git usage error.
+                    args[1] = "--lithe-fixture-unsupported-option".into();
+                    let result = super::execute_git_readonly(&repo.root, &args, None)?;
+                    assert_eq!(result.exit_code, 129, "unsupported Git option");
+                    return Ok(result);
+                }
+                super::execute_git_readonly(&repo.root, &args, None)
+            })
+        };
+        assert!(legacy_missing("refs/heads/deleted").unwrap());
+        assert!(legacy_missing(reference).unwrap());
         // A loose ancestor whose object is missing also blocks the descendant
         // path, but the broken replacement must keep Git's error visible.
         let broken_ancestor = root.join(".git/refs/heads/release");
@@ -2164,6 +2179,8 @@ mod tests {
             .expect_err("a broken ancestor cannot confirm that the selected ref was removed");
             assert!(matches!(error.code, ErrorCode::ProcessFailed));
         }
+        let error = legacy_missing(reference).expect_err("old Git must reject a broken ancestor");
+        assert!(matches!(error.code, ErrorCode::ProcessFailed));
         std::fs::remove_file(broken_ancestor).expect("remove the broken fixture ref");
 
         for name in ["fifth", "sixth", "seventh"] {
