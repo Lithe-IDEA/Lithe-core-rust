@@ -87,9 +87,9 @@ class StateStore {
     const body = JSON.stringify({ litheStateStore: STORE_FORMAT, value });
     const temporary = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-      writeFileSync(temporary, body, { encoding: 'utf8', mode: 0o600 });
-      const handle = openSync(temporary, 'r');
+      const handle = openSync(temporary, 'w', 0o600);
       try {
+        writeFileSync(handle, body, 'utf8');
         fsyncSync(handle);
       } finally {
         closeSync(handle);
