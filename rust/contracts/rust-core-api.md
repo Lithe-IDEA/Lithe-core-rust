@@ -2273,7 +2273,8 @@ The first page's `maxCommits` applies after recovery. An invalid pair returns
 `invalid_request`.
 
 When the cursor is gone, Core starts one fresh walk and verifies the ordered
-commit hashes and decorations already returned. If the prefix still matches,
+commit hashes, parent links, and decorations already returned. A deleted or
+renamed qualified reference invalidates the prefix too. If the prefix still matches,
 Core returns the next page and issues a new cursor and token if more commits
 remain. If the prefix changed, Core closes the replacement stream and returns
 `commits: []`, `hasMore: false`, and `historyChanged: true`. Replace the loaded
@@ -2306,7 +2307,8 @@ For compatibility, a request that explicitly contains the deprecated numeric
 between the two protocols.
 
 `git.historyLocate` accepts `root`, nullable `reference`, nullable opaque
-`cursor`, optional `order` (`"topo"` or `"date"`), a complete 40-character
+`cursor`, optional `resumeToken` paired with that cursor, optional `order`
+(`"topo"` or `"date"`), a complete 40-character
 `target` commit hash, `limit` (`1..=500`, default `300`), and `maxPages`
 (`1..=100`, default `20`). It reads pages from the platform's current window
 cursor until `target` is found, the page budget is spent, or the history ends,
@@ -2320,11 +2322,18 @@ cursor, and `hasMore: false`; a spent budget returns `found: false`, the last
 page's cursor, and `hasMore: true` so the host can continue later. A `limit`,
 `maxPages`, or `target` outside the contract fails with `invalid_request`
 before any Git process starts. Git read failures keep their stable error codes
-instead of becoming "not found". Core owns the intermediate stream and only
-returns a cursor the host can continue; a failed read releases it. Requests
+instead of becoming "not found". Core releases any intermediate continuation
+when a locate fails. A request rejected before the first page is read keeps
+an otherwise valid caller-held cursor available. Requests
 without a cursor start at the first page and continuations must repeat the same
 `root`, `reference`, and `order`. Portable request and response examples are in
 `rust/fixtures/git/history-locate-v1.json`.
+
+For a tracked stream, save the returned optional `resumeToken` with
+`nextCursor` whenever a cursor remains. Core uses the same prefix recovery as
+`git.historyPage` and carries the latest cursor and token through every page.
+If the prefix changed, the response contains `historyChanged: true`, zero
+pages, and no appended commits or continuation. The host reloads its window.
 
 `git.repositoryColorAssignments` accepts `{ offset, totalCount, repositoryIds }`.
 IDs are the host's already normalized, unique repository identities in the full

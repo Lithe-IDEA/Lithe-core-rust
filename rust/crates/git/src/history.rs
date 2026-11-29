@@ -1,9 +1,9 @@
 //! Bounded Git reference snapshots and incrementally consumable history pages.
 
 use super::{
-    command_value, execute_git_readonly_with_environment, git_process, parse_commit,
-    parse_reference, readonly_command, validate_root, GitCommandRequest, GIT_COMMIT_DATE_ARGUMENT,
-    INTERNAL_REF_PREFIX,
+    command_value, execute_git_readonly, execute_git_readonly_with_environment, git_process,
+    parse_commit, parse_reference, readonly_command, validate_root, GitCommandRequest,
+    GIT_COMMIT_DATE_ARGUMENT, INTERNAL_REF_PREFIX,
 };
 use crate::contracts::{
     GitCommitResponse, GitHistoryCursorCloseResponse, GitHistoryPageResponse, GitHistoryResponse,
@@ -146,6 +146,9 @@ pub struct GitHistoryLocateRequest {
     /// first page of a new stream.
     #[serde(default)]
     pub cursor: Option<String>,
+    /// The optional history resume token paired with the cursor.
+    #[serde(default)]
+    pub resume_token: Option<String>,
     /// Commits read per page; bounded to `1..=500`.
     #[serde(default = "default_history_limit")]
     pub limit: usize,
@@ -167,6 +170,12 @@ pub struct GitHistoryLocateResponse {
     pub commits: Vec<GitCommitResponse>,
     /// Cursor after the last page read; `null` once the history is exhausted.
     pub next_cursor: Option<String>,
+    /// Prefix token from the same page as `nextCursor` for a tracked stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
+    /// The cursor's prefix changed and the platform must reload its history window.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_changed: bool,
     /// Whether more commits exist after the returned pages.
     pub has_more: bool,
     /// Number of pages actually read, which may be below `maxPages`.
@@ -433,15 +442,18 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
                 input: None,
             })?;
             if head_probe.exit_code != 0 && super::commit_state::is_unborn(&root)? {
-                return Ok(GitHistoryPageResponse {
-                    commits: Vec::new(),
-                    next_cursor: None,
-                    resume_token: None,
-                    history_changed: token.is_some(),
-                    next_offset: None,
-                    has_more: false,
-                    limit_reached: false,
-                });
+                cancellation::check()?;
+                return Ok(empty_history_page(token.is_some()));
+            }
+        }
+        if let Some(reference) = request.reference.as_deref() {
+            if token.is_some()
+                && reference.starts_with("refs/")
+                && !super::references::is_invalid_ref_name(reference)
+                && history_reference_missing(&root, reference)?
+            {
+                cancellation::check()?;
+                return Ok(empty_history_page(true));
             }
         }
         let lease = reserve_history_session_slot(request.cursor.as_deref())?;
@@ -456,15 +468,7 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             let matches = session.replay_prefix(token, deadline)?;
             cancellation::check()?;
             if !matches {
-                return Ok(GitHistoryPageResponse {
-                    commits: Vec::new(),
-                    next_cursor: None,
-                    resume_token: None,
-                    history_changed: true,
-                    next_offset: None,
-                    has_more: false,
-                    limit_reached: false,
-                });
+                return Ok(empty_history_page(true));
             }
         }
         (session, lease)
@@ -507,6 +511,51 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
     }
 }
 
+fn empty_history_page(history_changed: bool) -> GitHistoryPageResponse {
+    GitHistoryPageResponse {
+        commits: Vec::new(),
+        next_cursor: None,
+        resume_token: None,
+        history_changed,
+        next_offset: None,
+        has_more: false,
+        limit_reached: false,
+    }
+}
+
+/// Only a confirmed missing qualified reference can replace the history read
+/// with a reload. A broken reference or Git transport error must still fail.
+fn history_reference_missing(root: &str, reference: &str) -> Result<bool, CoreError> {
+    let inspect = |args: &[&str]| {
+        execute_git_readonly(
+            root,
+            &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+            None,
+        )
+    };
+    let probe = inspect(&["show-ref", "--exists", reference])?;
+    match probe.exit_code {
+        0 => return Ok(false),
+        2 => return Ok(true),
+        129 => {} // Older supported Git releases do not implement --exists.
+        _ => return Err(history_failure(probe.stderr.as_bytes())),
+    }
+    // The older quiet probe reports absence with no diagnostics. Its exit 1
+    // can also carry diagnostics for broken refs, which must not request a reload.
+    let probe = inspect(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        reference,
+    ])?;
+    match probe.exit_code {
+        0 => Ok(false),
+        1 if probe.stderr.is_empty() => Ok(true),
+        _ => Err(history_failure(probe.stderr.as_bytes())),
+    }
+}
+
 /// Finds one commit inside a loaded history window without leaking cursors.
 ///
 /// The platform owns the visible window and passes the continuation cursor it
@@ -532,6 +581,7 @@ pub fn history_locate(
     }
     let target = validate_locate_target(&request.target)?;
     let mut cursor = request.cursor.clone();
+    let mut resume_token = request.resume_token;
     let mut commits = Vec::new();
     let mut pages_loaded = 0;
     loop {
@@ -544,64 +594,54 @@ pub fn history_locate(
             limit: request.limit,
             max_commits: None,
             track_resume: false,
-            resume_token: None,
+            resume_token: resume_token.take(),
         }) {
             Ok(page) => page,
             Err(error) => {
-                // The failed page already stopped its stream on read errors and
-                // kept it only for an invalid continuation; release that cursor
-                // so the caller cannot leak a session it never sees.
-                release_locate_cursor(&request.root, cursor.take());
+                // An invalid first request leaves its caller's cursor usable.
+                // Locate owns any continuation returned by a page it already read.
+                if pages_loaded > 0 {
+                    release_locate_cursor(&request.root, cursor.take());
+                }
                 return Err(error);
             }
         };
+        if page.history_changed {
+            return Ok(GitHistoryLocateResponse {
+                found: false,
+                commits: Vec::new(),
+                next_cursor: None,
+                resume_token: None,
+                history_changed: true,
+                has_more: false,
+                pages_loaded: 0,
+            });
+        }
         pages_loaded += 1;
-        let hit = page
+        let found = page
             .commits
             .iter()
-            .position(|commit| commit.hash.eq_ignore_ascii_case(&target));
-        let has_more = page.has_more;
-        let next_cursor = page.next_cursor;
+            .any(|commit| commit.hash.eq_ignore_ascii_case(&target));
+        cursor = page.next_cursor;
+        resume_token = page.resume_token;
         // Whole pages are appended so the returned commits and the continuation
         // cursor stay aligned; truncating at the hit would skip the commits
         // after it forever.
         commits.extend(page.commits);
-        if hit.is_some() {
-            return Ok(GitHistoryLocateResponse {
-                found: true,
-                commits,
-                next_cursor,
-                has_more,
-                pages_loaded,
-            });
-        }
-        let Some(next_cursor) = next_cursor else {
-            return Ok(GitHistoryLocateResponse {
-                found: false,
-                commits,
-                next_cursor: None,
-                has_more: false,
-                pages_loaded,
-            });
-        };
-        if !has_more {
+        if !page.has_more {
             // Defensive: a continuation without more commits is a spent stream.
-            release_locate_cursor(&request.root, Some(next_cursor));
-            return Ok(GitHistoryLocateResponse {
-                found: false,
-                commits,
-                next_cursor: None,
-                has_more: false,
-                pages_loaded,
-            });
+            release_locate_cursor(&request.root, cursor.take());
+            resume_token = None;
         }
-        cursor = Some(next_cursor);
-        if pages_loaded >= request.max_pages {
+        if found || cursor.is_none() || pages_loaded >= request.max_pages {
+            let has_more = cursor.is_some();
             return Ok(GitHistoryLocateResponse {
-                found: false,
+                found,
                 commits,
                 next_cursor: cursor,
-                has_more: true,
+                resume_token,
+                history_changed: false,
+                has_more,
                 pages_loaded,
             });
         }
@@ -926,6 +966,12 @@ fn hash_history_commit(prefix: &mut Sha256, commit: &GitCommitResponse) {
     for field in [commit.hash.as_bytes(), commit.decorations.as_bytes()] {
         prefix.update((field.len() as u64).to_be_bytes());
         prefix.update(field);
+    }
+    // A shallow boundary can change Git's reported parents for the same object.
+    prefix.update((commit.parent_hashes.len() as u64).to_be_bytes());
+    for parent in &commit.parent_hashes {
+        prefix.update((parent.len() as u64).to_be_bytes());
+        prefix.update(parent.as_bytes());
     }
 }
 
@@ -1799,6 +1845,63 @@ mod tests {
         ] {
             assert_eq!(page(invalid)["error"]["code"], "invalid_request");
         }
+
+        // Deepening the same prefix changes Git's reported parents of b2.
+        let shallow = std::path::Path::new(&root).join(".git/shallow");
+        std::fs::write(&shallow, format!("{b2}\n")).expect("set shallow boundary");
+        let tracked = page(json!({
+            "reference": "HEAD", "order": "date", "limit": 2, "trackResume": true
+        }));
+        let cursor = tracked["data"]["nextCursor"]
+            .as_str()
+            .expect("shallow cursor");
+        repository.cursors.push(cursor.to_string());
+        let token = tracked["data"]["resumeToken"]
+            .as_str()
+            .expect("shallow token");
+        assert_eq!(subjects(&tracked), ["merge", "b2"]);
+        assert_eq!(tracked["data"]["commits"][1]["parentHashes"], json!([]));
+        assert!(
+            super::close_history_cursor(super::GitHistoryCursorCloseRequest {
+                root: root.clone(),
+                cursor: cursor.to_string(),
+            })
+            .unwrap()
+            .closed
+        );
+        std::fs::remove_file(shallow).expect("deepen the history fixture");
+        let deepened = page(json!({"reference": "HEAD", "order": "date", "limit": 2}));
+        if let Some(cursor) = deepened["data"]["nextCursor"].as_str() {
+            repository.cursors.push(cursor.to_string());
+        }
+        assert_eq!(subjects(&deepened), ["merge", "b2"]);
+        assert_eq!(deepened["data"]["commits"][1]["parentHashes"], json!([b1]));
+        assert_eq!(
+            deepened["data"]["commits"][1]["hash"],
+            tracked["data"]["commits"][1]["hash"]
+        );
+        let changed = page(json!({
+            "reference": "HEAD", "order": "date", "cursor": cursor, "resumeToken": token,
+            "limit": 2
+        }));
+        assert_eq!(changed["data"]["historyChanged"], true, "{changed}");
+        assert_eq!(changed["data"]["commits"], json!([]));
+    }
+
+    #[test]
+    fn history_fingerprint_changes_when_only_parents_change() {
+        use sha2::{Digest, Sha256};
+
+        let record = ["commit", "short", "", "author", "email", "", "subject", ""].join("\u{1f}");
+        let mut commit = super::parse_commit(&record).unwrap();
+        let fingerprint = |commit: &super::GitCommitResponse| {
+            let mut hash = Sha256::new();
+            super::hash_history_commit(&mut hash, commit);
+            hash.finalize()
+        };
+        let shallow = fingerprint(&commit);
+        commit.parent_hashes.push("parent".into());
+        assert_ne!(shallow, fingerprint(&commit));
     }
 
     #[test]
@@ -1938,6 +2041,121 @@ mod tests {
             fixture["historyChangedResponse"]
         );
 
+        let mut selected = fixture["openRequest"].clone();
+        selected["reference"] = json!("refs/heads/main");
+        let first = repo.page(selected);
+        let cursor = first
+            .next_cursor
+            .as_deref()
+            .expect("selected branch cursor");
+        let token = first
+            .resume_token
+            .as_deref()
+            .expect("selected branch token");
+        assert!(repo.close(cursor));
+        git(&["branch", "-m", "renamed"]);
+        let selected_resume = json!({
+            "reference": "refs/heads/main", "order": "date", "cursor": cursor,
+            "resumeToken": token, "limit": 1,
+        });
+        let changed = repo.page(selected_resume.clone());
+        assert_eq!(
+            serde_json::to_value(changed).unwrap(),
+            fixture["historyChangedResponse"]
+        );
+        // Keep the same tracked root and reference but make the ref unreadable.
+        // A broken ref must surface a Git error instead of requesting a reload.
+        let ref_path = root.join(".git/refs/heads/main");
+        std::fs::write(&ref_path, b"invalid reference\n").expect("corrupt selected fixture ref");
+        {
+            let mut broken = selected_resume.clone();
+            broken["root"] = json!(repo.root);
+            let _deadline = cancellation::Scope::begin(None, Some(3_000));
+            let error = super::history_page(crate::test_request(broken).unwrap()).unwrap_err();
+            assert!(matches!(error.code, ErrorCode::ProcessFailed));
+        }
+        std::fs::remove_file(ref_path).expect("remove corrupted fixture ref");
+        let mut locate_missing = selected_resume;
+        locate_missing["root"] = json!(repo.root);
+        locate_missing["target"] = json!("f".repeat(40));
+        let changed = super::history_locate(crate::test_request(locate_missing).unwrap()).unwrap();
+        assert!(changed.history_changed);
+        assert!(changed.commits.is_empty());
+        assert_eq!(changed.pages_loaded, 0);
+
+        for name in ["fifth", "sixth", "seventh"] {
+            git(&["commit", "--allow-empty", "--no-gpg-sign", "-qm", name]);
+        }
+        let mut open = fixture["openRequest"].clone();
+        open["maxCommits"] = json!(7);
+        let first = repo.page(open);
+        let cursor = first.next_cursor.as_deref().expect("tracked locate cursor");
+        let token = first.resume_token.as_deref().expect("tracked locate token");
+        let locate = |cursor: &str, token: &str, max_pages: usize| {
+            let _deadline = cancellation::Scope::begin(None, Some(3_000));
+            let result = super::history_locate(
+                crate::test_request(json!({
+                    "root": repo.root, "reference": "HEAD", "target": "f".repeat(40),
+                    "order": "date", "cursor": cursor, "resumeToken": token,
+                    "limit": 1, "maxPages": max_pages,
+                }))
+                .unwrap(),
+            )
+            .expect("locate in tracked history");
+            if let Some(cursor) = &result.next_cursor {
+                repo.cursors.borrow_mut().push(cursor.clone());
+            }
+            result
+        };
+        let live = locate(cursor, token, 2);
+        let live_token = live.resume_token.as_deref().expect("live locate token");
+        assert_ne!(live_token, token);
+        assert_eq!(live.next_cursor.as_deref(), Some(cursor));
+        assert_eq!(live.pages_loaded, 2);
+        assert_eq!(
+            live.commits
+                .iter()
+                .map(|commit| commit.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["sixth", "fifth"]
+        );
+        let stale = super::history_locate(
+            crate::test_request(json!({
+                "root": repo.root, "reference": "HEAD", "target": "f".repeat(40),
+                "order": "date", "cursor": cursor, "resumeToken": token,
+                "limit": 1, "maxPages": 1,
+            }))
+            .unwrap(),
+        )
+        .expect_err("locate rejects a stale token");
+        assert!(matches!(stale.code, ErrorCode::InvalidRequest));
+        let live = locate(cursor, live_token, 1);
+        let live_token = live.resume_token.as_deref().expect("latest locate token");
+        assert_eq!(live.next_cursor.as_deref(), Some(cursor));
+        assert_eq!(live.commits[0].subject, "fourth");
+        assert!(repo.close(cursor));
+
+        let recovered = locate(cursor, live_token, 1);
+        let new_cursor = recovered
+            .next_cursor
+            .as_deref()
+            .expect("replacement cursor");
+        let new_token = recovered
+            .resume_token
+            .as_deref()
+            .expect("replacement token");
+        assert_ne!(new_cursor, cursor);
+        assert_ne!(new_token, live_token);
+        assert_eq!(recovered.commits[0].subject, "third");
+        let next = repo.page(json!({
+            "reference": "HEAD", "order": "date", "cursor": new_cursor,
+            "resumeToken": new_token, "limit": 1,
+        }));
+        assert_eq!(next.commits[0].subject, "second");
+        assert_eq!(next.next_cursor.as_deref(), Some(new_cursor));
+        assert!(next.resume_token.is_some());
+        assert!(repo.close(new_cursor));
+
         let first = repo.page(fixture["openRequest"].clone());
         let cursor = first.next_cursor.as_deref().expect("tracked HEAD cursor");
         let token = first.resume_token.as_deref().expect("tracked HEAD prefix");
@@ -2020,6 +2238,7 @@ mod tests {
         assert_eq!(minimal.limit, 300);
         assert_eq!(minimal.max_pages, 20);
         assert_eq!(minimal.cursor, None);
+        assert_eq!(minimal.resume_token, None);
         assert_eq!(minimal.reference, None);
         assert_eq!(minimal.order, super::HistoryOrder::Topo);
 
@@ -2030,11 +2249,14 @@ mod tests {
         assert_eq!(portable.limit, 100);
         assert_eq!(portable.max_pages, 20);
         assert!(portable.cursor.is_some());
+        assert!(portable.resume_token.is_some());
 
         let exhausted = serde_json::to_value(super::GitHistoryLocateResponse {
             found: false,
             commits: Vec::new(),
             next_cursor: None,
+            resume_token: None,
+            history_changed: false,
             has_more: false,
             pages_loaded: 1,
         })
@@ -2056,6 +2278,17 @@ mod tests {
             response_keys(&exhausted),
             response_keys(&fixture["responses"]["budgetExhausted"])
         );
+        let changed = serde_json::to_value(super::GitHistoryLocateResponse {
+            found: false,
+            commits: Vec::new(),
+            next_cursor: None,
+            resume_token: None,
+            history_changed: true,
+            has_more: false,
+            pages_loaded: 0,
+        })
+        .expect("changed history should encode");
+        assert_eq!(changed, fixture["responses"]["historyChanged"]);
     }
 
     #[test]
@@ -2067,6 +2300,7 @@ mod tests {
                 order: super::HistoryOrder::default(),
                 target: target.to_string(),
                 cursor: None,
+                resume_token: None,
                 limit,
                 max_pages,
             })

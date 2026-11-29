@@ -6,6 +6,7 @@
     "order": "topo",
     "target": "0123456789abcdef0123456789abcdef01234567",
     "cursor": "git-history-cursor-fixture",
+    "resumeToken": "opaque-token-from-prior-page",
     "limit": 100,
     "maxPages": 20
   },
@@ -46,6 +47,14 @@
       "nextCursor": "git-history-cursor-fixture",
       "hasMore": true,
       "pagesLoaded": 3
+    },
+    "historyChanged": {
+      "found": false,
+      "commits": [],
+      "nextCursor": null,
+      "historyChanged": true,
+      "hasMore": false,
+      "pagesLoaded": 0
     }
   }
 }
