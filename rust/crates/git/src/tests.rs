@@ -802,6 +802,8 @@ fn history_page_response_matches_shared_fixture() {
             decorations: "HEAD -> feature/recent".into(),
         }],
         next_cursor: Some("git-history-cursor-fixture".into()),
+        resume_token: None,
+        history_changed: false,
         next_offset: None,
         has_more: true,
         limit_reached: false,

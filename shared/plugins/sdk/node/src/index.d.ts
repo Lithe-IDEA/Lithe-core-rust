@@ -933,14 +933,67 @@ export interface AgentSessionStart {
 }
 
 /**
+ * One attachment of a prompt, the way an ACP client sends prompt content: an
+ * image of a type the agent declared in `native.imageTypes`, or a link to any
+ * other file or a directory, like ACP's `resource_link`. Core sets no size
+ * limit and hands paths, not bytes; the file may change or be gone by the
+ * time the backend or the CLI reads it.
+ */
+export type AgentAttachment =
+  | {
+      type: 'image';
+      /** The type Core read from the file's first bytes. */
+      mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+      /** The absolute path of the file. */
+      path: string;
+      /** The file name. */
+      name: string;
+      /** The `file:` URI of the path. */
+      uri: string;
+    }
+  | {
+      type: 'file';
+      /** The absolute path of the file or directory. */
+      path: string;
+      /** The file or directory name. */
+      name: string;
+      /** The `file:` URI of the path; a directory's ends in `/`. */
+      uri: string;
+    };
+
+/**
+ * A prompt attachment as a link in prompt text, `[@name](uri)`, the way ACP
+ * agents name a linked file so the CLI reads it with its own tools.
+ */
+export function attachmentLink(attachment: AgentAttachment): string;
+
+/**
+ * `text` followed by the link of every attachment, each on its own line,
+ * after a blank line when `text` is not blank: how a prompt whose
+ * attachments are all file links reaches `prompt` of a session handler
+ * without `promptAttachments`.
+ */
+export function textWithLinks(text: string, attachments: AgentAttachment[]): string;
+
+/**
  * The plugin's translation of one native session. Each call waits for the
- * one before; a rejected `prompt` ends its turn as failed.
+ * one before; a rejected `prompt` or `promptAttachments` ends its turn as
+ * failed.
  */
 export interface AgentSession {
   /** Lines the CLI wrote to standard output, without line breaks. */
   output(lines: string[]): unknown;
   /** The user's prompt for `turn`; write what the CLI expects. */
   prompt(turn: number, text: string): unknown;
+  /**
+   * The user's prompt for `turn` with the files and images the user
+   * attached, in the user's order; `text` may be empty. Hand each image to the
+   * CLI in its own form and name each file link in the text. Without it, a
+   * prompt whose attachments are all file links reaches `prompt` as
+   * `textWithLinks(text, attachments)`, and a prompt with an image fails its
+   * turn.
+   */
+  promptAttachments?(turn: number, text: string, attachments: AgentAttachment[]): unknown;
   /** The user cancelled `turn`. */
   cancel?(turn: number): unknown;
   /** The user answered permission request `permission` with `option`. */

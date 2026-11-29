@@ -1,0 +1,23 @@
+{
+  "openRequest": {
+    "root": "/workspace/project",
+    "reference": "HEAD",
+    "order": "date",
+    "limit": 1,
+    "maxCommits": 3,
+    "trackResume": true
+  },
+  "resumeRequest": {
+    "root": "/workspace/project",
+    "reference": "HEAD",
+    "order": "date",
+    "limit": 1,
+    "cursor": "opaque-cursor-from-prior-page",
+    "resumeToken": "opaque-token-from-prior-page"
+  },
+  "historyChangedResponse": {
+    "commits": [],
+    "hasMore": false,
+    "historyChanged": true
+  }
+}

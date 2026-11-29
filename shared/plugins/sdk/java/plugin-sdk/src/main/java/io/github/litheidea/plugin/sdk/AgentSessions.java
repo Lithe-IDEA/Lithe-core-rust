@@ -146,7 +146,11 @@ final class AgentSessions {
                 handler.output(notice.lines);
                 return;
             case Protocol.HOST_AGENTS_DID_PROMPT:
-                handler.prompt(notice.turn, notice.text);
+                if (notice.attachments.isEmpty()) {
+                    handler.prompt(notice.turn, notice.text);
+                } else {
+                    handler.promptAttachments(notice.turn, notice.text, notice.attachments);
+                }
                 return;
             case Protocol.HOST_AGENTS_DID_CANCEL:
                 handler.cancel(notice.turn);
@@ -192,12 +196,25 @@ final class AgentSessions {
                 lines.add(line instanceof String ? (String) line : "");
             }
         }
+        List<AgentAttachment> attachments = new ArrayList<>();
+        Object rawAttachments = params.get("attachments");
+        if (rawAttachments instanceof List) {
+            for (Object attachment : (List<?>) rawAttachments) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> fields = attachment instanceof Map
+                        ? (Map<String, Object>) attachment
+                        : Collections.<String, Object>emptyMap();
+                String mimeType = "image".equals(fields.get("type")) ? string(fields, "mimeType") : null;
+                attachments.add(new AgentAttachment(mimeType, string(fields, "path"), string(fields, "name"),
+                        string(fields, "uri")));
+            }
+        }
         Object turn = params.get("turn");
         Object exit = params.get("exitCode");
         return new Notice(method, Collections.unmodifiableList(lines),
                 turn instanceof Long && (Long) turn >= 0 ? (Long) turn : 0L,
-                string(params, "text"), string(params, "permission"), string(params, "option"),
-                string(params, "value"), exit instanceof Long ? (Long) exit : null);
+                string(params, "text"), Collections.unmodifiableList(attachments), string(params, "permission"),
+                string(params, "option"), string(params, "value"), exit instanceof Long ? (Long) exit : null);
     }
 
     private static String string(Map<String, Object> params, String key) {
@@ -207,23 +224,26 @@ final class AgentSessions {
 
     /** One notification for a session's worker. */
     private static final class Notice {
-        static final Notice CLOSED = new Notice("", Collections.<String>emptyList(), 0, "", "", "", "", null);
+        static final Notice CLOSED = new Notice("", Collections.<String>emptyList(), 0, "",
+                Collections.<AgentAttachment>emptyList(), "", "", "", null);
 
         final String method;
         final List<String> lines;
         final long turn;
         final String text;
+        final List<AgentAttachment> attachments;
         final String permission;
         final String option;
         final String value;
         final Long exitCode;
 
-        Notice(String method, List<String> lines, long turn, String text, String permission, String option,
-                String value, Long exitCode) {
+        Notice(String method, List<String> lines, long turn, String text, List<AgentAttachment> attachments,
+                String permission, String option, String value, Long exitCode) {
             this.method = method;
             this.lines = lines;
             this.turn = turn;
             this.text = text;
+            this.attachments = attachments;
             this.permission = permission;
             this.option = option;
             this.value = value;

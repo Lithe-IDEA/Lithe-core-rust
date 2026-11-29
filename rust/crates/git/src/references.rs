@@ -247,7 +247,7 @@ pub(crate) fn validated_branch_name(root: &str, value: Option<&str>) -> Result<S
 /// message instead of depending on localized `git tag` output.
 pub(crate) fn validated_tag_name(value: Option<&str>) -> Result<String, CoreError> {
     let value = required_text(value, "tag name")?;
-    if is_invalid_tag_name(&value) {
+    if is_invalid_ref_name(&value) {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Invalid Git tag name",
@@ -258,7 +258,7 @@ pub(crate) fn validated_tag_name(value: Option<&str>) -> Result<String, CoreErro
 
 /// Refname rules from `git check-ref-format` plus command-line safety guards
 /// (no leading dash) shared by every Git mutation argument.
-fn is_invalid_tag_name(value: &str) -> bool {
+pub(super) fn is_invalid_ref_name(value: &str) -> bool {
     if value.starts_with('-')
         || value == "@"
         || value.starts_with('/')

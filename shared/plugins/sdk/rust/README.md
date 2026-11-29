@@ -713,6 +713,19 @@ CLI's own session ID when the user resumes one). `cancel`,
 `set_config_option` and `exited` have empty defaults. `handle.host().agents()` offers the same `write` and `report`
 for any session ID, and `usage(params)` for usage totals.
 
+A prompt with attachments, the files, folders and images the user picked,
+pasted or dropped, reaches `prompt_attachments(turn, text, attachments)`
+instead of `prompt`, in the user's order; `text` may then be empty. Core
+describes them the way an ACP client sends prompt content and sets no size
+limit. Each `AgentAttachment` has its absolute `path`, `name` and `file:`
+`uri`; `mime_type` is set when it is an image of a type the agent declares in
+`native.imageTypes`, and unset for a link to any other file or a folder. Hand
+an image to the CLI in its own form, by path or by reading the file (scale it
+down when the CLI's model takes smaller images instead of failing), and name
+a file link in the text with `link()`, `[@name](file:///…)`, so the CLI reads it
+with its own tools. The default passes a prompt of file links to `prompt` as
+`text_with_links(text, attachments)` and fails a turn with an image.
+
 - Each session has its own worker. `didStart` makes the session's handler;
   the session's `didOutput`, `didPrompt`, `didCancel`, `didDecidePermission`,
   `didSetConfigOption` and `didExit` then reach it one at a time, in the order
@@ -730,6 +743,33 @@ for any session ID, and `usage(params)` for usage totals.
   sessions. `usage` needs `agents.usage.read` and answers
   `{sinceMs, untilMs, summaries, speeds, rateLimits}`: numbers and model names only,
   never conversation text, titles, session IDs or directories.
+
+### Agent configuration functions
+
+An agent that declares
+[`configuration`](../../contract/v1/README.md#agent-configuration) names a
+`read` function and, when the library may change its files, an `edit`
+function. Both are ordinary plugin functions: register them with
+`backend.function(id, handler)` like any other; this SDK has no separate interface for them, so
+every SDK version can serve them. Core calls them only for the agent library
+and gives each call 10 seconds.
+
+- `read` receives `{agentID, files: [{id, path, exists}]}` and answers the
+  `litheAgentConfiguration` snapshot: the MCP servers, hooks, hook events and
+  self-installed skills the files hold, and which declared file takes the
+  changes of each category. Report environment variable and header names,
+  never their values.
+- `edit` receives `{agentID, file: {id, staging, exists}, change}`, changes
+  only the file at `staging` in the CLI's own format, keeps everything else
+  the file holds, and answers
+  `{format: "litheAgentConfigurationEdit", version: 0, changed}`. Core checks
+  the staged copy and moves it into place; the backend never writes the real
+  file.
+- Both need `agents.configuration`. `read` reads the declared files at the
+  paths Core passes, which may be staged copies, and may also read what the
+  CLI installed itself, such as its plugins, to report it with
+  `origin: "agent"`; it never opens credential files. `edit` writes only
+  the file at `staging`.
 
 ## Testing
 

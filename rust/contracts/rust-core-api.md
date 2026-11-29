@@ -484,7 +484,7 @@ or removing a command fails until the table changes in the same commit.
 | `agents.catalog` | List the configured agents |
 | `agents.sessions` | List the live agent sessions |
 | `agents.start` | Start a native agent session the user asked for |
-| `agents.prompt` | Send the user's prompt to a live agent session |
+| `agents.prompt` | Send the user's prompt, with the files, folders and images the user attached, to a live agent session |
 | `agents.cancel` | Ask the agent backend to cancel the turn in progress |
 | `agents.respondPermission` | Answer a pending agent permission request |
 | `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
@@ -497,6 +497,13 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.search` | Search recorded agent session text |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
 | `agentSessions.stats` | Sum recorded agent usage with the latest rate limits |
+| `agentSessions.calls` | List a page of recorded agent calls, most recent first, with their cost, cache hit rate and speed |
+| `agentLibrary.configure` | Open the agent library in the platform's application data |
+| `agentLibrary.read` | Read the library and what each configurable agent's instructions, skills, MCP servers and hooks hold |
+| `agentLibrary.save` | Replace the library the user edited if it is still at the revision read |
+| `agentLibrary.apply` | Apply one library change the user chose to one agent's configuration |
+| `agentLibrary.importSkill` | Copy a skill from an agent or a directory the user chose into the library |
+| `agentLibrary.removeSkill` | Remove a library skill and its links from agents |
 | `plugins.declarative.validate` | Validate and normalize a declarative plugin manifest |
 | `plugins.ui.applyResult` | Check a backend result for a plugin view and return the whole view to draw |
 | `plugins.web.open` | Register a plugin page for a web tool window |
@@ -2058,7 +2065,12 @@ Each visible row carries `commitHash`, integer `lane` and `laneCount`, a signed
 `colorId`, `layoutIndex`, `incomingLaneColors`, `parentEdges` (`id`, `parentHash`,
 `targetLane`, `colorId`, `isMissing`, `isDotted`), typed `labels`, and
 `printElements` (the up and down half-edges with `position`, `adjacentPosition`,
-`colorId`, `isDotted`, `isMissing`, `hasArrow`, `isTerminal`, `targetHash`). Hosts own
+`colorId`, `isDotted`, `isMissing`, `hasArrow`, `isTerminal`, `targetHash`, and
+`hoverChain`). Every half-edge in a contiguous unbranched path has the same positive
+`hoverChain`, scoped to this projection. A row has that field when its commit has one
+visible child and its only parent route has a loaded visible endpoint. Branch
+points, merges, and endpoints split paths and omit the row field. A missing-parent
+route has its own ID. Hosts own
 pixels, curves, and the mapping from a color ID to a theme color; `colorId` `0` means
 an unreferenced fragment. Requests over 100,000 commits, the largest Git Log a
 `git.historyPage` stream reads, fail with `invalid_request`.
@@ -2250,7 +2262,27 @@ a finished one and offer a larger bound; the field is omitted otherwise. Clients
 call `git.historyCursorClose` with `root` and `cursor` when abandoning an
 unfinished stream, and discard and close a late page when its repository,
 selected reference, or owning `operationId` is stale. Core also expires idle
-cursors and caps the number of live streams. Commit parents are explicit so
+cursors and caps the number of live streams.
+
+Set `trackResume: true` on the first cursor request to allow recovery after a
+cursor expires or leaves the registry. A tracked page with `nextCursor` also
+returns an opaque `resumeToken`. Save the pair from the same page and send it as
+`cursor` and `resumeToken` when requesting the next page. The token is scoped to
+the Core process, repository, reference, order, and remote workspace session.
+The first page's `maxCommits` applies after recovery. An invalid pair returns
+`invalid_request`.
+
+When the cursor is gone, Core starts one fresh walk and verifies the ordered
+commit hashes, parent links, and decorations already returned. A deleted or
+renamed qualified reference invalidates the prefix too. If the prefix still matches,
+Core returns the next page and issues a new cursor and token if more commits
+remain. If the prefix changed, Core closes the replacement stream and returns
+`commits: []`, `hasMore: false`, and `historyChanged: true`. Replace the loaded
+history with a fresh first page in that case. Recovery fields require cursor
+pagination. Example requests and the changed-history response are in
+[`history-page-resume-v1.json`](../fixtures/git/history-page-resume-v1.json).
+
+Commit parents are explicit so
 clients can render merge topology without re-parsing Git output. The optional
 effective `userName` and `userEmail` returned by `git.references` let clients
 implement a stable `me` filter without guessing from recent commits. Each
@@ -2275,7 +2307,8 @@ For compatibility, a request that explicitly contains the deprecated numeric
 between the two protocols.
 
 `git.historyLocate` accepts `root`, nullable `reference`, nullable opaque
-`cursor`, optional `order` (`"topo"` or `"date"`), a complete 40-character
+`cursor`, optional `resumeToken` paired with that cursor, optional `order`
+(`"topo"` or `"date"`), a complete 40-character
 `target` commit hash, `limit` (`1..=500`, default `300`), and `maxPages`
 (`1..=100`, default `20`). It reads pages from the platform's current window
 cursor until `target` is found, the page budget is spent, or the history ends,
@@ -2289,11 +2322,18 @@ cursor, and `hasMore: false`; a spent budget returns `found: false`, the last
 page's cursor, and `hasMore: true` so the host can continue later. A `limit`,
 `maxPages`, or `target` outside the contract fails with `invalid_request`
 before any Git process starts. Git read failures keep their stable error codes
-instead of becoming "not found". Core owns the intermediate stream and only
-returns a cursor the host can continue; a failed read releases it. Requests
+instead of becoming "not found". Core releases any intermediate continuation
+when a locate fails. A request rejected before the first page is read keeps
+an otherwise valid caller-held cursor available. Requests
 without a cursor start at the first page and continuations must repeat the same
 `root`, `reference`, and `order`. Portable request and response examples are in
 `rust/fixtures/git/history-locate-v1.json`.
+
+For a tracked stream, save the returned optional `resumeToken` with
+`nextCursor` whenever a cursor remains. Core uses the same prefix recovery as
+`git.historyPage` and carries the latest cursor and token through every page.
+If the prefix changed, the response contains `historyChanged: true`, zero
+pages, and no appended commits or continuation. The host reloads its window.
 
 `git.repositoryColorAssignments` accepts `{ offset, totalCount, repositoryIds }`.
 IDs are the host's already normalized, unique repository identities in the full

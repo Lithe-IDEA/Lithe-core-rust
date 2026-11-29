@@ -70,6 +70,23 @@ func (r *recorder) Prompt(turn uint64, text string) error {
 	return nil
 }
 
+func (r *recorder) PromptAttachments(turn uint64, text string, attachments []lithe.AgentAttachment) error {
+	shown := make([]map[string]any, len(attachments))
+	for at, attachment := range attachments {
+		shown[at] = map[string]any{"type": "file", "path": attachment.Path, "name": attachment.Name, "uri": attachment.URI}
+		if attachment.IsImage() {
+			shown[at]["type"] = "image"
+			shown[at]["mimeType"] = attachment.MimeType
+		}
+	}
+	r.record("prompt", turn, text, shown)
+	return nil
+}
+
+// plain is a recorder without its own attachment handling, which agent plain
+// gets: the SDK's default turns file links into prompt text.
+type plain struct{ lithe.AgentSession }
+
 func (r *recorder) Cancel(turn uint64) error {
 	r.record("cancel", turn)
 	return nil
@@ -107,6 +124,9 @@ func recordingBackend(t *testing.T, calls chan<- []any) *lithe.Backend {
 		r.record("start", map[string]any{
 			"session": start.Session, "agentID": start.AgentID, "cwd": start.Cwd, "resume": start.Resume,
 		})
+		if start.AgentID == "plain" {
+			return plain{r}, nil
+		}
 		return r, nil
 	})
 	return backend
