@@ -15,6 +15,8 @@ package lithe
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -77,6 +79,64 @@ type AgentSession interface {
 	// Exited says the CLI ended; the session gets no further calls.
 	Exited(exitCode *int64)
 }
+
+// AgentAttachment is one attachment of a prompt, the way an ACP client sends
+// prompt content: an image of a type the agent declared in
+// native.imageTypes, or a link to any other file or a directory, like ACP's
+// resource_link. Core sets no size limit and hands paths, not bytes; the
+// file may change or be gone by the time the backend or the CLI reads it.
+type AgentAttachment struct {
+	// MimeType is the image type Core read from the file's first bytes
+	// (image/png, image/jpeg, image/gif or image/webp) when the attachment is
+	// an image, and empty for a file link.
+	MimeType string
+	// Path is the absolute path of the file or directory.
+	Path string
+	// Name is the file or directory name.
+	Name string
+	// URI is the file: URI of the path; a directory's ends in /.
+	URI string
+}
+
+// IsImage reports whether Core sent the attachment as an image.
+func (a AgentAttachment) IsImage() bool { return a.MimeType != "" }
+
+// Link is the attachment as a link in prompt text, [@name](uri), the way ACP
+// agents name a linked file so the CLI reads it with its own tools.
+func (a AgentAttachment) Link() string { return "[@" + a.Name + "](" + a.URI + ")" }
+
+// TextWithLinks is text followed by the [AgentAttachment.Link] of every
+// attachment, each on its own line, after a blank line when text is not
+// blank. This is how a prompt whose attachments are all file links reaches
+// Prompt of a session that does not implement [AgentAttachmentPrompter].
+func TextWithLinks(text string, attachments []AgentAttachment) string {
+	links := make([]string, len(attachments))
+	for at, attachment := range attachments {
+		links[at] = attachment.Link()
+	}
+	joined := strings.Join(links, "\n")
+	switch {
+	case strings.TrimSpace(text) == "":
+		return joined
+	case joined == "":
+		return text
+	default:
+		return text + "\n\n" + joined
+	}
+}
+
+// AgentAttachmentPrompter is the optional method of an [AgentSession] that
+// hands attachments to the CLI itself. A prompt with attachments reaches
+// PromptAttachments, in the user's order, and text may be empty: hand each
+// image to the CLI in its own form and name each file link in the text.
+// Without it, a prompt whose attachments are all file links reaches Prompt as
+// [TextWithLinks], and a prompt with an image fails its turn. A prompt
+// without attachments always reaches Prompt.
+type AgentAttachmentPrompter interface {
+	PromptAttachments(turn uint64, text string, attachments []AgentAttachment) error
+}
+
+var errNoImages = errors.New("agent session takes no images")
 
 // AgentSessionBase answers Cancel, SetConfigOption and Exited without doing
 // anything.
@@ -164,14 +224,15 @@ func (b *Backend) OnAgentSessions(start AgentSessionStarter) {
 
 // agentNotice is one notification for a session's worker.
 type agentNotice struct {
-	method     string
-	lines      []string
-	turn       uint64
-	text       string
-	permission string
-	option     string
-	value      string
-	exitCode   *int64
+	method      string
+	lines       []string
+	turn        uint64
+	text        string
+	attachments []AgentAttachment
+	permission  string
+	option      string
+	value       string
+	exitCode    *int64
 }
 
 // agentQueue is an unbounded queue of one session's notifications, so the
@@ -279,6 +340,19 @@ func (b *Backend) routeAgentNotification(method string, params map[string]any) {
 			notice.lines = append(notice.lines, text)
 		}
 	}
+	if attachments, ok := params["attachments"].([]any); ok {
+		for _, attached := range attachments {
+			fields, _ := attached.(map[string]any)
+			var attachment AgentAttachment
+			attachment.Path, _ = fields["path"].(string)
+			attachment.Name, _ = fields["name"].(string)
+			attachment.URI, _ = fields["uri"].(string)
+			if fields["type"] == "image" {
+				attachment.MimeType, _ = fields["mimeType"].(string)
+			}
+			notice.attachments = append(notice.attachments, attachment)
+		}
+	}
 	if number, ok := params["exitCode"].(json.Number); ok {
 		if code, err := number.Int64(); err == nil {
 			notice.exitCode = &code
@@ -367,7 +441,16 @@ func deliverAgentNotice(handler AgentSession, notice agentNotice) (err error) {
 	case methodAgentsDidOutput:
 		return handler.Output(notice.lines)
 	case methodAgentsDidPrompt:
-		return handler.Prompt(notice.turn, notice.text)
+		if len(notice.attachments) == 0 {
+			return handler.Prompt(notice.turn, notice.text)
+		}
+		if prompter, ok := handler.(AgentAttachmentPrompter); ok {
+			return prompter.PromptAttachments(notice.turn, notice.text, notice.attachments)
+		}
+		if slices.ContainsFunc(notice.attachments, AgentAttachment.IsImage) {
+			return errNoImages
+		}
+		return handler.Prompt(notice.turn, TextWithLinks(notice.text, notice.attachments))
 	case methodAgentsDidCancel:
 		return handler.Cancel(notice.turn)
 	case methodAgentsDidDecide:

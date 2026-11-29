@@ -1,5 +1,5 @@
 {
-  "description": "How an official SDK delivers the native-session notifications Core sends (contract README: Native sessions) and the agents host methods it sends. The notifications of one session reach the plugin's handler one at a time, in the order Core sent them, whatever other sessions do; a session's handler starts with didStart and ends with didExit. A test backend fails to start every session whose cwd is /work/broken and fails every prompt whose text is fail; for both the SDK reports turnEnded with reason failed for the turn, so the host does not wait for a turn no handler runs. Notifications of a session the SDK never started are ignored.",
+  "description": "How an official SDK delivers the native-session notifications Core sends (contract README: Native sessions) and the agents host methods it sends. The notifications of one session reach the plugin's handler one at a time, in the order Core sent them, whatever other sessions do; a session's handler starts with didStart and ends with didExit. A prompt with attachments reaches the handler's attachment method with each attachment as Core described it (type, path, name, uri, and mimeType for an image), recorded as a fourth element; a prompt without attachments reaches the plain prompt method. A test backend gives every session of agent plain a handler with only the plain prompt method; for it the SDK's default passes a prompt whose attachments are all file links to that method as the text, then a blank line unless the text is blank, then each attachment's link [@name](uri) on its own line, and ends a turn whose prompt has an image as failed. A test backend fails to start every session whose cwd is /work/broken and fails every prompt whose text is fail; for both the SDK reports turnEnded with reason failed for the turn, so the host does not wait for a turn no handler runs. Notifications of a session the SDK never started are ignored.",
   "sessions": {
     "notifications": [
       { "method": "lithe/host/agents/didStart", "params": { "session": "agent-1", "agentID": "example", "cwd": "/work/orders" } },
@@ -11,6 +11,7 @@
       { "method": "lithe/host/agents/didDecidePermission", "params": { "session": "agent-1", "turn": 1, "permission": "permission-1", "option": "allow" } },
       { "method": "lithe/host/agents/didSetConfigOption", "params": { "session": "agent-1", "option": "effort", "value": "high" } },
       { "method": "lithe/host/agents/didCancel", "params": { "session": "agent-1", "turn": 1 } },
+      { "method": "lithe/host/agents/didPrompt", "params": { "session": "agent-1", "turn": 2, "text": "look", "attachments": [{ "type": "image", "path": "/work/orders/shot.png", "name": "shot.png", "uri": "file:///work/orders/shot.png", "mimeType": "image/png" }, { "type": "file", "path": "/work/orders/notes final.md", "name": "notes final.md", "uri": "file:///work/orders/notes%20final.md" }] } },
       { "method": "lithe/host/agents/didOutput", "params": { "session": "agent-9", "lines": ["never started"] } },
       { "method": "lithe/host/agents/didExit", "params": { "session": "agent-1", "exitCode": 0 } },
       { "method": "lithe/host/agents/didExit", "params": { "session": "agent-2" } }
@@ -24,6 +25,7 @@
         ["decidePermission", 1, "permission-1", "allow"],
         ["setConfigOption", "effort", "high"],
         ["cancel", 1],
+        ["prompt", 2, "look", [{ "type": "image", "path": "/work/orders/shot.png", "name": "shot.png", "uri": "file:///work/orders/shot.png", "mimeType": "image/png" }, { "type": "file", "path": "/work/orders/notes final.md", "name": "notes final.md", "uri": "file:///work/orders/notes%20final.md" }]],
         ["exited", 0]
       ],
       "agent-2": [
@@ -41,17 +43,29 @@
       { "method": "lithe/host/agents/didStart", "params": { "session": "agent-4", "agentID": "example", "cwd": "/work/orders" } },
       { "method": "lithe/host/agents/didPrompt", "params": { "session": "agent-4", "turn": 1, "text": "fail" } },
       { "method": "lithe/host/agents/didPrompt", "params": { "session": "agent-4", "turn": 2, "text": "hello" } },
-      { "method": "lithe/host/agents/didExit", "params": { "session": "agent-4", "exitCode": 0 } }
+      { "method": "lithe/host/agents/didExit", "params": { "session": "agent-4", "exitCode": 0 } },
+      { "method": "lithe/host/agents/didStart", "params": { "session": "agent-5", "agentID": "plain", "cwd": "/work/orders" } },
+      { "method": "lithe/host/agents/didPrompt", "params": { "session": "agent-5", "turn": 1, "text": "look", "attachments": [{ "type": "file", "path": "/work/orders/notes final.md", "name": "notes final.md", "uri": "file:///work/orders/notes%20final.md" }, { "type": "file", "path": "/work/orders/src", "name": "src", "uri": "file:///work/orders/src/" }] } },
+      { "method": "lithe/host/agents/didPrompt", "params": { "session": "agent-5", "turn": 2, "text": "", "attachments": [{ "type": "file", "path": "/work/orders/notes final.md", "name": "notes final.md", "uri": "file:///work/orders/notes%20final.md" }] } },
+      { "method": "lithe/host/agents/didPrompt", "params": { "session": "agent-5", "turn": 3, "text": "look", "attachments": [{ "type": "image", "path": "/work/orders/shot.png", "name": "shot.png", "uri": "file:///work/orders/shot.png", "mimeType": "image/png" }] } },
+      { "method": "lithe/host/agents/didExit", "params": { "session": "agent-5", "exitCode": 0 } }
     ],
     "reports": [
       { "session": "agent-3", "events": [{ "kind": "turnEnded", "turn": 1, "reason": "failed" }] },
-      { "session": "agent-4", "events": [{ "kind": "turnEnded", "turn": 1, "reason": "failed" }] }
+      { "session": "agent-4", "events": [{ "kind": "turnEnded", "turn": 1, "reason": "failed" }] },
+      { "session": "agent-5", "events": [{ "kind": "turnEnded", "turn": 3, "reason": "failed" }] }
     ],
     "calls": {
       "agent-4": [
         ["start", { "session": "agent-4", "agentID": "example", "cwd": "/work/orders", "resume": null }],
         ["prompt", 1, "fail"],
         ["prompt", 2, "hello"],
+        ["exited", 0]
+      ],
+      "agent-5": [
+        ["start", { "session": "agent-5", "agentID": "plain", "cwd": "/work/orders", "resume": null }],
+        ["prompt", 1, "look\n\n[@notes final.md](file:///work/orders/notes%20final.md)\n[@src](file:///work/orders/src/)"],
+        ["prompt", 2, "[@notes final.md](file:///work/orders/notes%20final.md)"],
         ["exited", 0]
       ]
     }

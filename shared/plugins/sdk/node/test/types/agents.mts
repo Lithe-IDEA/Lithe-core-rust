@@ -1,7 +1,10 @@
 // Check the agent-session declarations the way an agent plugin uses them.
 import {
+  attachmentLink,
   createBackend,
   HOST_METHODS,
+  textWithLinks,
+  type AgentAttachment,
   type AgentSession,
   type AgentSessionHandle,
   type AgentSessionStart,
@@ -23,6 +26,15 @@ backend.onAgentSessions((start: AgentSessionStart, session: AgentSessionHandle):
     },
     async prompt(turn: number, text: string) {
       await session.write([JSON.stringify({ type: 'user', turn, text })]);
+    },
+    async promptAttachments(turn: number, text: string, attachments: AgentAttachment[]) {
+      const images = attachments.flatMap((attachment) =>
+        attachment.type === 'image' ? [{ path: attachment.path, mimeType: attachment.mimeType }] : [],
+      );
+      const files = attachments.filter((attachment) => attachment.type === 'file');
+      const link: string = files.length > 0 ? attachmentLink(files[0]) : '';
+      void link;
+      await session.write([JSON.stringify({ type: 'user', turn, text: textWithLinks(text, files), images })]);
     },
     async decidePermission(turn: number, permission: string, option: string) {
       await session.write([JSON.stringify({ turn, permission, option })]);

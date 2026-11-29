@@ -5,7 +5,7 @@ mod common;
 
 use common::{Host, WAIT};
 use lithe_plugin_sdk::{
-    AgentSession, AgentSessionHandle, AgentSessionStart, Backend, FunctionError,
+    AgentAttachment, AgentSession, AgentSessionHandle, AgentSessionStart, Backend, FunctionError,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +75,17 @@ impl AgentSession for Recorder {
         Ok(())
     }
 
+    fn prompt_attachments(
+        &mut self,
+        turn: u64,
+        text: String,
+        attachments: Vec<AgentAttachment>,
+    ) -> Result<(), FunctionError> {
+        let attachments: Vec<Value> = attachments.iter().map(shown).collect();
+        self.record(json!(["prompt", turn, text, attachments]));
+        Ok(())
+    }
+
     fn cancel(&mut self, turn: u64) -> Result<(), FunctionError> {
         self.record(json!(["cancel", turn]));
         Ok(())
@@ -103,6 +114,47 @@ impl AgentSession for Recorder {
     }
 }
 
+/// An attachment as the fixture lists it, the shape Core sent.
+fn shown(attachment: &AgentAttachment) -> Value {
+    let mut shown = json!({
+        "type": if attachment.is_image() { "image" } else { "file" },
+        "path": attachment.path,
+        "name": attachment.name,
+        "uri": attachment.uri,
+    });
+    if let Some(mime_type) = &attachment.mime_type {
+        shown["mimeType"] = json!(mime_type);
+    }
+    shown
+}
+
+/// A recorder without its own attachment handling, which agent `plain`
+/// gets: the SDK's default turns file links into prompt text.
+struct Plain(Recorder);
+
+impl AgentSession for Plain {
+    fn output(&mut self, lines: Vec<String>) -> Result<(), FunctionError> {
+        self.0.output(lines)
+    }
+
+    fn prompt(&mut self, turn: u64, text: String) -> Result<(), FunctionError> {
+        self.0.prompt(turn, text)
+    }
+
+    fn decide_permission(
+        &mut self,
+        turn: u64,
+        permission: String,
+        option: String,
+    ) -> Result<(), FunctionError> {
+        self.0.decide_permission(turn, permission, option)
+    }
+
+    fn exited(&mut self, exit_code: Option<i64>) {
+        self.0.exited(exit_code);
+    }
+}
+
 fn recording_backend(calls: mpsc::Sender<Value>) -> Backend {
     let mut backend = Backend::new("agents-test");
     let other_exited = Gate::default();
@@ -126,6 +178,9 @@ fn recording_backend(calls: mpsc::Sender<Value>) -> Backend {
                     "resume": start.resume,
                 }
             ]));
+            if start.agent_id == "plain" {
+                return Ok(Box::new(Plain(recorder)));
+            }
             Ok(Box::new(recorder))
         },
     );

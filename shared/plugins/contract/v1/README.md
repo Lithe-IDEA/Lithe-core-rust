@@ -3718,7 +3718,7 @@ rejections.
 | `displayName` | 1–64 characters without leading or trailing spaces or control characters. |
 | `icon` | Optional [UI icon](#ui-icons). |
 | `tool` | One of the plugin's `requiresTools`: the only executable any form of the agent runs. The host discovers it and probes its version like any other tool, so a session always runs the CLI the user installed, never a path the plugin chooses. |
-| `native` | `{function, timeoutMilliseconds?}`: a [native session](#native-sessions). `function` is a backend function that answers the command line; Core waits `timeoutMilliseconds` (1000–120000, default 15000) for it. |
+| `native` | `{function, timeoutMilliseconds?, imageTypes?}`: a [native session](#native-sessions). `function` is a backend function that answers the command line; Core waits `timeoutMilliseconds` (1000–120000, default 15000) for it. `imageTypes` lists the image types the CLI takes as images in a prompt, distinct values of `image/png`, `image/jpeg`, `image/gif` and `image/webp`; Core sends any other attachment, and every attachment to an agent without it, as a file link. |
 | `acp` | `{arguments}`: runs `tool` with these arguments as an Agent Client Protocol server. See [Limits of version 0](#limits-of-version-0). |
 | `terminal` | `{arguments}`: runs `tool` with these arguments in a host terminal, the CLI's own interactive interface. |
 | `update` | `{arguments}`, nonempty: runs `tool` with these arguments to update the CLI, after the user confirms. A CLI without a self-update command declares none. |
@@ -3779,9 +3779,10 @@ validates each manifest itself, keeps the grants the manifest declares, and
 answers `{agents, rejected: [{pluginID, code, message}]}`. `agents.catalog`
 answers `{agents}` again. Each entry is `{pluginID, agentID, displayName,
 tool, modes, forms, readsSessions, mayRun, mayReadSessions, icon?,
-terminalArguments?, update?, sessionRootVariables?, configuration?,
-mayConfigure?}`: `modes` lists `native` and `acp`, `forms` lists
-`conversation` and `terminal`, and `sessionRootVariables` names the
+imageTypes?, terminalArguments?, update?, sessionRootVariables?,
+configuration?, mayConfigure?}`: `modes` lists `native` and `acp`, `forms`
+lists `conversation` and `terminal`, `imageTypes` is the native
+declaration's list when it has one, and `sessionRootVariables` names the
 environment variables the session and configuration roots read. An agent
 that declares `configuration` gives `configuration: {instructions, skills,
 files, editable}`, which of them it declares and whether it declares `edit`,
@@ -3790,7 +3791,7 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
 | Command | Payload | Result |
 | --- | --- | --- |
 | `agents.start` | `{pluginID, agentID, cwd, toolPath, rootURI?, resume?, workspaceTrusted, environment}` | `{session, mode: "native"}` |
-| `agents.prompt` | `{session, text}` | `{turn}` |
+| `agents.prompt` | `{session, text, attachments?}` | `{turn}` |
 | `agents.cancel` | `{session}` | `{turn}` |
 | `agents.respondPermission` | `{session, permission, option}` | `{turn}` |
 | `agents.setConfigOption` | `{session, option, value}` | `{}` |
@@ -3818,8 +3819,21 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
   takes an executable from the plugin. `environment` is the environment the
   host gives tools (at most 256 variables; a name is 1–256 bytes without `=`
   or NUL, a value at most 32 KiB without NUL). The backend cannot add to it.
-- `agents.prompt` takes 1 byte to 1 MiB of text and refuses a second turn
-  while one runs (`agents.invalidPrompt`, `agents.turnInProgress`);
+- `agents.prompt` takes at most 1 MiB of text, which may be empty only
+  when the prompt carries attachments (`agents.invalidPrompt`), and refuses
+  a second turn while one runs (`agents.turnInProgress`). `attachments` is
+  the files, folders and images the user picked, pasted or dropped, in the
+  user's order: at most 64 `{path}` (`agents.tooManyAttachments`), each an
+  absolute path to an existing file or directory
+  (`agents.invalidAttachment`). Core sets no size limit: like an ACP client
+  it hands paths, not bytes, and the CLI reads each file the way it reads a
+  file the user names. Core reads a file's first bytes, never trusting the
+  file name, and describes it as an image when they are of a type the
+  agent's `imageTypes` lists, and as a file link otherwise; a directory, an
+  empty file and a file Core cannot read are file links. A refused prompt
+  starts no turn. Attachment paths never reach logs or refusals. The host
+  keeps a pasted image in its cache directory, never in the application
+  package, and passes that path;
   `agents.cancel` refuses when no turn runs (`agents.noTurnInProgress`);
   `agents.respondPermission` refuses a request that is not pending or an
   option it does not offer (`agents.permissionNotPending`,
@@ -3876,7 +3890,7 @@ Notifications Core sends (the host may not send them):
 | --- | --- |
 | `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?}` |
 | `lithe/host/agents/didOutput` | `{session, lines}` |
-| `lithe/host/agents/didPrompt` | `{session, turn, text}` |
+| `lithe/host/agents/didPrompt` | `{session, turn, text, attachments?}` |
 | `lithe/host/agents/didCancel` | `{session, turn}` |
 | `lithe/host/agents/didDecidePermission` | `{session, turn, permission, option}` |
 | `lithe/host/agents/didSetConfigOption` | `{session, option, value}` |
@@ -3886,6 +3900,19 @@ Notifications Core sends (the host may not send them):
   A line longer than 16 MiB is dropped and the host receives the event
   `outputLineDropped`; a notification the backend does not take ends the
   session as failed.
+- `didPrompt` carries `attachments` only when the prompt has them, in the
+  user's order, the way an ACP client sends prompt content:
+  `{type: "image", path, name, uri, mimeType}` for an image, `mimeType`
+  being the type Core read from the file, and `{type: "file", path, name,
+  uri}` for a link to any other file or a directory, like ACP's
+  `resource_link`. `name` is the file or directory name and `uri` the
+  path's `file:` URI, ending in `/` for a directory. The backend hands each
+  image to the CLI in the CLI's own form, by path when the CLI reads files
+  itself or by reading the file, and scales an image down rather than
+  failing the turn when the CLI's model takes smaller ones; it names each
+  file link in the prompt text as `[@name](file:///…)`, so the CLI reads it with
+  its own tools. The file may change or be gone after Core described it; a
+  backend that reads it fails the turn when it is gone.
 - `didSetConfigOption` carries a setting and value the backend last
   reported. The backend applies it when the CLI can take it, which may be
   the next turn, and reports `configOptions` again with the new current

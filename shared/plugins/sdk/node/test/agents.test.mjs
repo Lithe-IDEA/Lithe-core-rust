@@ -30,7 +30,7 @@ function recordingBackend() {
       for (const waiter of waiters.splice(0)) waiter();
     };
     record('start', { ...start });
-    return {
+    const handler = {
       async output(lines) {
         if (start.session === 'agent-1' && lines.includes('one')) {
           await withTimeout(otherExited.opened, 'agent-2 to exit while agent-1 waits');
@@ -40,6 +40,9 @@ function recordingBackend() {
       async prompt(turn, text) {
         record('prompt', turn, text);
         if (text === 'fail') throw new Error('prompt_failed');
+      },
+      promptAttachments(turn, text, attachments) {
+        record('prompt', turn, text, attachments);
       },
       cancel(turn) {
         record('cancel', turn);
@@ -55,6 +58,10 @@ function recordingBackend() {
         if (start.session === 'agent-2') otherExited.open();
       },
     };
+    // Agent plain has no attachment handling of its own: the SDK's default
+    // turns file links into prompt text.
+    if (start.agentID === 'plain') delete handler.promptAttachments;
+    return handler;
   });
 
   /**

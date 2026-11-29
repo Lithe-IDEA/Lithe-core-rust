@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -71,6 +71,14 @@ const DISPOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest prompt, in bytes.
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 
+/// Most attachments one prompt carries. Core sets no limit on their sizes:
+/// the CLI reads each file the way it reads a file the user names.
+const MAX_PROMPT_ATTACHMENTS: usize = 64;
+
+/// Bytes Core reads from the start of an attached file to tell whether it is
+/// an image.
+const IMAGE_SIGNATURE_BYTES: u64 = 12;
+
 /// Most environment variables the host adds for a CLI.
 const MAX_ENVIRONMENT_VARIABLES: usize = 256;
 
@@ -108,6 +116,8 @@ pub(crate) struct LiveSession {
     pub agent_id: String,
     /// The engine session of the backend that translates this CLI.
     pub backend: String,
+    /// The image types the agent declared when the session started.
+    image_types: Vec<String>,
     started: Instant,
     handle: Arc<dyn LspProcessHandle>,
     input: SyncSender<Vec<String>>,
@@ -561,6 +571,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         plugin_id: request.plugin_id.clone(),
         agent_id: request.agent_id.clone(),
         backend: backend.clone(),
+        image_types: native.image_types.clone(),
         started: Instant::now(),
         handle: streams.handle.clone(),
         input,
@@ -877,24 +888,114 @@ struct SessionRequest {
     session: String,
 }
 
-/// `agents.prompt`: sends the user's prompt as the next turn.
+/// Describes one prompt attachment for the backend the way an ACP client
+/// sends content blocks: a file whose first bytes name an image type the
+/// agent declared is an `image`; anything else, another file or a directory,
+/// is a `file` link, like ACP's `resource_link`, that the backend names in
+/// the prompt text. Core reads only the first bytes and sets no size limit.
+/// The path never reaches logs or refusals.
+fn attachment(path: &str, image_types: &[String]) -> Result<Value, CoreError> {
+    let invalid = || {
+        refusal(
+            ErrorCode::InvalidRequest,
+            "agents.invalidAttachment",
+            "An attachment is an absolute path to an existing file or directory.",
+        )
+    };
+    let file = Path::new(path);
+    if !file.is_absolute() {
+        return Err(invalid());
+    }
+    let metadata = std::fs::metadata(file).map_err(|_| invalid())?;
+    let uri = if metadata.is_dir() {
+        url::Url::from_directory_path(file)
+    } else {
+        url::Url::from_file_path(file)
+    }
+    .map_err(|()| invalid())?;
+    let name = file.file_name().map_or_else(
+        || path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut described = json!({ "type": "file", "path": path, "name": name, "uri": uri.as_str() });
+    if let Some(mime_type) = metadata
+        .is_file()
+        .then(|| sniffed_image_type(file))
+        .flatten()
+        .filter(|kind| image_types.iter().any(|declared| declared == kind))
+    {
+        described["type"] = json!("image");
+        described["mimeType"] = json!(mime_type);
+    }
+    Ok(described)
+}
+
+/// The image type a file's first bytes name, if Core can read them and knows
+/// the type. A file Core cannot read stays a link; the CLI reports it.
+fn sniffed_image_type(path: &Path) -> Option<&'static str> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut head = Vec::with_capacity(IMAGE_SIGNATURE_BYTES as usize);
+    file.take(IMAGE_SIGNATURE_BYTES)
+        .read_to_end(&mut head)
+        .ok()?;
+    image_type(&head)
+}
+
+/// The type an image's first bytes name, if Core knows it.
+fn image_type(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// `agents.prompt`: sends the user's prompt, with any attached files and
+/// images, as the next turn.
 pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PromptRequest {
         session: String,
         text: String,
+        #[serde(default)]
+        attachments: Vec<AttachmentRequest>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AttachmentRequest {
+        path: String,
     }
     let request: PromptRequest = crate::decode(payload)?;
     require_user("prompt")?;
-    if request.text.trim().is_empty() || request.text.len() > MAX_PROMPT_BYTES {
+    if request.text.len() > MAX_PROMPT_BYTES
+        || (request.text.trim().is_empty() && request.attachments.is_empty())
+    {
         return Err(refusal(
             ErrorCode::InvalidRequest,
             "agents.invalidPrompt",
-            "A prompt has text of at most 1 MiB.",
+            "A prompt has text of at most 1 MiB, or attachments.",
+        ));
+    }
+    if request.attachments.len() > MAX_PROMPT_ATTACHMENTS {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.tooManyAttachments",
+            "A prompt carries at most 64 attachments.",
         ));
     }
     let session = runtime.live.session(&request.session)?;
+    let attachments = request
+        .attachments
+        .iter()
+        .map(|attached| attachment(&attached.path, &session.image_types))
+        .collect::<Result<Vec<_>, _>>()?;
     let Some(turn) = session.lock_turns().start_turn() else {
         return Err(refusal(
             ErrorCode::InvalidRequest,
@@ -906,7 +1007,10 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         .live
         .queue
         .push(&session.id, json!({ "kind": "turnStarted", "turn": turn }));
-    let params = json!({ "session": session.id, "turn": turn, "text": request.text });
+    let mut params = json!({ "session": session.id, "turn": turn, "text": request.text });
+    if !attachments.is_empty() {
+        params["attachments"] = json!(attachments);
+    }
     if runtime
         .link
         .notify(&session.backend, AGENTS_DID_PROMPT, params)

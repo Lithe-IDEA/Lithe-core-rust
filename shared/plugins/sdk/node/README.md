@@ -603,6 +603,20 @@ session ID when the user resumes one). `cancel`, `setConfigOption` and
 `backend.host.agents` offers the same `write` and `report` for any session
 ID, and `usage(params)` for usage totals.
 
+A prompt with attachments, the files, folders and images the user picked,
+pasted or dropped, reaches the optional `promptAttachments(turn, text,
+attachments)` instead of `prompt`, in the user's order; `text` may then be
+empty. Core describes them the way an ACP client sends prompt content and
+sets no size limit. Each attachment is `{ type, path, name, uri }`, with
+`mimeType` when `type` is `image`, an image of a type the agent declares in
+`native.imageTypes`; `type` is `file` for a link to any other file or a
+folder. Hand an image to the CLI in its own form, by path or by reading the
+file (scale it down when the CLI's model takes smaller images instead of
+failing), and name a file link in the text with `attachmentLink(attachment)`,
+`[@name](file:///…)`, so the CLI reads it with its own tools. A handler without
+`promptAttachments` gets a prompt of file links in `prompt` as
+`textWithLinks(text, attachments)` and fails a turn with an image.
+
 - Each session has its own worker. `didStart` makes the session's handler;
   the session's `didOutput`, `didPrompt`, `didCancel`, `didDecidePermission`,
   `didSetConfigOption` and `didExit` then reach it one at a time, in the order

@@ -589,6 +589,20 @@ backend.onAgentSessions((start, session) -> new AgentSession() {
 `setConfigOption` and `exited` have empty defaults. `host().agents()` offers the same `write` and
 `report` for any session ID, and `usage(params)` for usage totals.
 
+A prompt with attachments, the files, folders and images the user picked,
+pasted or dropped, reaches `promptAttachments(turn, text, attachments)`
+instead of `prompt`, in the user's order; `text` may then be empty. Core
+describes them the way an ACP client sends prompt content and sets no size
+limit. Each `AgentAttachment` has its absolute `path()`, `name()` and `file:`
+`uri()`; `mimeType()` is set when `isImage()`, an image of a type the agent
+declares in `native.imageTypes`, and null for a link to any other file or a
+folder. Hand an image to the CLI in its own form, by path or by reading the
+file (scale it down when the CLI's model takes smaller images instead of
+failing), and name a file link in the text with `link()`, `[@name](file:///…)`, so
+the CLI reads it with its own tools. The default passes a prompt of file
+links to `prompt` as `AgentAttachment.textWithLinks(text, attachments)` and
+fails a turn with an image.
+
 - Each session has its own worker. `didStart` makes the session's handler;
   the session's `didOutput`, `didPrompt`, `didCancel`, `didDecidePermission`,
   `didSetConfigOption` and `didExit` then reach it one at a time, in the order

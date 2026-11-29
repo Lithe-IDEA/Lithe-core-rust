@@ -93,7 +93,7 @@ fn manifest() -> Value {
             "id": AGENT,
             "displayName": "Sample Agent",
             "tool": "sample-cli",
-            "native": { "function": "agent.launch" },
+            "native": { "function": "agent.launch", "imageTypes": ["image/png", "image/jpeg"] },
             "terminal": { "arguments": [] },
             "update": { "arguments": ["update"] },
             "sessionSources": [{
@@ -1078,6 +1078,116 @@ fn a_prompt_the_backend_does_not_take_ends_its_turn() {
         ),
         json!({ "turn": 2 })
     );
+}
+
+#[test]
+fn a_prompt_carries_attachments_as_images_or_file_links() {
+    let harness = Harness::new("prompt-attachments", ALL_GRANTS);
+    let session = harness.start();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = harness.dir.path().join(name);
+        fs::write(&path, bytes).expect("write an attachment");
+        path
+    };
+    let png = write("my shot.png", b"\x89PNG\r\n\x1a\nrest");
+    let jpeg = write("photo.jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10]);
+    // The agent declares PNG and JPEG only, so a GIF goes as a link; a name
+    // says nothing, the first bytes decide.
+    let gif = write("loop.gif", b"GIF89a....");
+    let named = write("notes.png", b"plain text");
+    let empty = write("empty.png", b"");
+    // No size limit: a large image is still an image.
+    let large = write("large.png", b"\x89PNG\r\n\x1a\n");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)
+        .and_then(|file| file.set_len(64 * 1024 * 1024))
+        .expect("grow the large image");
+    let folder = harness.dir.path().join("src");
+    fs::create_dir(&folder).expect("create a folder");
+    let prompt = |text: &str, paths: &[&Path]| {
+        let attachments: Vec<Value> = paths
+            .iter()
+            .map(|path| json!({ "path": path_text(path) }))
+            .collect();
+        json!({ "session": session, "text": text, "attachments": attachments })
+    };
+
+    let relative =
+        json!({ "session": session, "text": "Look", "attachments": [{ "path": "shot.png" }] });
+    assert_eq!(
+        harness.refused("agents.prompt", relative),
+        "agents.invalidAttachment"
+    );
+    let missing = harness.dir.path().join("missing.png");
+    assert_eq!(
+        harness.refused("agents.prompt", prompt("Look", &[&missing])),
+        "agents.invalidAttachment"
+    );
+    assert_eq!(
+        harness.refused("agents.prompt", prompt("Look", &[png.as_path(); 65])),
+        "agents.tooManyAttachments"
+    );
+    assert_eq!(
+        harness.refused("agents.prompt", prompt(" ", &[])),
+        "agents.invalidPrompt"
+    );
+    // No refusal started a turn.
+    assert!(harness.sessions()[0].get("activeTurn").is_none());
+
+    // Attachments may go without text, in the user's order.
+    assert_eq!(
+        harness.run(
+            "agents.prompt",
+            prompt("", &[&png, &jpeg, &gif, &named, &empty, &large, &folder])
+        ),
+        json!({ "turn": 1 })
+    );
+    let file = |path: &Path, name: &str| {
+        json!({
+            "type": "file",
+            "path": path_text(path),
+            "name": name,
+            "uri": url::Url::from_file_path(path).expect("a file URI").as_str(),
+        })
+    };
+    let image = |path: &Path, name: &str, mime_type: &str| {
+        let mut described = file(path, name);
+        described["type"] = json!("image");
+        described["mimeType"] = json!(mime_type);
+        described
+    };
+    let notice = harness.link.await_notice(AGENTS_DID_PROMPT, |_| true);
+    assert_eq!(
+        notice,
+        json!({
+            "session": session,
+            "turn": 1,
+            "text": "",
+            "attachments": [
+                image(&png, "my shot.png", "image/png"),
+                image(&jpeg, "photo.jpg", "image/jpeg"),
+                file(&gif, "loop.gif"),
+                file(&named, "notes.png"),
+                file(&empty, "empty.png"),
+                image(&large, "large.png", "image/png"),
+                {
+                    "type": "file",
+                    "path": path_text(&folder),
+                    "name": "src",
+                    "uri": url::Url::from_directory_path(&folder).expect("a folder URI").as_str(),
+                },
+            ]
+        })
+    );
+    // The URI escapes the name the way a file link needs; a folder ends in a slash.
+    let attachments = notice["attachments"].as_array().expect("attachments");
+    assert!(attachments[0]["uri"]
+        .as_str()
+        .is_some_and(|uri| uri.starts_with("file:///") && uri.ends_with("/my%20shot.png")));
+    assert!(attachments[6]["uri"]
+        .as_str()
+        .is_some_and(|uri| uri.ends_with("/src/")));
 }
 
 #[test]

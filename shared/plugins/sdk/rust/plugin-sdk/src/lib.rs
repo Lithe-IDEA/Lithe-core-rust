@@ -50,7 +50,9 @@ mod stdio;
 pub mod toolchains;
 pub mod view;
 
-pub use agents::{AgentSession, AgentSessionHandle, AgentSessionStart, Agents};
+pub use agents::{
+    text_with_links, AgentAttachment, AgentSession, AgentSessionHandle, AgentSessionStart, Agents,
+};
 pub use backend::{
     Backend, BackendHandle, Caller, Cancellation, Context, Initialize, KeymapImportRequest,
     KeymapSourceFile,

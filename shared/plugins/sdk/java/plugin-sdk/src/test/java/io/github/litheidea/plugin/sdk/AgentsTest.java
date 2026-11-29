@@ -75,7 +75,7 @@ class AgentsTest {
                 String id = start.session();
                 record(id, "start", map("session", id, "agentID", start.agentId(), "cwd", start.cwd(),
                         "resume", start.resume()));
-                return new AgentSession() {
+                AgentSession recorded = new AgentSession() {
                     @Override
                     public void output(List<String> lines) {
                         if (id.equals("agent-1") && lines.contains("one")) {
@@ -90,6 +90,23 @@ class AgentsTest {
                         if (text.equals("fail")) {
                             throw new PluginError("test.promptFailed", "The prompt failed.");
                         }
+                    }
+
+                    @Override
+                    public void promptAttachments(long turn, String text, List<AgentAttachment> attachments) {
+                        List<Object> shown = new ArrayList<>();
+                        for (AgentAttachment attachment : attachments) {
+                            Map<String, Object> entry = new LinkedHashMap<>();
+                            entry.put("type", attachment.isImage() ? "image" : "file");
+                            entry.put("path", attachment.path());
+                            entry.put("name", attachment.name());
+                            entry.put("uri", attachment.uri());
+                            if (attachment.isImage()) {
+                                entry.put("mimeType", attachment.mimeType());
+                            }
+                            shown.add(entry);
+                        }
+                        record(id, "prompt", turn, text, shown);
                     }
 
                     @Override
@@ -113,6 +130,32 @@ class AgentsTest {
                         if (id.equals("agent-2")) {
                             otherExited.countDown();
                         }
+                    }
+                };
+                if (!"plain".equals(start.agentId())) {
+                    return recorded;
+                }
+                // Agent plain has no attachment handling of its own: the
+                // SDK's default turns file links into prompt text.
+                return new AgentSession() {
+                    @Override
+                    public void output(List<String> lines) throws Exception {
+                        recorded.output(lines);
+                    }
+
+                    @Override
+                    public void prompt(long turn, String text) throws Exception {
+                        recorded.prompt(turn, text);
+                    }
+
+                    @Override
+                    public void decidePermission(long turn, String permission, String option) throws Exception {
+                        recorded.decidePermission(turn, permission, option);
+                    }
+
+                    @Override
+                    public void exited(Long exitCode) {
+                        recorded.exited(exitCode);
                     }
                 };
             });
