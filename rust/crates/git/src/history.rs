@@ -450,7 +450,7 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             if token.is_some()
                 && reference.starts_with("refs/")
                 && !super::references::is_invalid_ref_name(reference)
-                && history_reference_missing(&root, reference)?
+                && history_reference_missing(&root, reference, deadline)?
             {
                 cancellation::check()?;
                 return Ok(empty_history_page(true));
@@ -525,20 +525,31 @@ fn empty_history_page(history_changed: bool) -> GitHistoryPageResponse {
 
 /// Only a confirmed missing qualified reference can replace the history read
 /// with a reload. A broken reference or Git transport error must still fail.
-fn history_reference_missing(root: &str, reference: &str) -> Result<bool, CoreError> {
+fn history_reference_missing(
+    root: &str,
+    reference: &str,
+    deadline: Instant,
+) -> Result<bool, CoreError> {
     let inspect = |args: &[&str]| {
+        cancellation::check()?;
+        if Instant::now() >= deadline {
+            return Err(CoreError::new(
+                ErrorCode::TimedOut,
+                "Git history reference lookup timed out",
+            ));
+        }
         execute_git_readonly(
             root,
             &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
             None,
         )
     };
-    let probe = inspect(&["show-ref", "--exists", reference])?;
-    match probe.exit_code {
+    let exact = inspect(&["show-ref", "--exists", reference])?;
+    match exact.exit_code {
         0 => return Ok(false),
         2 => return Ok(true),
-        129 => {} // Older supported Git releases do not implement --exists.
-        _ => return Err(history_failure(probe.stderr.as_bytes())),
+        1 | 129 => {}
+        _ => return Err(history_failure(exact.stderr.as_bytes())),
     }
     // The older quiet probe reports absence with no diagnostics. Its exit 1
     // can also carry diagnostics for broken refs, which must not request a reload.
@@ -549,11 +560,46 @@ fn history_reference_missing(root: &str, reference: &str) -> Result<bool, CoreEr
         "--end-of-options",
         reference,
     ])?;
-    match probe.exit_code {
-        0 => Ok(false),
-        1 if probe.stderr.is_empty() => Ok(true),
-        _ => Err(history_failure(probe.stderr.as_bytes())),
+    let absent = match probe.exit_code {
+        0 => false,
+        1 if probe.stderr.is_empty() => true,
+        _ => return Err(history_failure(probe.stderr.as_bytes())),
+    };
+    if exact.exit_code == 129 {
+        // Older supported Git releases do not implement --exists.
+        return Ok(absent);
     }
+    if absent {
+        // A loose ancestor ref makes the files backend report a lookup error
+        // for a missing descendant. Require an actual ref and its object.
+        let mut descendant = reference;
+        while let Some((ancestor, _)) = descendant.rsplit_once('/') {
+            if !ancestor.starts_with("refs/") {
+                break;
+            }
+            let ancestor_probe = inspect(&["show-ref", "--exists", ancestor])?;
+            match ancestor_probe.exit_code {
+                0 => {
+                    let object = format!("{ancestor}^{{object}}");
+                    let resolved = inspect(&[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        "--end-of-options",
+                        &object,
+                    ])?;
+                    if resolved.exit_code == 0 && resolved.stderr.is_empty() {
+                        return Ok(true);
+                    }
+                    break;
+                }
+                1 => descendant = ancestor,
+                2 => break,
+                _ => return Err(history_failure(ancestor_probe.stderr.as_bytes())),
+            }
+        }
+    }
+    Err(history_failure(exact.stderr.as_bytes()))
 }
 
 /// Finds one commit inside a loaded history window without leaking cursors.
@@ -2083,6 +2129,43 @@ mod tests {
         assert!(changed.commits.is_empty());
         assert_eq!(changed.pages_loaded, 0);
 
+        git(&["branch", "release/v1"]);
+        let reference = "refs/heads/release/v1";
+        let mut open = fixture["openRequest"].clone();
+        open["reference"] = json!(reference);
+        let page = repo.page(open);
+        let cursor = page.next_cursor.as_deref().expect("nested branch cursor");
+        let token = page.resume_token.as_deref().expect("nested branch token");
+        assert!(repo.close(cursor));
+        git(&["branch", "-D", "release/v1"]);
+        git(&["branch", "release"]);
+        let changed = repo.page(json!({
+            "reference": reference, "order": "date", "cursor": cursor,
+            "resumeToken": token, "limit": 1,
+        }));
+        assert_eq!(
+            serde_json::to_value(changed).unwrap(),
+            fixture["historyChangedResponse"]
+        );
+        // A loose ancestor whose object is missing also blocks the descendant
+        // path, but the broken replacement must keep Git's error visible.
+        let broken_ancestor = root.join(".git/refs/heads/release");
+        std::fs::write(&broken_ancestor, format!("{}\n", "1".repeat(40)))
+            .expect("break the occupying fixture ref");
+        {
+            let _deadline = cancellation::Scope::begin(None, Some(3_000));
+            let error = super::history_page(
+                crate::test_request(json!({
+                    "root": repo.root, "reference": reference, "order": "date", "cursor": cursor,
+                    "resumeToken": token, "limit": 1,
+                }))
+                .unwrap(),
+            )
+            .expect_err("a broken ancestor cannot confirm that the selected ref was removed");
+            assert!(matches!(error.code, ErrorCode::ProcessFailed));
+        }
+        std::fs::remove_file(broken_ancestor).expect("remove the broken fixture ref");
+
         for name in ["fifth", "sixth", "seventh"] {
             git(&["commit", "--allow-empty", "--no-gpg-sign", "-qm", name]);
         }
@@ -2278,6 +2361,32 @@ mod tests {
             response_keys(&exhausted),
             response_keys(&fixture["responses"]["budgetExhausted"])
         );
+        let mut commit = super::parse_commit(
+            &[
+                "0123456789abcdef0123456789abcdef01234567",
+                "0123456",
+                "",
+                "Lithe Test",
+                "test@example.invalid",
+                "2026/08/30 12:00 +0800",
+                "Located commit",
+                "HEAD -> feature/recent",
+            ]
+            .join("\u{1f}"),
+        )
+        .expect("portable commit should decode");
+        commit.date_unix_seconds = None;
+        let found_tracked = serde_json::to_value(super::GitHistoryLocateResponse {
+            found: true,
+            commits: vec![commit],
+            next_cursor: Some("replacement-cursor-from-locate".into()),
+            resume_token: Some("replacement-token-from-locate".into()),
+            history_changed: false,
+            has_more: true,
+            pages_loaded: 1,
+        })
+        .expect("tracked locate response should encode");
+        assert_eq!(found_tracked, fixture["responses"]["foundTracked"]);
         let changed = serde_json::to_value(super::GitHistoryLocateResponse {
             found: false,
             commits: Vec::new(),
