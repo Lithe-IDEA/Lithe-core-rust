@@ -3320,7 +3320,7 @@
               "maxItems": 32
             },
             "ignoredPaths": {
-              "description": "Workspace-relative .gitignore directory patterns for this build system only. Workspace rules take precedence. Use plugins.declarative.validate before packaging to check glob syntax and the 1024-byte UTF-8 limit. JSON Schema maxLength counts characters.",
+              "description": "Workspace-relative .gitignore directory patterns for this build system only. A pattern with no / before its end matches at any depth; one with a / before its end matches only from the workspace root. Workspace rules decide first, so a workspace !pattern restores a directory. Core rejects the whole manifest at buildSystems[i].detection.ignoredPaths[j] when a glob does not compile or exceeds 1024 UTF-8 bytes; JSON Schema maxLength counts characters.",
               "type": "array",
               "maxItems": 256,
               "items": {

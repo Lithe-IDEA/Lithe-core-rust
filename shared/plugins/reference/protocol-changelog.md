@@ -16,7 +16,9 @@
 
 还没合入的 PR 先在这里登记，日期写“待合入”；合入后移进下面的时间线，并回填“按协议查首次出现”和“宿主方法（按 API 编号）”里的日期。
 
-- [#218](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/218)（待合入），[@WhiteZeek](https://github.com/WhiteZeek)，`buildSystems` 0 新增可选的 `detection.ignoredPaths`。规则只过滤当前构建系统的候选目录。工作区规则优先。旧宿主拒绝包含新字段的清单。
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#218](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/218)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-29 | `buildSystems` 0 内的补充 | 清单 `buildSystems[].detection` 新增可选 `ignoredPaths`：最多 256 条有序的 `.gitignore` 目录规则，每条不超过 1024 个 UTF-8 字节，相对工作区根匹配，只过滤这个构建系统的候选目录。候选目录或它到工作区根之间的任一目录被忽略就不算实例，`outermost` 下被忽略的外层根下的标记文件也不会变成实例；每一层先看工作区规则，工作区的 `!` 规则可以放回；工作区根本身不参与匹配。规则无法编译或超长时整个清单以 `plugin.manifest.invalid` 拒绝，字段为 `buildSystems[i].detection.ignoredPaths[j]`。Core 命令 `build.detect` 的回答总是带 `detection.pluginIgnoredPaths`（`{pluginID, buildSystemID, displayName, patterns}`，按构建系统 ID 排序，只列胜出的声明，没有时为 `[]`），供宿主和可编辑的工作区规则分开展示。固定样例见 [`detect-plugin-ignored-paths-v1.json`](../../../rust/fixtures/build/detect-plugin-ignored-paths-v1.json)。不影响项目树、搜索和索引；没有新增宿主方法、通知、错误码或 SDK 版本。旧宿主会拒绝使用该字段的清单，插件要等包含这个改动的桌面端发布后再用。 |
 
 ## 按协议查首次出现
 

@@ -868,40 +868,120 @@ fn detection_skips_the_ignored_paths_and_by_default_every_dot_directory() {
     assert_eq!(rejected["error"]["field"], "ignoredPaths[1]");
 }
 
-/// A plugin may ignore a parent that contains another system's project. The
-/// workspace can restore that parent without editing either declaration.
+/// A plugin's rules filter only its own build system's candidates. An ignored
+/// directory also hides the markers below it, so `outermost` nesting does not
+/// promote them, and a plugin `!` keeps one directory its broader rule names.
+/// The workspace restores a directory a plugin ignores without editing the
+/// declaration. The fixture is the shared golden for these results.
 #[test]
-fn detection_applies_plugin_rules_before_nesting_and_reports_their_source() {
+fn detection_follows_the_plugin_ignored_paths_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/build/detect-plugin-ignored-paths-v1.json"
+    ))
+    .unwrap();
     let workspace = TemporaryWorkspace::new("build-plugin-ignore");
-    workspace
-        .write("snapshots/nested/Cargo.toml", "")
-        .write("snapshots/nested/go.mod", "");
-    let mut manifest = fixture("build-static-file.plugin.json");
-    let detect = |manifest: &Value, paths: Value| {
-        build_detect_command::<Manifest>(json!({
+    for file in fixture["files"].as_array().unwrap() {
+        workspace.write(file.as_str().unwrap(), "");
+    }
+    let detect = |manifest: &Value, paths: &Value| {
+        let outcome = build_detect_command::<Manifest>(json!({
             "workspaceRoot": workspace.root(),
-            "plugins": [{"manifest": manifest}, {"manifest": fixture("build-command-stdout.plugin.json")}],
+            "plugins": [{"manifest": manifest}],
             "ignoredPaths": paths,
-        })).unwrap()["detection"].clone()
+        }))
+        .expect("payload is well formed");
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+        outcome["detection"].clone()
     };
-    let result = detect(&manifest, Value::Null);
-    assert_eq!(instance_ids(&result), ["go:snapshots/nested"]);
-    assert_eq!(
-        result["pluginIgnoredPaths"],
-        json!([{
-            "pluginID": manifest["id"], "buildSystemID": "cargo",
-            "displayName": "Cargo", "patterns": ["snapshots/"]
-        }])
-    );
-    assert_eq!(
-        instance_ids(&detect(&manifest, json!(["!snapshots/"]))),
-        ["cargo:snapshots/nested", "go:snapshots/nested"]
-    );
+    for case in fixture["cases"].as_array().unwrap() {
+        let detection = detect(&fixture["manifest"], &case["ignoredPaths"]);
+        assert_eq!(
+            json!(instance_ids(&detection)),
+            case["expectedInstances"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            detection["pluginIgnoredPaths"], fixture["expectedPluginIgnoredPaths"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(detection["rejected"], json!([]), "{}", case["name"]);
+    }
+
+    let mut manifest = fixture["manifest"].clone();
     manifest["buildSystems"][0]["detection"]["ignoredPaths"] = json!(["ok", "# comment"]);
-    let rejected = detect(&manifest, Value::Null);
+    let rejected = detect(&manifest, &Value::Null);
+    assert_eq!(
+        rejected["rejected"][0]["error"]["code"],
+        "plugin.manifest.invalid"
+    );
     assert_eq!(
         rejected["rejected"][0]["error"]["field"],
         "buildSystems[0].detection.ignoredPaths[1]"
+    );
+    assert_eq!(rejected["instances"], json!([]));
+    assert_eq!(rejected["pluginIgnoredPaths"], json!([]));
+}
+
+/// Only the declaration that answers for a build-system ID filters with its
+/// rules; the rules of the one it shadows neither apply nor appear.
+#[test]
+fn detection_applies_only_the_winning_declaration_rules() {
+    let workspace = TemporaryWorkspace::new("build-plugin-ignore-shadowed");
+    workspace
+        .write("snapshots/a/Cargo.toml", "")
+        .write("vendor/b/Cargo.toml", "");
+    let shadowed = fixture("build-static-file.plugin.json");
+    let mut preferred = shadowed.clone();
+    preferred["id"] = json!("dev.lithe.fixture.cargo-preferred");
+    preferred["buildSystems"][0]["detection"]["priority"] = json!(80);
+    preferred["buildSystems"][0]["detection"]["ignoredPaths"] = json!(["vendor/"]);
+
+    let detection = detect(
+        &workspace,
+        vec![shadowed.clone(), preferred.clone()],
+        json!({}),
+    );
+    assert_eq!(instance_ids(&detection), ["cargo:snapshots/a"]);
+    assert_eq!(
+        detection["pluginIgnoredPaths"],
+        json!([{
+            "pluginID": "dev.lithe.fixture.cargo-preferred", "buildSystemID": "cargo",
+            "displayName": "Cargo", "patterns": ["vendor/"]
+        }])
+    );
+
+    preferred["buildSystems"][0]["detection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ignoredPaths");
+    let detection = detect(&workspace, vec![shadowed, preferred], json!({}));
+    assert_eq!(
+        instance_ids(&detection),
+        ["cargo:snapshots/a", "cargo:vendor/b"]
+    );
+    assert_eq!(detection["pluginIgnoredPaths"], json!([]));
+}
+
+/// Plugin rules are relative to the workspace root, so the root's own name
+/// never matches them: a workspace opened at a `snapshots` folder is detected.
+#[test]
+fn detection_never_matches_plugin_rules_against_the_workspace_root() {
+    let workspace = TemporaryWorkspace::new("build-plugin-ignore-root");
+    workspace
+        .write("snapshots/Cargo.toml", "")
+        .write("snapshots/crates/a/Cargo.toml", "")
+        .write("snapshots/snapshots/b/Cargo.toml", "");
+    let outcome = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.0.join("snapshots").to_string_lossy(),
+        "plugins": [{"manifest": fixture("build-static-file.plugin.json")}],
+    }))
+    .expect("payload is well formed");
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    assert_eq!(
+        instance_ids(&outcome["detection"]),
+        ["cargo:.", "cargo:crates/a"]
     );
 }
 

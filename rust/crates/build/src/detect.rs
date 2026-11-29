@@ -14,7 +14,7 @@ use super::manifest::{BuildSystemDeclaration, ModelSource, Nesting, OptionKind, 
 use super::options;
 use super::outputs::{model_value, read_model, source_marker};
 use super::BuildManifest;
-use lithe_plugin_model::{PluginRejection, Validation};
+use lithe_plugin_model::{invalid, PluginRejection, Validation};
 use lithe_protocol::CoreError;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -57,6 +57,10 @@ pub(crate) struct DetectPlugin {
 
 /// The declaration that answers for one build-system ID.
 struct Owner<'a> {
+    /// The plugin's position in the request, as `rejected` reports it.
+    index: usize,
+    /// The declaration's position in the manifest's `buildSystems`.
+    position: usize,
     plugin_id: &'a str,
     declaration: &'a BuildSystemDeclaration,
 }
@@ -221,16 +225,18 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
     let mut manifests = Vec::new();
     for (index, plugin) in request.plugins.into_iter().enumerate() {
         match M::validate(plugin.manifest) {
-            Ok(manifest) => manifests.push(manifest),
+            Ok(manifest) => manifests.push((index, manifest)),
             Err(error) => rejected.push(json!({ "index": index, "error": error })),
         }
     }
 
     let mut owners: BTreeMap<&str, Owner<'_>> = BTreeMap::new();
     let mut shadowed = Vec::new();
-    for manifest in &manifests {
-        for declaration in manifest.build_systems() {
+    for (index, manifest) in &manifests {
+        for (position, declaration) in manifest.build_systems().iter().enumerate() {
             let candidate = Owner {
+                index: *index,
+                position,
                 plugin_id: manifest.id(),
                 declaration,
             };
@@ -266,7 +272,12 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
     }
 
     if owners.is_empty() {
-        return Ok(json!({ "instances": [], "rejected": rejected, "shadowed": shadowed }));
+        return Ok(json!({
+            "instances": [],
+            "rejected": rejected,
+            "shadowed": shadowed,
+            "pluginIgnoredPaths": [],
+        }));
     }
     let directories = scan_directory_root(&workspace.path, |root| {
         lithe_execution::scan_ignoring(root, &ignored)
@@ -280,13 +291,33 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
         let plugin_rules = if patterns.is_empty() {
             None
         } else {
-            plugin_ignored_paths.push(json!({
-                "pluginID": owner.plugin_id,
-                "buildSystemID": owner.declaration.id,
-                "displayName": owner.declaration.display_name,
-                "patterns": patterns,
-            }));
-            Some(ignored_paths::compile(&workspace.path, Some(patterns))?)
+            // Manifest validation has compiled these patterns, and compiling
+            // does not depend on the root. Should it fail anyway, the fault is
+            // this declaration's: reject it as manifest validation would, instead of
+            // failing every build system or blaming the workspace's own rules.
+            match ignored_paths::compile(&workspace.path, Some(patterns)) {
+                Ok(rules) => {
+                    plugin_ignored_paths.push(json!({
+                        "pluginID": owner.plugin_id,
+                        "buildSystemID": owner.declaration.id,
+                        "displayName": owner.declaration.display_name,
+                        "patterns": patterns,
+                    }));
+                    Some(rules)
+                }
+                Err(error) => {
+                    let field = format!(
+                        "buildSystems[{}].detection.{}",
+                        owner.position,
+                        error.field().unwrap_or("ignoredPaths")
+                    );
+                    rejected.push(json!({
+                        "index": owner.index,
+                        "error": invalid(field, error.message),
+                    }));
+                    continue;
+                }
+            }
         };
         let stored = request.options.get(&owner.declaration.id).unwrap_or(&empty);
         for (root, markers) in roots(
@@ -347,15 +378,12 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
         }
     }
     shadowed.sort_by_key(|entry| entry.to_string());
-    let mut detection = json!({
+    Ok(json!({
         "instances": instances,
         "rejected": rejected,
         "shadowed": shadowed,
-    });
-    if !plugin_ignored_paths.is_empty() {
-        detection["pluginIgnoredPaths"] = json!(plugin_ignored_paths);
-    }
-    Ok(detection)
+        "pluginIgnoredPaths": plugin_ignored_paths,
+    }))
 }
 
 #[cfg(test)]
