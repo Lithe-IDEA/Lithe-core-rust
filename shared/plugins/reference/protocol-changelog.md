@@ -18,6 +18,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-29 | 插件函数协议 0，标准测试报告 0 | 后端可以从构建实例或独立运行器启动原生 Tests 会话，在完成回调中分页读取结果。四个 SDK 同步接入。 |
 | [#218](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/218)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-29 | `buildSystems` 0 内的补充 | 清单 `buildSystems[].detection` 新增可选 `ignoredPaths`：最多 256 条有序的 `.gitignore` 目录规则，每条不超过 1024 个 UTF-8 字节，相对工作区根匹配，只过滤这个构建系统的候选目录。候选目录或它到工作区根之间的任一目录被忽略就不算实例，`outermost` 下被忽略的外层根下的标记文件也不会变成实例；每一层先看工作区规则，工作区的 `!` 规则可以放回；工作区根本身不参与匹配。规则无法编译或超长时整个清单以 `plugin.manifest.invalid` 拒绝，字段为 `buildSystems[i].detection.ignoredPaths[j]`。Core 命令 `build.detect` 的回答总是带 `detection.pluginIgnoredPaths`（`{pluginID, buildSystemID, displayName, patterns}`，按构建系统 ID 排序，只列胜出的声明，没有时为 `[]`），供宿主和可编辑的工作区规则分开展示。固定样例见 [`detect-plugin-ignored-paths-v1.json`](../../../rust/fixtures/build/detect-plugin-ignored-paths-v1.json)。不影响项目树、搜索和索引；没有新增宿主方法、通知、错误码或 SDK 版本。旧宿主会拒绝使用该字段的清单，插件要等包含这个改动的桌面端发布后再用。 |
 | [#227](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/227)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | 市场索引 `schemaVersion` 0 内的补充 | 一个仓库发布多个插件时，每个插件的 Release 标签用自己的前缀：`<前缀>MAJOR.MINOR.PATCH`（如 `codex-v0.1.0`、`claude-code-v0.1.0`）。索引字段不变：`plugins.marketplace.validateIndex` 的输出条目新增 `releaseTagPrefix`，由 Core 从下载地址的标签派生；每个标签都拆成同一个前缀加上列出它的版本号时为该前缀，否则为 `null`。宿主用它读取插件自己的更新日志（`listReleases` 的 `tagPrefix`）。只新增 Core 输出字段，旧宿主照常读取同一份索引；没有新增宿主方法、通知、错误码、能力版本或 SDK 版本。规则见 [`marketplace.md`](domains/marketplace.md#一个仓库发布多个插件)。 |
 | [#228](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/228)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | `toolDefinitions` 0 / 1 内的补充 | 多个已启用插件声明同一个工具短 ID 且规范化定义完全一致时，`toolchains.registry` 与 `toolchains.discoveryPlan` 自动聚合成一条定义，并在有多个声明插件时附带排序后的 `pluginIDs`；定义不同仍作为 `conflicts` 拒绝。不提升 `toolDefinitions` 能力版本，不新增宿主方法、通知、错误码或 SDK 版本。规则见 [`toolchains/README.md`](../contract/v1/toolchains/README.md#commands-and-envelopes)。 |
@@ -203,6 +204,8 @@
 | API-25 | `languageServer/didReceiveNotification`（通知） | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-27 | `editor/registerActions` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-27 | `editor/registerActions` | 0（`actionIcons` 新增 4 个导航图标 token） | 2026-11-24 | [#198](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/198) |
+| API-29 | `tests/start` | 0 | 待合入 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
+| API-29 | `tests/results` | 0 | 待合入 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `build/watchConfiguration` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | `litheBuild` 0、1（返回值 `outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |
