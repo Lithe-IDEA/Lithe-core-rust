@@ -48,6 +48,9 @@ pub(crate) fn check_host_params(
             "suite",
             "case",
             "onFinish",
+            "runner",
+            "data",
+            "filters",
         ],
         HostParams::Tests { results: true } => &["context", "runID", "offset"],
         HostParams::FunctionProviders => &["functionID"],
@@ -201,14 +204,43 @@ pub(crate) fn check_host_params(
                     .get("onFinish")
                     .and_then(Value::as_str)
                     .is_some_and(is_function_id)
-                    || !text("buildSystemID")
-                    || !text("root")
                     || ["project", "target", "suite", "case"]
                         .iter()
                         .any(|key| params.contains_key(*key) && !text(key))
                 {
                     return Err(invalid(
                         "Expected a build instance, exact selectors and a completion function.",
+                    ));
+                }
+                if let Some(runner) = params.get("runner") {
+                    let valid_filters = params.get("filters").is_none_or(|value| {
+                        value.as_array().is_some_and(|filters| {
+                            let mut seen = BTreeSet::new();
+                            filters.len() <= 2
+                                && filters.iter().all(|filter| {
+                                    matches!(filter.as_str(), Some("suite" | "case"))
+                                        && seen.insert(filter.as_str())
+                                })
+                        })
+                    });
+                    if !runner.as_str().is_some_and(is_function_id)
+                        || ["root", "buildSystemID", "target"]
+                            .iter()
+                            .any(|key| params.contains_key(*key))
+                        || !valid_filters
+                        || params
+                            .get("data")
+                            .is_some_and(|v| v.to_string().len() > 65536)
+                    {
+                        return Err(invalid("Invalid test runner, filters or rerun data."));
+                    }
+                } else if !text("buildSystemID")
+                    || !text("root")
+                    || params.contains_key("data")
+                    || params.contains_key("filters")
+                {
+                    return Err(invalid(
+                        "Expected a declared build instance or a registered runner.",
                     ));
                 }
             }

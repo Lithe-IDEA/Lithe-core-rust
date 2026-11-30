@@ -798,6 +798,27 @@ mod native_tests {
     use super::*;
 
     #[test]
+    fn independent_runner_cannot_combine_build_fields_or_invent_filters() {
+        let method = "lithe/host/tests/start";
+        let grants = [method.to_owned()].into_iter().collect();
+        let mut params = json!({"context":{"contextID":"ctx","generation":1},"runner":"tests.run","onFinish":"tests.done","filters":["case"]});
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &grants).unwrap(),
+            HostRoute::Forward("tests")
+        );
+        for (field, value) in [("root", json!(".")), ("filters", json!(["file"]))] {
+            params[field] = value;
+            assert_eq!(
+                host_request(method, Some(&params), Some(0), &grants)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_INVALID_PARAMS
+            );
+            params.as_object_mut().unwrap().remove(field);
+        }
+    }
+
+    #[test]
     fn test_start_and_pages_require_the_declared_grant_and_context() {
         let method = "lithe/host/tests/start";
         let mut params: Value = serde_json::from_str(include_str!(

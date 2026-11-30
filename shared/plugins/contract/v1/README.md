@@ -5653,6 +5653,26 @@ session or context, or read after the callback returns, yields `plugin.host.notF
 Closing the workspace or ending the backend cancels its run and releases pending work.
 Ordinary runs started from Build or Tests do not call unrelated backends.
 
+#### Standalone test runner
+
+A backend without a build system uses the same `tests/start` method. Supply
+`runner` instead of `buildSystemID`, `root` and `target`. It names a function registered
+by the calling session. Optional `data` (up to 64 KiB serialized) identifies the original
+selection. Optional `filters` lists the distinct row reruns it accepts (`suite`, `case`).
+Omitting the list offers whole-run rerun only. The host invokes the runner with
+`{runID,data?,project?,suite?,case?}` and its workspace context. Row reruns carry the
+reported project and exact suite/case names; the backend resolves these within its
+original data. The original selection remains available for whole-run reruns.
+
+The runner reports bounded progress messages through function progress. Stop and the
+30-minute deadline cancel that invocation using the existing function protocol. On normal
+completion it returns `{exitCode,testResults}` with one inline `litheTestResults` version
+0 report. The serialized reply must fit the function-result limit (1 MiB). The host
+validates and aggregates the report in Core and publishes the final tree once.
+A thrown error, timeout or cancellation has its own terminal outcome without invented
+per-case statuses. Permission, ownership, result paging and editor refresh follow the
+same rules as build-backed sessions.
+
 ### Run and debug sessions
 
 A backend can start a session that the host presents as its own: a Run session

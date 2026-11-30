@@ -151,6 +151,11 @@ pub(super) fn dispatch(command: BuildCommand, id: Option<String>, payload: Value
             payload,
             crate::build::build_decode_model_command::<Manifest>,
         ),
+        BuildCommand::DecodeInlineTestResults => plugin_response(
+            id,
+            payload,
+            crate::build::build_decode_inline_test_results_command,
+        ),
         BuildCommand::DecodeTestResults => plugin_response(
             id,
             payload,

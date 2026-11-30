@@ -468,7 +468,7 @@ export interface Host {
   };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
   readonly tests: {
-    start: Scoped<{buildSystemID: string; root: string; project?: string; target?: string; suite?: string; case?: string; onFinish: string}, {runID: string}>;
+    start: Scoped<({buildSystemID: string; root: string; target?: string} | {runner: string; data?: unknown; filters?: ('suite'|'case')[]}) & {project?: string; suite?: string; case?: string; onFinish: string}, {runID: string}>;
     results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
   };
   readonly window: {

@@ -608,6 +608,7 @@ or removing a command fails until the table changes in the same commit.
 | `build.decodeRunEntrypoints` | Validate and deduplicate the run entrypoints a Provider named |
 | `build.dependencyPlan` | Expand the command that prints a project's dependency tree, or the request a build provider answers |
 | `build.decodeModel` | Decode model output or a provider result into projects, targets, tasks, content roots, option values, and run entries |
+| `build.decodeInlineTestResults` | Decode an inline `litheTestResults` version 0 report from an independent test runner. Returns the same results envelope and workspace-relative locations as provider reports. |
 | `build.decodeTestResults` | Decode a test run's reports and output into per-case results and a summary |
 | `build.decodeDiagnostics` | Decode build output into workspace file diagnostics |
 | `build.decodeDependencies` | Decode dependency output or a provider result into one project's bounded tree |

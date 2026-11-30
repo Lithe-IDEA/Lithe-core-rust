@@ -442,6 +442,13 @@ pub fn build_decode_test_results_command<M: BuildManifest>(
     )
 }
 
+/// Decodes a standalone runner's inline canonical report under its workspace root.
+pub fn build_decode_inline_test_results_command(payload: Value) -> Result<Value, CoreError> {
+    Ok(outcome(
+        outputs::inline_test_results(&payload, ".").map(|results| ("results", results)),
+    ))
+}
+
 /// `build.decodeDiagnostics`: file diagnostics from process output.
 pub fn build_decode_diagnostics_command<M: BuildManifest>(
     payload: Value,

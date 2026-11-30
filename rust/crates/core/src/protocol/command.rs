@@ -607,6 +607,8 @@ pub enum BuildCommand {
     DecodeModel,
     /// Normalizes build test results (`build.decodeTestResults`).
     DecodeTestResults,
+    /// Normalizes one inline native Tests report without a build-system declaration.
+    DecodeInlineTestResults,
     /// Normalizes build diagnostics from process output (`build.decodeDiagnostics`).
     DecodeDiagnostics,
     /// Normalizes a project's dependency tree (`build.decodeDependencies`).
@@ -1486,6 +1488,9 @@ impl CoreCommand {
             "build.decodeRunEntrypoints" => Some(Self::Build(BuildCommand::DecodeRunEntrypoints)),
             "build.dependencyPlan" => Some(Self::Build(BuildCommand::DependencyPlan)),
             "build.decodeModel" => Some(Self::Build(BuildCommand::DecodeModel)),
+            "build.decodeInlineTestResults" => {
+                Some(Self::Build(BuildCommand::DecodeInlineTestResults))
+            }
             "build.decodeTestResults" => Some(Self::Build(BuildCommand::DecodeTestResults)),
             "build.decodeDiagnostics" => Some(Self::Build(BuildCommand::DecodeDiagnostics)),
             "build.decodeDependencies" => Some(Self::Build(BuildCommand::DecodeDependencies)),

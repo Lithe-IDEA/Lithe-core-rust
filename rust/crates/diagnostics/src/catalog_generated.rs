@@ -1867,6 +1867,20 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "Lithe",
     },
     EventMetadata {
+        id: "run.tests.state_changed",
+        channel: "run",
+        level: LogLevel::Info,
+        message: "Native Tests run {run} reached {stage}",
+        fields: &[
+            FieldMetadata { name: "outcome", field_type: FieldType::Token, required: false, description: "Core verdict or stable failure category when the test run ends", reason: None },
+            FieldMetadata { name: "run", field_type: FieldType::Token, required: true, description: "Host-generated run ID returned to the originating plugin session", reason: None },
+            FieldMetadata { name: "stage", field_type: FieldType::Token, required: true, description: "Stable lifecycle stage of this test run: accepted, stop_requested or finished", reason: None },
+        ],
+        span: None,
+        rate: 600,
+        owner: "Lithe",
+    },
+    EventMetadata {
         id: "terminal.input.failed",
         channel: "terminal",
         level: LogLevel::Debug,

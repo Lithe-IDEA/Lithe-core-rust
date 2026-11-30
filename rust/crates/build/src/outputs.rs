@@ -397,17 +397,14 @@ pub(crate) fn decode_test_results(
         None => root.clone(),
     };
     decode::bounded_text(&request.output)?;
-    let mut coverage = Vec::new();
     let cases = match source {
         TestResultsSource::Provider => {
-            let (cases, scopes) = provider_test_cases(
+            return inline_test_results(
                 request.result.as_ref().ok_or_else(|| {
                     decode::invalid_output("The provider returned no test report.")
                 })?,
                 &root,
-            )?;
-            coverage = scopes;
-            cases
+            );
         }
         TestResultsSource::JunitXml { reports } => report_cases(
             &workspace,
@@ -424,6 +421,17 @@ pub(crate) fn decode_test_results(
             |text, base| canonical_cases(text, &workspace, base),
         ),
     };
+    Ok(summarize_results(cases, Vec::new()))
+}
+
+/// Decodes the same inline report for a build provider and for a standalone plugin runner.
+/// Filenames are workspace-relative. Reading or searching the workspace is unnecessary.
+pub(crate) fn inline_test_results(value: &Value, root: &str) -> Validation<Value> {
+    let (cases, coverage) = provider_test_cases(value, root)?;
+    Ok(summarize_results(cases, coverage))
+}
+
+fn summarize_results(cases: Vec<TestCaseResult>, coverage: Vec<TestCoverage>) -> Value {
     let cases = aggregate(cases);
     let summary = summary(&cases);
     let mut result = json!({
@@ -434,7 +442,22 @@ pub(crate) fn decode_test_results(
     if !coverage.is_empty() {
         result["coverage"] = json!(coverage);
     }
-    Ok(result)
+    result
+}
+
+#[cfg(test)]
+mod inline_runner_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_report_uses_provider_validation_and_outcomes() {
+        let mut report = json!({"format":"litheTestResults","version":0,"tests":[{"suite":"cart","case":"add","status":"failed","path":"tests/cart.txt","line":2},{"suite":"cart","case":"add","status":"passed"}]});
+        let results = inline_test_results(&report, ".").unwrap();
+        assert_eq!(results["tests"][0]["invocations"], 2);
+        assert_eq!(results["summary"]["failed"], 1);
+        report["tests"][0]["path"] = json!("../outside");
+        assert!(inline_test_results(&report, ".").is_err());
+    }
 }
 
 /// Validates an inline report without opening report files or inferring tool semantics.

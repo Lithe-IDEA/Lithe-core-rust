@@ -3,6 +3,31 @@
   "root": "run",
   "events": [
     {
+      "id": "run.tests.state_changed",
+      "channel": "run",
+      "level": "info",
+      "message": "Native Tests run {run} reached {stage}",
+      "fields": {
+        "run": {
+          "type": "token",
+          "required": true,
+          "description": "Host-generated run ID returned to the originating plugin session"
+        },
+        "stage": {
+          "type": "token",
+          "required": true,
+          "description": "Stable lifecycle stage of this test run: accepted, stop_requested or finished"
+        },
+        "outcome": {
+          "type": "token",
+          "required": false,
+          "description": "Core verdict or stable failure category when the test run ends"
+        }
+      },
+      "rate": 600,
+      "owner": "Lithe"
+    },
+    {
       "id": "run.process.execution",
       "channel": "run",
       "level": "info",
