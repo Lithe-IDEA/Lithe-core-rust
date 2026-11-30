@@ -482,6 +482,8 @@ pub enum DebugCommand {
 #[derive(Debug, Clone)]
 /// The `keymap.*` commands; their names live in [`CoreCommand::parse`].
 pub enum KeymapCommand {
+    /// Queries portable navigation/debug defaults and IntelliJ action mappings.
+    WorkbenchActions,
     /// Validates a normalized shortcut import against the host's action catalog.
     DecodeImport,
     /// Plans the selected provider's declared shortcut source inputs.
@@ -1705,6 +1707,7 @@ impl CoreCommand {
             "editor.recent.reduce" => Some(Self::Editor(EditorCommand::RecentReduce)),
             "editor.recovery.decide" => Some(Self::Editor(EditorCommand::RecoveryDecide)),
             "keymap.schemes.reduce" => Some(Self::Keymap(KeymapCommand::SchemesReduce)),
+            "keymap.workbenchActions" => Some(Self::Keymap(KeymapCommand::WorkbenchActions)),
             "editor.planTextEdits" => Some(Self::Editor(EditorCommand::PlanTextEdits)),
             "editor.parseNavigationInput" => {
                 Some(Self::Editor(EditorCommand::ParseNavigationInput))
