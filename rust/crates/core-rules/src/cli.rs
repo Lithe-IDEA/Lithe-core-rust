@@ -24,7 +24,14 @@ struct LaunchRequest {
     args: Vec<String>,
 }
 
-/// Resolves help, version, a single path and the launcher's internal detach marker.
+/// Resolves help, version, a single path and the leading launch markers.
+///
+/// Markers are recognized only in this order, before the path: `--cli` (the
+/// managed launcher's process, which only starts a detached GUI child), then
+/// `--new-window`, then `--`. `handOff` asks the host to give a window launch to
+/// the copy already running on the same user data instead of opening a second
+/// workbench beside it; `--new-window` launches, and the launcher process
+/// itself, keep their own process.
 pub fn plan_launch_json(payload: Value) -> Result<Value, RuleError> {
     let request: LaunchRequest =
         serde_json::from_value(payload).map_err(|_| invalid("Invalid CLI arguments"))?;
@@ -37,14 +44,9 @@ pub fn plan_launch_json(payload: Value) -> Result<Value, RuleError> {
         return Err(invalid("CLI arguments exceed their bounds"));
     }
     let mut args = request.args.as_slice();
-    let detach = args.first().is_some_and(|s| s == "--cli");
-    if detach {
-        args = &args[1..];
-    }
-    let literal = args.first().is_some_and(|s| s == "--");
-    if literal {
-        args = &args[1..];
-    }
+    let detach = take_marker(&mut args, "--cli");
+    let new_window = take_marker(&mut args, "--new-window");
+    let literal = take_marker(&mut args, "--");
     let (action, path) = match args {
         [] => ("welcome", ""),
         [arg] if !literal && (arg == "--help" || arg == "-h") => ("help", ""),
@@ -52,7 +54,23 @@ pub fn plan_launch_json(payload: Value) -> Result<Value, RuleError> {
         [arg] if !arg.is_empty() && (literal || !arg.starts_with('-')) => ("open", arg.as_str()),
         _ => return Err(invalid("Expected one file or folder path")),
     };
-    Ok(json!({"action": action, "path": path, "detach": detach}))
+    let hand_off = !detach && !new_window && matches!(action, "welcome" | "open");
+    Ok(json!({
+        "action": action,
+        "path": path,
+        "detach": detach,
+        "newWindow": new_window,
+        "handOff": hand_off,
+    }))
+}
+
+/// Drops `marker` from the front of `args` and reports whether it was there.
+fn take_marker(args: &mut &[String], marker: &str) -> bool {
+    let present = args.first().is_some_and(|arg| arg == marker);
+    if present {
+        *args = &args[1..];
+    }
+    present
 }
 
 #[derive(Deserialize)]
@@ -271,6 +289,37 @@ mod tests {
         assert!(commands.contains(&json!("terminal.new")));
         assert!(commands.contains(&json!("tool.terminal")));
         assert!(!commands.contains(&json!("search.files")));
+    }
+
+    /// A window launch hands off to the running copy unless it asked for a
+    /// window of its own; a second process on the same user data would open a
+    /// second workbench and race the first one's saved state.
+    #[test]
+    fn window_launches_hand_off_unless_a_new_window_is_requested() {
+        let plan = |args: &[&str]| plan_launch_json(json!({ "args": args })).unwrap();
+        let welcome = plan(&[]);
+        assert_eq!(welcome["handOff"], true);
+        assert_eq!(welcome["newWindow"], false);
+        let opened = plan(&["--", "/work/project"]);
+        assert_eq!(opened["action"], "open");
+        assert_eq!(opened["handOff"], true);
+        // The launcher's own process only starts the GUI child, which hands off.
+        let launcher = plan(&["--cli", "/work/project"]);
+        assert_eq!(launcher["detach"], true);
+        assert_eq!(launcher["handOff"], false);
+        let window = plan(&["--new-window", "--", "/work/project"]);
+        assert_eq!(window["path"], "/work/project");
+        assert_eq!(window["newWindow"], true);
+        assert_eq!(window["handOff"], false);
+        let typed = plan(&["--cli", "--new-window", "--", "-notes.md"]);
+        assert_eq!(typed["path"], "-notes.md");
+        assert_eq!(typed["detach"], true);
+        assert_eq!(typed["newWindow"], true);
+        assert_eq!(plan(&["--help"])["handOff"], false);
+        assert_eq!(plan(&["--version"])["handOff"], false);
+        // Markers are positional: after `--` the marker is the path itself.
+        assert_eq!(plan(&["--", "--new-window"])["path"], "--new-window");
+        assert!(plan_launch_json(json!({"args": ["--new-window", "--cli", "x"]})).is_err());
     }
 
     #[test]

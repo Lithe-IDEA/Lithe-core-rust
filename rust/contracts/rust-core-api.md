@@ -9080,9 +9080,16 @@ directories explicitly observed as missing.
 
 `application.cli.planLaunch` accepts `{args: string[]}` (at most four arguments,
 32768 bytes each). It returns `{action: "welcome"|"open"|"help"|"version", path,
-detach}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
+detach, newWindow, handOff}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
 `--help` and `-v` / `--version` are supported. The managed launcher prepends
-`--cli`, requesting a detached GUI child. Invalid or ambiguous arguments fail
+`--cli`, requesting a detached GUI child. Launch markers are recognized only
+before the path and only in the order `--cli`, `--new-window`, `--`.
+`--new-window` marks a process the host started to show another window; such a
+process keeps its own window. `handOff` is true for `welcome` and `open` launches
+that carry neither marker: the host hands them to the copy already running on
+the same user data, which shows its window and opens the path there, and starts
+its own workbench only when no copy answers. The detaching launcher, help and
+version never hand off. Invalid or ambiguous arguments fail
 with `invalid_request`, before a window or plugin service is created.
 
 `application.cli.openTarget` accepts the native observation `{kind: "file"|
