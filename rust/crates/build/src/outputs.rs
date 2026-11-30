@@ -445,21 +445,6 @@ fn summarize_results(cases: Vec<TestCaseResult>, coverage: Vec<TestCoverage>) ->
     result
 }
 
-#[cfg(test)]
-mod inline_runner_tests {
-    use super::*;
-
-    #[test]
-    fn standalone_report_uses_provider_validation_and_outcomes() {
-        let mut report = json!({"format":"litheTestResults","version":0,"tests":[{"suite":"cart","case":"add","status":"failed","path":"tests/cart.txt","line":2},{"suite":"cart","case":"add","status":"passed"}]});
-        let results = inline_test_results(&report, ".").unwrap();
-        assert_eq!(results["tests"][0]["invocations"], 2);
-        assert_eq!(results["summary"]["failed"], 1);
-        report["tests"][0]["path"] = json!("../outside");
-        assert!(inline_test_results(&report, ".").is_err());
-    }
-}
-
 /// Validates an inline report without opening report files or inferring tool semantics.
 fn provider_test_cases(
     value: &Value,
@@ -1139,4 +1124,19 @@ pub(crate) fn sync_fingerprint(
         "fingerprint": format!("{:x}", hasher.finalize()),
         "watch": files,
     }))
+}
+
+#[cfg(test)]
+mod inline_runner_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_report_uses_provider_validation_and_outcomes() {
+        let mut report = json!({"format":"litheTestResults","version":0,"tests":[{"suite":"cart","case":"add","status":"failed","path":"tests/cart.txt","line":2},{"suite":"cart","case":"add","status":"passed"}]});
+        let results = inline_test_results(&report, ".").unwrap();
+        assert_eq!(results["tests"][0]["invocations"], 2);
+        assert_eq!(results["summary"]["failed"], 1);
+        report["tests"][0]["path"] = json!("../outside");
+        assert!(inline_test_results(&report, ".").is_err());
+    }
 }

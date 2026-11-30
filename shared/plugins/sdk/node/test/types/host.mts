@@ -20,6 +20,10 @@ backend.function('query.run', async (_params, context) => {
   await context.host.credentials.set('connection.prod', secret ?? '');
   const workspace: ContextReference | null = context.workspaceContext;
   if (!workspace) return null;
+  const { runID } = await context.host.tests.start(workspace, { runner: 'tests.run', filters: ['case'], onFinish: 'tests.done' });
+  const page = await context.host.tests.results(workspace, { runID });
+  const status: string | undefined = page.tests[0]?.status;
+  void status;
   const { folders } = await context.host.workspace.getFolders(workspace);
   const root = folders[0];
   if (!root) return null;

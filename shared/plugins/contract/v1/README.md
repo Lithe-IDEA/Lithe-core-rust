@@ -5636,7 +5636,7 @@ The build instance must belong to the caller. `root` is its workspace-relative r
 (`.` for the workspace). Project and target are model IDs. A target must belong to the
 selected project. Suite and case selectors are opaque strings, limited to 4096 UTF-8
 bytes each. The declared test scopes and filters govern planning and row reruns.
-An already occupied project returns `plugin.host.busy`. Missing instances and projects
+A project running a test or still delivering its preceding plugin callback returns `plugin.host.busy`. This bounds retained reports and preserves completion order. Missing instances and projects
 return `plugin.host.notFound`; an incompatible target returns `plugin.host.preconditionFailed`.
 An untrusted project returns `plugin.host.permissionDenied`; unsupported authority returns
 `plugin.host.authorityUnsupported`. Expired contexts use `plugin.host.contextExpired`.
