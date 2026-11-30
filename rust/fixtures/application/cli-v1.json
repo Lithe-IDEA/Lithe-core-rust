@@ -3,7 +3,8 @@
   "launch": [
     {
       "args": [],
-      "action": "welcome"
+      "action": "welcome",
+      "handOff": true
     },
     {
       "args": [
@@ -12,6 +13,39 @@
       ],
       "action": "open",
       "detach": true
+    },
+    {
+      "args": [
+        "--",
+        "/work/project"
+      ],
+      "action": "open",
+      "handOff": true
+    },
+    {
+      "args": [
+        "--new-window",
+        "--",
+        "/work/project"
+      ],
+      "action": "open",
+      "newWindow": true
+    },
+    {
+      "args": [
+        "--cli",
+        "--new-window",
+        "notes.md"
+      ],
+      "action": "open",
+      "detach": true,
+      "newWindow": true
+    },
+    {
+      "args": [
+        "--version"
+      ],
+      "action": "version"
     }
   ],
   "targets": [

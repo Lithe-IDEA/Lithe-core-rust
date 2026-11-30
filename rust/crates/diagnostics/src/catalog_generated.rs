@@ -228,7 +228,7 @@ pub static EVENTS: &[EventMetadata] = &[
         message: "User action {action} performed",
         fields: &[
             FieldMetadata { name: "action", field_type: FieldType::Token, required: true, description: "Stable id of the user action that started the work, never a localized menu or button title", reason: None },
-            FieldMetadata { name: "surface", field_type: FieldType::Token, required: true, description: "UI surface that invoked the action: menu, shortcut, palette, toolbar, button, context_menu, notification, plugin or drag_drop", reason: None },
+            FieldMetadata { name: "surface", field_type: FieldType::Token, required: true, description: "UI surface that invoked the action (launch is a later start of the app that the running copy took over): menu, shortcut, palette, toolbar, button, context_menu, notification, plugin, drag_drop or launch", reason: None },
         ],
         span: None,
         rate: 600,

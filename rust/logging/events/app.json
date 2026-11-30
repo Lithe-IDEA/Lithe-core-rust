@@ -543,7 +543,7 @@
         "surface": {
           "type": "token",
           "required": true,
-          "description": "UI surface that invoked the action: menu, shortcut, palette, toolbar, button, context_menu, notification, plugin or drag_drop"
+          "description": "UI surface that invoked the action (launch is a later start of the app that the running copy took over): menu, shortcut, palette, toolbar, button, context_menu, notification, plugin, drag_drop or launch"
         }
       },
       "rate": 600,
