@@ -47,6 +47,7 @@ mod history_events;
 mod installed_lifecycle;
 mod installed_versions;
 mod keymap_import;
+mod keymap_workbench;
 mod language_server_sessions;
 mod lsp_policy;
 mod managed_runtimes;

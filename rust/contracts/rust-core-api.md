@@ -758,6 +758,7 @@ or removing a command fails until the table changes in the same commit.
 | `editor.recent.reduce` | Reduce and queries bounded recent-file history |
 | `editor.recovery.decide` | Decide how a native checkpoint should recover |
 | `keymap.schemes.reduce` | Reduce named shortcut schemes (from `lithe-core-rules`) |
+| `keymap.workbenchActions` | Query navigation/debug defaults, IntelliJ action identities and session-dependent debug controls |
 | `editor.planTextEdits` | Validate and order a plugin document edit batch into UTF-16 offsets with the document's line ending |
 | `editor.parseNavigationInput` | Parse a bounded line or line:column input into zero-based editor coordinates |
 | `editor.navigationHistory.reduce` | Reduce one bounded back/forward navigation history event and return the next state plus the location to open |
@@ -8934,6 +8935,15 @@ No third-party keymap import or plugin protocol change is introduced. The reduce
 lives in the pure crate `rust/crates/core-rules`.
 
 Executable vectors: `rust/fixtures/editor/ide-essentials-v1.json` (C ABI tests).
+
+`keymap.workbenchActions` takes a `platform` of `macos`, `windows` or `linux` and an
+optional `debug` object with `active`, `state` and `threadResumed`. It returns
+`defaults` (portable chords by action ID), `ideaActions` (IDEA ID to workbench ID)
+and `enabledDebugActions`. An active session can stop, a running one can pause, and
+a paused one can continue or step. A resumed selected thread cannot step. Hosts keep
+the static catalog and only refresh availability when the observed debug state changes.
+
+Executable vectors: `rust/fixtures/keymap/workbench-actions-v1.json`.
 
 ## Notification read state
 
