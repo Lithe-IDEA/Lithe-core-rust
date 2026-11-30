@@ -459,7 +459,6 @@ impl BackendLink for FakeLink {
 /// A runtime with the synthetic plugin configured, a tool file, a working
 /// directory and a session cache, driven as a user request.
 struct Harness {
-    dir: TempDir,
     runtime: Arc<Runtime>,
     link: Arc<FakeLink>,
     host: Host,
@@ -468,6 +467,8 @@ struct Harness {
     /// The last event sequence [`Harness::next_event`] looked at.
     cursor: u64,
     trace: Option<trace::Context>,
+    // Drop the runtime and its SQLite handles before removing the test directory on Windows.
+    dir: TempDir,
 }
 
 impl Harness {
@@ -1718,6 +1719,49 @@ fn records_sync_list_search_read_and_sum_through_the_plugin() {
     assert_eq!(
         harness.run("agentSessions.list", json!({}))["sessions"],
         json!([])
+    );
+}
+
+#[test]
+fn hourly_stats_match_the_shared_desktop_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/ai/agent-usage-hours-v1.json"
+    ))
+    .expect("hourly stats fixture");
+    let harness = Harness::new("hourly-stats", ALL_GRANTS);
+    let at = fixture["callStartMs"].as_i64().expect("fixture call start");
+    write_session_file(&harness, at);
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    for case in fixture["cases"].as_array().expect("hourly stats cases") {
+        let mut query = case["query"].clone();
+        let host = harness.run("agentSessions.stats", query.clone());
+        let plugin = harness
+            .answer(AGENTS_USAGE, query.clone())
+            .expect("hourly usage");
+        assert_eq!(host["summaries"], plugin["summaries"]);
+        assert_eq!(host["summaries"][0]["key"], case["key"]);
+        assert_eq!(host["summaries"][0]["tokens"]["input"], 100);
+        query["sinceMs"] = json!(at - 1);
+        query["untilMs"] = json!(at);
+        assert_eq!(
+            harness.run("agentSessions.stats", query)["summaries"],
+            json!([])
+        );
+    }
+    let bad = json!({"groupBy": "day", "hourAnchorMs": at});
+    assert_eq!(
+        harness.refused("agentSessions.stats", bad.clone()),
+        "agentSessions.invalidGroup"
+    );
+    assert_eq!(
+        harness
+            .answer(AGENTS_USAGE, bad)
+            .expect_err("anchor without hour")
+            .code,
+        codes::HOST_INVALID_PARAMS
     );
 }
 

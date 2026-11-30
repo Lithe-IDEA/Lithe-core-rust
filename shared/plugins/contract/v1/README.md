@@ -3948,7 +3948,7 @@ host never sees them):
 | --- | --- | --- | --- |
 | `lithe/host/agents/write` | `agents.native` | `{session, lines}` | `{}` |
 | `lithe/host/agents/report` | `agents.native` | `{session, events}` | `{}` |
-| `lithe/host/agents/usage` | `agents.usage.read` | `{sinceMs?, untilMs?, groupBy, utcOffsetSeconds?}` | `{sinceMs, untilMs, summaries, speeds, rateLimits}` |
+| `lithe/host/agents/usage` | `agents.usage.read` | `{sinceMs?, untilMs?, groupBy, utcOffsetSeconds?, hourAnchorMs?}` | `{sinceMs, untilMs, summaries, speeds, rateLimits}` |
 
 - `write` takes 1–256 lines of at most 16 MiB together, none with a line
   break; Core adds the newline. More than 64 writes waiting for the CLI is
@@ -3958,9 +3958,17 @@ host never sees them):
   event of a turn that is not the active one is `-32019`; more than 16
   pending permission requests is `-32014`.
 - `usage` sums the [session records](#session-records) of the agents whose
-  records the user enabled, grouped by `day`, `agent` or `model`, between
+  records the user enabled, grouped by `hour`, `day`, `agent` or `model`, between
   `sinceMs` and `untilMs` (default the 30 days before tomorrow, at most 366
-  days; `utcOffsetSeconds` within ±14 hours sets the day boundary).
+  days; `utcOffsetSeconds` within ±14 hours sets the local calendar boundary).
+  With `groupBy: "hour"`, each summary uses `key: {kind: "hour", startMs}`.
+  The start is an absolute Unix millisecond timestamp. By default the buckets
+  start on the hour at the given fixed offset (UTC if omitted). Optional
+  `hourAnchorMs` aligns hour boundaries to the given Unix millisecond instant.
+  For a rolling window, set it to `sinceMs`. Each bucket spans 3,600,000 ms;
+  the filter includes starts at `sinceMs` and excludes starts at `untilMs`.
+  Only occupied buckets are returned, oldest first. An anchor on another
+  grouping is invalid. Older hosts reject the new grouping or field.
   `speeds` ranks the models of the same calls by median output speed.
   `rateLimits` holds the latest quota windows of the agents the user may run
   or read. While the records are being written the answer is `-32020`; before
@@ -4038,9 +4046,9 @@ Lithe list, search and sum them without the CLI running:
   order?, offset, limit, titles, counts?}` (at most 500), `agentSessions.search {text, agents?,
   sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
-  groupBy, utcOffsetSeconds}` serve the host's own views; `agent` is
-  `<pluginID>/<agentID>`, and `stats` groups by `day`, `agent`, `model`,
-  `session` or `cwd`.
+  groupBy, utcOffsetSeconds, hourAnchorMs?}` serve the host's own views; `agent` is
+  `<pluginID>/<agentID>`, and `stats` groups by `hour`, `day`, `agent`, `model`,
+  `session` or `cwd`. Hour keys and alignment follow the `agents/usage` rules above.
 - `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
   failed?, offset?, limit}` serves the host's request table: the calls the
   filter keeps, most recent first, `limit` 1–500 at an `offset` of at most

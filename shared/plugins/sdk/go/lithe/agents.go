@@ -201,8 +201,11 @@ func (a *Agents) Report(session string, events any) error {
 	return err
 }
 
+// AgentUsageByHour groups usage in hourly buckets identified by key.startMs.
+const AgentUsageByHour = "hour"
+
 // Usage answers { sinceMs, untilMs, summaries, speeds, rateLimits } for
-// { groupBy, sinceMs?, untilMs?, utcOffsetSeconds? }.
+// { groupBy, sinceMs?, untilMs?, utcOffsetSeconds?, hourAnchorMs? }.
 func (a *Agents) Usage(params any) (json.RawMessage, error) {
 	value, err := toValue(params)
 	if err != nil {

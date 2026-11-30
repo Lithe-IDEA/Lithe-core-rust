@@ -265,6 +265,7 @@ class AgentsTest {
         Backend backend = Backend.create("agents-test", null);
         TestHost host = session(backend);
         Host.Agents agents = backend.host().agents();
+        Set<Object> answered = new HashSet<>();
         for (Object raw : list(FIXTURE.get("methods"))) {
             Map<String, Object> entry = object(raw);
             String call = (String) entry.get("call");
@@ -282,11 +283,12 @@ class AgentsTest {
                 pending = agents.usage(object(entry.get("params")));
             }
             Map<String, Object> request = object(entry.get("request"));
-            Map<String, Object> sent = host.waitFor(message -> request.get("method").equals(message.get("method")),
-                    (String) request.get("method"));
+            Map<String, Object> sent = host.waitFor(message -> request.get("method").equals(message.get("method"))
+                    && !answered.contains(message.get("id")), (String) request.get("method"));
+            answered.add(sent.get("id"));
             assertEquals(request.get("params"), sent.get("params"));
             Map<String, Object> answer = call.equals("usage")
-                    ? map("sinceMs", 1L, "untilMs", 2L, "summaries", new ArrayList<>(), "rateLimits", new ArrayList<>())
+                    ? object(entry.get("result"))
                     : map();
             host.send(map("id", sent.get("id"), "result", answer));
             Object result = Fixtures.await(pending, call);

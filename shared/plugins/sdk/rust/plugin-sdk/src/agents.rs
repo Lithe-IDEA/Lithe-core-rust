@@ -172,6 +172,9 @@ pub struct Agents {
 }
 
 impl Agents {
+    /// Hourly usage grouping; each summary key carries its startMs.
+    pub const USAGE_BY_HOUR: &str = "hour";
+
     /// Writes `lines` to the standard input of `session`'s CLI.
     pub fn write<S: AsRef<str>>(&self, session: &str, lines: &[S]) -> Result<(), SdkError> {
         let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
@@ -194,7 +197,7 @@ impl Agents {
     }
 
     /// The usage totals `{ sinceMs, untilMs, summaries, speeds, rateLimits }` for
-    /// `{ groupBy, sinceMs?, untilMs?, utcOffsetSeconds? }`.
+    /// `{ groupBy, sinceMs?, untilMs?, utcOffsetSeconds?, hourAnchorMs? }`.
     pub fn usage(&self, params: Value) -> Result<Value, SdkError> {
         match self.host.request(methods::AGENTS_USAGE, params)? {
             result @ Value::Object(_) => Ok(result),

@@ -315,7 +315,7 @@ fn agent_host_methods_send_the_fixture_requests() {
         assert_eq!(request["method"], case["request"]["method"]);
         assert_eq!(request["params"], case["request"]["params"]);
         let answer = if case["call"] == "usage" {
-            json!({ "sinceMs": 1, "untilMs": 2, "summaries": [], "rateLimits": [] })
+            case["result"].clone()
         } else {
             json!({})
         };

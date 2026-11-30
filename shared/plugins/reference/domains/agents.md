@@ -33,7 +33,7 @@
 
 - 用户逐个 Agent 同意后，Core 才读取 `sessionSources` 声明的目录：只读匹配 `include` 的普通文件，不跟随符号链接；后端的 `scan` 函数把新增的行变成记录，`read` 函数把记录的范围变成标题或消息。
 - Core 缓存记录，负责列表、全文搜索和统计；缓存不存正文，可以删除重建。
-- `lithe/host/agents/usage` 按天、Agent 或模型汇总用户已开启记录的 Agent 的用量，并带上最近的额度窗口。它只给数字和模型名，不含对话正文、标题、会话 ID 或工作目录，适合做跨 Agent 的统计和额度面板。
+- `lithe/host/agents/usage` 按小时、天、Agent 或模型汇总用户已开启记录的 Agent 的用量，并带上最近的额度窗口。它只给数字和模型名，不含对话正文、标题、会话 ID 或工作目录，适合做跨 Agent 的统计和额度面板。
 - `agentSessions.calls` 按时间倒序分页列出 `scan` 报告的每一次调用，带所属 Agent 和调用本身（模型、令牌数等），以及 Core 算出的费用、缓存命中率和速度，供用量页的请求列表和详情使用；不含正文。
 
 ### 资源库：指令、技能、MCP 服务器与 Hooks
@@ -104,7 +104,7 @@ The tool always comes from the plugin's `requiresTools`: the host discovers it a
 
 - Core reads the directories `sessionSources` declares only after the user consents for that agent. It reads only regular files that match `include` and does not follow symbolic links. The backend's `scan` function turns new lines into records, and its `read` function turns recorded ranges into titles or messages.
 - Core caches the records and answers lists, full-text search, and statistics. The cache stores no message text and can be deleted and rebuilt.
-- `lithe/host/agents/usage` sums the usage of the agents whose records the user enabled, by day, agent, or model, with the latest quota windows. It carries only numbers and model names, never conversation text, titles, session IDs, or working directories, so it suits cross-agent statistics and quota panels.
+- `lithe/host/agents/usage` sums the usage of the agents whose records the user enabled, by hour, day, agent, or model, with the latest quota windows. It carries only numbers and model names, never conversation text, titles, session IDs, or working directories, so it suits cross-agent statistics and quota panels.
 - `agentSessions.calls` pages through every call `scan` reported, most recent first, with its agent and the call itself (model, tokens and so on), plus the cost, cache hit rate and speed Core derives, for the request list and details of a usage page. It carries no message text.
 
 ### The library: instructions, skills, MCP servers and hooks

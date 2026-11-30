@@ -260,7 +260,7 @@ func TestAgentHostMethodsSendTheFixtureRequests(t *testing.T) {
 		eq(t, request["params"], encode(t, at(test, "request", "params")))
 		answer := map[string]any{}
 		if at(test, "call") == "usage" {
-			answer = map[string]any{"sinceMs": 1, "untilMs": 2, "summaries": []any{}, "rateLimits": []any{}}
+			answer = at(test, "result").(map[string]any)
 		}
 		host.reply(request, answer)
 		must(t, within(t, done))

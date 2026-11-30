@@ -1020,7 +1020,9 @@ export interface AgentSessionHandle {
 export type AgentSessionEvent = JsonObject & { kind: string };
 
 export interface AgentUsageParams {
-  groupBy: 'day' | 'agent' | 'model';
+  groupBy: 'hour' | 'day' | 'agent' | 'model';
+  /** For hour grouping, aligns 60-minute buckets to this Unix millisecond instant. */
+  hourAnchorMs?: number;
   sinceMs?: number;
   untilMs?: number;
   utcOffsetSeconds?: number;

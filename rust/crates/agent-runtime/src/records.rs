@@ -654,16 +654,23 @@ impl Records {
             group_by: String,
             #[serde(default)]
             utc_offset_seconds: i32,
+            #[serde(default)]
+            hour_anchor_ms: Option<i64>,
         }
         let request: StatsRequest = crate::decode(payload)?;
-        let group_by = parse_group_by(&request.group_by, request.utc_offset_seconds, true)
-            .ok_or_else(|| {
-                refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentSessions.invalidGroup",
-                    "Group by day, agent, model, session or cwd.",
-                )
-            })?;
+        let group_by = parse_group_by(
+            &request.group_by,
+            request.utc_offset_seconds,
+            request.hour_anchor_ms,
+            true,
+        )
+        .ok_or_else(|| {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidGroup",
+                "Group by hour, day, agent, model, session or cwd. Only hour accepts hourAnchorMs.",
+            )
+        })?;
         let (summaries, speeds) = match allowed_agents(runtime, request.agents) {
             None => (json!([]), json!([])),
             Some(agents) => {
@@ -791,7 +798,7 @@ impl Records {
     }
 
     /// Answers `lithe/host/agents/usage` for a plugin granted
-    /// `agents.usage.read`: totals of the readable agents, grouped by day,
+    /// `agents.usage.read`: totals of the readable agents, grouped by hour, day,
     /// agent or model, the models' median output speeds, and the agents'
     /// rate limits. It carries no conversation text,
     /// titles, session IDs or directories. Runs with the asking backend's
@@ -807,19 +814,30 @@ impl Records {
             group_by: String,
             #[serde(default)]
             utc_offset_seconds: i32,
+            #[serde(default)]
+            hour_anchor_ms: Option<i64>,
         }
         let invalid = |message: &str| AgentHostFailure::new(codes::HOST_INVALID_PARAMS, message);
         let request: UsageRequest = serde_json::from_value(params.clone())
             .map_err(|error| invalid(&format!("Invalid usage request: {error}")))?;
-        let group_by = parse_group_by(&request.group_by, request.utc_offset_seconds, false)
-            .ok_or_else(|| invalid("Group usage by day, agent or model."))?;
+        let group_by = parse_group_by(
+            &request.group_by,
+            request.utc_offset_seconds,
+            request.hour_anchor_ms,
+            false,
+        )
+        .ok_or_else(|| {
+            invalid("Group usage by hour, day, agent or model. Only hour accepts hourAnchorMs.")
+        })?;
         let until_ms = request
             .until_ms
             .unwrap_or_else(|| now_ms() + MILLISECONDS_PER_DAY);
         let since_ms = request
             .since_ms
-            .unwrap_or(until_ms - 30 * MILLISECONDS_PER_DAY);
-        if since_ms >= until_ms || until_ms - since_ms > MAX_USAGE_DAYS * MILLISECONDS_PER_DAY {
+            .unwrap_or_else(|| until_ms.saturating_sub(30 * MILLISECONDS_PER_DAY));
+        if since_ms >= until_ms
+            || until_ms.saturating_sub(since_ms) > MAX_USAGE_DAYS * MILLISECONDS_PER_DAY
+        {
             return Err(invalid("The usage range is empty or longer than 366 days."));
         }
         let agents: Vec<String> = runtime
@@ -1066,11 +1084,21 @@ fn add_agent_ids(value: &mut Value, key: &str) {
     }
 }
 
-fn parse_group_by(name: &str, utc_offset_seconds: i32, host: bool) -> Option<GroupBy> {
-    if !(-14 * 3600..=14 * 3600).contains(&utc_offset_seconds) {
+fn parse_group_by(
+    name: &str,
+    utc_offset_seconds: i32,
+    hour_anchor_ms: Option<i64>,
+    host: bool,
+) -> Option<GroupBy> {
+    if !(-14 * 3600..=14 * 3600).contains(&utc_offset_seconds)
+        || (hour_anchor_ms.is_some() && name != "hour")
+    {
         return None;
     }
     match name {
+        "hour" => Some(GroupBy::Hour {
+            anchor_ms: hour_anchor_ms.unwrap_or(-i64::from(utc_offset_seconds) * 1000),
+        }),
         "day" => Some(GroupBy::Day { utc_offset_seconds }),
         "agent" => Some(GroupBy::Agent),
         "model" => Some(GroupBy::Model),

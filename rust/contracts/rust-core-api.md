@@ -496,7 +496,7 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity and the whole list's counts, or find one by its ID |
 | `agentSessions.search` | Search recorded agent session text |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
-| `agentSessions.stats` | Sum recorded agent usage with the latest rate limits |
+| `agentSessions.stats` | Sum recorded agent usage with the latest rate limits; `groupBy: "hour"` returns sparse `{kind: "hour", startMs}` keys aligned to the fixed UTC offset or optional `hourAnchorMs` |
 | `agentSessions.calls` | List a page of recorded agent calls, most recent first, with their cost, cache hit rate and speed |
 | `agentLibrary.configure` | Open the agent library in the platform's application data |
 | `agentLibrary.read` | Read the library and what each configurable agent's instructions, skills, MCP servers and hooks hold |

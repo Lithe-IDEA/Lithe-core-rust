@@ -147,7 +147,7 @@ test('agent host methods send the fixture requests', async () => {
       entry.request.method,
     );
     assert.deepEqual(request.params, entry.request.params);
-    const answer = entry.call === 'usage' ? { sinceMs: 1, untilMs: 2, summaries: [], rateLimits: [] } : {};
+    const answer = entry.result ?? {};
     host.send({ id: request.id, result: answer });
     assert.deepEqual(await withTimeout(call, entry.call), entry.call === 'usage' ? answer : undefined);
   }

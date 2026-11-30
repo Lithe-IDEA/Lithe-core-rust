@@ -99,8 +99,19 @@
     },
     {
       "call": "usage",
+      "result": { "sinceMs": 1764460800000, "untilMs": 1764547200000, "summaries": [], "rateLimits": [] },
       "params": { "groupBy": "day", "sinceMs": 1764460800000, "utcOffsetSeconds": 28800 },
       "request": { "method": "lithe/host/agents/usage", "params": { "groupBy": "day", "sinceMs": 1764460800000, "utcOffsetSeconds": 28800 } }
+    },
+    {
+      "call": "usage",
+      "result": {
+        "sinceMs": 1795948200123, "untilMs": 1796034600123,
+        "summaries": [{ "key": { "kind": "hour", "startMs": 1795948200123 }, "calls": 1, "failedCalls": 0, "compactionCalls": 0, "tokens": { "input": 42, "output": 3, "cacheRead": 0, "cacheWrite5m": 0, "cacheWrite1h": 0, "reasoning": 0 }, "firstStartedAtMs": 1795948200200, "lastStartedAtMs": 1795948200200 }],
+        "speeds": [], "rateLimits": []
+      },
+      "params": { "groupBy": "hour", "sinceMs": 1795948200123, "untilMs": 1796034600123, "hourAnchorMs": 1795948200123 },
+      "request": { "method": "lithe/host/agents/usage", "params": { "groupBy": "hour", "sinceMs": 1795948200123, "untilMs": 1796034600123, "hourAnchorMs": 1795948200123 } }
     }
   ]
 }
