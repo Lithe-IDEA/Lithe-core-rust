@@ -88,6 +88,8 @@ public final class Protocol {
     public static final String HOST_EDITOR_INSERT_TEXT = "lithe/host/editor/insertText";
     public static final String HOST_EDITOR_OPEN = "lithe/host/editor/open";
     public static final String HOST_EDITOR_REVEAL = "lithe/host/editor/reveal";
+    public static final String HOST_TESTS_START = "lithe/host/tests/start";
+    public static final String HOST_TESTS_RESULTS = "lithe/host/tests/results";
     public static final String HOST_WINDOW_SHOW_QUICK_PICK = "lithe/host/window/showQuickPick";
     public static final String HOST_WINDOW_SHOW_INPUT_BOX = "lithe/host/window/showInputBox";
     public static final String HOST_PREVIEW_OPEN_MARKDOWN = "lithe/host/preview/openMarkdown";

@@ -536,6 +536,11 @@ impl Host {
         Terminal { host: self.clone() }
     }
 
+    /// Native test runs owned by this backend session (API-29).
+    pub fn tests(&self) -> Tests {
+        Tests { host: self.clone() }
+    }
+
     pub fn window(&self) -> Window {
         Window { host: self.clone() }
     }
@@ -1316,6 +1321,23 @@ impl Browser {
     ) -> Result<Value, SdkError> {
         self.host
             .scoped(methods::BROWSER_OPEN_EXTERNAL, context, params)
+    }
+}
+
+/// Starts native Tests runs and reads the calling session's result pages.
+pub struct Tests {
+    host: Host,
+}
+
+impl Tests {
+    /// Starts one selection; the completion function receives the run ID and outcome.
+    pub fn start(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::TESTS_START, context, params)
+    }
+
+    /// Reads one page of exact case identities and statuses from a completed run.
+    pub fn results(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::TESTS_RESULTS, context, params)
     }
 }
 

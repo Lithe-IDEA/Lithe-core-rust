@@ -75,6 +75,8 @@ pub(crate) mod methods {
     pub const EDITOR_INSERT_TEXT: &str = "lithe/host/editor/insertText";
     pub const EDITOR_OPEN: &str = "lithe/host/editor/open";
     pub const EDITOR_REVEAL: &str = "lithe/host/editor/reveal";
+    pub const TESTS_START: &str = "lithe/host/tests/start";
+    pub const TESTS_RESULTS: &str = "lithe/host/tests/results";
     pub const WINDOW_SHOW_QUICK_PICK: &str = "lithe/host/window/showQuickPick";
     pub const WINDOW_SHOW_INPUT_BOX: &str = "lithe/host/window/showInputBox";
     pub const PREVIEW_OPEN_MARKDOWN: &str = "lithe/host/preview/openMarkdown";

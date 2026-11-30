@@ -104,6 +104,7 @@
           "browser.open",
           "window.messages",
           "terminal.create",
+          "tests.start",
           "run.start",
           "debug.start",
           "languageServer.request",

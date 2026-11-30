@@ -409,6 +409,10 @@ export function createHost(channel, callSignal, parentOperationId) {
       onExit: async (context, terminalID, onEvent, options) =>
         subscribe(HOST_METHODS.terminalOnExit, { context: contextReference(context), terminalID }, onEvent, options),
     }),
+    tests: Object.freeze({
+      start: scoped(HOST_METHODS.testsStart),
+      results: scoped(HOST_METHODS.testsResults),
+    }),
     window: Object.freeze({
       showQuickPick: scoped(HOST_METHODS.windowShowQuickPick),
       showInputBox: scoped(HOST_METHODS.windowShowInputBox),

@@ -446,6 +446,20 @@ func (h *Host) Browser() *Browser { return &Browser{host: h} }
 // Terminal is integrated native terminals.
 func (h *Host) Terminal() *Terminal { return &Terminal{host: h} }
 
+// Tests provides native test runs scoped to this backend session.
+func (h *Host) Tests() *Tests { return &Tests{host: h} }
+
+// Tests starts runs and reads the cases covered by the completed selection.
+type Tests struct{ host *Host }
+
+func (t *Tests) Start(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return t.host.scoped(methodTestsStart, context, params)
+}
+
+func (t *Tests) Results(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return t.host.scoped(methodTestsResults, context, params)
+}
+
 // Window is messages in the window.
 func (h *Host) Window() *Window { return &Window{host: h} }
 

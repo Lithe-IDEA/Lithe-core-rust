@@ -213,6 +213,7 @@ public final class Host {
     private final Editor editor = new Editor();
     private final Preview preview = new Preview();
     private final Browser browser = new Browser();
+    private final Tests tests = new Tests();
     private final Window window = new Window();
     private final Functions functions = new Functions();
 
@@ -305,6 +306,11 @@ public final class Host {
 
     public Terminal terminal() {
         return new Terminal();
+    }
+
+    /** Native test runs owned by this backend session. */
+    public Tests tests() {
+        return tests;
     }
 
     public Window window() {
@@ -720,6 +726,19 @@ public final class Host {
             catch (PluginSdkError error) { return failed(error); }
             return channel.subscribe(Protocol.HOST_TERMINAL_ON_EXIT, message, null, scope);
         }
+    }
+
+    /** Runs tests and reads completed case statuses. */
+    public final class Tests {
+        public CompletableFuture<Map<String,Object>> start(Map<String,?> context, Map<String,?> params) {
+            return scoped(Protocol.HOST_TESTS_START, context, params);
+        }
+
+        public CompletableFuture<Map<String,Object>> results(Map<String,?> context, Map<String,?> params) {
+            return scoped(Protocol.HOST_TESTS_RESULTS, context, params);
+        }
+
+        private Tests() {}
     }
 
     /**

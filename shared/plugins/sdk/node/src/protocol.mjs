@@ -40,6 +40,8 @@ export const METHODS = Object.freeze({
  * method, and `getCapabilities` says which ones this session may call.
  */
 export const HOST_METHODS = Object.freeze({
+  testsStart: 'lithe/host/tests/start',
+  testsResults: 'lithe/host/tests/results',
   windowShowQuickPick: 'lithe/host/window/showQuickPick',
   windowShowInputBox: 'lithe/host/window/showInputBox',
   previewOpenMarkdown: 'lithe/host/preview/openMarkdown',

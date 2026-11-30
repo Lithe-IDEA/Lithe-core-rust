@@ -467,6 +467,10 @@ export interface Host {
       options?: HostRequestOptions): Promise<Subscription>;
   };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
+  readonly tests: {
+    start: Scoped<{buildSystemID: string; root: string; project?: string; target?: string; suite?: string; case?: string; onFinish: string}, {runID: string}>;
+    results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
+  };
   readonly window: {
     showQuickPick: Scoped<{title?:string;placeholder?:string;items:QuickPickItem[];canPickMany?:boolean},{selectedIDs:string[]}|null>;
     showInputBox: Scoped<{title?:string;prompt?:string;placeholder?:string;value?:string;password?:boolean},{value:string}|null>;
@@ -1117,6 +1121,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText'
   | 'workspaceCreate' | 'workspaceRename' | 'workspaceCopy' | 'workspaceTrash'
   | 'documentsList' | 'documentsGetSnapshot' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
+  | 'testsStart' | 'testsResults'
   | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'
   | 'editorOpen' | 'editorReveal' | 'previewOpenHTML' | 'browserOpenExternal'

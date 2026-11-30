@@ -63,6 +63,8 @@ const (
 	methodEditorInsert               = "lithe/host/editor/insertText"
 	methodEditorOpen                 = "lithe/host/editor/open"
 	methodEditorReveal               = "lithe/host/editor/reveal"
+	methodTestsStart                 = "lithe/host/tests/start"
+	methodTestsResults               = "lithe/host/tests/results"
 	methodWindowShowQuickPick        = "lithe/host/window/showQuickPick"
 	methodWindowShowInputBox         = "lithe/host/window/showInputBox"
 	methodPreviewOpenMarkdown        = "lithe/host/preview/openMarkdown"

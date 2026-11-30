@@ -47,6 +47,8 @@ pub(crate) enum HostParams {
     /// `{ context, rootIDs? }`: a well-formed context reference and at most
     /// 256 distinct root IDs (plan API-40).
     HostPaths,
+    /// Starts tests on a declared build instance or reads a page of its completed results.
+    Tests { results: bool },
     /// Build option lookup or build configuration subscription.
     BuildConfiguration { watch: bool },
     /// Snapshot source listing or one bounded chunk from a selected source.
@@ -369,6 +371,18 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: HOST_SERVICE_WORKSPACE,
         permission: None,
         params: HostParams::Context,
+    },
+    HostMethod {
+        method: "lithe/host/tests/start",
+        service: "tests",
+        permission: Some("tests.start"),
+        params: HostParams::Tests { results: false },
+    },
+    HostMethod {
+        method: "lithe/host/tests/results",
+        service: "tests",
+        permission: Some("tests.start"),
+        params: HostParams::Tests { results: true },
     },
     HostMethod {
         method: "lithe/host/build/getOptions",
@@ -777,6 +791,46 @@ pub(crate) fn capabilities_answer(version: u64, granted: &BTreeSet<String>) -> V
             "notificationBytes": MAX_HOST_NOTIFICATION_BYTES,
         },
     })
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn test_start_and_pages_require_the_declared_grant_and_context() {
+        let method = "lithe/host/tests/start";
+        let mut params: Value = serde_json::from_str(include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/build-providers/native-tests-start.json"
+        )).unwrap();
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &BTreeSet::new())
+                .unwrap_err()
+                .code,
+            codes::HOST_PERMISSION_DENIED
+        );
+        let granted = [method.to_owned(), "lithe/host/tests/results".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted).unwrap(),
+            HostRoute::Forward("tests")
+        );
+        params["case"] = json!("");
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted)
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+        let page = json!({"context":params["context"],"runID":"test-1","offset":10001});
+        assert_eq!(
+            host_request("lithe/host/tests/results", Some(&page), Some(0), &granted)
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+    }
 }
 
 #[cfg(test)]

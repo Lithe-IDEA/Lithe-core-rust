@@ -5620,6 +5620,39 @@ launch the user's Docker CLI with an explicit engine and container ID; another
 tool can launch its interactive client through exactly the same service.
 Neither requires a fake Build/Run provider.
 
+### Native test sessions
+
+API-29 adds two plugin-owned host methods under `tests.start`. Discover them through
+`lithe/host/getCapabilities`. A host without the methods refuses them as unavailable.
+The permission is independent of reading build options and registering editor actions.
+The host requires a live context, its current generation and a trusted local workspace.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `lithe/host/tests/start` | `{context,buildSystemID,root,project?,target?,suite?,case?,onFinish}` | `{runID}` when admitted. Execution continues after this reply. |
+| `lithe/host/tests/results` | `{context,runID,offset?}` | `{tests:[{project?,suite,case,status}],nextOffset?}`. Start at zero and follow `nextOffset` until absent. |
+
+The build instance must belong to the caller. `root` is its workspace-relative root
+(`.` for the workspace). Project and target are model IDs. A target must belong to the
+selected project. Suite and case selectors are opaque strings, limited to 4096 UTF-8
+bytes each. The declared test scopes and filters govern planning and row reruns.
+An already occupied project returns `plugin.host.busy`. Missing instances and projects
+return `plugin.host.notFound`; an incompatible target returns `plugin.host.preconditionFailed`.
+An untrusted project returns `plugin.host.permissionDenied`; unsupported authority returns
+`plugin.host.authorityUnsupported`. Expired contexts use `plugin.host.contextExpired`.
+Unknown fields use `plugin.host.unsupportedOption`, malformed values `plugin.host.invalidParams`.
+
+`onFinish` names a function already registered in the calling backend session. Each run,
+including a Tests-panel rerun, gets a fresh ID. Within the same live session the host calls
+the function once with `{runID,outcome,total}`. Outcome is a Core test verdict, or `error`
+for a planning, launch or decoding failure. The callback may read its case results in
+pages of up to 16 rows while it runs. It returns `{documents:[documentID,...]}` (up to
+128 open document IDs) after updating its marker state, or `{}` if none changed.
+The host then recollects those documents' editor actions. A page belonging to a different
+session or context, or read after the callback returns, yields `plugin.host.notFound`.
+Closing the workspace or ending the backend cancels its run and releases pending work.
+Ordinary runs started from Build or Tests do not call unrelated backends.
+
 ### Run and debug sessions
 
 A backend can start a session that the host presents as its own: a Run session

@@ -164,6 +164,7 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     "window.messages",
     "terminal.create",
     "keymaps.readSelectedSources",
+    "tests.start",
     "run.start",
     "debug.start",
     PERMISSION_LANGUAGE_SERVER_REQUEST,
