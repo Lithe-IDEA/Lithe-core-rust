@@ -8943,6 +8943,8 @@ and `enabledDebugActions`. An active session can stop, a running one can pause, 
 a paused one can continue or step. A resumed selected thread cannot step. Hosts keep
 the static catalog and only refresh availability when the observed debug state changes.
 
+Executable vectors: `rust/fixtures/keymap/workbench-actions-v1.json`.
+
 ## Notification read state
 
 `workbench.notifications.reduceReadState` is a pure synchronous reducer owned by

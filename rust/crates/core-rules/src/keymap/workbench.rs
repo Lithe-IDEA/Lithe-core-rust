@@ -46,6 +46,10 @@ pub fn workbench_actions_json(payload: Value) -> Result<Value, RuleError> {
         Platform::Macos => "meta",
         Platform::Windows | Platform::Linux => "ctrl",
     };
+    let implementation = match request.platform {
+        Platform::Macos => "alt+meta+b",
+        Platform::Windows | Platform::Linux => "ctrl+alt+b",
+    };
     let resume = match request.platform {
         Platform::Macos => "alt+meta+r",
         Platform::Windows | Platform::Linux => "f9",
@@ -65,7 +69,7 @@ pub fn workbench_actions_json(payload: Value) -> Result<Value, RuleError> {
     }
     let defaults = json!({
         "navigate.declaration": [format!("{primary}+b"), "f12"],
-        "navigate.implementation": [format!("alt+{primary}+b")],
+        "navigate.implementation": [implementation],
         "navigate.super": [format!("{primary}+u")],
         "navigate.references": ["shift+f12"],
         "editor.rename": ["f2", "shift+f6"],

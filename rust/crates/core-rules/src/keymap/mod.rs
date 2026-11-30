@@ -26,9 +26,18 @@ mod workbench_tests {
             let result =
                 crate::execute("keymap.workbenchActions", json!({"platform": platform})).unwrap();
             let primary = if platform == "macos" { "meta" } else { "ctrl" };
+            let implementation = if platform == "macos" {
+                "alt+meta+b"
+            } else {
+                "ctrl+alt+b"
+            };
             assert_eq!(
                 result["defaults"]["navigate.declaration"],
                 json!([format!("{primary}+b"), "f12"])
+            );
+            assert_eq!(
+                result["defaults"]["navigate.implementation"],
+                json!([implementation])
             );
             assert_eq!(
                 result["defaults"]["navigate.back"],
