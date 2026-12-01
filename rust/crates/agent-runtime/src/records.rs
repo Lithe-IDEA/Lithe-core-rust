@@ -19,7 +19,9 @@ use crate::catalog::{record_key, split_record_key, CatalogAgent};
 use crate::events::{check_rate_limits, RateLimits, RateWindow, MAX_RATE_WINDOWS};
 use crate::{log, now_ms, Runtime};
 use lithe_agent_sessions::pricing::{call_cost, PriceTable};
-use lithe_agent_sessions::stats::{call_speed, model_name, GroupBy, SpeedRanker, Summarizer};
+use lithe_agent_sessions::stats::{
+    call_speed, model_name, CallSelector, GroupBy, SpeedRanker, Summarizer,
+};
 use lithe_agent_sessions::{
     discover, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery, SessionFilter,
     SessionOrder, SessionParser, SessionSource, SessionStore, MAX_FILTER_DIRECTORIES,
@@ -887,9 +889,21 @@ impl Records {
             until_ms: Option<i64>,
             group_by: String,
             #[serde(default)]
+            split_by: Option<String>,
+            #[serde(default)]
             utc_offset_seconds: i32,
             #[serde(default)]
             hour_anchor_ms: Option<i64>,
+            #[serde(default)]
+            models: Vec<String>,
+            #[serde(default)]
+            providers: Vec<String>,
+            #[serde(default)]
+            failed: Option<bool>,
+            #[serde(default)]
+            search: Option<String>,
+            #[serde(default)]
+            detail: bool,
         }
         let request: StatsRequest = crate::decode(payload)?;
         let group_by = parse_group_by(
@@ -902,9 +916,28 @@ impl Records {
             refusal(
                 ErrorCode::InvalidRequest,
                 "agentSessions.invalidGroup",
-                "Group by hour, day, agent, model, session or cwd. Only hour accepts hourAnchorMs.",
+                "Group by hour, day, agent, model, provider, modelProvider, session, cwd or all. Only hour accepts hourAnchorMs.",
             )
         })?;
+        let split_by = request
+            .split_by
+            .as_deref()
+            .map(|name| {
+                parse_split_by(name).ok_or_else(|| {
+                    refusal(
+                        ErrorCode::InvalidRequest,
+                        "agentSessions.invalidSplit",
+                        "Split by agent, model, provider or modelProvider.",
+                    )
+                })
+            })
+            .transpose()?;
+        let selector = call_selector(
+            request.models,
+            request.providers,
+            request.failed,
+            request.search.as_deref(),
+        )?;
         let (summaries, speeds) = match allowed_agents(runtime, request.agents) {
             None => (json!([]), json!([])),
             Some(agents) => {
@@ -916,7 +949,14 @@ impl Records {
                 };
                 let reader = self.lock_reader();
                 let store = reader.as_ref().ok_or_else(not_configured)?;
-                self.summarize(store, &filter, group_by)?
+                self.summarize(
+                    store,
+                    &filter,
+                    group_by,
+                    split_by,
+                    &selector,
+                    request.detail,
+                )?
             }
         };
         Ok(json!({
@@ -945,7 +985,13 @@ impl Records {
             #[serde(default)]
             model: Option<String>,
             #[serde(default)]
+            models: Vec<String>,
+            #[serde(default)]
+            providers: Vec<String>,
+            #[serde(default)]
             failed: Option<bool>,
+            #[serde(default)]
+            search: Option<String>,
             #[serde(default)]
             offset: usize,
             limit: usize,
@@ -959,6 +1005,13 @@ impl Records {
                 "Ask for 1 to 500 calls at an offset of at most 50000.",
             ));
         }
+        // `model` is the one-model form of `models`; both must hold.
+        let selector = call_selector(
+            request.models,
+            request.providers,
+            request.failed,
+            request.search.as_deref(),
+        )?;
         let Some(agents) = allowed_agents(runtime, request.agents) else {
             return Ok(json!({ "calls": [], "total": 0 }));
         };
@@ -982,12 +1035,7 @@ impl Records {
                     .model
                     .as_deref()
                     .is_some_and(|model| model_name(call) != Some(model))
-                {
-                    return Ok(());
-                }
-                if request
-                    .failed
-                    .is_some_and(|failed| call.error_category.is_some() != failed)
+                    || !selector.keeps(&entry)
                 {
                     return Ok(());
                 }
@@ -1009,18 +1057,32 @@ impl Records {
         Ok(json!({ "calls": calls, "total": total }))
     }
 
-    /// The summaries of the calls `filter` selects, grouped by `group_by`,
-    /// and the models ranked by median output speed over the same calls.
+    /// The summaries of the calls `filter` and `selector` keep, grouped by
+    /// `group_by` and split by `split_by`, with each group's median speed and
+    /// first-token average when `detailed`, and the models ranked by median
+    /// output speed over the same calls.
     fn summarize(
         &self,
         store: &SessionStore,
         filter: &CallFilter,
         group_by: GroupBy,
+        split_by: Option<GroupBy>,
+        selector: &CallSelector,
+        detailed: bool,
     ) -> Result<(Value, Value), CoreError> {
         let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
         let mut summarizer = Summarizer::new(group_by, prices.as_ref());
+        if let Some(split_by) = split_by {
+            summarizer = summarizer.split_by(split_by);
+        }
+        if detailed {
+            summarizer = summarizer.detailed();
+        }
         let mut speeds = SpeedRanker::default();
         store.for_each_call(filter, |entry| {
+            if !selector.keeps(&entry) {
+                return Ok(());
+            }
             summarizer.add(&entry);
             speeds.add(&entry.call);
             Ok(())
@@ -1105,7 +1167,15 @@ impl Records {
                 since_ms: Some(since_ms),
                 until_ms: Some(until_ms),
             };
-            self.summarize(store, &filter, group_by).map_err(|_| {
+            self.summarize(
+                store,
+                &filter,
+                group_by,
+                None,
+                &CallSelector::default(),
+                false,
+            )
+            .map_err(|_| {
                 AgentHostFailure::new(codes::HOST_FAILED, "Could not sum the session records.")
             })?
         };
@@ -1338,8 +1408,61 @@ fn parse_group_by(
         "model" => Some(GroupBy::Model),
         "session" if host => Some(GroupBy::Session),
         "cwd" if host => Some(GroupBy::Cwd),
+        "provider" if host => Some(GroupBy::Provider),
+        "modelProvider" if host => Some(GroupBy::ModelProvider),
+        "all" if host => Some(GroupBy::All),
         _ => None,
     }
+}
+
+/// What a statistics request can split each group by.
+fn parse_split_by(name: &str) -> Option<GroupBy> {
+    match name {
+        "agent" => Some(GroupBy::Agent),
+        "model" => Some(GroupBy::Model),
+        "provider" => Some(GroupBy::Provider),
+        "modelProvider" => Some(GroupBy::ModelProvider),
+        _ => None,
+    }
+}
+
+/// Most models or providers a request may filter by, and the longest name or
+/// search text.
+const MAX_FILTER_NAMES: usize = 64;
+const MAX_FILTER_TEXT_BYTES: usize = 256;
+
+/// The selector of a statistics or calls request, or a refusal when a filter
+/// is too long.
+fn call_selector(
+    models: Vec<String>,
+    providers: Vec<String>,
+    failed: Option<bool>,
+    search: Option<&str>,
+) -> Result<CallSelector, CoreError> {
+    let too_long = |names: &[String]| {
+        names.len() > MAX_FILTER_NAMES
+            || names.iter().any(|name| name.len() > MAX_FILTER_TEXT_BYTES)
+    };
+    if too_long(&models)
+        || too_long(&providers)
+        || search.is_some_and(|text| text.len() > MAX_FILTER_TEXT_BYTES)
+    {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agentSessions.invalidFilter",
+            "Filter by at most 64 models and 64 providers, each name and the search text at most 256 bytes.",
+        ));
+    }
+    let selector = CallSelector {
+        models,
+        providers,
+        failed,
+        words: Vec::new(),
+    };
+    Ok(match search {
+        Some(text) => selector.with_search(text),
+        None => selector,
+    })
 }
 
 /// A session source with its root resolved.

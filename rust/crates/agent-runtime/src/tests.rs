@@ -1766,6 +1766,121 @@ fn hourly_stats_match_the_shared_desktop_fixture() {
 }
 
 #[test]
+fn stats_split_filter_and_detail_the_calls() {
+    let harness = Harness::new("stats-split", ALL_GRANTS);
+    write_session_file(&harness, crate::now_ms());
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+
+    // A day split by model carries the split key and, on request, the group's
+    // median speed and first-token average.
+    let detailed = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "day", "splitBy": "model", "detail": true }),
+    );
+    let summary = &detailed["summaries"][0];
+    assert_eq!(summary["calls"], 1, "{detailed}");
+    assert_eq!(
+        summary["split"],
+        json!({ "kind": "model", "model": "sample-model" }),
+        "{detailed}"
+    );
+    assert_eq!(
+        summary["speed"],
+        json!({ "calls": 1, "medianTokensPerSecond": 150.0, "lowerBound": false }),
+        "{detailed}"
+    );
+    assert_eq!(
+        summary["firstToken"],
+        json!({ "calls": 1, "averageMs": 500.0 }),
+        "{detailed}"
+    );
+    let plain = harness.run("agentSessions.stats", json!({ "groupBy": "day" }));
+    assert!(plain["summaries"][0].get("split").is_none(), "{plain}");
+    assert!(plain["summaries"][0].get("speed").is_none(), "{plain}");
+    assert!(plain["summaries"][0].get("firstToken").is_none(), "{plain}");
+
+    for (group, key) in [
+        ("all", json!({ "kind": "all" })),
+        ("provider", json!({ "kind": "provider" })),
+        (
+            "modelProvider",
+            json!({ "kind": "modelProvider", "model": "sample-model" }),
+        ),
+    ] {
+        let stats = harness.run("agentSessions.stats", json!({ "groupBy": group }));
+        assert_eq!(stats["summaries"][0]["key"], key, "{stats}");
+    }
+
+    // Filters narrow what is summed and what the request table lists.
+    for (filter, kept) in [
+        (json!({ "models": ["sample-model"] }), 1),
+        (json!({ "models": ["other-model"] }), 0),
+        (json!({ "providers": [""] }), 1),
+        (json!({ "providers": ["p1"] }), 0),
+        (json!({ "failed": false }), 1),
+        (json!({ "failed": true }), 0),
+        (json!({ "search": "SAMPLE" }), 1),
+        (json!({ "search": "sample nothing" }), 0),
+        (json!({ "search": "/work/project" }), 1),
+    ] {
+        let mut stats_query = filter.clone();
+        stats_query["groupBy"] = json!("all");
+        let stats = harness.run("agentSessions.stats", stats_query);
+        let counted = stats["summaries"][0]["calls"].as_u64().unwrap_or(0);
+        assert_eq!(counted, kept, "stats {filter} {stats}");
+        let mut calls_query = filter.clone();
+        calls_query["limit"] = json!(10);
+        let calls = harness.run("agentSessions.calls", calls_query);
+        assert_eq!(calls["total"], kept, "calls {filter} {calls}");
+    }
+    let narrowed = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "model", "models": ["other-model"], "detail": true }),
+    );
+    assert_eq!(narrowed["summaries"], json!([]), "{narrowed}");
+    assert_eq!(narrowed["speeds"], json!([]), "{narrowed}");
+
+    for (query, code) in [
+        (
+            json!({ "groupBy": "day", "splitBy": "day" }),
+            "agentSessions.invalidSplit",
+        ),
+        (
+            json!({ "groupBy": "day", "search": "x".repeat(257) }),
+            "agentSessions.invalidFilter",
+        ),
+        (
+            json!({ "groupBy": "day", "models": vec!["m"; 65] }),
+            "agentSessions.invalidFilter",
+        ),
+    ] {
+        assert_eq!(harness.refused("agentSessions.stats", query.clone()), code);
+    }
+    assert_eq!(
+        harness.refused(
+            "agentSessions.calls",
+            json!({ "limit": 1, "providers": vec!["p"; 65] })
+        ),
+        "agentSessions.invalidFilter"
+    );
+
+    // Plugins keep the grouping and the answer they had.
+    for group in ["provider", "modelProvider", "all"] {
+        let refusal = harness
+            .answer(AGENTS_USAGE, json!({ "groupBy": group }))
+            .expect_err("plugins cannot group by this");
+        assert_eq!(refusal.code, codes::HOST_INVALID_PARAMS);
+    }
+    let usage = harness
+        .answer(AGENTS_USAGE, json!({ "groupBy": "model" }))
+        .expect("usage");
+    assert!(usage["summaries"][0].get("speed").is_none(), "{usage}");
+}
+
+#[test]
 fn rate_limits_survive_a_restart() {
     let dir;
     {
