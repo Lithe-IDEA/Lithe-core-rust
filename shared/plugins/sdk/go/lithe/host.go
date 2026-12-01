@@ -452,10 +452,12 @@ func (h *Host) Tests() *Tests { return &Tests{host: h} }
 // Tests starts runs and reads the cases covered by the completed selection.
 type Tests struct{ host *Host }
 
+// Start requests a native test run in the calling workspace.
 func (t *Tests) Start(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return t.host.scoped(methodTestsStart, context, params)
 }
 
+// Results reads a page of cases during the owning run's completion callback.
 func (t *Tests) Results(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return t.host.scoped(methodTestsResults, context, params)
 }

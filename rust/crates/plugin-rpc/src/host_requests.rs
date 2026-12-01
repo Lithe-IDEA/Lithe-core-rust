@@ -837,6 +837,18 @@ mod native_tests {
             host_request(method, Some(&params), Some(0), &granted).unwrap(),
             HostRoute::Forward("tests")
         );
+        params["target"] = json!("unit");
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted)
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+        params["project"] = json!("module");
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted).unwrap(),
+            HostRoute::Forward("tests")
+        );
         params["case"] = json!("");
         assert_eq!(
             host_request(method, Some(&params), Some(0), &granted)

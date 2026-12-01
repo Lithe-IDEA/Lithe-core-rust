@@ -102,11 +102,16 @@ pub struct ChannelSeverityCounts {
     /// Number of matching ERROR events.
     pub error: usize,
 }
-/// Unfiltered counts over every successfully decoded record in the supplied byte budget.
+/// Per-channel counts over every successfully decoded record in the supplied byte budget.
 #[derive(Debug, Default, Serialize)]
 pub struct ChannelCounts {
     /// Total decoded events before any query filters.
     pub total: usize,
+    /// Events past the session watermarks that pass every query predicate except the channel
+    /// selection (`channel_prefixes`): levels, op, fields, search, filter expression and time
+    /// bounds. Leaving the selection out lets a channel list show what each channel would add,
+    /// including channels that are not selected.
+    pub matched: usize,
     /// Number of WARN events in this count scope.
     pub warn: usize,
     /// Number of ERROR events in this count scope.
@@ -168,7 +173,7 @@ pub struct LogQueryV2Response {
     pub skipped_invalid_lines: usize,
     /// Minimum consecutive equal fold keys needed for native collapsing.
     pub fold_minimum_run: usize,
-    /// Unfiltered per-channel counts over supplied successfully decoded evidence.
+    /// Per-channel counts over supplied successfully decoded evidence; see [`ChannelCounts`].
     pub channels: BTreeMap<String, ChannelCounts>,
     /// Excludes only since/until from the query predicates; null when disabled or empty.
     pub histogram: Option<LogHistogram>,
@@ -507,15 +512,20 @@ pub fn query_logs_v2(request: LogQueryV2Request) -> Result<LogQueryV2Response, L
             {
                 continue;
             }
-            if !request.channel_prefixes.is_empty()
-                && !request
+            let selected = request.channel_prefixes.is_empty()
+                || request
                     .channel_prefixes
                     .iter()
-                    .any(|prefix| channel == *prefix || channel.starts_with(&format!("{prefix}/")))
-            {
-                continue;
-            }
-            let time = parse_time(&record.ts)?;
+                    .any(|prefix| channel == *prefix || channel.starts_with(&format!("{prefix}/")));
+            // Records outside the channel selection still run through every other predicate so
+            // `matched` can say what each channel would add if it were selected. Such a record
+            // with an unreadable timestamp is a non-match, not a query failure: the selection
+            // used to skip it before its timestamp was read.
+            let time = match parse_time(&record.ts) {
+                Ok(time) => time,
+                Err(_) if !selected => continue,
+                Err(error) => return Err(error),
+            };
             if request
                 .minimum_level
                 .is_some_and(|level| record.level < level)
@@ -540,10 +550,14 @@ pub fn query_logs_v2(request: LogQueryV2Request) -> Result<LogQueryV2Response, L
                 continue;
             }
             let epoch_ms = time.timestamp_millis();
-            if request.histogram_buckets.is_some() {
+            if selected && request.histogram_buckets.is_some() {
                 histogram_points.push((epoch_ms, record.level));
             }
             if since.is_some_and(|bound| time < bound) || until.is_some_and(|bound| time > bound) {
+                continue;
+            }
+            all_counts.matched += 1;
+            if !selected {
                 continue;
             }
             if let Some(summary) = &mut response.op_summary {
@@ -841,6 +855,35 @@ mod window_tests {
         assert!(query(json!([])).records.is_empty());
         // Unfiltered sidebar counts still see every decoded record.
         assert_eq!(query(json!([])).channels["app"].total, 3);
+    }
+    /// The log window's channel list shows `matched`: it must follow the level, search and
+    /// time filters, ignore only the channel selection, and leave `total` and the selected
+    /// output (records, histogram) as they were.
+    #[test]
+    fn matched_channel_counts_follow_every_filter_except_the_channel_selection() {
+        let text = "2026-11-03T00:00:00.000Z INFO seq=1 event=app.ready msg=ready\n2026-11-03T00:00:01.000Z ERROR seq=2 event=app.failed msg=failed\n2026-11-03T00:00:02.000Z ERROR seq=3 event=app.failed msg=failed";
+        let response = query_logs_v2(serde_json::from_value(json!({"sources":[
+            {"relativePath":"app.log","text":text},
+            {"relativePath":"vcs/git.log","text":text},
+            {"relativePath":"editor.log","text":"2026-11-03T00:00:01.000Z INFO seq=1 event=editor.ready msg=ready"}
+        ],"channelPrefixes":["vcs"],"levels":["ERROR"],"since":"2026-11-03T00:00:02Z","histogramBuckets":2})).unwrap()).unwrap();
+        // Unselected channels count their matches against the level and time filters.
+        assert_eq!(response.channels["app"].matched, 1);
+        assert_eq!(response.channels["editor"].matched, 0);
+        assert_eq!(response.channels["app"].total, 3);
+        assert_eq!(response.channels["editor"].total, 1);
+        assert!(response.records.iter().all(|r| r.channel == "vcs/git"));
+        assert!(!response.channel_counts.contains_key("app"));
+        let histogram = response.histogram.unwrap();
+        assert_eq!(
+            histogram.buckets.iter().map(|b| b.error).sum::<usize>(),
+            2,
+            "histogram still covers only the selected channel"
+        );
+        // Records at or below a session watermark are already shown and are not matched again.
+        let tail = query_logs_v2(serde_json::from_value(json!({"sources":[{"relativePath":"sessions/2026-11-03T00-00-00_12345678/app.log","text":"2026-11-03T00:00:00.000Z ERROR seq=1 event=app.failed msg=a\n2026-11-03T00:00:01.000Z ERROR seq=2 event=app.failed msg=b"}],"afterSequences":{"2026-11-03T00-00-00_12345678":1}})).unwrap()).unwrap();
+        assert_eq!(tail.channels["app"].total, 2);
+        assert_eq!(tail.channels["app"].matched, 1);
     }
     #[test]
     fn empty_histogram_invalid_resolution_and_invalid_expression_are_distinct() {
