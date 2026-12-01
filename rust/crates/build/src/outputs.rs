@@ -1131,6 +1131,18 @@ mod inline_runner_tests {
     use super::*;
 
     #[test]
+    fn standalone_report_requires_an_explicit_tests_array() {
+        let mut report = json!({"format": "litheTestResults", "version": 0});
+        let rejected = crate::build_decode_inline_test_results_command(report.clone()).unwrap();
+        assert_eq!(rejected["error"]["code"], "plugin.build.invalidOutput");
+
+        report["tests"] = json!([]);
+        let empty = crate::build_decode_inline_test_results_command(report).unwrap();
+        assert_eq!(empty["status"], "ok");
+        assert_eq!(empty["results"]["tests"], json!([]));
+    }
+
+    #[test]
     fn standalone_report_uses_provider_validation_and_outcomes() {
         let mut report = json!({"format":"litheTestResults","version":0,"tests":[{"suite":"cart","case":"add","status":"failed","path":"tests/cart.txt","line":2},{"suite":"cart","case":"add","status":"passed"}]});
         let results = inline_test_results(&report, ".").unwrap();
