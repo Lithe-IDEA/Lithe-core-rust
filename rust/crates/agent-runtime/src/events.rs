@@ -177,6 +177,11 @@ pub(crate) struct ToolCallEvent {
     pub tool_kind: Option<ToolKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The command line an `execute` call runs, as its shell sees it; `title`
+    /// then says what it is for. Sent only to a backend whose `didStart`
+    /// carried `toolCommands`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locations: Vec<ToolLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -636,6 +641,10 @@ fn check_bounds(event: &SessionEvent) -> Result<(), String> {
         SessionEvent::ToolCall(call) => {
             label(&call.tool_call_id, "toolCallID")?;
             optional_label(&call.title, "title")?;
+            if call.command.as_deref().is_some_and(str::is_empty) {
+                return Err("has an empty command".to_string());
+            }
+            text(call.command.as_deref().unwrap_or_default(), "command")?;
             if call.locations.len() > MAX_LOCATIONS {
                 return Err("has too many locations".to_string());
             }

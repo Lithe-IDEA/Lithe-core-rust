@@ -136,6 +136,7 @@ func recordingBackend(t *testing.T, calls chan<- []any) *lithe.Backend {
 		r := &recorder{session: start.Session, calls: calls, otherExited: otherExited}
 		r.record("start", map[string]any{
 			"session": start.Session, "agentID": start.AgentID, "cwd": start.Cwd, "resume": start.Resume,
+			"toolCommands": start.ToolCommands,
 		})
 		if start.AgentID == "plain" {
 			return plain{r}, nil

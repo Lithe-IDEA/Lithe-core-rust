@@ -73,7 +73,8 @@ final class AgentSessions {
             }
             Object resume = params.get("resume");
             AgentSessionStart started = new AgentSessionStart(session, string(params, "agentID"),
-                    string(params, "cwd"), resume instanceof String ? (String) resume : null);
+                    string(params, "cwd"), resume instanceof String ? (String) resume : null,
+                    Boolean.TRUE.equals(params.get("toolCommands")));
             Worker queue = worker;
             executor.execute(() -> run(registered, started, queue));
             return;

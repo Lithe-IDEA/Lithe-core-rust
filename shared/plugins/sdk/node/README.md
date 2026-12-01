@@ -597,8 +597,9 @@ backend.onAgentSessions((start, session) => {
 });
 ```
 
-`start` carries `session`, `agentID`, `cwd` and `resume` (the CLI's own
-session ID when the user resumes one). `cancel`, `setConfigOption` and
+`start` carries `session`, `agentID`, `cwd`, `resume` (the CLI's own
+session ID when the user resumes one) and `toolCommands` (whether Core takes
+`command` on `execute` tool calls; send it only when true). `cancel`, `setConfigOption` and
 `exited` are optional.
 `backend.host.agents` offers the same `write` and `report` for any session
 ID, and `usage(params)` for usage totals.

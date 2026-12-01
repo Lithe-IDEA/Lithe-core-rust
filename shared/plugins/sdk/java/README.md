@@ -584,8 +584,10 @@ backend.onAgentSessions((start, session) -> new AgentSession() {
 ```
 
 `map` stands for a helper that builds a `LinkedHashMap` from key-value pairs.
-`AgentSessionStart` carries `session()`, `agentId()`, `cwd()` and `resume()`
-(the CLI's own session ID when the user resumes one, or null). `cancel`,
+`AgentSessionStart` carries `session()`, `agentId()`, `cwd()`, `resume()`
+(the CLI's own session ID when the user resumes one, or null) and
+`toolCommands()` (whether Core takes `command` on `execute` tool calls; send
+it only when true). `cancel`,
 `setConfigOption` and `exited` have empty defaults. `host().agents()` offers the same `write` and
 `report` for any session ID, and `usage(params)` for usage totals.
 

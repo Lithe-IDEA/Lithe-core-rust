@@ -3970,7 +3970,7 @@ Notifications Core sends (the host may not send them):
 
 | Notification | Params |
 | --- | --- |
-| `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?}` |
+| `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?, toolCommands?}` |
 | `lithe/host/agents/didOutput` | `{session, lines}` |
 | `lithe/host/agents/didPrompt` | `{session, turn, text, attachments?, mode?: "steer", input?}`; `mode` and `input` occur together only for running-turn input |
 | `lithe/host/agents/didCancel` | `{session, turn}` |
@@ -3979,6 +3979,10 @@ Notifications Core sends (the host may not send them):
 | `lithe/host/agents/didSetConfigOption` | `{session, option, value}` |
 | `lithe/host/agents/didExit` | `{session, exitCode?}` |
 
+- `didStart` carries `toolCommands: true` when Core takes a `command` on
+  `toolCall` events (see below). A backend sends `command` only to a session
+  whose `didStart` said so; Core revisions without it reject the field and
+  refuse the whole report.
 - `didOutput` carries at most 64 lines or 4 MiB per notification, in order.
   A line longer than 16 MiB is dropped and the host receives the event
   `outputLineDropped`; a notification the backend does not take ends the
@@ -4059,7 +4063,7 @@ Session events (`report`'s `events[]`, each tagged by `kind`):
 | --- | --- |
 | `session` | `agentSessionID, model?, effort?, agentVersion?`: the CLI's own session, for resume and the records |
 | `message` | `turn, role` (`assistant` or `thought`), `messageID, text, delta`: `delta: true` appends `text` to the message |
-| `toolCall` | `turn, toolCallID, status` (`pending`, `inProgress`, `completed`, `failed`), `toolKind?` (`read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`), `title?, locations?` (at most 64 `{path, line?}`), `diff?` (`{path, oldText?, newText}`), `output?` |
+| `toolCall` | `turn, toolCallID, status` (`pending`, `inProgress`, `completed`, `failed`), `toolKind?` (`read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`), `title?, command?, locations?` (at most 64 `{path, line?}`), `diff?` (`{path, oldText?, newText}`), `output?` |
 | `plan` | `turn, entries`: at most 256 `{content, status}` |
 | `permissionRequested` | `turn, permission, title, toolCallID?, options`: 1–8 `{id, label, optionKind}` with unique IDs, `optionKind` one of `allowOnce`, `allowAlways`, `rejectOnce`, `rejectAlways` |
 | `usage` | `turn?, model?, tokens, contextUsed?, contextWindow?, costUsd?` (finite, not negative) |
@@ -4115,6 +4119,14 @@ original interactions and handle rejection before advertising the extension.
   replaces the last; an empty list withdraws them. The event names no turn
   and may come at any time. The host shows `model` and `thoughtLevel`
   settings by the model picker and the others as menus.
+- `command` is the command line an `execute` call runs, as its shell sees
+  it, 1 byte to 1 MiB; `title` then says in plain words what the command is
+  for, such as the description the CLI gave it. A CLI that has no such
+  description leaves `title` out or sets it to the command. Send `command`
+  only when `didStart` carried `toolCommands: true`. The host shows the title
+  as the step's heading and the command in its command card, and falls back
+  to the title alone without `command`. This is an addition within API-45
+  and `agents` 0.
 - `message`, `toolCall`, `plan`, `permissionRequested` and `turnEnded` name
   the active turn; a `usage` turn is at most the latest one. `turnEnded`
   ends the turn and drops its pending permission requests.
@@ -4296,7 +4308,7 @@ state?}` and has 30 seconds. It answers:
   conversation text;
 - `rateLimits`: `{atMs, windows, plan?}`, the latest quota the file shows.
 
-`read` receives `{agentID, sourceID, mode, messageIDs?, items: [{path, lines}]}` and has
+`read` receives `{agentID, sourceID, mode, messageIDs?, toolCalls?, toolCommands?, items: [{path, lines}]}` and has
 15 seconds. It answers exactly `{items}`, one per request item: in `titles`
 mode `{title}` (cut to 512 bytes), in `messages` mode `{messages}`, at most
 2048 `{role, text, id?, atMs?, toolName?}` with `role` one of `user`,
@@ -4315,7 +4327,10 @@ message carry the live [`toolCall`](#native-sessions) details: `toolCallID`
 (required with any other detail), `status` (`pending`, `inProgress`,
 `completed`, `failed`), `toolKind` (`read`, `edit`, `delete`, `move`,
 `search`, `execute`, `think`, `fetch`, `other`), `title` and `locations`
-(at most 64 `{path, line?}`), labels and paths 1 byte to 1 KiB. A call and
+(at most 64 `{path, line?}`), labels and paths 1 byte to 1 KiB. With
+`toolCommands: true`, which `agentSessions.page` sends with `toolCalls`, a
+call may also carry the live `command` (1 byte to 1 MiB); without it a
+`command` is `agentSessions.invalidRead`. A call and
 its result are separate messages with the same `toolCallID`, in file order;
 `text` holds the result's output. A host folds them into one tool call the
 way it folds live `toolCall` updates, and starts a turn at each `user`

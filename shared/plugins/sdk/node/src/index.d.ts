@@ -935,6 +935,12 @@ export interface AgentSessionStart {
   cwd: string;
   /** The CLI's own session ID to resume, or null. */
   resume: string | null;
+  /**
+   * Whether Core takes a `command` on `execute` tool calls. A backend sends
+   * `command` (and a `title` saying what the command is for) only when this
+   * is true; older hosts reject the field.
+   */
+  toolCommands: boolean;
 }
 
 /**

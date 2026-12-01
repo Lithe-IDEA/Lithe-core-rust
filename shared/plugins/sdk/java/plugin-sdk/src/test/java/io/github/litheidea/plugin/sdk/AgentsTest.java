@@ -74,7 +74,7 @@ class AgentsTest {
                 }
                 String id = start.session();
                 record(id, "start", map("session", id, "agentID", start.agentId(), "cwd", start.cwd(),
-                        "resume", start.resume()));
+                        "resume", start.resume(), "toolCommands", start.toolCommands()));
                 AgentSession recorded = new AgentSession() {
                     @Override
                     public void output(List<String> lines) {

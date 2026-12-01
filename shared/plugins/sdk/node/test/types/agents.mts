@@ -18,6 +18,8 @@ void usageMethod;
 backend.onAgentSessions((start: AgentSessionStart, session: AgentSessionHandle): AgentSession => {
   const resume: string | null = start.resume;
   void resume;
+  const toolCommands: boolean = start.toolCommands;
+  void toolCommands;
   return {
     async output(lines: string[]) {
       for (const line of lines) {
