@@ -813,7 +813,12 @@ fn native_session_relays_the_cli_and_checks_reports_against_turns() {
     );
     assert_eq!(
         harness.link.await_notice(AGENTS_DID_START, |_| true),
-        json!({ "agentID": AGENT, "cwd": path_text(&harness.work), "session": session })
+        json!({
+            "agentID": AGENT,
+            "cwd": path_text(&harness.work),
+            "session": session,
+            "toolCommands": true
+        })
     );
     let started = harness.next_event(&session, "started");
     assert_eq!(started["pluginID"], PLUGIN);
@@ -905,6 +910,30 @@ fn native_session_relays_the_cli_and_checks_reports_against_turns() {
         harness.next_event(&session, "permissionRequested")["permission"],
         "p1"
     );
+
+    // An `execute` call carries its command line apart from its title.
+    harness
+        .report(
+            &session,
+            json!([{
+                "kind": "toolCall", "turn": 1, "toolCallID": "c1", "status": "completed",
+                "toolKind": "execute", "title": "List the files", "command": "ls -la"
+            }]),
+        )
+        .expect("a tool call with a command");
+    let call = harness.next_event(&session, "toolCall");
+    assert_eq!(call["title"], "List the files");
+    assert_eq!(call["command"], "ls -la");
+    let refusal = harness
+        .report(
+            &session,
+            json!([{
+                "kind": "toolCall", "turn": 1, "toolCallID": "c2", "status": "completed",
+                "toolKind": "execute", "command": ""
+            }]),
+        )
+        .expect_err("an empty command is refused");
+    assert_eq!(refusal.code, codes::HOST_INVALID_PARAMS);
     let sessions = harness.sessions();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["pendingPermissions"], json!(["p1"]));
@@ -2731,6 +2760,7 @@ fn records_page_message_ids_are_opt_in_and_validated() {
         if function == "sessions.read" && params["mode"] == "messages" {
             assert_eq!(params["messageIDs"], true);
             assert_eq!(params["toolCalls"], true);
+            assert_eq!(params["toolCommands"], true);
             let mut answer = read(params);
             for message in answer["items"][0]["messages"].as_array_mut().unwrap() {
                 message["id"] = "source-message-1".into();
@@ -2769,11 +2799,15 @@ fn records_page_tool_call_details_follow_the_live_bounds() {
         "status": "inProgress", "toolKind": "read", "title": "Read main.go",
         "locations": [{ "path": "/work/main.go", "line": 3 }] });
     let result = json!({ "role": "tool", "text": "package main", "toolCallID": "call-1", "status": "completed" });
-    let answer = json!({ "items": [{ "messages": [call, result] }] });
+    let command = json!({ "role": "tool", "text": "", "toolCallID": "call-2", "status": "completed",
+        "toolKind": "execute", "title": "List the files", "command": "ls -la" });
+    let answer = json!({ "items": [{ "messages": [call, result, command] }] });
     harness.link.set_answer(move |_, _| Ok(answer.clone()));
     let page = harness.run("agentSessions.page", request.clone());
     assert_eq!(page["messages"][0]["locations"][0]["line"], 3);
     assert_eq!(page["messages"][1]["status"], "completed");
+    assert_eq!(page["messages"][2]["title"], "List the files");
+    assert_eq!(page["messages"][2]["command"], "ls -la");
     let refused = [
         json!({ "role": "assistant", "text": "x", "toolCallID": "call-1" }),
         json!({ "role": "tool", "text": "x", "status": "completed" }),
@@ -2781,6 +2815,8 @@ fn records_page_tool_call_details_follow_the_live_bounds() {
         json!({ "role": "tool", "text": "x", "toolCallID": "call-1", "toolKind": "shell" }),
         json!({ "role": "tool", "text": "x", "toolCallID": "", "title": "t" }),
         json!({ "role": "tool", "text": "x", "toolCallID": "c", "locations": [{ "path": "" }] }),
+        json!({ "role": "tool", "text": "x", "toolCallID": "c", "command": "" }),
+        json!({ "role": "assistant", "text": "x", "command": "ls" }),
     ];
     for message in refused {
         harness
@@ -2819,6 +2855,13 @@ fn legacy_reads_refuse_tool_details_they_did_not_ask_for() {
         harness.run("agentSessions.page", page)["messages"][0]["toolCallID"],
         "call-1"
     );
+    assert_eq!(
+        harness.refused("agentSessions.read", legacy.clone()),
+        "agentSessions.invalidRead"
+    );
+    let command =
+        json!({ "items": [{ "messages": [{ "role": "tool", "text": "x", "command": "ls" }] }] });
+    harness.link.set_answer(move |_, _| Ok(command.clone()));
     assert_eq!(
         harness.refused("agentSessions.read", legacy.clone()),
         "agentSessions.invalidRead"

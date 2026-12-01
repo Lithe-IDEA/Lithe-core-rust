@@ -1558,10 +1558,12 @@ fn call_read(
     });
     // Older hosts reject unknown message fields. Backends emit IDs only when the
     // caller explicitly asks for them; ordinary reads keep the original wire shape.
-    // A page also asks for tool-call details, so recorded turns can show as live ones.
+    // A page also asks for tool-call details, so recorded turns can show as live ones,
+    // and for the commands of `execute` calls, which older hosts reject.
     if message_ids {
         params["messageIDs"] = true.into();
         params["toolCalls"] = true.into();
+        params["toolCommands"] = true.into();
     }
     let answer = link
         .call(
@@ -1633,6 +1635,9 @@ struct ReadMessage {
     tool_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    /// The command line of an `execute` call, as in the live `toolCall` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     locations: Option<Vec<ReadLocation>>,
 }
@@ -1655,6 +1660,7 @@ fn valid_tool_details(message: &ReadMessage) -> bool {
         || message.status.is_some()
         || message.tool_kind.is_some()
         || message.title.is_some()
+        || message.command.is_some()
         || message.locations.is_some();
     if !details {
         return true;
@@ -1679,6 +1685,10 @@ fn valid_tool_details(message: &ReadMessage) -> bool {
             )
         })
         && message.title.as_deref().is_none_or(label)
+        && message
+            .command
+            .as_deref()
+            .is_none_or(|command| !command.is_empty() && command.len() <= MAX_MESSAGE_TEXT_BYTES)
         && message.locations.as_ref().is_none_or(|locations| {
             locations.len() <= MAX_TOOL_LOCATIONS
                 && locations.iter().all(|location| label(&location.path))
@@ -1692,8 +1702,16 @@ struct ReadItem {
     messages: Vec<ReadMessage>,
 }
 
-/// The fields a reader may return only when the request asked for `toolCalls`.
-const TOOL_DETAIL_FIELDS: [&str; 5] = ["toolCallID", "status", "toolKind", "title", "locations"];
+/// The fields a reader may return only when the request asked for `toolCalls`
+/// (and, for `command`, `toolCommands`, which Core always asks for with it).
+const TOOL_DETAIL_FIELDS: [&str; 6] = [
+    "toolCallID",
+    "status",
+    "toolKind",
+    "title",
+    "command",
+    "locations",
+];
 
 /// Decodes one answer item. Without `tool_details` the original strict shape applies:
 /// a detail field, even an explicit null, makes the reading invalid.

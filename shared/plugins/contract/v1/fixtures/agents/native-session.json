@@ -1,5 +1,5 @@
 {
-  "description": "How an official SDK delivers the native-session notifications Core sends (contract README: Native sessions) and the agents host methods it sends. The notifications of one session reach the plugin's handler one at a time, in the order Core sent them, whatever other sessions do; a session's handler starts with didStart and ends with didExit. A prompt with attachments reaches the handler's attachment method with each attachment as Core described it (type, path, name, uri, and mimeType for an image), recorded as a fourth element; a prompt without attachments reaches the plain prompt method. A test backend gives every session of agent plain a handler with only the plain prompt method; for it the SDK's default passes a prompt whose attachments are all file links to that method as the text, then a blank line unless the text is blank, then each attachment's link [@name](uri) on its own line, and ends a turn whose prompt has an image as failed. A test backend fails to start every session whose cwd is /work/broken and fails every prompt whose text is fail; for both the SDK reports turnEnded with reason failed for the turn, so the host does not wait for a turn no handler runs. Notifications of a session the SDK never started are ignored.",
+  "description": "How an official SDK delivers the native-session notifications Core sends (contract README: Native sessions) and the agents host methods it sends. The notifications of one session reach the plugin's handler one at a time, in the order Core sent them, whatever other sessions do; a session's handler starts with didStart and ends with didExit. A didStart's toolCommands reaches the handler as true only when Core sent it as true. A prompt with attachments reaches the handler's attachment method with each attachment as Core described it (type, path, name, uri, and mimeType for an image), recorded as a fourth element; a prompt without attachments reaches the plain prompt method. A test backend gives every session of agent plain a handler with only the plain prompt method; for it the SDK's default passes a prompt whose attachments are all file links to that method as the text, then a blank line unless the text is blank, then each attachment's link [@name](uri) on its own line, and ends a turn whose prompt has an image as failed. A test backend fails to start every session whose cwd is /work/broken and fails every prompt whose text is fail; for both the SDK reports turnEnded with reason failed for the turn, so the host does not wait for a turn no handler runs. Notifications of a session the SDK never started are ignored.",
   "sessions": {
     "notifications": [
       {
@@ -16,7 +16,8 @@
           "session": "agent-2",
           "agentID": "example",
           "cwd": "/work/orders",
-          "resume": "previous-session"
+          "resume": "previous-session",
+          "toolCommands": true
         }
       },
       {
@@ -133,7 +134,8 @@
             "session": "agent-1",
             "agentID": "example",
             "cwd": "/work/orders",
-            "resume": null
+            "resume": null,
+            "toolCommands": false
           }
         ],
         [
@@ -201,7 +203,8 @@
             "session": "agent-2",
             "agentID": "example",
             "cwd": "/work/orders",
-            "resume": "previous-session"
+            "resume": "previous-session",
+            "toolCommands": true
           }
         ],
         [
@@ -384,7 +387,8 @@
             "session": "agent-4",
             "agentID": "example",
             "cwd": "/work/orders",
-            "resume": null
+            "resume": null,
+            "toolCommands": false
           }
         ],
         [
@@ -409,7 +413,8 @@
             "session": "agent-5",
             "agentID": "plain",
             "cwd": "/work/orders",
-            "resume": null
+            "resume": null,
+            "toolCommands": false
           }
         ],
         [
@@ -660,7 +665,8 @@
             "session": "agent-6",
             "agentID": "example",
             "cwd": "/work/orders",
-            "resume": null
+            "resume": null,
+            "toolCommands": false
           }
         ],
         [

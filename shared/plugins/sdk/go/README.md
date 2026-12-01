@@ -615,8 +615,10 @@ func main() {
 }
 ```
 
-`AgentSessionStart` carries `Session`, `AgentID`, `Cwd` and `Resume` (the
-CLI's own session ID when the user resumes one, or nil). Embed
+`AgentSessionStart` carries `Session`, `AgentID`, `Cwd`, `Resume` (the
+CLI's own session ID when the user resumes one, or nil) and `ToolCommands`
+(whether Core takes `command` on `execute` tool calls; send it only when
+true). Embed
 `AgentSessionBase` for empty `Cancel`, `SetConfigOption` and `Exited`. `Host().Agents()` offers
 the same `Write` and `Report` for any session ID, and `Usage(params)` for
 usage totals.

@@ -1,11 +1,11 @@
 {
-  "description": "Record-read IDs and tool-call details are opt-in; ordinary function handlers in every SDK pass the JSON request and result unchanged.",
+  "description": "Record-read IDs, tool-call details and execute commands are opt-in; ordinary function handlers in every SDK pass the JSON request and result unchanged.",
   "legacy": {
     "request": {"agentID": "sample", "sourceID": "sessions", "mode": "messages", "items": [{"path": "/work/session.jsonl", "lines": ["question"]}]},
     "result": {"items": [{"messages": [{"role": "user", "text": "question"}]}]}
   },
   "withIDs": {
-    "request": {"agentID": "sample", "sourceID": "sessions", "mode": "messages", "messageIDs": true, "toolCalls": true, "items": [{"path": "/work/session.jsonl", "lines": ["question"]}]},
-    "result": {"items": [{"messages": [{"role": "user", "text": "question", "id": "source-1"}, {"role": "tool", "text": "", "id": "source-2", "toolName": "Read", "toolCallID": "call-1", "status": "inProgress", "toolKind": "read", "title": "Read main.go", "locations": [{"path": "/work/main.go", "line": 3}]}, {"role": "tool", "text": "package main", "id": "source-3", "toolCallID": "call-1", "status": "completed"}]}]}
+    "request": {"agentID": "sample", "sourceID": "sessions", "mode": "messages", "messageIDs": true, "toolCalls": true, "toolCommands": true, "items": [{"path": "/work/session.jsonl", "lines": ["question"]}]},
+    "result": {"items": [{"messages": [{"role": "user", "text": "question", "id": "source-1"}, {"role": "tool", "text": "", "id": "source-2", "toolName": "Read", "toolCallID": "call-1", "status": "inProgress", "toolKind": "read", "title": "Read main.go", "locations": [{"path": "/work/main.go", "line": 3}]}, {"role": "tool", "text": "package main", "id": "source-3", "toolCallID": "call-1", "status": "completed"}, {"role": "tool", "text": "", "id": "source-4", "toolName": "Bash", "toolCallID": "call-2", "status": "completed", "toolKind": "execute", "title": "List the files", "command": "ls -la"}]}]}
   }
 }

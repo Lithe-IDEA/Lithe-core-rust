@@ -54,6 +54,10 @@ type AgentSessionStart struct {
 	Cwd string
 	// Resume is the CLI's own session ID to resume, when the user resumes one.
 	Resume *string
+	// ToolCommands says whether Core takes a command on execute tool calls. A
+	// backend sends ToolCall command (and a title saying what the command is
+	// for) only when this is true; older hosts reject the field.
+	ToolCommands bool
 }
 
 // AgentSession is the plugin's translation of one native session. Every
@@ -340,6 +344,7 @@ func (b *Backend) routeAgentNotification(method string, params map[string]any) {
 		start := AgentSessionStart{Session: session}
 		start.AgentID, _ = params["agentID"].(string)
 		start.Cwd, _ = params["cwd"].(string)
+		start.ToolCommands = params["toolCommands"] == true
 		if resume, ok := params["resume"].(string); ok {
 			start.Resume = &resume
 		}

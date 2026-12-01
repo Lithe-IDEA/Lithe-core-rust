@@ -309,7 +309,7 @@ class Backend {
   /**
    * Translates the native sessions of the plugin's agents (plan API-45). For
    * each `lithe/host/agents/didStart`, `start({ session, agentID, cwd,
-   * resume }, handle)` makes the session's handler, which then gets the
+   * resume, toolCommands }, handle)` makes the session's handler, which then gets the
    * session's `didOutput`, `didPrompt`, `didCancel`, `didDecidePermission`,
    * `didSetConfigOption` and `didExit` one at a time, in the order Core sent
    * them: each call waits for the promise of the one before. The handler has
@@ -640,6 +640,7 @@ class Backend {
           agentID: typeof params.agentID === 'string' ? params.agentID : '',
           cwd: typeof params.cwd === 'string' ? params.cwd : '',
           resume: typeof params.resume === 'string' ? params.resume : null,
+          toolCommands: params.toolCommands === true,
         }, handle))
         .then((handler) => {
           if (!isObject(handler)) throw new TypeError('An agent session start returned no handler.');

@@ -708,8 +708,9 @@ fn main() {
 }
 ```
 
-`AgentSessionStart` carries `session`, `agent_id`, `cwd` and `resume` (the
-CLI's own session ID when the user resumes one). `cancel`,
+`AgentSessionStart` carries `session`, `agent_id`, `cwd`, `resume` (the
+CLI's own session ID when the user resumes one) and `tool_commands` (whether
+Core takes `command` on `execute` tool calls; send it only when true). `cancel`,
 `set_config_option` and `exited` have empty defaults. `handle.host().agents()` offers the same `write` and `report`
 for any session ID, and `usage(params)` for usage totals.
 

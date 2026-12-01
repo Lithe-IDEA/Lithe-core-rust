@@ -655,6 +655,9 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         request.resume.as_deref(),
     );
     started["session"] = json!(id);
+    // Older hosts reject unknown `toolCall` fields, so a backend sends a
+    // tool call's `command` only after Core says here that it takes one.
+    started["toolCommands"] = true.into();
     if link.notify(&backend, AGENTS_DID_START, started).is_err() {
         runtime.live.lock().remove(&id);
         streams.handle.terminate();

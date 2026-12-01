@@ -208,6 +208,7 @@ fn recording_backend(calls: mpsc::Sender<Value>) -> Backend {
                     "agentID": start.agent_id,
                     "cwd": start.cwd,
                     "resume": start.resume,
+                    "toolCommands": start.tool_commands,
                 }
             ]));
             if start.agent_id == "plain" {

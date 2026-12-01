@@ -34,6 +34,10 @@ pub struct AgentSessionStart {
     pub cwd: String,
     /// The CLI's own session ID to resume, when the user resumes one.
     pub resume: Option<String>,
+    /// Whether Core takes a `command` on `execute` tool calls. A backend sends
+    /// `command` (and a `title` saying what the command is for) only when this
+    /// is true; older hosts reject the field.
+    pub tool_commands: bool,
 }
 
 /// One attachment of a prompt, the way an ACP client sends prompt content:
@@ -306,6 +310,7 @@ impl AgentWorkers {
                 agent_id: text(&params["agentID"]),
                 cwd: text(&params["cwd"]),
                 resume: params["resume"].as_str().map(str::to_string),
+                tool_commands: params["toolCommands"] == true,
             };
             let (sender, receiver) = mpsc::channel();
             let spawned = {
