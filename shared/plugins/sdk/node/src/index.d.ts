@@ -468,7 +468,7 @@ export interface Host {
   };
   /** Permission `tests.start`. Results are available during the completion callback. */
   readonly tests: {
-    start: Scoped<({buildSystemID: string; root: string; target?: string} | {runner: string; data?: unknown; filters?: ('suite'|'case')[]}) & {project?: string; suite?: string; case?: string; onFinish: string}, {runID: string}>;
+    start: Scoped<(({buildSystemID: string; root: string} & ({project?: string; target?: never} | {project: string; target: string})) | {runner: string; project?: string; data?: unknown; filters?: ('suite'|'case')[]}) & {suite?: string; case?: string; onFinish: string}, {runID: string}>;
     results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
   };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */

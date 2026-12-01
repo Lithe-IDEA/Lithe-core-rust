@@ -5835,6 +5835,9 @@ The host then recollects those documents' editor actions. A page belonging to a 
 session or context, or read after the callback returns, yields `plugin.host.notFound`.
 Closing the workspace or ending the backend cancels its run and releases pending work.
 Ordinary runs started from Build or Tests do not call unrelated backends.
+After the originating session ends, a build-backed selection can run again as an ordinary
+build test if its instance is available. A standalone selection requires the original
+live runner. Start a new run from the plugin after restarting its backend.
 
 #### Standalone test runner
 
