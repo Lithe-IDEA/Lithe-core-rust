@@ -33,6 +33,12 @@
 //! command, and the item stays hidden. Where the host lists hidden items for the user to restore
 //! is presentation. Title bar and status bar items cannot be hidden, not even a title bar item
 //! that sits on a stripe.
+//!
+//! The catalog may mark a secondary tool stripe item `hidden_by_default`: its button starts hidden,
+//! so the host lists it with the hidden buttons instead of putting it on the stripe. The state
+//! keeps the user's choice to show such a button in `shown`, because only that tells a button the
+//! user brought back from one that never was: an item `shown` does not name is hidden, also in a
+//! state saved before the catalog marked it. Reset hides it again.
 
 use crate::{RuleError, RuleErrorCode};
 use serde::{Deserialize, Serialize};
@@ -148,6 +154,10 @@ pub struct CatalogItem {
     /// the item still opens no panel and cannot be hidden.
     #[serde(default)]
     pub also_on_tool_stripes: bool,
+    /// The button starts hidden, as a secondary tool window whose way in is the host's list of
+    /// hidden buttons. Only stripe items can.
+    #[serde(default)]
+    pub hidden_by_default: bool,
 }
 
 /// Zone of one item. The order of placements with the same zone is the display order.
@@ -163,8 +173,9 @@ pub struct Placement {
 /// The persisted chrome layout.
 ///
 /// A state returned by the reducer lists every catalog item exactly once, zone by zone in
-/// [`Zone`] order, `open` names at most one panel item per zone, also in zone order, and `hidden`
-/// names tool stripe items only, in the order of `placements`.
+/// [`Zone`] order, `open` names at most one panel item per zone, also in zone order, `hidden`
+/// names tool stripe items only, in the order of `placements`, and `shown` names items hidden by
+/// default that `hidden` does not, also in the order of `placements`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct State {
@@ -174,10 +185,14 @@ pub struct State {
     /// Panel items whose panel is shown.
     #[serde(default)]
     pub open: Vec<String>,
-    /// Tool stripe items whose button the user hid. They keep their placement; a state saved
-    /// before hiding existed has none.
+    /// Tool stripe items whose button is hidden, by the user or by default. They keep their
+    /// placement; a state saved before hiding existed has none.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Items hidden by default whose button the user showed. A state saved before this list
+    /// existed has none, so those items are hidden.
+    #[serde(default)]
+    pub shown: Vec<String>,
 }
 
 /// One state transition requested by a host.
@@ -270,7 +285,7 @@ pub fn reduce_json(payload: Value) -> Result<Value, RuleError> {
 ///
 /// Fails with `invalid_request` when the catalog is malformed (empty or repeated identifiers, a
 /// panel outside the stripes, a default-open item that is not a panel, `also_on_tool_stripes` on an
-/// item outside the title bar), or when the action names an unknown item, moves an item to a zone
+/// item outside the title bar, `hidden_by_default` on an item outside the stripes), or when the action names an unknown item, moves an item to a zone
 /// it may not sit in, opens an item that is not a panel, or hides an item whose default zone is not
 /// on a tool stripe.
 pub fn reduce(
@@ -337,6 +352,10 @@ fn catalog_index(catalog: &[CatalogItem]) -> Result<HashMap<&str, usize>, RuleEr
                     .with_details(item.id.clone()),
             );
         }
+        if item.hidden_by_default && !hideable(item) {
+            return Err(invalid("Only tool stripe items can be hidden by default")
+                .with_details(item.id.clone()));
+        }
         if index.insert(item.id.as_str(), position).is_some() {
             return Err(invalid("Chrome catalog repeats an id").with_details(item.id.clone()));
         }
@@ -352,21 +371,25 @@ fn lookup(index: &HashMap<&str, usize>, id: &str) -> Result<usize, RuleError> {
 }
 
 /// Working form of [`State`]: catalog positions per zone, the open panel of each zone, and
-/// which items are hidden, indexed by catalog position.
+/// which items are hidden and which items hidden by default the user showed, indexed by catalog
+/// position.
 struct Layout {
     zones: [Vec<usize>; ZONE_COUNT],
     open: [Option<usize>; ZONE_COUNT],
     zone_of: Vec<Zone>,
     hidden: Vec<bool>,
+    shown: Vec<bool>,
 }
 
 impl Layout {
+    /// Lays out nothing yet; every item hidden by default is hidden.
     fn empty(catalog: &[CatalogItem]) -> Self {
         Self {
             zones: Default::default(),
             open: [None; ZONE_COUNT],
             zone_of: catalog.iter().map(|item| item.default_zone).collect(),
-            hidden: vec![false; catalog.len()],
+            hidden: catalog.iter().map(|item| item.hidden_by_default).collect(),
+            shown: vec![false; catalog.len()],
         }
     }
 
@@ -386,7 +409,8 @@ impl Layout {
 
     /// Keeps the first valid placement of every known item, then appends unplaced items to their
     /// default zone in catalog order, then keeps the first listed open panel of every zone, then
-    /// hides the known tool stripe items `hidden` names.
+    /// shows the items hidden by default that `shown` names, then hides the known tool stripe
+    /// items `hidden` names, which wins over `shown`.
     fn repaired(catalog: &[CatalogItem], index: &HashMap<&str, usize>, state: &State) -> Self {
         let mut layout = Self::empty(catalog);
         let mut placed = vec![false; catalog.len()];
@@ -415,9 +439,20 @@ impl Layout {
                 *slot = Some(item);
             }
         }
+        for id in &state.shown {
+            if let Some(&item) = index.get(id.as_str()) {
+                if catalog[item].hidden_by_default {
+                    layout.hidden[item] = false;
+                    layout.shown[item] = true;
+                }
+            }
+        }
         for id in &state.hidden {
             if let Some(&item) = index.get(id.as_str()) {
-                layout.hidden[item] = hideable(&catalog[item]);
+                if hideable(&catalog[item]) {
+                    layout.hidden[item] = true;
+                    layout.shown[item] = false;
+                }
             }
         }
         layout
@@ -478,7 +513,8 @@ impl Layout {
     }
 
     /// Hides or shows the button of `item`. Hiding closes its panel, because an open panel whose
-    /// button disappears would leave nothing on the stripe to close it with.
+    /// button disappears would leave nothing on the stripe to close it with. Showing an item
+    /// hidden by default is recorded, so that it stays shown.
     fn set_hidden(
         &mut self,
         catalog: &[CatalogItem],
@@ -490,6 +526,7 @@ impl Layout {
                 .with_details(catalog[item].id.clone()));
         }
         self.hidden[item] = hidden;
+        self.shown[item] = !hidden && catalog[item].hidden_by_default;
         if hidden && self.is_open(item) {
             self.open[self.zone_of[item].rank()] = None;
         }
@@ -499,6 +536,7 @@ impl Layout {
     fn into_state(self, catalog: &[CatalogItem]) -> State {
         let mut placements = Vec::with_capacity(catalog.len());
         let mut hidden = Vec::new();
+        let mut shown = Vec::new();
         for zone in ZONES {
             for &item in &self.zones[zone.rank()] {
                 placements.push(Placement {
@@ -507,6 +545,9 @@ impl Layout {
                 });
                 if self.hidden[item] {
                     hidden.push(catalog[item].id.clone());
+                }
+                if self.shown[item] {
+                    shown.push(catalog[item].id.clone());
                 }
             }
         }
@@ -520,6 +561,7 @@ impl Layout {
             placements,
             open,
             hidden,
+            shown,
         }
     }
 }
@@ -550,7 +592,21 @@ mod tests {
             panel,
             open_by_default: open,
             also_on_tool_stripes: false,
+            hidden_by_default: false,
         }
+    }
+
+    /// The test catalog plus a secondary stripe item that starts hidden.
+    fn catalog_with_security() -> Vec<CatalogItem> {
+        let mut catalog = catalog();
+        catalog.insert(
+            4,
+            CatalogItem {
+                hidden_by_default: true,
+                ..item("security", Zone::BottomLeft, true, false)
+            },
+        );
+        catalog
     }
 
     /// The test catalog plus a title bar item that may also sit on the stripes.
@@ -700,6 +756,7 @@ mod tests {
                 "notifications".into(),
             ],
             hidden: Vec::new(),
+            shown: Vec::new(),
         };
         let reduction = reduce(&catalog(), saved, Action::Normalize).unwrap();
         let state = reduction.state;
@@ -909,6 +966,98 @@ mod tests {
     }
 
     #[test]
+    fn an_item_hidden_by_default_starts_hidden_and_stays_shown_once_the_user_shows_it() {
+        let catalog = catalog_with_security();
+        let reduce_ok =
+            |state: State, action: Action| reduce(&catalog, state, action).unwrap().state;
+        let defaults = reduce_ok(State::default(), Action::Reset);
+        assert_eq!(
+            ids(&defaults, Zone::BottomLeft),
+            ["git", "terminal", "security"]
+        );
+        assert_eq!(defaults.hidden, ["security"]);
+        assert!(defaults.shown.is_empty());
+
+        let show = Action::SetHidden {
+            id: "security".into(),
+            hidden: false,
+        };
+        let state = reduce_ok(defaults.clone(), show);
+        assert!(state.hidden.is_empty());
+        assert_eq!(state.shown, ["security"]);
+        let again = reduce(&catalog, state.clone(), Action::Normalize).unwrap();
+        assert!(!again.changed);
+
+        // Hiding it again forgets that the user showed it, and so does a reset.
+        let hide = Action::SetHidden {
+            id: "security".into(),
+            hidden: true,
+        };
+        assert_eq!(reduce_ok(state.clone(), hide), defaults);
+        assert_eq!(reduce_ok(state, Action::Reset), defaults);
+    }
+
+    #[test]
+    fn a_state_saved_before_an_item_was_hidden_by_default_hides_it() {
+        let saved = reduce(&catalog_with_security(), State::default(), Action::Reset)
+            .unwrap()
+            .state;
+        let saved = State {
+            hidden: Vec::new(),
+            ..saved
+        };
+        let reduction = reduce(&catalog_with_security(), saved, Action::Normalize).unwrap();
+        assert!(reduction.changed);
+        assert_eq!(reduction.state.hidden, ["security"]);
+
+        let request = serde_json::json!({
+            "catalog": [
+                {"id": "project", "defaultZone": "leftTop", "panel": true},
+                {"id": "security", "defaultZone": "bottomLeft", "panel": true, "hiddenByDefault": true},
+            ],
+            "state": {
+                "placements": [
+                    {"id": "project", "zone": "leftTop"},
+                    {"id": "security", "zone": "bottomLeft"},
+                ],
+                "open": [],
+                "hidden": [],
+            },
+            "action": {"kind": "normalize"},
+        });
+        let answer = reduce_json(request).unwrap();
+        assert_eq!(answer["state"]["hidden"], serde_json::json!(["security"]));
+        assert_eq!(answer["state"]["shown"], serde_json::json!([]));
+        assert_eq!(answer["changed"], true);
+    }
+
+    #[test]
+    fn normalize_drops_shown_ids_of_items_not_hidden_by_default_and_hidden_wins() {
+        let defaults = reduce(&catalog_with_security(), State::default(), Action::Reset)
+            .unwrap()
+            .state;
+        let saved = State {
+            hidden: Vec::new(),
+            shown: vec!["gone".into(), "terminal".into(), "security".into()],
+            ..defaults.clone()
+        };
+        let state = reduce(&catalog_with_security(), saved, Action::Normalize)
+            .unwrap()
+            .state;
+        assert_eq!(state.shown, ["security"]);
+        assert!(state.hidden.is_empty());
+        // A state that names the item in both lists keeps it hidden.
+        let both = State {
+            shown: vec!["security".into()],
+            ..defaults.clone()
+        };
+        let state = reduce(&catalog_with_security(), both, Action::Normalize)
+            .unwrap()
+            .state;
+        assert_eq!(state, defaults);
+    }
+
+    #[test]
     fn malformed_catalogs_are_rejected() {
         for broken in [
             vec![item("", Zone::LeftTop, false, false)],
@@ -925,6 +1074,10 @@ mod tests {
             vec![CatalogItem {
                 also_on_tool_stripes: true,
                 ..item("a", Zone::StatusTrailing, false, false)
+            }],
+            vec![CatalogItem {
+                hidden_by_default: true,
+                ..item("a", Zone::TitleTrailing, false, false)
             }],
         ] {
             assert!(reduce(&broken, State::default(), Action::Normalize).is_err());
@@ -1035,6 +1188,7 @@ mod tests {
             ],
             open: Vec::new(),
             hidden: vec!["settings".into()],
+            shown: Vec::new(),
         };
         let state = reduce(&catalog_with_settings(), saved, Action::Normalize)
             .unwrap()

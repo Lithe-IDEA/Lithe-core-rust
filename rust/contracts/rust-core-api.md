@@ -7674,6 +7674,19 @@ traversable. Standalone ignored files are not converted to directory exclusions.
 Git checks use native `check-ignore` and protect tracked descendants with `ls-files`.
 No `.gitignore`, index, or project configuration files are written by this command.
 
+Hosts with directory types request `indexingPolicy: true` from
+`workspace.resolveDirectoryPresentation` with empty `paths`. Forward its
+`indexingPolicy` object to `workspace.configureIndexing`, adding `gitIgnoreEnabled`
+and the normal root/lease fields. It includes explicit marks and include exceptions,
+ordered `directoryGlobs` (`[matchGlob, excludeIndexing]` pairs), exact
+`globOverrides` and `globCaseInsensitive`. The first matching type wins, even
+when it does not exclude. Only a literal `.` pattern matches the synthetic root;
+basename wildcards such as `.*` match actual directory names. Overrides compare
+workspace-relative components (`./src`, `src/`, and `src` identify the same
+directory); persisted rule keys are not rewritten. Walks and individual file updates check directory
+components against this policy: new and renamed folders do not require a tree
+refresh or a new lease. Older callers can still send only concrete directories.
+
 `ownerId` optionally identifies one workspace runtime lifetime. Independent runtimes
 using the same canonical root hold independent leases. Hosts acquire/release leases
 with workspace membership, never with tool-window or tree mounting. Omitting

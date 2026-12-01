@@ -5,17 +5,26 @@ use super::*;
 /// Scans visible workspace entries and invalidates any stale search index.
 pub fn snapshot(request: WorkspaceSnapshotRequest) -> Result<WorkspaceSnapshotResponse, CoreError> {
     let root = existing_root(&request.root)?;
-    let indexing_policy = crate::indexing::context(&root);
     search_index::invalidate_root(&root);
     let rules = VisibilityRules::new(request.hidden_directory_names, request.hidden_file_patterns)
         .with_workspace_roots(&root, &request.workspace_roots);
+    scan_snapshot(root, rules, request.include_tree)
+}
+
+/// Reads the inventory without evicting the search index during provider reconciliation.
+pub(crate) fn scan_snapshot(
+    root: PathBuf,
+    rules: VisibilityRules,
+    include_tree: bool,
+) -> Result<WorkspaceSnapshotResponse, CoreError> {
+    let indexing_policy = crate::indexing::context(&root);
     if let Some(policy) = &indexing_policy {
         policy.prefetch_git_answers(&rules)?;
     }
     let mut files = Vec::new();
     let mut nested_worktrees = Vec::new();
     let mut incomplete_directories = Vec::new();
-    let node = if request.include_tree {
+    let node = if include_tree {
         scan_node(
             &root,
             &root,

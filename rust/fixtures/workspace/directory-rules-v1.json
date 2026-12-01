@@ -111,6 +111,21 @@
   ],
   "resolve": [
     {
+      "id": "indexing-policy-needs-no-directory-snapshot",
+      "request": {
+        "rules": {"marks": {"manual": "excluded"}, "includedDirectories": ["keep"]},
+        "pluginTypes": [{"pluginId": "dev.lithe.test.policy", "id": "plugin.cache", "name": "Cache", "icon": "archive", "color": "#64748b", "excludeIndexing": true, "matchGlob": "cache"}],
+        "indexingPolicy": true
+      },
+      "response": {
+        "entries": {}, "manualExcludedDirectories": ["manual"],
+        "indexingPolicy": {
+          "manualExcludedDirectories": ["manual"], "includedDirectories": ["keep"],
+          "directoryGlobs": [["cache", true]], "globOverrides": ["keep", "manual"], "globCaseInsensitive": false
+        }
+      }
+    },
+    {
       "id": "plugin-layers-sit-between-shared-and-glob",
       "request": {
         "rules": {"marks": {"manual": "sources"}, "includedDirectories": [], "previousRoles": {}},
