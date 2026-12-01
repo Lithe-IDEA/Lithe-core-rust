@@ -3,8 +3,8 @@
 use crate::model::{ByteRange, CallRecord, Tokens};
 use crate::pricing::PriceTable;
 use crate::stats::{
-    call_speed, civil_date, rank_speed, summarize, CostBasis, CostTotal, GroupBy, GroupKey, Speed,
-    Summarizer, TokenTotals,
+    call_speed, civil_date, rank_speed, summarize, CallSelector, CostBasis, CostTotal, GroupBy,
+    GroupKey, Speed, Summarizer, TokenTotals,
 };
 use crate::store::CallEntry;
 
@@ -372,4 +372,230 @@ fn models_rank_by_median_speed() {
         .map(|rank| rank.model)
         .collect();
     assert_eq!(models, ["a", "b"]);
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn served(model: &str, provider: Option<&str>, at: i64) -> CallRecord {
+    CallRecord {
+        model: Some(model.to_string()),
+        provider: provider.map(str::to_string),
+        started_at_ms: at,
+        ..record("c", at)
+    }
+}
+
+#[test]
+fn groups_split_by_a_second_key() {
+    let entries: Vec<CallEntry> = [
+        served("m-a", Some("p1"), 1_000),
+        served("m-b", Some("p1"), 2_000),
+        served("m-a", Some("p2"), 3_000),
+        served("m-a", Some("p1"), DAY_MS + 1_000),
+    ]
+    .into_iter()
+    .map(entry)
+    .collect();
+
+    let summaries = Summarizer::new(
+        GroupBy::Day {
+            utc_offset_seconds: 0,
+        },
+        None,
+    )
+    .split_by(GroupBy::Model)
+    .tap(&entries);
+    let pairs: Vec<(String, Option<String>, u64)> = summaries
+        .iter()
+        .map(|summary| {
+            let GroupKey::Day { date } = &summary.key else {
+                panic!("not a day: {:?}", summary.key);
+            };
+            let split = summary
+                .split
+                .as_ref()
+                .map(|key| model_of(key).unwrap_or("").to_string());
+            (date.clone(), split, summary.calls)
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("1970-01-01".to_string(), Some("m-a".to_string()), 2),
+            ("1970-01-01".to_string(), Some("m-b".to_string()), 1),
+            ("1970-01-02".to_string(), Some("m-a".to_string()), 1),
+        ]
+    );
+
+    // Without a split the second key is absent, as before.
+    let plain = summarize(&entries, GroupBy::Model, None);
+    assert!(plain.iter().all(|summary| summary.split.is_none()));
+}
+
+#[test]
+fn providers_group_alone_and_with_the_model() {
+    let entries: Vec<CallEntry> = [
+        served("m-a", Some("p1"), 0),
+        served("m-a", Some("p2"), 0),
+        served("m-a", None, 0),
+        served("m-b", Some("p1"), 0),
+    ]
+    .into_iter()
+    .map(entry)
+    .collect();
+
+    let by_provider = summarize(&entries, GroupBy::Provider, None);
+    let providers: Vec<(Option<&str>, u64)> = by_provider
+        .iter()
+        .map(|summary| match &summary.key {
+            GroupKey::Provider { provider } => (provider.as_deref(), summary.calls),
+            other => panic!("not a provider: {other:?}"),
+        })
+        .collect();
+    assert_eq!(providers, [(None, 1), (Some("p1"), 2), (Some("p2"), 1)]);
+
+    let both = summarize(&entries, GroupBy::ModelProvider, None);
+    assert_eq!(both.len(), 4);
+    assert_eq!(
+        both[1].key,
+        GroupKey::ModelProvider {
+            model: Some("m-a".to_string()),
+            provider: Some("p1".to_string()),
+        }
+    );
+
+    let all = summarize(&entries, GroupBy::All, None);
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].key.clone(), all[0].calls), (GroupKey::All, 4));
+}
+
+#[test]
+fn detailed_groups_report_median_speed_and_first_token_average() {
+    let failed = CallRecord {
+        error_category: Some("overloaded".to_string()),
+        ..timed("m-a", 1_000, Some(9_000), 10_000)
+    };
+    let entries: Vec<CallEntry> = [
+        // 200, 100 and a lower bound of 100 tokens/s: the median is 100.
+        timed("m-a", 200, Some(100), 1_100),
+        timed("m-a", 100, Some(200), 1_200),
+        timed("m-a", 1_000, None, 10_000),
+        // Too short for a speed, but its first token still counts.
+        timed("m-a", 10, Some(300), 400),
+        // A failed call counts for neither.
+        failed,
+        // No timing at all.
+        CallRecord {
+            model: Some("m-b".to_string()),
+            ..record("c", 0)
+        },
+    ]
+    .into_iter()
+    .map(entry)
+    .collect();
+
+    let plain = summarize(&entries, GroupBy::Model, None);
+    assert!(plain
+        .iter()
+        .all(|s| s.speed.is_none() && s.first_token.is_none()));
+
+    let detailed = Summarizer::new(GroupBy::Model, None)
+        .detailed()
+        .tap(&entries);
+    let a = &detailed[0];
+    assert_eq!(model_of(&a.key), Some("m-a"));
+    let speed = a.speed.clone().expect("a speed");
+    assert_eq!(
+        (
+            speed.calls,
+            speed.median_tokens_per_second,
+            speed.lower_bound
+        ),
+        (3, 100.0, true)
+    );
+    let first = a.first_token.clone().expect("a first token");
+    assert_eq!((first.calls, first.average_ms), (3, 200.0));
+    let b = &detailed[1];
+    assert_eq!((b.speed.clone(), b.first_token.clone()), (None, None));
+}
+
+#[test]
+fn selector_keeps_calls_that_match_every_filter() {
+    let mut elsewhere = entry(served("m-b", Some("p2"), 0));
+    elsewhere.cwd = Some("/Work/Other".to_string());
+    let failed = entry(CallRecord {
+        error_category: Some("overloaded".to_string()),
+        ..served("m-a", Some("p1"), 0)
+    });
+    let unnamed = entry(record("c", 0));
+    let plain = entry(served("m-a", Some("p1"), 0));
+    let keeps = |selector: &CallSelector| -> Vec<bool> {
+        [&plain, &failed, &elsewhere, &unnamed]
+            .into_iter()
+            .map(|entry| selector.keeps(entry))
+            .collect()
+    };
+
+    assert!(CallSelector::default().is_open());
+    assert_eq!(keeps(&CallSelector::default()), [true; 4]);
+
+    let models = CallSelector {
+        models: vec!["m-a".to_string()],
+        ..CallSelector::default()
+    };
+    assert_eq!(keeps(&models), [true, true, false, false]);
+    // The empty name selects calls that name no model.
+    let none = CallSelector {
+        models: vec![String::new()],
+        providers: vec![String::new()],
+        ..CallSelector::default()
+    };
+    assert_eq!(keeps(&none), [false, false, false, true]);
+
+    let providers = CallSelector {
+        providers: vec!["p2".to_string()],
+        ..CallSelector::default()
+    };
+    assert_eq!(keeps(&providers), [false, false, true, false]);
+
+    let failures = CallSelector {
+        failed: Some(true),
+        ..CallSelector::default()
+    };
+    assert_eq!(keeps(&failures), [false, true, false, false]);
+    let successes = CallSelector {
+        failed: Some(false),
+        ..CallSelector::default()
+    };
+    assert_eq!(keeps(&successes), [true, false, true, true]);
+
+    // Words match in any field, ignoring case, and all must match.
+    let search = CallSelector::default().with_search("  WORK  m-b ");
+    assert!(!search.is_open());
+    assert_eq!(keeps(&search), [false, false, true, false]);
+    assert_eq!(
+        keeps(&CallSelector::default().with_search("p1 m-a")),
+        [true, true, false, false]
+    );
+
+    // Filters combine.
+    let both = CallSelector {
+        models: vec!["m-a".to_string()],
+        failed: Some(false),
+        ..CallSelector::default()
+    };
+    assert_eq!(keeps(&both), [true, false, false, false]);
+}
+
+trait Tap {
+    fn tap(self, entries: &[CallEntry]) -> Vec<crate::stats::Summary>;
+}
+
+impl Tap for Summarizer<'_> {
+    fn tap(mut self, entries: &[CallEntry]) -> Vec<crate::stats::Summary> {
+        for entry in entries {
+            self.add(entry);
+        }
+        self.finish()
+    }
 }

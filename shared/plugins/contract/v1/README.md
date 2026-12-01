@@ -4185,14 +4185,46 @@ Lithe list, search and sum them without the CLI running:
   order?, offset, limit, titles, counts?}` (at most 500), `agentSessions.search {text, agents?,
   sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
-  groupBy, utcOffsetSeconds, hourAnchorMs?}` serve the host's own views; `agent` is
+  groupBy, splitBy?, utcOffsetSeconds, hourAnchorMs?, models?, providers?,
+  failed?, search?, detail?}` serve the host's own views; `agent` is
   `<pluginID>/<agentID>`, and `stats` groups by `hour`, `day`, `agent`, `model`,
-  `session` or `cwd`. Hour keys and alignment follow the `agents/usage` rules above.
+  `provider`, `modelProvider`, `session`, `cwd` or `all` (every call as one
+  group, for totals that cannot be summed from other groups). Hour keys and
+  alignment follow the `agents/usage` rules above. The new group names are
+  the host's only: `agents/usage` still accepts the names listed above.
+  - `splitBy` (`agent`, `model`, `provider` or `modelProvider`) splits every
+    group once more, so `groupBy: "day"` with `splitBy: "model"` answers one
+    summary per day and model; a summary then carries the second key in
+    `split`, shaped like `key`. Without `splitBy` the summaries are as before.
+    Another name refuses with `agentSessions.invalidSplit`.
+  - `models` and `providers` keep only calls whose model that answered (or
+    asked for) or provider is listed; the empty string stands for calls that
+    name none. `failed` keeps only failed (`true`) or successful (`false`)
+    calls. `search` keeps calls whose model, requested model, provider,
+    agent, session ID or directory contains every whitespace-separated word,
+    ignoring case. All filters must hold, and they apply to the summaries and
+    to `speeds`. At most 64 models and 64 providers, each name and the search
+    text at most 256 bytes; more refuses with `agentSessions.invalidFilter`.
+  - A `provider` key is `{kind: "provider", provider?}` and a `modelProvider`
+    key `{kind: "modelProvider", model?, provider?}`, each field absent for
+    calls that do not name it; the `all` key is `{kind: "all"}`.
+  - `detail: true` adds to each summary `speed {calls, medianTokensPerSecond,
+    lowerBound}`, the median output speed over the group's calls with a
+    speed and at least 100 output tokens (the rule of `speeds`), and
+    `firstToken {calls, averageMs}`, the mean wait for the first token over
+    its successful calls that report one. Each is absent when no call of the
+    group qualifies. Without `detail` neither is present.
+  - All of this was added within `agents` 0. An older Core refuses `splitBy`,
+    the filters and `detail` as unknown fields and the new group names as
+    `agentSessions.invalidGroup`.
 - `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
-  failed?, offset?, limit}` serves the host's request table: the calls the
+  models?, providers?, failed?, search?, offset?, limit}` serves the host's
+  request table: the calls the
   filter keeps, most recent first, `limit` 1–500 at an `offset` of at most
   50000, with `total`, how many the filter keeps. `model` matches the model
   that answered, or the one asked for when the answer did not name it;
+  `models`, `providers`, `search` follow the rules of `agentSessions.stats`
+  above (and refuse alike), and every filter given must hold;
   `failed` keeps only failed (`true`) or only successful (`false`) calls. Each
   row gives `agent`, `pluginID`, `agentID`, `path`, `cwd?` and `call`, the
   call as `scan` reported it, plus what Core derives: `cost {usd,

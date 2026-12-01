@@ -8,7 +8,10 @@
 //! - cost is what the tokens would cost at API prices ([`CostBasis`]); calls
 //!   without a price are counted apart, never as free;
 //! - speed is output tokens per second after the first token; without the
-//!   time of the first token, a long call gives a lower bound.
+//!   time of the first token, a long call gives a lower bound;
+//! - a group's speed is the median over its calls with a speed and at least
+//!   [`MIN_RANKED_OUTPUT_TOKENS`] output tokens, like a model's rank; its
+//!   first-token time is the mean over its successful calls that report one.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +58,14 @@ pub enum GroupBy {
     Session,
     /// By the working directory of the session.
     Cwd,
+    /// By the provider that served the call, when the session file names it.
+    Provider,
+    /// By model and provider together, so one model served by two providers
+    /// counts as two groups.
+    ModelProvider,
+    /// All calls as one group, for totals that are not sums of other groups
+    /// (a median speed, a hit rate).
+    All,
 }
 
 /// The group a [`Summary`] covers.
@@ -97,6 +108,23 @@ pub enum GroupKey {
         #[serde(skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
+    /// A provider; absent for calls whose session file does not name it.
+    Provider {
+        /// The provider, as a models.dev provider ID.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    /// A model served by a provider; either is absent when the call names none.
+    ModelProvider {
+        /// The model.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The provider.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    /// Every call.
+    All,
 }
 
 /// Sums of the token counts calls report.
@@ -144,12 +172,39 @@ pub struct CostTotal {
     pub approximate_calls: u64,
 }
 
+/// The median output speed of a group of calls, over the calls a speed
+/// ranking uses (see [`MIN_RANKED_OUTPUT_TOKENS`]).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedSummary {
+    /// Calls the median covers.
+    pub calls: u64,
+    /// The median, in tokens per second.
+    pub median_tokens_per_second: f64,
+    /// Whether a lower bound is among the speeds, so the median may be low.
+    pub lower_bound: bool,
+}
+
+/// The average wait for the first output token of a group of calls.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstTokenSummary {
+    /// Successful calls that report the time of their first token.
+    pub calls: u64,
+    /// The mean of those times, in milliseconds.
+    pub average_ms: f64,
+}
+
 /// Statistics of one group of calls.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     /// The group.
     pub key: GroupKey,
+    /// The second key of a group that [`Summarizer::split_by`] splits further;
+    /// absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<GroupKey>,
     /// Calls in the group.
     pub calls: u64,
     /// Calls that failed.
@@ -169,6 +224,14 @@ pub struct Summary {
     pub first_started_at_ms: i64,
     /// The start of the last call, in Unix milliseconds.
     pub last_started_at_ms: i64,
+    /// The median output speed; only [`Summarizer::detailed`] summaries carry
+    /// it, and only when a call of the group has a speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedSummary>,
+    /// The average wait for the first token; only [`Summarizer::detailed`]
+    /// summaries carry it, and only when a call of the group reports one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token: Option<FirstTokenSummary>,
 }
 
 /// Adds calls into groups one at a time, so a large history never has to be
@@ -176,8 +239,10 @@ pub struct Summary {
 #[derive(Debug)]
 pub struct Summarizer<'a> {
     group_by: GroupBy,
+    split_by: Option<GroupBy>,
+    detailed: bool,
     prices: Option<&'a PriceTable>,
-    groups: BTreeMap<GroupKey, Accumulator>,
+    groups: BTreeMap<(GroupKey, Option<GroupKey>), Accumulator>,
 }
 
 #[derive(Debug)]
@@ -185,6 +250,10 @@ struct Accumulator {
     summary: Summary,
     cache_read: u64,
     cache_input: u64,
+    speeds: Vec<f64>,
+    lower_bound: bool,
+    first_token_total_ms: u128,
+    first_token_calls: u64,
 }
 
 impl<'a> Summarizer<'a> {
@@ -192,21 +261,39 @@ impl<'a> Summarizer<'a> {
     pub fn new(group_by: GroupBy, prices: Option<&'a PriceTable>) -> Self {
         Self {
             group_by,
+            split_by: None,
+            detailed: false,
             prices,
             groups: BTreeMap::new(),
         }
+    }
+
+    /// Splits every group further by `split_by`: one summary per pair of keys,
+    /// the second in [`Summary::split`].
+    pub fn split_by(mut self, split_by: GroupBy) -> Self {
+        self.split_by = Some(split_by);
+        self
+    }
+
+    /// Also works out each group's median speed and average wait for the first
+    /// token, which needs every speed of the group kept until the end.
+    pub fn detailed(mut self) -> Self {
+        self.detailed = true;
+        self
     }
 
     /// Adds a call.
     pub fn add(&mut self, entry: &CallEntry) {
         let call = &entry.call;
         let key = group_key(self.group_by, entry);
+        let split = self.split_by.map(|split_by| group_key(split_by, entry));
         let accumulator = self
             .groups
-            .entry(key.clone())
+            .entry((key.clone(), split.clone()))
             .or_insert_with(|| Accumulator {
                 summary: Summary {
                     key,
+                    split,
                     calls: 0,
                     failed_calls: 0,
                     compaction_calls: 0,
@@ -221,9 +308,15 @@ impl<'a> Summarizer<'a> {
                     }),
                     first_started_at_ms: call.started_at_ms,
                     last_started_at_ms: call.started_at_ms,
+                    speed: None,
+                    first_token: None,
                 },
                 cache_read: 0,
                 cache_input: 0,
+                speeds: Vec::new(),
+                lower_bound: false,
+                first_token_total_ms: 0,
+                first_token_calls: 0,
             });
         let summary = &mut accumulator.summary;
         summary.calls += 1;
@@ -271,16 +364,41 @@ impl<'a> Summarizer<'a> {
                 None => cost.unpriced_calls += 1,
             }
         }
+
+        if self.detailed {
+            if let Some(speed) = ranked_speed(call) {
+                accumulator.speeds.push(speed.tokens_per_second());
+                accumulator.lower_bound |= matches!(speed, Speed::AtLeast(_));
+            }
+            if let (None, Some(first)) = (&call.error_category, call.first_token_ms) {
+                accumulator.first_token_total_ms += u128::from(first);
+                accumulator.first_token_calls += 1;
+            }
+        }
     }
 
-    /// The groups, in order of their keys.
+    /// The groups, in order of their keys, then of their second keys.
     pub fn finish(self) -> Vec<Summary> {
         self.groups
             .into_values()
-            .map(|accumulator| {
+            .map(|mut accumulator| {
                 let mut summary = accumulator.summary;
                 summary.cache_hit_rate = (accumulator.cache_input > 0)
                     .then(|| accumulator.cache_read as f64 / accumulator.cache_input as f64);
+                if !accumulator.speeds.is_empty() {
+                    summary.speed = Some(SpeedSummary {
+                        calls: accumulator.speeds.len() as u64,
+                        median_tokens_per_second: median(&mut accumulator.speeds),
+                        lower_bound: accumulator.lower_bound,
+                    });
+                }
+                if accumulator.first_token_calls > 0 {
+                    summary.first_token = Some(FirstTokenSummary {
+                        calls: accumulator.first_token_calls,
+                        average_ms: accumulator.first_token_total_ms as f64
+                            / accumulator.first_token_calls as f64,
+                    });
+                }
                 summary
             })
             .collect()
@@ -338,6 +456,15 @@ pub fn call_speed(call: &CallRecord) -> Option<Speed> {
     (speed.tokens_per_second() <= MAX_TOKENS_PER_SECOND).then_some(speed)
 }
 
+/// The speed of a call a ranking or a group median uses: one with at least
+/// [`MIN_RANKED_OUTPUT_TOKENS`] output tokens and a [`call_speed`].
+fn ranked_speed(call: &CallRecord) -> Option<Speed> {
+    if call.tokens.output.unwrap_or(0) < MIN_RANKED_OUTPUT_TOKENS {
+        return None;
+    }
+    call_speed(call)
+}
+
 /// The median speed of a model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,10 +499,7 @@ pub struct SpeedRanker {
 impl SpeedRanker {
     /// Adds a call; one too short or without a speed is left out.
     pub fn add(&mut self, call: &CallRecord) {
-        if call.tokens.output.unwrap_or(0) < MIN_RANKED_OUTPUT_TOKENS {
-            return;
-        }
-        let (Some(model), Some(speed)) = (model_name(call), call_speed(call)) else {
+        let (Some(model), Some(speed)) = (model_name(call), ranked_speed(call)) else {
             return;
         };
         let (speeds, lower_bound) = self.by_model.entry(model.to_string()).or_default();
@@ -453,6 +577,92 @@ fn group_key(group_by: GroupBy, entry: &CallEntry) -> GroupKey {
         GroupBy::Cwd => GroupKey::Cwd {
             cwd: entry.cwd.clone(),
         },
+        GroupBy::Provider => GroupKey::Provider {
+            provider: entry.call.provider.clone(),
+        },
+        GroupBy::ModelProvider => GroupKey::ModelProvider {
+            model: model_name(&entry.call).map(str::to_string),
+            provider: entry.call.provider.clone(),
+        },
+        GroupBy::All => GroupKey::All,
+    }
+}
+
+/// Which calls a statistics request keeps beyond what the store filters by
+/// agent, session and time. Every filter given must hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallSelector {
+    /// Models that answered ([`model_name`]); the empty name stands for calls
+    /// that name none. Empty keeps every model.
+    pub models: Vec<String>,
+    /// Providers; the empty name stands for calls whose session file names
+    /// none. Empty keeps every provider.
+    pub providers: Vec<String>,
+    /// `true` keeps only failed calls, `false` only successful ones.
+    pub failed: Option<bool>,
+    /// Words that must each appear, ignoring case, in the model, requested
+    /// model, provider, agent, session or directory of the call.
+    pub words: Vec<String>,
+}
+
+impl CallSelector {
+    /// A selector that keeps calls whose text holds every word of `search`.
+    pub fn with_search(mut self, search: &str) -> Self {
+        self.words = search.split_whitespace().map(str::to_lowercase).collect();
+        self
+    }
+
+    /// Whether the selector keeps every call.
+    pub fn is_open(&self) -> bool {
+        self.models.is_empty()
+            && self.providers.is_empty()
+            && self.failed.is_none()
+            && self.words.is_empty()
+    }
+
+    /// Whether the selector keeps `entry`.
+    pub fn keeps(&self, entry: &CallEntry) -> bool {
+        let call = &entry.call;
+        if !self.models.is_empty()
+            && !self
+                .models
+                .iter()
+                .any(|model| model == model_name(call).unwrap_or(""))
+        {
+            return false;
+        }
+        if !self.providers.is_empty()
+            && !self
+                .providers
+                .iter()
+                .any(|provider| provider == call.provider.as_deref().unwrap_or(""))
+        {
+            return false;
+        }
+        if self
+            .failed
+            .is_some_and(|failed| call.error_category.is_some() != failed)
+        {
+            return false;
+        }
+        if self.words.is_empty() {
+            return true;
+        }
+        let fields = [
+            call.model.as_deref(),
+            call.requested_model.as_deref(),
+            call.provider.as_deref(),
+            Some(entry.agent.as_str()),
+            Some(call.session_id.as_str()),
+            entry.cwd.as_deref(),
+        ]
+        .map(|field| field.map(str::to_lowercase));
+        self.words.iter().all(|word| {
+            fields
+                .iter()
+                .flatten()
+                .any(|field| field.contains(word.as_str()))
+        })
     }
 }
 
