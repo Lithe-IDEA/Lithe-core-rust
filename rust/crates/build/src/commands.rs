@@ -233,6 +233,12 @@ pub fn build_resolve_options_command<M: BuildManifest>(payload: Value) -> Result
             };
             let mut stored = request.inherited_options.clone();
             stored.extend(request.options.clone());
+            let previous = options::resolve_with_facts(build_system, &stored, facts);
+            let observation = options::ChoiceObservation::new(
+                request.model_selection.as_ref(),
+                build_system,
+                &previous,
+            );
             for (id, selected) in &request.selected_choices {
                 let option = build_system.option(id).ok_or_else(|| {
                     PluginRejection::new("plugin.build.invalidOption", "Unknown declared option")
@@ -242,6 +248,8 @@ pub fn build_resolve_options_command<M: BuildManifest>(payload: Value) -> Result
                     selected,
                     request.inherited_options.contains_key(id),
                     &facts,
+                    &previous,
+                    observation,
                 )?;
                 if encoded.is_null() {
                     stored.remove(id);

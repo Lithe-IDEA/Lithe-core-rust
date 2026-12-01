@@ -1881,3 +1881,391 @@ fn chunk_lines_keep_byte_offsets_and_text_lines_drop_line_breaks() {
 }
 
 mod library;
+
+#[test]
+fn records_pages_walk_both_directions_without_cutting_or_dropping_lines() {
+    let harness = Harness::new("record-pages", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    let mut text = fs::read_to_string(&file).unwrap();
+    for n in 0..12 {
+        text.push_str(&json!({ "type": "user", "session": "s1", "at": 1_795_824_000_000_i64, "text": format!("{n}:{}", "x".repeat(40_000)) }).to_string());
+        text.push('\n');
+    }
+    fs::write(&file, &text).unwrap();
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let generation = generation_of(&harness);
+    let size = text.len() as u64;
+    let page = |direction: &str, cursor: u64| {
+        harness.run(
+            "agentSessions.page",
+            json!({
+                "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation,
+                "direction": direction, "cursor": cursor
+            }),
+        )
+    };
+    let last = page("before", size);
+    assert_eq!(last["end"], size, "{last}");
+    assert!(last["start"].as_u64().unwrap() > 0);
+    assert!(last["messages"].as_array().unwrap().last().unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("11:"));
+    let mut cursor = 0;
+    let mut texts = Vec::new();
+    while cursor < size {
+        let next = page("after", cursor);
+        assert_eq!(next["start"], cursor);
+        let end = next["end"].as_u64().unwrap();
+        assert!(end > cursor, "a page must advance");
+        texts.extend(
+            next["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["text"].as_str().unwrap().to_string()),
+        );
+        cursor = end;
+    }
+    assert_eq!(texts.len(), 13);
+    for (n, value) in texts.iter().skip(1).enumerate() {
+        assert!(value.starts_with(&format!("{n}:")));
+    }
+    let previous = page("before", last["start"].as_u64().unwrap());
+    assert_eq!(previous["end"], last["start"]);
+    assert_eq!(harness.refused("agentSessions.page", json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation, "direction": "sideways", "cursor": 0 })), "agentSessions.invalidPage");
+}
+
+#[test]
+fn records_pages_grow_for_a_long_line_and_reject_stale_or_unreadable_sources() {
+    let harness = Harness::new("record-long-page", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    let mut text = fs::read_to_string(&file).unwrap();
+    let start = text.len() as u64;
+    text.push_str(
+        &json!({ "type": "user", "session": "s1", "text": "x".repeat(600_000) }).to_string(),
+    );
+    text.push('\n');
+    fs::write(&file, &text).unwrap();
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let generation = generation_of(&harness);
+    let size = text.len() as u64;
+    let request = |direction: &str, cursor: u64| {
+        json!({
+            "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation,
+            "direction": direction, "cursor": cursor
+        })
+    };
+    for (direction, cursor) in [("after", start), ("before", size)] {
+        let page = harness.run("agentSessions.page", request(direction, cursor));
+        assert_eq!(page["end"], size, "{page}");
+        assert_eq!(
+            page["messages"].as_array().unwrap().last().unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+            600_000
+        );
+    }
+    let exhausted = harness.run("agentSessions.page", request("after", size));
+    assert_eq!(exhausted["start"], exhausted["end"]);
+    assert_eq!(exhausted["tooLong"], false);
+    assert_eq!(
+        harness.refused("agentSessions.page", request("after", start + 1)),
+        "agentSessions.invalidPage"
+    );
+    let mut empty = request("after", 0);
+    empty["size"] = 0.into();
+    assert_eq!(
+        harness.refused("agentSessions.page", empty),
+        "agentSessions.invalidPage"
+    );
+    fs::write(&file, b"replaced\n").unwrap();
+    let changed = harness.run("agentSessions.page", request("before", size));
+    assert_eq!(changed["changed"], true);
+    assert_eq!(changed["messages"], json!([]));
+    harness.grant(&["backend.launch", "agents.native", "agents.run"]);
+    assert_eq!(
+        harness.refused("agentSessions.page", request("before", size)),
+        "agentSessions.readNotGranted"
+    );
+}
+
+#[test]
+fn records_page_message_ids_are_opt_in_and_validated() {
+    let harness = Harness::new("record-message-ids", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let generation = generation_of(&harness);
+    harness.link.set_answer(|function, params| {
+        if function == "sessions.read" && params["mode"] == "messages" {
+            assert_eq!(params["messageIDs"], true);
+            assert_eq!(params["toolCalls"], true);
+            let mut answer = read(params);
+            for message in answer["items"][0]["messages"].as_array_mut().unwrap() {
+                message["id"] = "source-message-1".into();
+            }
+            Ok(answer)
+        } else {
+            sample_backend(function, params)
+        }
+    });
+    let request = json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": fs::metadata(&file).unwrap().len(), "generation": generation, "cursor": 0, "direction": "after" });
+    let page = harness.run("agentSessions.page", request.clone());
+    assert_eq!(page["messages"][0]["id"], "source-message-1");
+    for id in ["", "bad id", "\n", &"x".repeat(257)] {
+        let id = id.to_string();
+        harness.link.set_answer(move |_, _| {
+            Ok(json!({ "items": [{ "messages": [{ "role": "user", "text": "text", "id": id }] }] }))
+        });
+        assert_eq!(
+            harness.refused("agentSessions.page", request.clone()),
+            "agentSessions.invalidRead"
+        );
+    }
+}
+
+#[test]
+fn records_page_tool_call_details_follow_the_live_bounds() {
+    let harness = Harness::new("record-tool-calls", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let generation = generation_of(&harness);
+    let request = json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": fs::metadata(&file).unwrap().len(), "generation": generation, "cursor": 0, "direction": "after" });
+    let call = json!({ "role": "tool", "text": "", "toolName": "Read", "toolCallID": "call-1",
+        "status": "inProgress", "toolKind": "read", "title": "Read main.go",
+        "locations": [{ "path": "/work/main.go", "line": 3 }] });
+    let result = json!({ "role": "tool", "text": "package main", "toolCallID": "call-1", "status": "completed" });
+    let answer = json!({ "items": [{ "messages": [call, result] }] });
+    harness.link.set_answer(move |_, _| Ok(answer.clone()));
+    let page = harness.run("agentSessions.page", request.clone());
+    assert_eq!(page["messages"][0]["locations"][0]["line"], 3);
+    assert_eq!(page["messages"][1]["status"], "completed");
+    let refused = [
+        json!({ "role": "assistant", "text": "x", "toolCallID": "call-1" }),
+        json!({ "role": "tool", "text": "x", "status": "completed" }),
+        json!({ "role": "tool", "text": "x", "toolCallID": "call-1", "status": "done" }),
+        json!({ "role": "tool", "text": "x", "toolCallID": "call-1", "toolKind": "shell" }),
+        json!({ "role": "tool", "text": "x", "toolCallID": "", "title": "t" }),
+        json!({ "role": "tool", "text": "x", "toolCallID": "c", "locations": [{ "path": "" }] }),
+    ];
+    for message in refused {
+        harness
+            .link
+            .set_answer(move |_, _| Ok(json!({ "items": [{ "messages": [message.clone()] }] })));
+        assert_eq!(
+            harness.refused("agentSessions.page", request.clone()),
+            "agentSessions.invalidRead"
+        );
+    }
+}
+
+#[test]
+fn legacy_reads_refuse_tool_details_they_did_not_ask_for() {
+    let harness = Harness::new("record-legacy-details", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let generation = generation_of(&harness);
+    let size = fs::metadata(&file).unwrap().len();
+    let legacy = json!({ "agent": AGENT_KEY, "path": path_text(&file), "range": { "start": 0, "end": size } });
+    let page = json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation, "cursor": 0, "direction": "after" });
+    let detailed =
+        json!({ "role": "tool", "text": "x", "toolCallID": "call-1", "status": "completed" });
+    let answer = json!({ "items": [{ "messages": [detailed] }] });
+    harness.link.set_answer(move |_, params| {
+        assert_eq!(
+            params.get("toolCalls").is_some(),
+            params["messageIDs"] == true
+        );
+        Ok(answer.clone())
+    });
+    assert_eq!(
+        harness.run("agentSessions.page", page)["messages"][0]["toolCallID"],
+        "call-1"
+    );
+    assert_eq!(
+        harness.refused("agentSessions.read", legacy.clone()),
+        "agentSessions.invalidRead"
+    );
+    // An explicit null is still a field the legacy shape does not have.
+    let null =
+        json!({ "items": [{ "messages": [{ "role": "tool", "text": "x", "status": null }] }] });
+    harness.link.set_answer(move |_, _| Ok(null.clone()));
+    assert_eq!(
+        harness.refused("agentSessions.read", legacy),
+        "agentSessions.invalidRead"
+    );
+}
+
+#[test]
+fn records_page_keeps_a_long_line_out_of_a_batch_of_short_ones() {
+    let harness = Harness::new("record-long-line", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    let short = json!({ "type": "note", "text": "a".repeat(40 * 1024) });
+    let long =
+        json!({ "type": "note", "text": "b".repeat(1000 * 1024), "pad": "c".repeat(100 * 1024) });
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str(&format!("{short}\n{long}\n"));
+    fs::write(&file, text).unwrap();
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let generation = generation_of(&harness);
+    harness.link.set_answer(|_, params| {
+        let lines = params["items"][0]["lines"].as_array().unwrap();
+        let oversized = lines
+            .iter()
+            .any(|line| line.as_str().unwrap().len() > super::records::RECORD_BATCH_BYTES);
+        assert!(
+            !oversized || lines.len() == 1,
+            "a long line was batched with others"
+        );
+        let messages: Vec<Value> = lines
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line.as_str().unwrap()).ok())
+            .filter_map(|line| {
+                line["text"]
+                    .as_str()
+                    .map(|text| json!({ "role": "user", "text": text }))
+            })
+            .collect();
+        Ok(json!({ "items": [{ "messages": messages }] }))
+    });
+    let size = fs::metadata(&file).unwrap().len();
+    let page = harness.run(
+        "agentSessions.page",
+        json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation, "cursor": size, "direction": "before" }),
+    );
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert!(page["messages"][0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with('b'));
+    let earlier = harness.run(
+        "agentSessions.page",
+        json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation, "cursor": page["start"], "direction": "before" }),
+    );
+    assert!(earlier["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["text"].as_str().unwrap().starts_with('a')));
+}
+
+/// The generation the list gives the sample session's file.
+fn generation_of(harness: &Harness) -> i64 {
+    let sessions =
+        harness.run("agentSessions.list", json!({ "sessionID": "s1" }))["sessions"].clone();
+    sessions[0]["generation"]
+        .as_i64()
+        .expect("a listed generation")
+}
+
+#[test]
+fn records_page_refuses_offsets_of_an_earlier_reading() {
+    let harness = Harness::new("record-generation", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let old = generation_of(&harness);
+    let size = fs::metadata(&file).unwrap().len();
+    let request = |generation: i64| json!({ "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation, "cursor": size, "direction": "before" });
+    assert_eq!(
+        harness.run("agentSessions.page", request(old))["changed"],
+        false
+    );
+    // Same length, other content: only the generation tells the readings apart.
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("hello from the user", "HELLO FROM THE USER");
+    fs::write(&file, text).unwrap();
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let new = generation_of(&harness);
+    assert_ne!(new, old);
+    let stale = harness.run("agentSessions.page", request(old));
+    assert_eq!(stale["changed"], true);
+    assert_eq!(stale["messages"], json!([]));
+    assert_eq!(
+        harness.run("agentSessions.page", request(new))["changed"],
+        false
+    );
+}
+
+#[test]
+fn records_page_contract_examples_match_the_runtime() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../fixtures/agents/record-page-v1.json")).unwrap();
+    let read_fixture: Value = serde_json::from_str(include_str!(
+        "../../../../shared/plugins/contract/v1/fixtures/agents/record-read.json"
+    ))
+    .unwrap();
+    let harness = Harness::new("record-contract", ALL_GRANTS);
+    let file = write_session_file(&harness, 1_795_824_000_000);
+    harness.run(
+        "agentSessions.sync",
+        json!({"pluginID": PLUGIN, "agentID": AGENT}),
+    );
+    let generation = generation_of(&harness);
+    let size = fs::metadata(&file).unwrap().len();
+    for case in fixture["cases"].as_array().unwrap() {
+        let cursor = if case["cursor"] == 0 { 0 } else { size };
+        let page = harness.run(
+            "agentSessions.page",
+            json!({
+                "agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation,
+                "cursor": cursor, "direction": case["direction"]
+            }),
+        );
+        for field in ["start", "end"] {
+            let expected = if case[field] == 0 { 0 } else { size };
+            assert_eq!(page[field], expected);
+        }
+        for field in fixture["responseFields"].as_array().unwrap() {
+            assert!(page.get(field.as_str().unwrap()).is_some());
+        }
+    }
+    for mode in ["legacy", "withIDs"] {
+        let answer = read_fixture[mode]["result"].clone();
+        let expects_ids = read_fixture[mode]["request"]["messageIDs"] == true;
+        harness.link.set_answer(move |_, params| {
+            assert_eq!(params["messageIDs"] == true, expects_ids);
+            Ok(answer.clone())
+        });
+        let command = if expects_ids {
+            "agentSessions.page"
+        } else {
+            "agentSessions.read"
+        };
+        let request = if expects_ids {
+            json!({"agent": AGENT_KEY, "path": path_text(&file), "size": size, "generation": generation, "cursor": 0, "direction": "after"})
+        } else {
+            json!({"agent": AGENT_KEY, "path": path_text(&file), "range": {"start": 0, "end": size}})
+        };
+        let result = harness.run(command, request);
+        assert_eq!(
+            result["messages"],
+            read_fixture[mode]["result"]["items"][0]["messages"]
+        );
+    }
+}

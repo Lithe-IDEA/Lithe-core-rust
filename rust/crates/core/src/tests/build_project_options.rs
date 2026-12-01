@@ -279,12 +279,12 @@ fn effective_options_are_scoped_to_the_declared_system_and_instance() {
         "../../../../../shared/plugins/contract/v1/fixtures/build-systems/build-instance-options.plugin.json"
     ))
     .unwrap();
-    let resolve = |system, root| {
+    let resolve = |system, root, state| {
         crate::build::build_resolve_stored_instance_options_command::<Manifest>(json!({
             "manifest": manifest,
             "buildSystemID": system,
             "request": {
-                "root": root,
+                "root": root, "instanceState":state,
                 "document": {"version":1, "systems":{"cargo":{
                     "instanceDefaults":{"label":"team default"},
                     "instances":{"app":{"label":"team app","unknown":"private"}}
@@ -296,16 +296,25 @@ fn effective_options_are_scoped_to_the_declared_system_and_instance() {
         }))
         .unwrap()
     };
-    let app = resolve("cargo", "app");
+    let app = resolve("cargo", "app", false);
     assert_eq!(app["options"]["label"], "local app");
     assert!(app["options"].get("unknown").is_none());
-    assert_eq!(resolve("cargo", ".")["options"]["label"], "team default");
     assert_eq!(
-        resolve("foreign", "app")["error"]["code"],
+        resolve("cargo", ".", false)["options"]["label"],
+        "team default"
+    );
+    let state = resolve("cargo", "app", true);
+    assert_eq!(state["options"]["droppedOptions"], json!(["unknown"]));
+    assert_eq!(
+        resolve("cargo", ".", true)["options"]["droppedOptions"],
+        json!([])
+    );
+    assert_eq!(
+        resolve("foreign", "app", false)["error"]["code"],
         "plugin.build.unavailable"
     );
     assert_eq!(
-        resolve("cargo", "../app")["error"]["code"],
+        resolve("cargo", "../app", false)["error"]["code"],
         "plugin.build.invalidRoot"
     );
 }

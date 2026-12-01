@@ -191,9 +191,15 @@ pub(crate) fn model_value(
     value["run"] = json!(run);
     if !model.option_active_choices.is_empty() {
         let resolved = options::resolve(build_system, options, None);
+        let invocation_choices: BTreeMap<_, _> = model
+            .option_active_choices
+            .keys()
+            .filter_map(|id| Some((id, resolved.values.get(id)?.as_array()?)))
+            .collect();
         value["optionSelection"] = json!({
             "fingerprint": options::fingerprint(build_system, &resolved),
             "activeChoices": model.option_active_choices,
+            "invocationChoices": invocation_choices,
         });
     }
     Ok(value)

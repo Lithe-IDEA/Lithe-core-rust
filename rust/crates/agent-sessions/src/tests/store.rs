@@ -682,10 +682,13 @@ fn a_rebuild_with_other_chunks_gives_the_same_records() {
         keys(&calls(&whole, &CallFilter::default())),
         ["c1", "c2", "c3", "c4"]
     );
-    assert_eq!(
-        sessions(&incremental, every_session()),
-        sessions(&whole, every_session())
-    );
+    // Each cache reads a file under its own generation; the records are the same.
+    let records = |store: &SessionStore| {
+        let mut entries = sessions(store, every_session());
+        entries.iter_mut().for_each(|entry| entry.generation = 0);
+        entries
+    };
+    assert_eq!(records(&incremental), records(&whole));
     for text in ["migration", "数据库", "数据库迁移", "an"] {
         assert_eq!(
             search(&incremental, text, &[]),

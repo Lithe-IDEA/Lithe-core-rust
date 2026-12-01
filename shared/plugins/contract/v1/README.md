@@ -4073,6 +4073,11 @@ Lithe list, search and sum them without the CLI running:
   changed since the cache read it; sync and list again. A backend's whole
   `messages` answer must fit the 1 MiB function result bound, so a host pages
   a long record with ranges well below it.
+- A listed session also gives `generation`, an opaque integer naming the
+  cache's reading of `path`. It stays the same while the file only grows and
+  changes when the file was replaced or truncated and read again from the
+  start; byte offsets taken under another generation do not apply. It was
+  added within `agents` 0; an older Core does not answer it.
 - `sessionID`, `readBytes` and `end` were added within `agents` 0. A Core
   that predates them refuses `sessionID` as an unknown field, answers neither
   `readBytes` nor `end`, and may hand `read` a range that ends inside a line;
@@ -4118,12 +4123,36 @@ state?}` and has 30 seconds. It answers:
   conversation text;
 - `rateLimits`: `{atMs, windows, plan?}`, the latest quota the file shows.
 
-`read` receives `{agentID, sourceID, mode, items: [{path, lines}]}` and has
+`read` receives `{agentID, sourceID, mode, messageIDs?, items: [{path, lines}]}` and has
 15 seconds. It answers exactly `{items}`, one per request item: in `titles`
 mode `{title}` (cut to 512 bytes), in `messages` mode `{messages}`, at most
-2048 `{role, text, atMs?, toolName?}` with `role` one of `user`,
+2048 `{role, text, id?, atMs?, toolName?}` with `role` one of `user`,
 `assistant`, `thought` and `tool`, `text` at most 1 MiB and `toolName` 1–256
-bytes.
+bytes. Optional `id` is 1–256 visible ASCII bytes, opaque to the host, stable
+within the source session, and equal for mirrored representations of the same
+message. Return it only when `messageIDs` is `true`; when absent or `false`,
+omit every `id` so older Core revisions keep accepting the original shape.
+Omit it when the format has no reliable identity. Hosts may use it to
+remove mirrors across adjacent record pages; it does not identify a live turn.
+This optional field remains within `agents` 0. Core's `agentSessions.page`
+requests IDs; title reads and the original `agentSessions.read` do not.
+
+`agentSessions.page` also sends `toolCalls: true`. Only then may a `tool`
+message carry the live [`toolCall`](#native-sessions) details: `toolCallID`
+(required with any other detail), `status` (`pending`, `inProgress`,
+`completed`, `failed`), `toolKind` (`read`, `edit`, `delete`, `move`,
+`search`, `execute`, `think`, `fetch`, `other`), `title` and `locations`
+(at most 64 `{path, line?}`), labels and paths 1 byte to 1 KiB. A call and
+its result are separate messages with the same `toolCallID`, in file order;
+`text` holds the result's output. A host folds them into one tool call the
+way it folds live `toolCall` updates, and starts a turn at each `user`
+message, so a recorded turn shows like a live one. Details on another role,
+or without `toolCallID`, are `agentSessions.invalidRead`. A backend
+translates its records with the same mapping its live session uses. This
+remains within `agents` 0; a backend that ignores `toolCalls` keeps working.
+Existing backends may ignore `messageIDs` and keep returning no IDs. This is
+a normal plugin function in all four official SDKs; no new handler or SDK
+version is required. Fixture: `fixtures/agents/record-read.json`.
 
 A summary is `{key, calls, failedCalls, compactionCalls, tokens: {input,
 output, cacheRead, cacheWrite5m, cacheWrite1h, reasoning}, cacheHitRate?,

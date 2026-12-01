@@ -163,7 +163,7 @@ fn effective(
     root: &str,
 ) -> BTreeMap<String, Value> {
     let stored = &document["systems"][&system.id];
-    system
+    let mut values: BTreeMap<_, _> = system
         .options
         .iter()
         .filter_map(|option| {
@@ -184,7 +184,23 @@ fn effective(
             };
             value.map(|value| (option.id.clone(), value.clone()))
         })
-        .collect()
+        .collect();
+    // Detection also reports obsolete keys from all three layers visible at
+    // this root. Preserve them until option resolution records them as dropped.
+    for layer in [
+        &stored["options"],
+        &stored["instanceDefaults"],
+        &stored["instances"][root],
+    ] {
+        if let Some(entries) = layer.as_object() {
+            for (id, value) in entries {
+                if system.option(id).is_none() {
+                    values.entry(id.clone()).or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
+    values
 }
 
 /// Resolves storage only, retaining inactive systems and custom choices.
@@ -212,6 +228,8 @@ pub(super) struct ResolveInstanceRequest {
     document: Value,
     local: Value,
     root: String,
+    #[serde(default, rename = "instanceState")]
+    instance_state: bool,
 }
 
 pub(super) fn resolve_instance(
@@ -227,7 +245,14 @@ pub(super) fn resolve_instance(
     let team = project_options::validate(request.document.clone())?;
     let local = validate_local(request.local.clone())?;
     let stored = effective(system, &merge(&team, &local), &local, &request.root);
-    Ok(json!(options::resolve(system, &stored, None).values))
+    let resolved = options::resolve(system, &stored, None);
+    if request.instance_state {
+        return Ok(
+            json!({"options": resolved.chosen_values, "droppedOptions": resolved.dropped,
+            "optionFingerprint": options::fingerprint(system, &resolved)}),
+        );
+    }
+    Ok(json!(resolved.values))
 }
 
 /// Produces one local document; the supplied team document is never edited.
@@ -264,10 +289,10 @@ pub(super) fn edit(system: &BuildSystemDeclaration, request: &EditRequest) -> Va
         option.scope == OptionScope::Workspace && option.kind == OptionKind::MultiSelect;
     let mut sibling_values = Vec::new();
     let mut sibling_clear = false;
+    let current = effective(system, &before, &local, &request.root);
+    let previous = options::resolve_with_facts(system, &current, facts);
     if workspace_multi {
-        let current = effective(system, &before, &local, &request.root);
-        let visible = options::resolve_with_facts(system, &current, facts);
-        let visible = visible
+        let visible = previous
             .chosen_values
             .get(&option.id)
             .and_then(Value::as_array);
@@ -302,7 +327,19 @@ pub(super) fn edit(system: &BuildSystemDeclaration, request: &EditRequest) -> Va
                     || !sibling_values.is_empty()
                     || sibling_clear
             };
-            options::encode_selected_choices(option, selected, keep_override, &facts)?
+            let observation = options::ChoiceObservation::new(
+                request.model_selection.as_ref(),
+                system,
+                &previous,
+            );
+            options::encode_selected_choices(
+                option,
+                selected,
+                keep_override,
+                &facts,
+                &previous,
+                observation,
+            )?
         }
         _ => {
             return Err(PluginRejection::new(

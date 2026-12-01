@@ -496,6 +496,7 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity and the whole list's counts, or find one by its ID |
 | `agentSessions.search` | Search recorded agent session text |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
+| `agentSessions.page` | Read a bounded whole-line window before or after a recorded byte cursor, growing only for a long source line |
 | `agentSessions.stats` | Sum recorded agent usage with the latest rate limits; `groupBy: "hour"` returns sparse `{kind: "hour", startMs}` keys aligned to the fixed UTC offset or optional `hourAnchorMs` |
 | `agentSessions.calls` | List a page of recorded agent calls, most recent first, with their cost, cache hit rate and speed |
 | `agentLibrary.configure` | Open the agent library in the platform's application data |
@@ -758,6 +759,7 @@ or removing a command fails until the table changes in the same commit.
 | `editor.recent.reduce` | Reduce and queries bounded recent-file history |
 | `editor.recovery.decide` | Decide how a native checkpoint should recover |
 | `keymap.schemes.reduce` | Reduce named shortcut schemes (from `lithe-core-rules`) |
+| `keymap.workbenchActions` | Query navigation/debug defaults, IntelliJ action identities and session-dependent debug controls |
 | `editor.planTextEdits` | Validate and order a plugin document edit batch into UTF-16 offsets with the document's line ending |
 | `editor.parseNavigationInput` | Parse a bounded line or line:column input into zero-based editor coordinates |
 | `editor.navigationHistory.reduce` | Reduce one bounded back/forward navigation history event and return the next state plus the location to open |
@@ -5684,8 +5686,8 @@ user to trust the workspace before an action the user started.
 | `build.localizeOptions` | `{ language?, plugins: [{ manifest, localizations? }] }`, without the standard manifest/build-system wrapper | `{ manifests, localizations }`: one manifest per plugin in request order, with the `buildOptions` part of the first accepted translation file applied to `buildSystems[].options[]` (`displayName`, `description`, choice `title`), else as sent; one report per plugin that declares a build option when `language` is set, `{ pluginID, language, candidates, maximumBytes, readRequired, applied, rejected }` as in `plugins.settings`. Hosts send it without `localizations`, read the named candidates from the installed package, send it again with them, and detect with the returned manifests. A file that does not fit is refused whole as `plugin.build.invalidLocalization` |
 | `build.projectOptions` | `{ document }`, host-read persisted v1 Build options, without a manifest | `document`: validated storage with version 1, systems and optional `ignoredPaths`; options, instance defaults, root values, explicit empty selections and saved custom choices are retained. Missing system fields normalize to empty maps; malformed, unsupported or oversized documents reject with `plugin.build.invalidOptionsDocument`. This pure operation never reads or writes a file and does not replace declared option resolution. |
 | `build.resolveStoredOptions` | `{ document, local: { version: 1, document, emptySelections?: { <systemID>: { <root>: [optionID] } } } }`, without a manifest | `storage: { document, local, emptySelections, ignoredPaths: { patterns, source } }`: checked team/local merge; local values override matching keys, unrelated systems/roots/choices stay intact. `ignoredPaths` is the list `build.detect` uses: a local list replaces the team's whole (`source: "local"`), then the team's (`"team"`), then Core's default `[".*"]` (`"default"`). No filesystem I/O. Local documents are machine/workspace preferences, not team files or plugin-native configuration. Their storage syntax is [build-local-options-v1.schema.json](build-local-options-v1.schema.json), with additional cross-field membership and byte limits checked by Core. |
-| `build.resolveStoredInstanceOptions` | `{ document, local, root }` in the standard manifest/build-system envelope. The preference documents use the same shapes as `build.resolveStoredOptions`. | `options`: accepted stored values keyed by option ID, using the same merge, scope and root rules as `build.detect`. Use an empty string for the workspace root. Unavailable build systems and invalid roots are rejected. No filesystem I/O. |
-| `build.editStoredOption` | `{ document, local, root, optionID, value?, selectedChoices?, modelValues?, modelDefaults?, modelExcludePrefixes?, modelSelection? }` in the standard manifest/build-system envelope | `edit: { local, options }`: changes one declared local preference. Pass exactly one of raw `value` or positive `selectedChoices` for a multi-select. Explicit `value: null` removes the local override. An `optionID` the declaration no longer has (a plugin update dropped it; `build.detect` names it in `droppedOptions`) accepts only `value: null`, which removes its local workspace value, instance default and this root's value, so a host can clear what no longer applies; anything else rejects with `plugin.build.invalidOption`. When the checked set equals the defaults, Core clears the local override only if the edited root would inherit those defaults and sibling-only selections and empty markers would survive. See [the option edit fixture](../fixtures/build/option-edit-v1.json). Invalid or partially accepted edits reject before persistence. Workspace multi-selections preserve sibling-only values; explicit per-root empty markers apply only to workspace multi-select declarations. Platforms compare both native source revisions, atomically write only the local document and read back. |
+| `build.resolveStoredInstanceOptions` | `{ document, local, root, instanceState? }` in the standard manifest/build-system envelope. The preference documents use the same shapes as `build.resolveStoredOptions`. | `options`: accepted stored values keyed by option ID, using the same merge, scope and root rules as `build.detect`. When `instanceState: true`, the result under `options` contains `{ options, droppedOptions, optionFingerprint }` for updating a live tree without detection. Use `.` for the workspace root. Unavailable build systems and invalid roots are rejected. No filesystem I/O. |
+| `build.editStoredOption` | `{ document, local, root, optionID, value?, selectedChoices?, modelValues?, modelDefaults?, modelExcludePrefixes?, modelSelection? }` in the standard manifest/build-system envelope | `edit: { local, options }`: changes one declared local preference. Pass exactly one of raw `value` or positive `selectedChoices` for a multi-select. For tool-observed choices with an exclusion prefix, only changes from the displayed checked set become explicit tokens. Explicit `value: null` removes the local override. An `optionID` the declaration no longer has (a plugin update dropped it; `build.detect` names it in `droppedOptions`) accepts only `value: null`, which removes its local workspace value, instance default and this root's value, so a host can clear what no longer applies; anything else rejects with `plugin.build.invalidOption`. When the checked set equals the defaults, Core clears the local override only if the edited root would inherit those defaults and sibling-only selections and empty markers would survive. See [the option edit fixture](../fixtures/build/option-edit-v1.json). Invalid or partially accepted edits reject before persistence. Workspace multi-selections preserve sibling-only values; explicit per-root empty markers apply only to workspace multi-select declarations. Platforms compare both native source revisions, atomically write only the local document and read back. |
 | `build.editIgnoredPaths` | `{ document, local, patterns: [pattern] \| null }`, without a manifest; `patterns` is required | `edit: { local, ignoredPaths: { patterns, source } }`: the local document with its `ignoredPaths` replaced, or removed for `null` so the team list or the default applies again; `[]` explicitly clears the workspace rules. Plugin-specific detection defaults still apply. A pattern uses `.gitignore` syntax relative to the workspace root and names directories only: as in one ignore file the last matching pattern decides, `!pattern` keeps a directory even if Git ignores it (the shared scan policy's caches and build outputs stay pruned), a pattern with a `/` before its end is anchored at the root and any other matches a directory name at any depth. At most 256 patterns of at most 1024 bytes; an empty or whitespace-padded entry, a comment, a lone `!`, a control character or an unparsable glob rejects with `plugin.build.invalidIgnoredPath` at `ignoredPaths[<index>]`, the first entry not accepted (`ignoredPaths` when they cannot be compiled together). The team document is only read; an unusable list stored in either document makes it `plugin.build.invalidOptionsDocument`. Platforms publish the local document as for `build.editStoredOption`. |
 | `build.invocationPlan` | `{ root, platform: "macos" \| "linux" \| "windows" }` | `invocation`: `{ buildSystemID, root, executables, environmentInputs, runtimeDependencies, version, minimumVersion }` with project-file paths joined to `root`; every runtime dependency with a known probe, host-managed ones included, carries `version: { arguments }` |
 | `build.checkToolVersion` | `{ runtime?, output }` | `version`: `{ satisfied, version? }`; `runtime` checks that runtime dependency instead of the tool |
@@ -5716,7 +5718,9 @@ user to trust the workspace before an action the user started.
 | `build.modelTree` | `{ model: { projects, targets, tasks, optionValues?, optionDefaults?, optionExcludePrefixes?, optionSelection? }, options?, query?, groupHeadings?: { <group>: heading } }`; `model` is a `build.decodeModel` result, other model fields are ignored | `tree`: `{ project?, nodes, truncated? }`; see below |
 
 When the plugin reports actual active choices, `build.decodeModel` returns
-`optionSelection: { fingerprint, activeChoices: { <optionID>: [...] } }`.
+`optionSelection: { fingerprint, activeChoices: { <optionID>: [...] }, invocationChoices: { <optionID>: [...] } }`.
+For observed options, invocationChoices records the argument tokens used to load
+the model so undoing a staged exclusion preserves an explicit enable.
 Hosts pass this snapshot as `modelSelection` when resolving or editing options
 and in the tree's `model`. Core uses observed choices only when the fingerprint
 matches the effective invocation options. An explicit empty array represents
@@ -7671,6 +7675,19 @@ traversable. Standalone ignored files are not converted to directory exclusions.
 Git checks use native `check-ignore` and protect tracked descendants with `ls-files`.
 No `.gitignore`, index, or project configuration files are written by this command.
 
+Hosts with directory types request `indexingPolicy: true` from
+`workspace.resolveDirectoryPresentation` with empty `paths`. Forward its
+`indexingPolicy` object to `workspace.configureIndexing`, adding `gitIgnoreEnabled`
+and the normal root/lease fields. It includes explicit marks and include exceptions,
+ordered `directoryGlobs` (`[matchGlob, excludeIndexing]` pairs), exact
+`globOverrides` and `globCaseInsensitive`. The first matching type wins, even
+when it does not exclude. Only a literal `.` pattern matches the synthetic root;
+basename wildcards such as `.*` match actual directory names. Overrides compare
+workspace-relative components (`./src`, `src/`, and `src` identify the same
+directory); persisted rule keys are not rewritten. Walks and individual file updates check directory
+components against this policy: new and renamed folders do not require a tree
+refresh or a new lease. Older callers can still send only concrete directories.
+
 `ownerId` optionally identifies one workspace runtime lifetime. Independent runtimes
 using the same canonical root hold independent leases. Hosts acquire/release leases
 with workspace membership, never with tool-window or tree mounting. Omitting
@@ -8933,6 +8950,15 @@ lives in the pure crate `rust/crates/core-rules`.
 
 Executable vectors: `rust/fixtures/editor/ide-essentials-v1.json` (C ABI tests).
 
+`keymap.workbenchActions` takes a `platform` of `macos`, `windows` or `linux` and an
+optional `debug` object with `active`, `state` and `threadResumed`. It returns
+`defaults` (portable chords by action ID), `ideaActions` (IDEA ID to workbench ID)
+and `enabledDebugActions`. An active session can stop, a running one can pause, and
+a paused one can continue or step. A resumed selected thread cannot step. Hosts keep
+the static catalog and only refresh availability when the observed debug state changes.
+
+Executable vectors: `rust/fixtures/keymap/workbench-actions-v1.json`.
+
 ## Notification read state
 
 `workbench.notifications.reduceReadState` is a pure synchronous reducer owned by
@@ -9067,9 +9093,16 @@ directories explicitly observed as missing.
 
 `application.cli.planLaunch` accepts `{args: string[]}` (at most four arguments,
 32768 bytes each). It returns `{action: "welcome"|"open"|"help"|"version", path,
-detach}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
+detach, newWindow, handOff}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
 `--help` and `-v` / `--version` are supported. The managed launcher prepends
-`--cli`, requesting a detached GUI child. Invalid or ambiguous arguments fail
+`--cli`, requesting a detached GUI child. Launch markers are recognized only
+before the path and only in the order `--cli`, `--new-window`, `--`.
+`--new-window` marks a process the host started to show another window; such a
+process keeps its own window. `handOff` is true for `welcome` and `open` launches
+that carry neither marker: the host hands them to the copy already running on
+the same user data, which shows its window and opens the path there, and starts
+its own workbench only when no copy answers. The detaching launcher, help and
+version never hand off. Invalid or ambiguous arguments fail
 with `invalid_request`, before a window or plugin service is created.
 
 `application.cli.openTarget` accepts the native observation `{kind: "file"|
@@ -9151,3 +9184,41 @@ retained history. Unknown operations/fields and malformed projection input fail
 with `invalid_request`. This hot path is excluded from request tracing; its text
 may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
+
+### Recorded conversation windows
+
+`agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a
+readable agent. `size` is a listed session's nonzero `readBytes` snapshot and
+`generation` the same listing's `generation`; empty sessions need no page request. `direction` is `before`
+or `after`, and `cursor` is zero, `size`, or a whole-line boundary previously
+returned by Core. The answer is `{changed, tooLong, start, end, messages}`.
+A nonempty source window advances in the requested direction even when no
+message was found; use `start` to read older content and `end` for newer content.
+An exhausted edge returns `start == end == cursor`. A zero size, invalid direction or an
+interior cursor refuses with `agentSessions.invalidPage`; existing read grants,
+source ownership and cached-file revision checks apply.
+
+Core starts with 256 KiB of source, grows up to 16 MiB only when one line needs
+it, and passes whole lines to the existing backend `read` function in batches
+of at most 128 lines or about 64 KiB. A line that would take a nonempty batch past
+64 KiB starts the next batch, so a long line is read alone and kept whole. The
+encoded messages of a page are bounded to 768 KiB and 2048 messages, except
+that the first complete batch is retained when it exceeds the page budget
+while still fitting the backend result bound. A rejected next batch is read
+again on the next page. `tooLong` stops a window that cannot advance within
+the source bound. File replacement or truncation answers `changed` with no
+messages: the cache reads such a file again under a new `generation`, and a page
+whose `generation` is not the file's current one answers `changed` before reading,
+even when the replacement has the same length; append-only growth beyond `size` stays outside the snapshot. Hosts
+keep a bounded set of pages and reread evicted windows rather than truncating
+long conversations. The backend `read` request includes `messageIDs: true`;
+only then may a backend return the optional message `id`, an opaque source
+identity for mirrors. Deduplicate it within the same agent, session and source
+snapshot. The original read and title requests omit this flag, preserving the
+strict message shape understood by older Core versions. The page request also sends
+`toolCalls: true`, which lets a `tool` message carry the live `toolCall`
+details (`toolCallID`, `status`, `toolKind`, `title`, `locations`); Core checks
+them against the live event's bounds. `agentSessions.read` does not ask for them
+and refuses a reading that carries any of these fields, even as `null`, with
+`agentSessions.invalidRead`. See the executable
+examples in [`record-page-v1.json`](../fixtures/agents/record-page-v1.json).
