@@ -1466,6 +1466,7 @@
         "channels": {
           "app": {
             "total": 1,
+            "matched": 1,
             "warn": 1,
             "error": 0
           }
@@ -1518,6 +1519,7 @@
         "channels": {
           "app": {
             "total": 1,
+            "matched": 0,
             "warn": 0,
             "error": 0
           }
@@ -1550,6 +1552,7 @@
         "channels": {
           "app": {
             "total": 1,
+            "matched": 0,
             "warn": 0,
             "error": 0
           }

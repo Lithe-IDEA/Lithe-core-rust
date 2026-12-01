@@ -4818,7 +4818,7 @@ invalid terms or a composed expression over 1024 bytes return -32060.
     "event":"app.failed", "op":"one", "msg":"failed", "fields":{},
     "foldKey":"c4d60ef213ff7102", "epochMs":1793664000000, "opOffsetMs":0}],
   "foldMinimumRun":3,
-  "channels":{"app":{"total":1,"warn":1,"error":0}},
+  "channels":{"app":{"total":1,"matched":1,"warn":1,"error":0}},
   "channelCounts":{"app":{"warn":1,"error":0}},
   "histogram":{"startEpochMs":1793664000000,"endEpochMs":1793664000001,
     "bucketMs":1,"buckets":[{"debug":0,"info":0,"warn":1,"error":0}]},
@@ -4847,7 +4847,11 @@ as a little-endian u64. This encoding is stable across versions/architectures.
 Hosts group adjacent equal keys and collapse only runs of at least 3.
 `epochMs` parses the record timestamp; submillisecond ordering still uses the full
 instant. `channels` counts all decoded records before filters, within supplied input
-and its byte budget. Existing `channelCounts` retains filtered-before-limit semantics.
+and its byte budget: `total`, `warn` and `error` see every decoded record. Its
+`matched` counts the records past `afterSequences` that pass every predicate
+**except `channelPrefixes`** (levels, op, fields, search, expression, time bounds),
+before output limiting, so a channel list can show what each channel, selected or not,
+would contribute. Existing `channelCounts` retains filtered-before-limit semantics.
 
 `histogramBuckets` must be 1..240 (else -32061). Histogram uses every predicate
 **except since/until**, before output limiting. `histogram` is null when absent or
