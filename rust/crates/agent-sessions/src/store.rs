@@ -29,7 +29,7 @@ use crate::text;
 
 /// Version of the database layout. A cache of another version is deleted and
 /// rebuilt from the session files, so it is never migrated.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Longest identifier, in bytes: agent, session, call, thread and request IDs.
 pub const MAX_ID_BYTES: usize = 256;
@@ -83,6 +83,10 @@ pub fn database_file_name() -> String {
     format!("{DATABASE_PREFIX}{SCHEMA_VERSION}.sqlite3")
 }
 
+/// A fresh file generation: random, so a file that is forgotten and read again
+/// cannot repeat an earlier value. Kept within 53 bits for JSON consumers.
+const NEW_GENERATION: &str = "(random() & 9007199254740991)";
+
 const SCHEMA: &str = "
 CREATE TABLE files (
     id INTEGER PRIMARY KEY,
@@ -93,6 +97,7 @@ CREATE TABLE files (
     stamp_modified_ms INTEGER,
     fingerprint BLOB NOT NULL,
     state TEXT,
+    generation INTEGER NOT NULL,
     UNIQUE (agent, path)
 ) STRICT;
 
@@ -335,6 +340,10 @@ pub struct SessionEntry {
     /// How many bytes of `path` the cache has read: every whole line up to
     /// here, so [`SessionStore::read_range`] takes any range that ends by it.
     pub read_bytes: u64,
+    /// Which reading of `path` the records come from. It stays the same while the
+    /// file only grows and changes when the cache reads it again from the start,
+    /// because it was replaced or truncated; offsets of another generation are void.
+    pub generation: i64,
     /// The session's messages in `path`: the prompts and replies its plugin
     /// reported as searchable text. Tool output and other files' copies are
     /// not counted.
@@ -359,7 +368,7 @@ pub struct SessionEntry {
 macro_rules! selected_sessions {
     () => {
         "WITH ranked AS (
-            SELECT f.agent, f.path, f.cursor_offset, s.*,
+            SELECT f.agent, f.path, f.cursor_offset, f.generation, s.*,
                    ROW_NUMBER() OVER (
                        PARTITION BY f.agent, s.session_id
                        ORDER BY s.described DESC, f.path
@@ -418,6 +427,12 @@ pub struct SearchHit {
     pub at_ms: Option<i64>,
     /// The bytes of `path` the span covers.
     pub range: ByteRange,
+    /// How many bytes of `path` the cache has read, where reading the file
+    /// from the hit on ends.
+    #[serde(rename = "readBytes")]
+    pub read_bytes: u64,
+    /// The cache's reading of `path`, which `agentSessions.page` takes back.
+    pub generation: i64,
 }
 
 /// How a failure while syncing one file affects the rest of the sync.
@@ -613,7 +628,7 @@ impl SessionStore {
             "
             SELECT agent, session_id, path, file_count, parent_session_id, cwd,
                    first_started_ms, last_updated_ms, agent_version, title_start, title_end,
-                   cursor_offset, file_id
+                   cursor_offset, file_id, generation
             FROM selected
             ORDER BY CASE WHEN ?6 = 1 THEN first_started_ms
                           ELSE COALESCE(last_updated_ms, first_started_ms) END DESC NULLS LAST,
@@ -649,6 +664,7 @@ impl SessionStore {
                             agent_version: row.get(8)?,
                             title_range: optional_range(row.get(9)?, row.get(10)?),
                             read_bytes: row.get(11)?,
+                            generation: row.get(13)?,
                             message_count: 0,
                             subagent_count: 0,
                             model: None,
@@ -782,7 +798,8 @@ impl SessionStore {
     /// A query without letters or digits finds nothing.
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, CoreError> {
         const SQL: &str = "
-            SELECT f.agent, f.path, s.session_id, s.at_ms, s.range_start, s.range_end
+            SELECT f.agent, f.path, s.session_id, s.at_ms, s.range_start, s.range_end,
+                   f.cursor_offset, f.generation
             FROM span_terms
             JOIN spans s ON s.id = span_terms.rowid
             JOIN files f ON f.id = s.file_id
@@ -818,6 +835,8 @@ impl SessionStore {
                             start: row.get(4)?,
                             end: row.get(5)?,
                         },
+                        read_bytes: row.get(6)?,
+                        generation: row.get(7)?,
                     })
                 },
             )
@@ -1001,12 +1020,20 @@ impl SessionStore {
             Some(id) => {
                 clear_file(&transaction, id)?;
                 update_cursor(&transaction, id, 0, empty_fingerprint, None, None)?;
+                transaction
+                    .execute(
+                        &format!("UPDATE files SET generation = {NEW_GENERATION} WHERE id = ?1"),
+                        [id],
+                    )
+                    .map_err(|error| sql_error("Could not write the agent session cache", error))?;
                 id
             }
             None => transaction
                 .query_row(
-                    "INSERT INTO files (agent, path, cursor_offset, fingerprint)
-                     VALUES (?1, ?2, 0, ?3) RETURNING id",
+                    &format!(
+                        "INSERT INTO files (agent, path, cursor_offset, fingerprint, generation)
+                         VALUES (?1, ?2, 0, ?3, {NEW_GENERATION}) RETURNING id"
+                    ),
                     params![agent, path, empty_fingerprint],
                     |row| row.get(0),
                 )
@@ -1025,6 +1052,19 @@ impl SessionStore {
             .query_map([agent], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|error| sql_error("Could not read the agent session cache", error))?;
         rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| sql_error("Could not read the agent session cache", error))
+    }
+
+    /// The generation of a file the cache has read, `None` when it has not.
+    pub fn generation(&self, agent: &str, path: &str) -> Result<Option<i64>, CoreError> {
+        check_caller_id("agent", agent)?;
+        self.connection
+            .query_row(
+                "SELECT generation FROM files WHERE agent = ?1 AND path = ?2",
+                params![agent, path],
+                |row| row.get(0),
+            )
+            .optional()
             .map_err(|error| sql_error("Could not read the agent session cache", error))
     }
 

@@ -69,6 +69,7 @@ this lifecycle protection; actual symbol computation remains upstream-owned.
 | Git | workspace commit plans with optional immutable ChangeList path scopes, dependency ordering, guarded steps and partial-success retry, changes, commits, branches, diffs, reviewed history actions and recovery, worktree listing and safe management, worktree-aware PR publication context, validation, and mutation results | Git executable discovery, credentials, process environment, opening checkout paths, local ChangeList selection and preference persistence |
 | GitHub | remote parsing, trusted request plans, normalized branch comparisons and pull requests/reviews/comments, deterministic ordering, and stable errors | OAuth configuration, HTTPS, browser opening, and operating-system credential storage |
 | [AI commit messages](ai-commit.md) | provider configuration parsing, commit rules, bounded diff evidence, request plans, and response text | local configuration discovery, credentials, HTTP, cancellation, and draft UI |
+| Agent sessions | bounded FIFO, current-turn steering reservations, stop/pause transitions, structured-question validation and delivery confirmations, projected action availability | tool/environment discovery, event presentation, input and answer drafts; CLI protocol translation belongs to each plugin |
 | [IDE capability API / MCP](ide-api/v1.md) | canonical tool schemas, narrowing host selection, permission/argument validation, stable execution IDs, bounded output cursors and errors | implemented workflow inventory, explicit project authorization, live environment/Build/Run application actions, helper discovery and writable connection storage |
 | Runtime | tool requirements, normalized candidates, effective toolchain references, pinned managed-runtime plans and bounded resolver answers | tool probing, executable paths, approved HTTPS downloads, safe archive extraction, native integrity, interprocess cache locks and atomic set publication |
 | Language tooling | provider catalog, local fallback results, complete LSP process/session runtime, capabilities, diagnostics, UTF-16 edits, and normalized feature results | executable/environment discovery and UI provider routing |
@@ -86,6 +87,25 @@ Core rejects edits for stale or unknown versioned documents. A native host check
 that its editor snapshots still match those versions before touching files or
 buffers, and stops pending work when Core revokes a delivered request. The
 [Core commands reference](rust-core-api.md#commands) specifies the event and reply shapes.
+
+### Agent turn interaction
+
+Core owns live session action eligibility. Sending, steering and queueing are
+distinct user actions; a stopped turn cannot resume queued work even if its
+completion races the stop. A rejected or unacknowledged running-turn input
+returns its original content, and failed answer delivery retains the question
+for retry. CLI support comes from explicit interaction capabilities, never a
+tool name. Hosts render `interactionState` and retain presentation drafts;
+plugins translate opaque turn, question and option IDs into their CLI's real
+protocol. No input content is logged or persisted by this interaction layer.
+Replay has both count and byte bounds; only the latest interaction snapshot of
+each live session is retained. Rejected drafts use separately reserved recovery
+storage and explicit sequence acknowledgements, so replay eviction cannot lose
+them. Hosts deduplicate recoveries independently of the replay cursor and flush
+acknowledgements even after session exit. A valid late question of the stopping
+turn is suppressed, allowing a same-batch terminal result to finish Stop.
+See [the native session contract](../../shared/plugins/contract/v1/README.md#native-sessions)
+and [the shared fixture](../fixtures/agents/turn-interaction-v1.json).
 
 ### Dev Container configuration and execution environment
 

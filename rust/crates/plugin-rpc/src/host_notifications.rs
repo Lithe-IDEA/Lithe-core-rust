@@ -87,6 +87,8 @@ pub const AGENTS_DID_START: &str = "lithe/host/agents/didStart";
 pub const AGENTS_DID_OUTPUT: &str = "lithe/host/agents/didOutput";
 /// A prompt the user sent to the session.
 pub const AGENTS_DID_PROMPT: &str = "lithe/host/agents/didPrompt";
+/// The user answered or cancelled a structured question.
+pub const AGENTS_DID_ANSWER_QUESTION: &str = "lithe/host/agents/didAnswerQuestion";
 /// The user cancelled a turn.
 pub const AGENTS_DID_CANCEL: &str = "lithe/host/agents/didCancel";
 /// The user answered a permission request the backend reported.
@@ -152,6 +154,12 @@ pub(crate) const HOST_NOTIFICATIONS: &[HostNotification] = &[
     },
     HostNotification {
         method: AGENTS_DID_PROMPT,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_ANSWER_QUESTION,
         service: HOST_SERVICE_AGENTS,
         grant: Some(AGENTS_WRITE),
         params: NotificationParams::Agent,

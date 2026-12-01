@@ -3808,18 +3808,22 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
 | Command | Payload | Result |
 | --- | --- | --- |
 | `agents.start` | `{pluginID, agentID, cwd, toolPath, rootURI?, resume?, workspaceTrusted, environment}` | `{session, mode: "native"}` |
-| `agents.prompt` | `{session, text, attachments?}` | `{turn}` |
+| `agents.prompt` | `{session, text, attachments?, mode?, expectedTurn?}` | `{turn}` for `send`; `{turn, input}` for `steer` or `queue` (a queued `turn` is provisional until dispatch) |
 | `agents.cancel` | `{session}` | `{turn}` |
+| `agents.updateQueue` | `{session, remove?, resume?}` | `{}` |
+| `agents.respondQuestion` | `{session, request, answers?, cancelled?}` | `{turn}` |
 | `agents.respondPermission` | `{session, permission, option}` | `{turn}` |
 | `agents.setConfigOption` | `{session, option, value}` | `{}` |
 | `agents.close` | `{session}` | `{}` |
 | `agents.sessions` | `{}` | `{sessions}`: the live sessions |
-| `agents.waitEvents` | `{after?, timeoutMilliseconds?, limit?}` | `{events: [{sequence, session, event}], next, missed}` |
+| `agents.waitEvents` | `{after?, timeoutMilliseconds?, limit?, acknowledge?: [sequence]}` | `{events: [{sequence, session, event}], next, missed, recoveries: [{sequence, session, event}]}` |
 
-- `agents.start`, `agents.prompt`, `agents.respondPermission` and
+- `agents.start`, `agents.prompt`, `agents.cancel`, `agents.updateQueue`,
+  `agents.respondQuestion`, `agents.respondPermission` and
   `agents.setConfigOption` run only for a request whose origin is the user
   (`agents.userActionRequired`): a plugin cannot start a session, send a
-  prompt, answer a permission request or change a session setting.
+  prompt, stop a turn, alter the queue, answer a question or permission
+  request, or change a session setting.
 - `agents.start` refuses, in this order: a request not from the user; a
   remote workspace (`agents.remoteWorkspace`); an untrusted one
   (`agents.untrustedWorkspace`); an agent no configured plugin declares
@@ -3838,7 +3842,8 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
   or NUL, a value at most 32 KiB without NUL). The backend cannot add to it.
 - `agents.prompt` takes at most 1 MiB of text, which may be empty only
   when the prompt carries attachments (`agents.invalidPrompt`), and refuses
-  a second turn while one runs (`agents.turnInProgress`). `attachments` is
+  a second `send` while one runs (`agents.turnInProgress`). `mode` defaults
+  to `send`; other modes are defined below. `attachments` is
   the files, folders and images the user picked, pasted or dropped, in the
   user's order: at most 64 `{path}` (`agents.tooManyAttachments`), each an
   absolute path to an existing file or directory
@@ -3860,12 +3865,71 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
   does not list (`agents.unknownConfigOption`, `agents.unknownConfigValue`).
   A prompt, cancel, answer or setting the backend does not take is
   `agents.backendUnavailable`. An unknown session is `agents.unknownSession`.
+- `mode: "send"` starts a turn only when no turn runs and no input is queued;
+  otherwise it is `agents.turnInProgress`. `mode: "steer"` targets the
+  active turn and requires the exact `expectedTurn` plus the backend's
+  `interactionCapabilities.steering`. A missing or stale turn is
+  `agents.turnChanged`; an unsupported, stopping or already-reserved input
+  is `agents.steeringUnavailable`. Core retains the content until the CLI
+  confirms `inputResolved`; returning from the prompt command does not
+  confirm the CLI accepted it. Unknown modes are `agents.invalidInputMode`.
+- `mode: "queue"` appends to a FIFO of at most eight inputs and 4 MiB of
+  retained text plus attachment metadata, including an input being
+  dispatched (`agents.queueFull`). Queued content is in memory only.
+  An idle, unpaused queue dispatches immediately; each completed turn
+  dispatches its next entry. Failed, refused, limited or cancelled turns
+  pause it and retain the remaining entries. `agents.updateQueue` removes
+  one queued `input` by `remove` (`agents.inputNotQueued` if it already
+  left the queue) and/or clears the pause with `resume: true`. The actual
+  turn number is assigned at dispatch, never by the provisional queue result.
+- `agents.cancel` is idempotent for the current turn: it marks `stopping`
+  and pauses the queue before delivery. The turn ends only on a real
+  `turnEnded` or session exit. Even a racing `completed` result cannot
+  restart a stopped queue. A resume while stopping is `agents.turnStopping`.
+  New queued input may be retained while stopping; it does not resume the queue.
+- Ordinary prompt and cancel commands wait at most five seconds for
+  backend transport delivery. A wait timeout means the reservation is
+  accepted and its outcome remains with Core's worker; it is not permission
+  to retry. Delivery failure is `agents.backendUnavailable`; Core retracts
+  a queued dispatch to the queue head and pauses it. A full delivery worker
+  is `agents.interactionBusy`. No runtime state lock is held across backend I/O.
+- `agents.respondQuestion` reserves an answer to a pending request of the
+  active, non-stopping turn. An absent, expired or already-reserved request
+  is `agents.questionNotPending`. With `cancelled: false` (default),
+  `answers` has exactly one `{question, options?, text?}` per question,
+  unique offered option IDs, at most one choice unless `multiple`, and at
+  most 16 KiB of UTF-8 text only when `allowText`. Every question needs a
+  selection or nonblank text; malformed answers are
+  `agents.invalidQuestionAnswer`. `cancelled: true` requires no answers and
+  asks the backend to cancel this question, not the turn. The request stays
+  visible in `answering` until `questionAnswered`: success removes it;
+  failure releases the reservation and permits retry with the same draft.
 - `agents.close` closes the CLI's standard input and ends the process after
   three seconds.
 - `agents.waitEvents` waits at most `timeoutMilliseconds` (default 0, at
   most 30000) for events after `after` and returns at most `limit` (default
-  256, at most 512). Core keeps the latest 8192 events; `missed` counts those
-  dropped before the host read them. The host calls it off its UI thread.
+  256, at most 512). Ordinary replay retains at most 8192 events and 16 MiB
+  of encoded payload plus envelope storage, evicting oldest first. `missed`
+  is a boolean indicating an evicted sequence after `after`; an oversized
+  event can be skipped entirely, and `next` still advances past the gap.
+  Per-session `interactionState` snapshots are compacted to the latest one,
+  separately from replay, until the session exits. Compaction does not set
+  `missed`: the latest snapshot replaces all preceding action state. The
+  host calls this off its UI thread.
+- `recoveries` repeats rejected/unacknowledged steering input events until
+  the owning host restores their drafts and explicitly includes their
+  sequences in `acknowledge` (default empty, at most 512). A replay cursor,
+  read by another window, or session exit never acknowledges a recovery.
+  Recoveries may precede `after`; merge them by sequence and restore each
+  once, independently of the output cursor. A future-cursor probe returns
+  only the latest `next`, without recovering or consuming other windows'
+  drafts. Recovery storage is reserved before steering is accepted: at most
+  64 inputs / 16 MiB globally, including unresolved inputs. Exhaustion is
+  `agents.interactionBusy` before delivery, leaving the new draft with the
+  host. Success releases its reservation; rejection retains original content
+  in memory until acknowledgement or runtime disposal. Recovery copies omit
+  optional backend `message` prose, preserve controlled codes, and are not
+  persisted. A host must flush acknowledgements after its last session exits.
 
 The `terminal` form needs no command: the host runs `toolPath` with
 `terminalArguments` in its own terminal, in the workspace directory, with
@@ -3896,8 +3960,9 @@ plugin backend only translates between the CLI's lines and Lithe's events:
    `didOutput`; the backend translates them and reports events with
    `lithe/host/agents/report`. It writes to the CLI's standard input with
    `lithe/host/agents/write`.
-4. A prompt, cancel, permission decision or setting change of the user
-   reaches the backend as `didPrompt`, `didCancel`, `didDecidePermission` or
+4. A prompt, running-turn input, question answer, cancel, permission decision
+   or setting change reaches the backend as `didPrompt`,
+   `didAnswerQuestion`, `didCancel`, `didDecidePermission` or
    `didSetConfigOption`; the backend writes what the CLI expects. `didExit`
    follows the end of the process.
 
@@ -3907,8 +3972,9 @@ Notifications Core sends (the host may not send them):
 | --- | --- |
 | `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?}` |
 | `lithe/host/agents/didOutput` | `{session, lines}` |
-| `lithe/host/agents/didPrompt` | `{session, turn, text, attachments?}` |
+| `lithe/host/agents/didPrompt` | `{session, turn, text, attachments?, mode?: "steer", input?}`; `mode` and `input` occur together only for running-turn input |
 | `lithe/host/agents/didCancel` | `{session, turn}` |
+| `lithe/host/agents/didAnswerQuestion` | `{session, turn, request, answers: [{question, options, text}], cancelled}` |
 | `lithe/host/agents/didDecidePermission` | `{session, turn, permission, option}` |
 | `lithe/host/agents/didSetConfigOption` | `{session, option, value}` |
 | `lithe/host/agents/didExit` | `{session, exitCode?}` |
@@ -3935,6 +4001,16 @@ Notifications Core sends (the host may not send them):
   the next turn, and reports `configOptions` again with the new current
   value; when the CLI refuses it, the backend reports the unchanged settings
   and a `notice`.
+- `didPrompt` without `mode` starts a new turn, including a queued prompt.
+  With `mode: "steer"`, it must target the CLI's still-active turn and
+  preserve that turn's identity. The backend reports `inputResolved` only
+  after the CLI accepts or rejects it. Never emulate steering by starting
+  a new turn or by acknowledging a write before the CLI responds.
+- `didAnswerQuestion` contains opaque IDs from `questionRequested`. The
+  plugin maps them back to the CLI's original request and option values.
+  Its handler succeeds only once the response is delivered to the CLI;
+  official SDKs then report `questionAnswered` automatically (false on
+  handler failure). Do not also report this acknowledgement in the handler.
 - `didExit` is not sent when the session ended because the backend did.
 - The official SDKs route these notifications to one handler per session,
   in order, and report `turnEnded` with reason `failed` when the handler
@@ -3948,7 +4024,7 @@ host never sees them):
 | --- | --- | --- | --- |
 | `lithe/host/agents/write` | `agents.native` | `{session, lines}` | `{}` |
 | `lithe/host/agents/report` | `agents.native` | `{session, events}` | `{}` |
-| `lithe/host/agents/usage` | `agents.usage.read` | `{sinceMs?, untilMs?, groupBy, utcOffsetSeconds?}` | `{sinceMs, untilMs, summaries, speeds, rateLimits}` |
+| `lithe/host/agents/usage` | `agents.usage.read` | `{sinceMs?, untilMs?, groupBy, utcOffsetSeconds?, hourAnchorMs?}` | `{sinceMs, untilMs, summaries, speeds, rateLimits}` |
 
 - `write` takes 1–256 lines of at most 16 MiB together, none with a line
   break; Core adds the newline. More than 64 writes waiting for the CLI is
@@ -3958,9 +4034,17 @@ host never sees them):
   event of a turn that is not the active one is `-32019`; more than 16
   pending permission requests is `-32014`.
 - `usage` sums the [session records](#session-records) of the agents whose
-  records the user enabled, grouped by `day`, `agent` or `model`, between
+  records the user enabled, grouped by `hour`, `day`, `agent` or `model`, between
   `sinceMs` and `untilMs` (default the 30 days before tomorrow, at most 366
-  days; `utcOffsetSeconds` within ±14 hours sets the day boundary).
+  days; `utcOffsetSeconds` within ±14 hours sets the local calendar boundary).
+  With `groupBy: "hour"`, each summary uses `key: {kind: "hour", startMs}`.
+  The start is an absolute Unix millisecond timestamp. By default the buckets
+  start on the hour at the given fixed offset (UTC if omitted). Optional
+  `hourAnchorMs` aligns hour boundaries to the given Unix millisecond instant.
+  For a rolling window, set it to `sinceMs`. Each bucket spans 3,600,000 ms;
+  the filter includes starts at `sinceMs` and excludes starts at `untilMs`.
+  Only occupied buckets are returned, oldest first. An anchor on another
+  grouping is invalid. Older hosts reject the new grouping or field.
   `speeds` ranks the models of the same calls by median output speed.
   `rateLimits` holds the latest quota windows of the agents the user may run
   or read. While the records are being written the answer is `-32020`; before
@@ -3983,6 +4067,44 @@ Session events (`report`'s `events[]`, each tagged by `kind`):
 | `turnEnded` | `turn, reason` (`completed`, `cancelled`, `maxTokens`, `maxTurns`, `refused`, `failed`), `message?` |
 | `notice` | `level` (`info`, `warning`, `error`), `text, code?` |
 | `configOptions` | `configOptions`: at most 16 `{id, name, description?, category?, currentValue, options}`, `category` one of `model`, `thoughtLevel`, `mode`, `options` 1–128 `{value, name, description?}` |
+| `interactionCapabilities` | `steering?, questions?`, both default false; replaces the session's supported interactions |
+| `questionRequested` | `turn, request, questions`: 1–8 `{id, title, text, options?, multiple?, allowText?}`, `options` at most 16 `{id, label, description?}` |
+| `questionClosed` | `turn, request`: withdraws a pending question batch |
+| `questionAnswered` | `turn, request, accepted`: confirms delivery of a reserved answer; emitted by the official SDKs |
+| `inputResolved` | `turn, input, accepted, code?, message?`: confirms or rejects the reserved running-turn input; `code` is one of `plugin_error`, `internal_error`, `panic`, `cancelled` |
+
+Running-turn input is identified only by notification method
+`lithe/host/agents/didPrompt` together with `mode: "steer"` (the Rust SDK
+decodes precisely that pair into its `Notice::Steer` variant). On a steering
+handler failure all four SDKs report `inputResolved` with the controlled
+failure `code`, delegating the single terminal diagnostic to Core instead
+of also logging a handler failure. A CLI refusal may omit `code`, in which
+case Core records `agents.inputRejected`. `cancelled` restores the input
+without an error diagnostic. `message` is for display only and never logged.
+Question-answer handler failures remain diagnosed by the SDK.
+
+Only advertise interaction capabilities the CLI really supports. Questions
+are plain text forms, never a way to collect passwords or credentials;
+secret questions must be rejected by the plugin rather than converted to
+text input. At most eight question batches may be pending. Request IDs,
+question IDs and option IDs are opaque; request IDs are unique while
+pending, question IDs within their batch, option IDs within their question.
+Titles and option labels are 1–1024 bytes, question bodies and answers at
+most 16 KiB, descriptions at most 4 KiB. A question with no options must
+allow text. `multiple` and `allowText` default false; missing options and
+descriptions default to empty. Requests belong to the active turn and are
+cleared on turn end, withdrawal or exit. Expired or duplicate delivery
+acknowledgements are `-32019`; they cannot consume another pending input.
+All report objects remain strictly decoded, including the controlled
+`inputResolved.code` values. A refused report applies nothing.
+
+These are additions within API-45, `agents` 0 and `litheFunctions` 0;
+`pluginAPIVersion` and `schemaVersion` remain 0. The first Core revision
+and desktop release containing these interactions have not been published;
+use matching Core/SDK sources for local development. Older Core revisions
+strictly reject the new events and command fields, so capability version 0
+alone does not prove support. A plugin targeting them must retain its
+original interactions and handle rejection before advertising the extension.
 
 - Labels and IDs are 1 byte to 1 KiB; texts at most 1 MiB.
 - `configOptions` lists the settings of the session the user may change,
@@ -4006,6 +4128,31 @@ Besides the backend's events, `agents.waitEvents` carries Core's own:
 `exited {reason, exitCode?, stderrTail?}`, where `reason` is `exited`,
 `closed`, `failed` or `backendEnded` and `stderrTail` is the last 8 KiB the
 CLI wrote to standard error.
+
+Valid `questionRequested` events for the active stopping turn are checked for
+shape, bounds, capability and turn identity, then suppressed without becoming
+pending or reaching the host. A withdrawal for that turn may follow without
+finding a pending question. Neither event prevents a same-batch `turnEnded`
+from completing Stop. Malformed or foreign-turn events still reject the whole
+report; reserved answer delivery confirmations keep their normal validation.
+
+Core also emits `interactionState {activeTurn, canPrompt, canSteer, canQueue,
+canStop, stopping, paused, queue, questions, steering, answering}` when an
+interaction changes, not for token deltas. `activeTurn` is 0 when idle;
+`queue` and `steering` carry `{id, text, attachments}` (`steering` is null
+when absent), `questions` carries pending request objects, and `answering`
+lists request IDs awaiting delivery confirmation. `agents.sessions` includes
+the same projection as `interaction` for each live session. The host renders
+these action flags instead of deriving its own queue or stop state.
+
+A queued prompt adds `promptDispatched {turn, input, content}` before
+`turnStarted`; `promptRetracted {turn, input}` removes it if delivery fails.
+`inputResolved` exposed to the host includes the original `content`, so an
+accepted steer appears in the current turn and a rejected or unacknowledged
+one returns to the draft, once. A turn ending or session exiting before
+acknowledgement restores this input. `interactionFailed {method, code}`
+reports asynchronous transport failures. Content never enters diagnostics.
+Shared application fixture: [`turn-interaction-v1.json`](../../../../rust/fixtures/agents/turn-interaction-v1.json).
 
 ### Session records
 
@@ -4038,9 +4185,9 @@ Lithe list, search and sum them without the CLI running:
   order?, offset, limit, titles, counts?}` (at most 500), `agentSessions.search {text, agents?,
   sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
-  groupBy, utcOffsetSeconds}` serve the host's own views; `agent` is
-  `<pluginID>/<agentID>`, and `stats` groups by `day`, `agent`, `model`,
-  `session` or `cwd`.
+  groupBy, utcOffsetSeconds, hourAnchorMs?}` serve the host's own views; `agent` is
+  `<pluginID>/<agentID>`, and `stats` groups by `hour`, `day`, `agent`, `model`,
+  `session` or `cwd`. Hour keys and alignment follow the `agents/usage` rules above.
 - `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
   failed?, offset?, limit}` serves the host's request table: the calls the
   filter keeps, most recent first, `limit` 1–500 at an `offset` of at most
@@ -4065,6 +4212,13 @@ Lithe list, search and sum them without the CLI running:
   changed since the cache read it; sync and list again. A backend's whole
   `messages` answer must fit the 1 MiB function result bound, so a host pages
   a long record with ranges well below it.
+- A listed session also gives `generation`, an opaque integer naming the
+  cache's reading of `path`. It stays the same while the file only grows and
+  changes when the file was replaced or truncated and read again from the
+  start; byte offsets taken under another generation do not apply. A search
+  hit gives the `generation` and `readBytes` of its own file, which may be a
+  subagent file. Both were added within `agents` 0; an older Core does not
+  answer them.
 - `sessionID`, `readBytes` and `end` were added within `agents` 0. A Core
   that predates them refuses `sessionID` as an unknown field, answers neither
   `readBytes` nor `end`, and may hand `read` a range that ends inside a line;
@@ -4110,12 +4264,36 @@ state?}` and has 30 seconds. It answers:
   conversation text;
 - `rateLimits`: `{atMs, windows, plan?}`, the latest quota the file shows.
 
-`read` receives `{agentID, sourceID, mode, items: [{path, lines}]}` and has
+`read` receives `{agentID, sourceID, mode, messageIDs?, items: [{path, lines}]}` and has
 15 seconds. It answers exactly `{items}`, one per request item: in `titles`
 mode `{title}` (cut to 512 bytes), in `messages` mode `{messages}`, at most
-2048 `{role, text, atMs?, toolName?}` with `role` one of `user`,
+2048 `{role, text, id?, atMs?, toolName?}` with `role` one of `user`,
 `assistant`, `thought` and `tool`, `text` at most 1 MiB and `toolName` 1–256
-bytes.
+bytes. Optional `id` is 1–256 visible ASCII bytes, opaque to the host, stable
+within the source session, and equal for mirrored representations of the same
+message. Return it only when `messageIDs` is `true`; when absent or `false`,
+omit every `id` so older Core revisions keep accepting the original shape.
+Omit it when the format has no reliable identity. Hosts may use it to
+remove mirrors across adjacent record pages; it does not identify a live turn.
+This optional field remains within `agents` 0. Core's `agentSessions.page`
+requests IDs; title reads and the original `agentSessions.read` do not.
+
+`agentSessions.page` also sends `toolCalls: true`. Only then may a `tool`
+message carry the live [`toolCall`](#native-sessions) details: `toolCallID`
+(required with any other detail), `status` (`pending`, `inProgress`,
+`completed`, `failed`), `toolKind` (`read`, `edit`, `delete`, `move`,
+`search`, `execute`, `think`, `fetch`, `other`), `title` and `locations`
+(at most 64 `{path, line?}`), labels and paths 1 byte to 1 KiB. A call and
+its result are separate messages with the same `toolCallID`, in file order;
+`text` holds the result's output. A host folds them into one tool call the
+way it folds live `toolCall` updates, and starts a turn at each `user`
+message, so a recorded turn shows like a live one. Details on another role,
+or without `toolCallID`, are `agentSessions.invalidRead`. A backend
+translates its records with the same mapping its live session uses. This
+remains within `agents` 0; a backend that ignores `toolCalls` keeps working.
+Existing backends may ignore `messageIDs` and keep returning no IDs. This is
+a normal plugin function in all four official SDKs; no new handler or SDK
+version is required. Fixture: `fixtures/agents/record-read.json`.
 
 A summary is `{key, calls, failedCalls, compactionCalls, tokens: {input,
 output, cacheRead, cacheWrite5m, cacheWrite1h, reasoning}, cacheHitRate?,

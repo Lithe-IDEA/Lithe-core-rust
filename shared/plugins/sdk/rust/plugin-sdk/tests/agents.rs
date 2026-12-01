@@ -5,7 +5,8 @@ mod common;
 
 use common::{Host, WAIT};
 use lithe_plugin_sdk::{
-    AgentAttachment, AgentSession, AgentSessionHandle, AgentSessionStart, Backend, FunctionError,
+    AgentAttachment, AgentQuestionAnswer, AgentSession, AgentSessionHandle, AgentSessionStart,
+    Backend, FunctionError,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +84,37 @@ impl AgentSession for Recorder {
     ) -> Result<(), FunctionError> {
         let attachments: Vec<Value> = attachments.iter().map(shown).collect();
         self.record(json!(["prompt", turn, text, attachments]));
+        Ok(())
+    }
+
+    fn steer(
+        &mut self,
+        turn: u64,
+        input: String,
+        text: String,
+        attachments: Vec<AgentAttachment>,
+    ) -> Result<(), FunctionError> {
+        self.record(json!([
+            "steer",
+            turn,
+            input,
+            text,
+            attachments.iter().map(shown).collect::<Vec<_>>()
+        ]));
+        if text == "fail" {
+            return Err(FunctionError::internal("steer_failed"));
+        }
+        Ok(())
+    }
+
+    fn answer_question(
+        &mut self,
+        turn: u64,
+        request: String,
+        answers: Vec<AgentQuestionAnswer>,
+        cancelled: bool,
+    ) -> Result<(), FunctionError> {
+        self.record(json!(["answerQuestion", turn, request, answers, cancelled]));
         Ok(())
     }
 
@@ -315,7 +347,7 @@ fn agent_host_methods_send_the_fixture_requests() {
         assert_eq!(request["method"], case["request"]["method"]);
         assert_eq!(request["params"], case["request"]["params"]);
         let answer = if case["call"] == "usage" {
-            json!({ "sinceMs": 1, "untilMs": 2, "summaries": [], "rateLimits": [] })
+            case["result"].clone()
         } else {
             json!({})
         };
@@ -351,4 +383,34 @@ fn agent_notifications_are_routed_only_through_agent_sessions() {
     let (code, frames) = host.finish();
     assert_eq!(code, 1);
     assert_eq!(failure_codes(&frames), ["agent_unhandled"]);
+}
+
+#[test]
+fn collaboration_routes_steering_and_confirms_question_delivery() {
+    let f = fixture();
+    let case = &f["collaboration"];
+    let (sender, receiver) = mpsc::channel();
+    let mut host = started(recording_backend(sender));
+    send_all(&mut host, &case["notifications"]);
+    let mut frames = Vec::new();
+    for expected_report in case["reports"].as_array().unwrap() {
+        let report = loop {
+            let frame = host.next();
+            if frame["method"] == "lithe/host/agents/report" {
+                break frame;
+            }
+            frames.push(frame);
+        };
+        assert_eq!(&report["params"], expected_report);
+        host.send(json!({ "jsonrpc": "2.0", "id": report["id"], "result": {} }));
+    }
+    let expected = expected_calls(&case["calls"]);
+    assert_eq!(calls_by_session(&receiver, count(&expected)), expected);
+    let (code, remaining) = host.finish();
+    frames.extend(remaining);
+    assert_eq!(code, 1);
+    assert!(
+        failure_codes(&frames).is_empty(),
+        "steering failure belongs to Core's inputResolved handler"
+    );
 }

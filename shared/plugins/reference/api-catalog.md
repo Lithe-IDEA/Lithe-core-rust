@@ -169,8 +169,8 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-38 | `network/request` | 使用宿主代理策略发送有界 HTTP 请求 | `network.request` | 0 |
 | API-40 | `workspace/getHostPaths` | 远程上下文的根目录在远端主机上的绝对路径 `hostPath`，可用 `rootIDs` 指定根目录和顺序；只用在远端运行的进程参数、工作目录和语言服务器、调试器配置里；本地上下文返回 `plugin.host.authorityUnsupported` | `workspace.metadata`，单独的方法授权（只有服务授权得到 `permissionDenied`） | 0 |
 | API-45 | `agents/write` | 写本插件原生会话里 CLI 的标准输入：1–256 行，合计不超过 16 MiB，不含换行符，由 Core 补上；Core 直接回答 | `agents.native`，单独的方法授权 | 0 |
-| API-45 | `agents/report` | 报告本插件原生会话的事件（会话、消息、工具调用、计划、权限请求、用量、额度、回合结束、提示、用户可改的会话设置）：1–256 个，一起校验，一个被拒就全部不生效；Core 直接回答 | `agents.native`，单独的方法授权 | 0 |
-| API-45 | `agents/usage` | 按天、Agent 或模型汇总用户已开启记录的 Agent 的用量，带最近的额度窗口；只有数字和模型名，不含对话正文、标题、会话 ID 和目录；Core 直接回答 | `agents.usage.read`，单独的方法授权 | 0 |
+| API-45 | `agents/report` | 报告本插件原生会话的事件（会话、消息、工具调用、计划、权限请求、用量、额度、回合结束、提示、会话设置、交互能力、结构化提问与交付确认）：1–256 个，一起校验，一个被拒就全部不生效；停止中抑制有效当前轮次提问，允许同批结束；Core 直接回答 | `agents.native`，单独的方法授权 | 0 |
+| API-45 | `agents/usage` | 按小时、天、Agent 或模型汇总用户已开启记录的 Agent 的用量，带最近的额度窗口；只有数字和模型名，不含对话正文、标题、会话 ID 和目录；Core 直接回答 | `agents.usage.read`，单独的方法授权 | 0 |
 
 快捷键导入提供者另有 `lithe/host/keymapImport/listInputs`、`lithe/host/keymapImport/readChunk` 两个方法，属于 `litheKeymapImport` 协议，不在 API-01–45 内，见[快捷键导入](domains/keymap-import.md)。
 
@@ -186,8 +186,9 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-25 | `languageServer/didReceiveNotification` | 转发服务器发出、`forwardNotifications` 列出的通知；超过 `limits.notificationBytes` 时只送一次 `truncated: true`，不带 `params` | `languageServer.request` |
 | API-45 | `agents/didStart` | Core 为本插件启动了一个原生会话，带 `session`、`agentID`、`cwd`，续接时带 `resume` | `agents.native` |
 | API-45 | `agents/didOutput` | CLI 标准输出的完整行，按顺序；每条最多 64 行或 4 MiB | `agents.native` |
-| API-45 | `agents/didPrompt` | 用户在会话里发了提示，开始新回合 `turn`，带提示正文和附件（按 ACP 的方式分成图片和文件链接，各带路径、名称和 URI） | `agents.native` |
-| API-45 | `agents/didCancel` | 用户取消了当前回合 | `agents.native` |
+| API-45 | `agents/didPrompt` | 提示正文和附件；省略 `mode` 开始新回合（包括队列派发），`mode: "steer"` 与 `input` 向当前 `turn` 补充，插件在 CLI 确认后报告 `inputResolved` | `agents.native` |
+| API-45 | `agents/didCancel` | 用户停止当前回合并暂停剩余队列；Core 等待工具报告真实结束，主动取消不记错误终态 | `agents.native` |
+| API-45 | `agents/didAnswerQuestion` | 用户回答或取消结构化提问，带 `turn`、`request`、`answers`、`cancelled`；SDK 在处理器成功交付后自动报告 `questionAnswered`，失败保留提问供重试 | `agents.native` |
 | API-45 | `agents/didDecidePermission` | 用户回答了权限请求，带所选的 `option`；后端照此回复 CLI，自己不做决定 | `agents.native` |
 | API-45 | `agents/didSetConfigOption` | 用户为后端报告的会话设置（模型、推理等级、模式等）选了一个值，带 `option` 和 `value`；后端在 CLI 能接受时应用，再报告一次设置 | `agents.native` |
 | API-45 | `agents/didExit` | CLI 进程退出，可能带 `exitCode`；会话因后端结束而结束时不发 | `agents.native` |
@@ -215,7 +216,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | 内容提供者 | 提供的内容 ≤1 MiB，宿主等待 30 秒 |
 | `functions/invoke` | `timeoutMilliseconds` 默认 60000 ms，上限 600000 ms；`parentOperationID` 1–128 字节 |
 | `agents/write` | 1–256 行，合计 16 MiB；等待 CLI 读取的写入最多 64 个 |
-| `agents/report` | 1–256 个事件；标签和 ID 1 字节到 1 KiB，正文最多 1 MiB；待回答的权限请求最多 16 个 |
+| `agents/report` | 1–256 个事件；标签和 ID 1 字节到 1 KiB，正文最多 1 MiB；待回答权限请求最多 16 个；提问批次最多 8 个，每批 1–8 题，每题最多 16 选项；问题/回答正文 16 KiB，选项说明 4 KiB |
 | `agents/didOutput` | 每条最多 64 行或 4 MiB；超过 16 MiB 的单行被丢弃 |
 | `agents/usage` | 默认 30 天，最多 366 天 |
 | Agent 原生启动函数 | `timeoutMilliseconds` 1000–120000 ms，默认 15000 |
@@ -391,8 +392,8 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-38 | `network/request` | Send a bounded HTTP request with host proxy policy | `network.request` | 0 |
 | API-40 | `workspace/getHostPaths` | Gives the absolute paths `hostPath` of a remote context's root folders on the remote host, optionally for the roots `rootIDs` names, in that order; used only in the arguments, working directories, and language server or debugger configuration of what runs on that host; a local context gets `plugin.host.authorityUnsupported` | `workspace.metadata`, as a method grant of its own (the service grant alone gets `permissionDenied`) | 0 |
 | API-45 | `agents/write` | Writes the standard input of the CLI in one of this plugin's native sessions: 1–256 lines of at most 16 MiB together, without line breaks, which Core adds; answered by Core | `agents.native`, as a method grant of its own | 0 |
-| API-45 | `agents/report` | Reports the events of one of this plugin's native sessions (session, message, tool call, plan, permission request, usage, rate limits, turn end, notice, session settings the user may change): 1–256, checked together, so when one is refused none applies; answered by Core | `agents.native`, as a method grant of its own | 0 |
-| API-45 | `agents/usage` | Sums the usage of the agents whose records the user enabled, by day, agent, or model, with the latest quota windows; only numbers and model names, never conversation text, titles, session IDs, or directories; answered by Core | `agents.usage.read`, as a method grant of its own | 0 |
+| API-45 | `agents/report` | Reports native-session events (session, message, tool call, plan, permission request, usage, rate limits, turn end, notice, settings, interaction capabilities, structured questions and delivery confirmations): 1–256, checked together, so when one is refused none applies; valid stopping-turn questions are suppressed without blocking a same-batch turn end; answered by Core | `agents.native`, as a method grant of its own | 0 |
+| API-45 | `agents/usage` | Sums the usage of the agents whose records the user enabled, by hour, day, agent, or model, with the latest quota windows; only numbers and model names, never conversation text, titles, session IDs, or directories; answered by Core | `agents.usage.read`, as a method grant of its own | 0 |
 
 Shortcut import providers also have two methods, `lithe/host/keymapImport/listInputs` and `lithe/host/keymapImport/readChunk`. They belong to the `litheKeymapImport` protocol, outside API-01–45; see [Shortcut import](domains/keymap-import.md).
 
@@ -408,8 +409,9 @@ Notifications the host sends to a backend (the backend answers none), also prefi
 | API-25 | `languageServer/didReceiveNotification` | Forwards a notification the server sent and `forwardNotifications` lists; past `limits.notificationBytes` it is delivered once with `truncated: true` and without `params` | `languageServer.request` |
 | API-45 | `agents/didStart` | Core started a native session for this plugin, with `session`, `agentID`, `cwd`, and `resume` when it continues one | `agents.native` |
 | API-45 | `agents/didOutput` | Complete lines of the CLI's standard output, in order; at most 64 lines or 4 MiB per notification | `agents.native` |
-| API-45 | `agents/didPrompt` | The user sent a prompt in the session, starting the new turn `turn`, with the prompt text and its attachments (images and file links, the way ACP sends them, each with path, name and URI) | `agents.native` |
-| API-45 | `agents/didCancel` | The user cancelled the active turn | `agents.native` |
+| API-45 | `agents/didPrompt` | Prompt text and attachments; absent `mode` starts a new turn (including queued dispatch), while `mode: "steer"` and `input` supplement the current `turn`, confirmed by the plugin's `inputResolved` after the CLI responds | `agents.native` |
+| API-45 | `agents/didCancel` | The user stopped the active turn and paused the remaining queue; Core waits for the tool to report its actual end, without an error outcome for user cancellation | `agents.native` |
+| API-45 | `agents/didAnswerQuestion` | The user's answer or cancellation of a structured question, with `turn`, `request`, `answers`, `cancelled`; the SDK reports `questionAnswered` after handler delivery, retaining failed questions for retry | `agents.native` |
 | API-45 | `agents/didDecidePermission` | The user answered a permission request with `option`; the backend relays it to the CLI and decides nothing itself | `agents.native` |
 | API-45 | `agents/didSetConfigOption` | The user picked a value, `value`, for a session setting the backend reported, `option` (a model, reasoning level, mode, and so on); the backend applies it when the CLI can take it and reports the settings again | `agents.native` |
 | API-45 | `agents/didExit` | The CLI process exited, with `exitCode` when there is one; not sent when the session ended because the backend did | `agents.native` |
@@ -437,7 +439,7 @@ Notifications the host sends to a backend (the backend answers none), also prefi
 | Content providers | Provided content up to 1 MiB; the host waits 30 seconds |
 | `functions/invoke` | `timeoutMilliseconds` defaults to 60000 ms, capped at 600000 ms; `parentOperationID` is 1–128 bytes |
 | `agents/write` | 1–256 lines, 16 MiB together; at most 64 writes waiting for the CLI |
-| `agents/report` | 1–256 events; labels and IDs 1 byte to 1 KiB, texts at most 1 MiB; at most 16 pending permission requests |
+| `agents/report` | 1–256 events; labels and IDs 1 byte to 1 KiB, texts at most 1 MiB; 16 pending permission requests; 8 pending question batches, 1–8 questions per batch, 16 options each; question/answer bodies 16 KiB, option descriptions 4 KiB |
 | `agents/didOutput` | At most 64 lines or 4 MiB per notification; a single line over 16 MiB is dropped |
 | `agents/usage` | 30 days by default, at most 366 days |
 | Agent native launch function | `timeoutMilliseconds` 1000–120000 ms, default 15000 |

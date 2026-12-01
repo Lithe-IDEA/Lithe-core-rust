@@ -44,6 +44,11 @@ function recordingBackend() {
       promptAttachments(turn, text, attachments) {
         record('prompt', turn, text, attachments);
       },
+      steer(turn, input, text, attachments) {
+        record('steer',turn,input,text,attachments);
+        if (text === 'fail') throw new Error('steer_failed');
+      },
+      answerQuestion(turn, request, answers, cancelled) { record('answerQuestion',turn,request,answers,cancelled); },
       cancel(turn) {
         record('cancel', turn);
       },
@@ -147,7 +152,7 @@ test('agent host methods send the fixture requests', async () => {
       entry.request.method,
     );
     assert.deepEqual(request.params, entry.request.params);
-    const answer = entry.call === 'usage' ? { sinceMs: 1, untilMs: 2, summaries: [], rateLimits: [] } : {};
+    const answer = entry.result ?? {};
     host.send({ id: request.id, result: answer });
     assert.deepEqual(await withTimeout(call, entry.call), entry.call === 'usage' ? answer : undefined);
   }
@@ -167,4 +172,25 @@ test('agent notifications are routed only through agent sessions', async () => {
   // The backend reads both before it reads the end of the input.
   assert.equal(await host.close(), 1);
   assert.deepEqual(failureCodes(host), ['agent_unhandled']);
+});
+
+test('collaboration routes steering and confirms question delivery', async () => {
+  const { backend, bySession } = recordingBackend();
+  const host = new TestHost(backend);
+  await host.initialize();
+  const part = fixture.collaboration;
+  sendAll(host, part.notifications);
+  const answered = new Set();
+  for (const expected of part.reports) {
+    const report = await host.waitFor(
+      message => message.method === 'lithe/host/agents/report' && !answered.has(message.id),
+      'interaction delivery',
+    );
+    answered.add(report.id);
+    assert.deepEqual(report.params, expected);
+    host.send({ id: report.id, result: {} });
+  }
+  assert.deepEqual(await bySession(count(part.calls)), part.calls);
+  assert.equal(await host.close(), 1);
+  assert.deepEqual(failureCodes(host), []);
 });

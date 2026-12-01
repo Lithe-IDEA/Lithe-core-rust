@@ -29,12 +29,23 @@
 
 工具一律来自插件的 `requiresTools`：宿主发现并探测版本，会话运行的始终是用户装好的那份 CLI，插件不能指定路径。会话只在可信的本地工作区运行，远程工作区按 API-40 拒绝。
 
+### 进行中的输入、队列和问答
+
+Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮，`queue` 排到下一轮，`steer` 携带 `expectedTurn` 补充当前轮。插件先根据 CLI 的真实能力报告 `interactionCapabilities`；没有报告的能力默认关闭。立即补充必须等 CLI 确认后报告 `inputResolved`，拒绝时由 Core 把原输入交回宿主草稿，不把一次普通写入当作接收成功。
+
+队列是 Core 内存中的 FIFO，最多 8 条、正文与附件元数据合计 4 MiB。成功结束自动推进，失败或停止保留并暂停；用户用 `agents.updateQueue` 移除或继续。`agents.cancel` 先进入 stopping，等真实 `turnEnded`，停止与完成竞争时仍保持队列暂停。宿主直接显示 Core 的 `interactionState`，不在界面维护第二套可用性规则。
+
+支持提问的插件用 `questionRequested` 报告普通文本问题及不透明选项 ID，最多 8 批、每批 8 题、每题 16 选项。`agents.respondQuestion` 校验单选、多选、允许的文字及取消操作，然后通过 `didAnswerQuestion` 发给插件。四语 SDK 在处理器真正交付后报告 `questionAnswered`，失败保留请求和用户草稿供重试；插件不要重复确认。秘密输入不得转成普通文本提问。
+
+本次扩展仍是 API-45 / `agents` 0 / `litheFunctions` 0。首个支持这些交互的 Core revision 和桌面版本尚未发布；旧 Core 严格拒绝新字段和事件，插件不能仅凭能力版本 0 推断支持。字段、失败分类与日志归属见[正式契约](../../contract/v1/README.md#native-sessions)。四语 SDK 读取[同一组通知用例](../../contract/v1/fixtures/agents/native-session.json)，Core 和宿主读取[同一组应用交互用例](../../../../rust/fixtures/agents/turn-interaction-v1.json)。
+
 ### 会话记录与用量
 
 - 用户逐个 Agent 同意后，Core 才读取 `sessionSources` 声明的目录：只读匹配 `include` 的普通文件，不跟随符号链接；后端的 `scan` 函数把新增的行变成记录，`read` 函数把记录的范围变成标题或消息。
 - Core 缓存记录，负责列表、全文搜索和统计；缓存不存正文，可以删除重建。
-- `lithe/host/agents/usage` 按天、Agent 或模型汇总用户已开启记录的 Agent 的用量，并带上最近的额度窗口。它只给数字和模型名，不含对话正文、标题、会话 ID 或工作目录，适合做跨 Agent 的统计和额度面板。
+- `lithe/host/agents/usage` 按小时、天、Agent 或模型汇总用户已开启记录的 Agent 的用量，并带上最近的额度窗口。它只给数字和模型名，不含对话正文、标题、会话 ID 或工作目录，适合做跨 Agent 的统计和额度面板。
 - `agentSessions.calls` 按时间倒序分页列出 `scan` 报告的每一次调用，带所属 Agent 和调用本身（模型、令牌数等），以及 Core 算出的费用、缓存命中率和速度，供用量页的请求列表和详情使用；不含正文。
+- 连续浏览正文用 `agentSessions.page`，按返回的字节边界向前或向后读取。恢复会话前先同步并固定 `readBytes`，历史与新的会话事件分别保存，避免把旧提示误当成新轮次。Core 向普通 `read` 函数传 `messageIDs: true` 时，插件可返回稳定的消息 `id` 来识别同一消息的镜像；省略或为 `false` 时不得返回 `id`，保证旧 Core 仍接受原来的结果。没有稳定标识的格式省略 `id`，不按文本去重。四语 SDK 的普通 JSON 函数处理器直接支持这个可选参数。参见 [读取样例](../../contract/v1/fixtures/agents/record-read.json)。
 
 ### 资源库：指令、技能、MCP 服务器与 Hooks
 
@@ -100,11 +111,40 @@ A plugin can connect an agent command-line tool that the user installed and sign
 
 The tool always comes from the plugin's `requiresTools`: the host discovers it and probes its version, so a session always runs the CLI the user installed and the plugin cannot name a path. Sessions run only in trusted local workspaces; remote workspaces are refused as API-40 describes.
 
+### Running input, queue and questions
+
+Core distinguishes default `send` (a new turn only when idle with no queued input),
+`queue` (a later turn), and `steer` (the current turn, guarded by `expectedTurn`).
+The plugin reports only real CLI support through `interactionCapabilities`,
+whose absent flags default to false. It reports `inputResolved` only after
+the CLI accepts or rejects steering; refusal returns the retained content
+to the host draft.
+
+Core's in-memory FIFO holds eight inputs and 4 MiB of text plus attachment
+metadata. Completed turns advance it; failure and stop pause and retain it.
+The user removes or resumes entries with `agents.updateQueue`. Cancel marks
+stopping until a real `turnEnded`; a racing completion cannot resume the
+queue. Hosts render Core's `interactionState` action flags.
+
+Plugins supporting questions report `questionRequested` with opaque IDs:
+eight pending batches, eight questions per batch, sixteen options per question.
+Core validates choices, allowed text and cancellation before
+`didAnswerQuestion`. SDKs report `questionAnswered` after handler delivery;
+failure retains the question and draft for retry. Handlers must not duplicate
+that report. Secret input must never become an ordinary text question.
+
+This extends API-45 / `agents` 0 / `litheFunctions` 0 without new versions.
+The first supporting Core revision and desktop release are not published.
+Older Core strictly rejects the new fields and events; capability 0 alone
+does not establish support. See the [contract](../../contract/v1/README.md#native-sessions),
+the [four-SDK notification fixture](../../contract/v1/fixtures/agents/native-session.json),
+and the [shared Core/desktop fixture](../../../../rust/fixtures/agents/turn-interaction-v1.json).
+
 ### Session records and usage
 
 - Core reads the directories `sessionSources` declares only after the user consents for that agent. It reads only regular files that match `include` and does not follow symbolic links. The backend's `scan` function turns new lines into records, and its `read` function turns recorded ranges into titles or messages.
 - Core caches the records and answers lists, full-text search, and statistics. The cache stores no message text and can be deleted and rebuilt.
-- `lithe/host/agents/usage` sums the usage of the agents whose records the user enabled, by day, agent, or model, with the latest quota windows. It carries only numbers and model names, never conversation text, titles, session IDs, or working directories, so it suits cross-agent statistics and quota panels.
+- `lithe/host/agents/usage` sums the usage of the agents whose records the user enabled, by hour, day, agent, or model, with the latest quota windows. It carries only numbers and model names, never conversation text, titles, session IDs, or working directories, so it suits cross-agent statistics and quota panels.
 - `agentSessions.calls` pages through every call `scan` reported, most recent first, with its agent and the call itself (model, tokens and so on), plus the cost, cache hit rate and speed Core derives, for the request list and details of a usage page. It carries no message text.
 
 ### The library: instructions, skills, MCP servers and hooks
@@ -141,3 +181,9 @@ Every change comes only from a user action. Core reads and writes only the decla
 | [`agents/terminal-agent.plugin.json`](../../contract/v1/fixtures/agents/terminal-agent.plugin.json) | A terminal-only agent without a backend |
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | Rejection cases built on these two manifests |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | Native-session notifications with the calls each session's handler receives, the `turnEnded` reports of failed starts and prompts, and the `agents` host method requests; all four SDKs test against it |
+
+### 停止竞争和事件恢复
+
+停止中的当前轮次仍可能报告问题。Core 校验问题的结构、限额、能力和轮次，随后抑制它；同一批的结束事件继续生效。插件可以撤回该问题，不能因为用户已停止就反复重报整个结束批次。畸形或其他轮次的事件仍使整批报告失败，四语 SDK 的报告类型和调用接口均不变。
+
+桌面宿主的事件重放同时受 8192 条和 16 MiB 限额约束，每个活动会话只保留最新交互快照。被拒绝的补充通过独立 `recoveries` 返回，宿主恢复后在下次 `agents.waitEvents` 用 `acknowledge` 确认序列；仅推进游标不代表恢复成功。预留恢复容量耗尽时，新的补充会在交付前返回 `agents.interactionBusy`。详情见[原生会话契约](../../contract/v1/README.md#native-sessions)。

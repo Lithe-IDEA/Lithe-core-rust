@@ -726,18 +726,32 @@ a file link in the text with `link()`, `[@name](file:///…)`, so the CLI reads 
 with its own tools. The default passes a prompt of file links to `prompt` as
 `text_with_links(text, attachments)` and fails a turn with an image.
 
+Running-turn input reaches `steer(turn, input, text, attachments)`; question
+answers reach `answer_question(turn, request, Vec<AgentQuestionAnswer>, cancelled)`.
+Their defaults return unsupported errors. Report `interactionCapabilities`
+with `steering` / `questions` only when the CLI supports them. A steering
+handler must preserve the active turn and report `inputResolved` after the
+CLI responds, even if it finishes asynchronously. Handler failure is reported
+with a controlled failure code and diagnosed once by Core. Answer handlers
+return success only after delivery to the CLI; the SDK automatically reports
+`questionAnswered` (false on failure), so do not report it yourself. IDs remain
+opaque; keep CLI request mappings until successful delivery. See the
+[contract](../../contract/v1/README.md#native-sessions) for bounds and retry rules.
+
 - Each session has its own worker. `didStart` makes the session's handler;
   the session's `didOutput`, `didPrompt`, `didCancel`, `didDecidePermission`,
-  `didSetConfigOption` and `didExit` then reach it one at a time, in the order
+  `didAnswerQuestion`, `didSetConfigOption` and `didExit` then reach it one at a time, in the order
   Core sent them, so
   a handler may wait for host requests. Other sessions keep running.
 - When making the handler fails, or a prompt fails, the SDK reports
   `turnEnded` with reason `failed` for the turn and logs the failure. Other
-  failures are only logged; a cancellation is not logged.
+  failures are logged except steering, whose terminal diagnostic belongs to
+  Core through `inputResolved`; question failures also release their reservation
+  through `questionAnswered`. A cancellation is not logged.
 - A notification for a session that never started, or one that already
   exited, is logged as `agent_session_unknown`. A started session without a
   registration is logged as `agent_unhandled`.
-- The six `lithe/host/agents/did*` notifications reach only this API;
+- The `lithe/host/agents/did*` notifications reach only this API;
   registering one with `on_host_notification` fails with `sdk.method.reserved`.
 - `write` and `report` need `agents.native` and act only on the plugin's own
   sessions. `usage` needs `agents.usage.read` and answers

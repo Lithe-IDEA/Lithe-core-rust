@@ -38,6 +38,7 @@
 mod backend;
 mod catalog;
 mod events;
+mod interaction;
 mod library;
 mod live;
 mod records;
@@ -67,6 +68,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "agents.start",
     "agents.prompt",
     "agents.cancel",
+    "agents.updateQueue",
+    "agents.respondQuestion",
     "agents.respondPermission",
     "agents.setConfigOption",
     "agents.close",
@@ -81,6 +84,7 @@ pub const AGENT_SESSION_COMMANDS: &[&str] = &[
     "agentSessions.list",
     "agentSessions.search",
     "agentSessions.read",
+    "agentSessions.page",
     "agentSessions.stats",
     "agentSessions.calls",
 ];
@@ -137,6 +141,8 @@ impl Runtime {
             "agents.start" => live::start(self, payload),
             "agents.prompt" => live::prompt(self, payload),
             "agents.cancel" => live::cancel(self, payload),
+            "agents.updateQueue" => interaction::update_queue(self, payload),
+            "agents.respondQuestion" => interaction::respond_question(self, payload),
             "agents.respondPermission" => live::respond_permission(self, payload),
             "agents.setConfigOption" => live::set_config_option(self, payload),
             "agents.close" => live::close(self, payload),
@@ -147,6 +153,7 @@ impl Runtime {
             "agentSessions.list" => self.records.list(self, payload),
             "agentSessions.search" => self.records.search(self, payload),
             "agentSessions.read" => self.records.read(self, payload),
+            "agentSessions.page" => self.records.page(self, payload),
             "agentSessions.stats" => self.records.stats(self, payload),
             "agentSessions.calls" => self.records.calls(self, payload),
             "agentLibrary.configure" => self.library.configure(payload),

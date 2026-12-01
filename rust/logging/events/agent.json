@@ -88,6 +88,20 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.interaction.failed",
+      "channel": "agent",
+      "level": "error",
+      "message": "Agent interaction failed",
+      "fields": {
+        "plugin": {"type": "id", "required": true, "description": "Validated plugin identity"},
+        "session": {"type": "id", "required": true, "description": "Opaque Core session ID"},
+        "method": {"type": "token", "required": true, "description": "Agent notification being delivered"},
+        "code": {"type": "token", "required": true, "description": "Stable transport or input refusal category; never user content"}
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.report.rejected",
       "channel": "agent",
       "level": "warn",

@@ -484,8 +484,10 @@ or removing a command fails until the table changes in the same commit.
 | `agents.catalog` | List the configured agents |
 | `agents.sessions` | List the live agent sessions |
 | `agents.start` | Start a native agent session the user asked for |
-| `agents.prompt` | Send the user's prompt, with the files, folders and images the user attached, to a live agent session |
-| `agents.cancel` | Ask the agent backend to cancel the turn in progress |
+| `agents.prompt` | Send, queue or steer the user's prompt and attachments, retaining queued or unconfirmed input until its outcome |
+| `agents.cancel` | Mark the current turn stopping and pause the queue until a real turn-end event |
+| `agents.updateQueue` | Remove a queued input or resume the user's paused FIFO |
+| `agents.respondQuestion` | Validate and reserve an answer or cancellation to a pending structured question |
 | `agents.respondPermission` | Answer a pending agent permission request |
 | `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
 | `agents.close` | End a live agent session |
@@ -496,7 +498,8 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity and the whole list's counts, or find one by its ID |
 | `agentSessions.search` | Search recorded agent session text |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
-| `agentSessions.stats` | Sum recorded agent usage with the latest rate limits |
+| `agentSessions.page` | Read a bounded whole-line window before or after a recorded byte cursor, growing only for a long source line |
+| `agentSessions.stats` | Sum recorded agent usage with the latest rate limits; `groupBy: "hour"` returns sparse `{kind: "hour", startMs}` keys aligned to the fixed UTC offset or optional `hourAnchorMs` |
 | `agentSessions.calls` | List a page of recorded agent calls, most recent first, with their cost, cache hit rate and speed |
 | `agentLibrary.configure` | Open the agent library in the platform's application data |
 | `agentLibrary.read` | Read the library and what each configurable agent's instructions, skills, MCP servers and hooks hold |
@@ -9183,3 +9186,41 @@ retained history. Unknown operations/fields and malformed projection input fail
 with `invalid_request`. This hot path is excluded from request tracing; its text
 may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
+
+### Recorded conversation windows
+
+`agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a
+readable agent. `size` is a listed session's nonzero `readBytes` snapshot and
+`generation` the same listing's `generation`; empty sessions need no page request. `direction` is `before`
+or `after`, and `cursor` is zero, `size`, or a whole-line boundary previously
+returned by Core. The answer is `{changed, tooLong, start, end, messages}`.
+A nonempty source window advances in the requested direction even when no
+message was found; use `start` to read older content and `end` for newer content.
+An exhausted edge returns `start == end == cursor`. A zero size, invalid direction or an
+interior cursor refuses with `agentSessions.invalidPage`; existing read grants,
+source ownership and cached-file revision checks apply.
+
+Core starts with 256 KiB of source, grows up to 16 MiB only when one line needs
+it, and passes whole lines to the existing backend `read` function in batches
+of at most 128 lines or about 64 KiB. A line that would take a nonempty batch past
+64 KiB starts the next batch, so a long line is read alone and kept whole. The
+encoded messages of a page are bounded to 768 KiB and 2048 messages, except
+that the first complete batch is retained when it exceeds the page budget
+while still fitting the backend result bound. A rejected next batch is read
+again on the next page. `tooLong` stops a window that cannot advance within
+the source bound. File replacement or truncation answers `changed` with no
+messages: the cache reads such a file again under a new `generation`, and a page
+whose `generation` is not the file's current one answers `changed` before reading,
+even when the replacement has the same length; append-only growth beyond `size` stays outside the snapshot. Hosts
+keep a bounded set of pages and reread evicted windows rather than truncating
+long conversations. The backend `read` request includes `messageIDs: true`;
+only then may a backend return the optional message `id`, an opaque source
+identity for mirrors. Deduplicate it within the same agent, session and source
+snapshot. The original read and title requests omit this flag, preserving the
+strict message shape understood by older Core versions. The page request also sends
+`toolCalls: true`, which lets a `tool` message carry the live `toolCall`
+details (`toolCallID`, `status`, `toolKind`, `title`, `locations`); Core checks
+them against the live event's bounds. `agentSessions.read` does not ask for them
+and refuses a reading that carries any of these fields, even as `null`, with
+`agentSessions.invalidRead`. See the executable
+examples in [`record-page-v1.json`](../fixtures/agents/record-page-v1.json).

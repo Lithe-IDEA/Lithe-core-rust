@@ -23,7 +23,7 @@ use lithe_agent_sessions::stats::{call_speed, model_name, GroupBy, SpeedRanker, 
 use lithe_agent_sessions::{
     discover, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery, SessionFilter,
     SessionOrder, SessionParser, SessionSource, SessionStore, MAX_FILTER_DIRECTORIES,
-    MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
+    MAX_READ_BYTES, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
 };
 use lithe_lsp_engine::agent_host::AgentHostFailure;
 use lithe_plugin_agents::SessionSourceDeclaration;
@@ -48,6 +48,14 @@ const MAX_TITLE_BYTES: usize = 512;
 
 /// Most messages one read item returns.
 const MAX_MESSAGES_PER_ITEM: usize = 2048;
+
+/// Initial source window of a recorded page, grown only for a long line.
+const RECORD_PAGE_BYTES: u64 = 256 * 1024;
+/// Source bytes and lines of a single plugin read batch.
+pub(crate) const RECORD_BATCH_BYTES: usize = 64 * 1024;
+const RECORD_BATCH_LINES: usize = 128;
+/// Encoded message budget of a recorded page.
+const RECORD_RESULT_BYTES: usize = 768 * 1024;
 
 /// Longest text of one read message, in bytes.
 const MAX_MESSAGE_TEXT_BYTES: usize = 1024 * 1024;
@@ -488,6 +496,7 @@ impl Records {
                     &sources[source].source,
                     "titles",
                     items,
+                    false,
                 ) else {
                     continue;
                 };
@@ -628,14 +637,239 @@ impl Records {
             &sources[source].source,
             "messages",
             items,
+            false,
         )?;
         let messages = answers
             .into_iter()
             .next()
-            .map(decode_messages)
+            .map(|item| decode_messages(item, false))
             .transpose()?
             .unwrap_or_default();
         Ok(json!({ "changed": false, "messages": messages, "end": end }))
+    }
+
+    /// `agentSessions.page`: a bounded window before or after a whole-line cursor.
+    /// Core owns range growth and the output budget; hosts retain only a few pages.
+    /// The plugin still receives the existing, format-neutral `read` request.
+    pub fn page(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PageRequest {
+            agent: String,
+            path: String,
+            size: u64,
+            /// The `generation` the listed record carried with `size`.
+            generation: i64,
+            cursor: u64,
+            direction: String,
+        }
+        let request: PageRequest = crate::decode(payload)?;
+        let invalid = || {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidPage",
+                "The session page or direction is invalid.",
+            )
+        };
+        if request.size == 0
+            || request.cursor > request.size
+            || !matches!(request.direction.as_str(), "before" | "after")
+        {
+            return Err(invalid());
+        }
+        let before = request.direction == "before";
+        let config = self.config().ok_or_else(not_configured)?;
+        let (plugin_id, agent_id) = split_record_key(&request.agent).ok_or_else(invalid)?;
+        let agent = readable_agent(runtime, plugin_id, agent_id)?;
+        let sources = rooted_sources(&agent, &config);
+        let source = source_index(&sources, Path::new(&request.path)).ok_or_else(|| {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.outsideSources",
+                "The file is not in a session directory of the agent.",
+            )
+        })?;
+        let empty = |changed: bool, too_long: bool| json!({ "changed": changed, "tooLong": too_long, "start": request.cursor, "end": request.cursor, "messages": [] });
+        // Validate the snapshot even for an exhausted edge. A cursor inside a line cannot
+        // silently discard that line; callers must use the boundaries returned by Core.
+        // Offsets of an earlier reading of a replaced or truncated file are void.
+        let current = |store: &SessionStore| -> Result<bool, CoreError> {
+            Ok(store.generation(&request.agent, &request.path)? == Some(request.generation))
+        };
+        {
+            let reader = self.lock_reader();
+            let store = reader.as_ref().ok_or_else(not_configured)?;
+            if !current(store)? {
+                return Ok(empty(true, false));
+            }
+        }
+        if request.size > 0 {
+            let reader = self.lock_reader();
+            let store = reader.as_ref().ok_or_else(not_configured)?;
+            if store
+                .read_range(
+                    &request.agent,
+                    &request.path,
+                    ByteRange {
+                        start: request.size - 1,
+                        end: request.size,
+                    },
+                )?
+                .is_none()
+            {
+                return Ok(empty(true, false));
+            }
+            if request.cursor > 0 && request.cursor < request.size {
+                let preceding = store.read_range(
+                    &request.agent,
+                    &request.path,
+                    ByteRange {
+                        start: request.cursor - 1,
+                        end: request.cursor,
+                    },
+                )?;
+                match preceding {
+                    None => return Ok(empty(true, false)),
+                    Some(byte) if byte != b"\n" => return Err(invalid()),
+                    _ => {}
+                }
+            }
+        }
+        if (before && request.cursor == 0) || (!before && request.cursor == request.size) {
+            return Ok(empty(false, false));
+        }
+        let mut span = RECORD_PAGE_BYTES;
+        let (start, bytes) = loop {
+            let start = if before {
+                request.cursor.saturating_sub(span)
+            } else {
+                request.cursor
+            };
+            let end = if before {
+                request.cursor
+            } else {
+                request.cursor.saturating_add(span).min(request.size)
+            };
+            let (bytes, preceding) = {
+                let reader = self.lock_reader();
+                let store = reader.as_ref().ok_or_else(not_configured)?;
+                if !current(store)? {
+                    return Ok(empty(true, false));
+                }
+                let bytes =
+                    store.read_range(&request.agent, &request.path, ByteRange { start, end })?;
+                let preceding = if before && start > 0 {
+                    store.read_range(
+                        &request.agent,
+                        &request.path,
+                        ByteRange {
+                            start: start - 1,
+                            end: start,
+                        },
+                    )?
+                } else {
+                    Some(Vec::new())
+                };
+                (bytes, preceding)
+            };
+            let (Some(mut bytes), Some(preceding)) = (bytes, preceding) else {
+                return Ok(empty(true, false));
+            };
+            let mut aligned = start;
+            if before && start > 0 && preceding != b"\n" {
+                let skip = bytes
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(bytes.len(), |index| index + 1);
+                bytes.drain(..skip);
+                aligned += skip as u64;
+            } else if !before && end < request.size && bytes.last() != Some(&b'\n') {
+                bytes.truncate(whole_lines(&bytes));
+            }
+            if !bytes.is_empty() {
+                break (aligned, bytes);
+            }
+            if span >= MAX_READ_BYTES || (!before && end == request.size) || (before && start == 0)
+            {
+                return Ok(empty(false, true));
+            }
+            span = (span * 4).min(MAX_READ_BYTES);
+        };
+        // Small batches keep a backend's encoded answer below its function limit.
+        // Accept batches atomically, so no message can be skipped at a page boundary.
+        // A line that would push a nonempty batch past the threshold starts its own batch,
+        // so a long line is never combined with the short lines around it.
+        let mut groups = Vec::new();
+        let mut group_start = 0;
+        let mut line_start = 0;
+        let mut lines = 0;
+        let ends = bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'\n')
+            .map(|(index, _)| index + 1)
+            .chain((whole_lines(&bytes) < bytes.len()).then_some(bytes.len()));
+        for end in ends {
+            if group_start < line_start && end - group_start > RECORD_BATCH_BYTES {
+                groups.push((group_start, line_start));
+                group_start = line_start;
+                lines = 0;
+            }
+            lines += 1;
+            if end - group_start >= RECORD_BATCH_BYTES || lines >= RECORD_BATCH_LINES {
+                groups.push((group_start, end));
+                group_start = end;
+                lines = 0;
+            }
+            line_start = end;
+        }
+        if group_start < bytes.len() {
+            groups.push((group_start, bytes.len()));
+        }
+        if before {
+            groups.reverse();
+        }
+        let mut collected = VecDeque::new();
+        let mut total = 0;
+        let mut count = 0;
+        let (mut from, mut to) = if before {
+            (bytes.len(), bytes.len())
+        } else {
+            (0, 0)
+        };
+        for (low, high) in groups {
+            let answer = call_read(
+                &*runtime.link,
+                &agent,
+                &sources[source].source,
+                "messages",
+                vec![json!({ "path": request.path, "lines": text_lines(&bytes[low..high]) })],
+                true,
+            )?;
+            let messages =
+                decode_messages(answer.into_iter().next().unwrap_or_else(|| json!({})), true)?;
+            let size =
+                serde_json::to_vec(&messages).map_or(RECORD_RESULT_BYTES + 1, |data| data.len());
+            if count > 0
+                && (total + size > RECORD_RESULT_BYTES
+                    || count + messages.len() > MAX_MESSAGES_PER_ITEM)
+            {
+                break;
+            }
+            total += size;
+            count += messages.len();
+            if before {
+                from = low;
+                collected.push_front(messages);
+            } else {
+                to = high;
+                collected.push_back(messages);
+            }
+        }
+        let messages: Vec<ReadMessage> = collected.into_iter().flatten().collect();
+        Ok(
+            json!({ "changed": false, "tooLong": false, "start": start + from as u64, "end": start + to as u64, "messages": messages }),
+        )
     }
 
     /// `agentSessions.stats`: usage of the readable agents for the host.
@@ -654,16 +888,23 @@ impl Records {
             group_by: String,
             #[serde(default)]
             utc_offset_seconds: i32,
+            #[serde(default)]
+            hour_anchor_ms: Option<i64>,
         }
         let request: StatsRequest = crate::decode(payload)?;
-        let group_by = parse_group_by(&request.group_by, request.utc_offset_seconds, true)
-            .ok_or_else(|| {
-                refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentSessions.invalidGroup",
-                    "Group by day, agent, model, session or cwd.",
-                )
-            })?;
+        let group_by = parse_group_by(
+            &request.group_by,
+            request.utc_offset_seconds,
+            request.hour_anchor_ms,
+            true,
+        )
+        .ok_or_else(|| {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidGroup",
+                "Group by hour, day, agent, model, session or cwd. Only hour accepts hourAnchorMs.",
+            )
+        })?;
         let (summaries, speeds) = match allowed_agents(runtime, request.agents) {
             None => (json!([]), json!([])),
             Some(agents) => {
@@ -791,7 +1032,7 @@ impl Records {
     }
 
     /// Answers `lithe/host/agents/usage` for a plugin granted
-    /// `agents.usage.read`: totals of the readable agents, grouped by day,
+    /// `agents.usage.read`: totals of the readable agents, grouped by hour, day,
     /// agent or model, the models' median output speeds, and the agents'
     /// rate limits. It carries no conversation text,
     /// titles, session IDs or directories. Runs with the asking backend's
@@ -807,19 +1048,30 @@ impl Records {
             group_by: String,
             #[serde(default)]
             utc_offset_seconds: i32,
+            #[serde(default)]
+            hour_anchor_ms: Option<i64>,
         }
         let invalid = |message: &str| AgentHostFailure::new(codes::HOST_INVALID_PARAMS, message);
         let request: UsageRequest = serde_json::from_value(params.clone())
             .map_err(|error| invalid(&format!("Invalid usage request: {error}")))?;
-        let group_by = parse_group_by(&request.group_by, request.utc_offset_seconds, false)
-            .ok_or_else(|| invalid("Group usage by day, agent or model."))?;
+        let group_by = parse_group_by(
+            &request.group_by,
+            request.utc_offset_seconds,
+            request.hour_anchor_ms,
+            false,
+        )
+        .ok_or_else(|| {
+            invalid("Group usage by hour, day, agent or model. Only hour accepts hourAnchorMs.")
+        })?;
         let until_ms = request
             .until_ms
             .unwrap_or_else(|| now_ms() + MILLISECONDS_PER_DAY);
         let since_ms = request
             .since_ms
-            .unwrap_or(until_ms - 30 * MILLISECONDS_PER_DAY);
-        if since_ms >= until_ms || until_ms - since_ms > MAX_USAGE_DAYS * MILLISECONDS_PER_DAY {
+            .unwrap_or_else(|| until_ms.saturating_sub(30 * MILLISECONDS_PER_DAY));
+        if since_ms >= until_ms
+            || until_ms.saturating_sub(since_ms) > MAX_USAGE_DAYS * MILLISECONDS_PER_DAY
+        {
             return Err(invalid("The usage range is empty or longer than 366 days."));
         }
         let agents: Vec<String> = runtime
@@ -838,7 +1090,7 @@ impl Records {
                     return Err(AgentHostFailure::new(
                         codes::HOST_BUSY,
                         "The session records are busy; try again shortly.",
-                    ))
+                    ));
                 }
             };
             let Some(store) = reader.as_ref() else {
@@ -1066,11 +1318,21 @@ fn add_agent_ids(value: &mut Value, key: &str) {
     }
 }
 
-fn parse_group_by(name: &str, utc_offset_seconds: i32, host: bool) -> Option<GroupBy> {
-    if !(-14 * 3600..=14 * 3600).contains(&utc_offset_seconds) {
+fn parse_group_by(
+    name: &str,
+    utc_offset_seconds: i32,
+    hour_anchor_ms: Option<i64>,
+    host: bool,
+) -> Option<GroupBy> {
+    if !(-14 * 3600..=14 * 3600).contains(&utc_offset_seconds)
+        || (hour_anchor_ms.is_some() && name != "hour")
+    {
         return None;
     }
     match name {
+        "hour" => Some(GroupBy::Hour {
+            anchor_ms: hour_anchor_ms.unwrap_or(-i64::from(utc_offset_seconds) * 1000),
+        }),
         "day" => Some(GroupBy::Day { utc_offset_seconds }),
         "agent" => Some(GroupBy::Agent),
         "model" => Some(GroupBy::Model),
@@ -1161,15 +1423,23 @@ fn call_read(
     source: &SessionSourceDeclaration,
     mode: &str,
     items: Vec<Value>,
+    message_ids: bool,
 ) -> Result<Vec<Value>, CoreError> {
     let backend = backend_for(link, &agent.plugin_id, &source.read)?;
     let count = items.len();
-    let params = json!({
+    let mut params = json!({
         "agentID": agent.agent.id,
         "sourceID": source.id,
         "mode": mode,
         "items": items,
     });
+    // Older hosts reject unknown message fields. Backends emit IDs only when the
+    // caller explicitly asks for them; ordinary reads keep the original wire shape.
+    // A page also asks for tool-call details, so recorded turns can show as live ones.
+    if message_ids {
+        params["messageIDs"] = true.into();
+        params["toolCalls"] = true.into();
+    }
     let answer = link
         .call(
             &backend,
@@ -1219,10 +1489,77 @@ struct ReadMessage {
     /// `user`, `assistant`, `thought` or `tool`.
     role: String,
     text: String,
+    /// An optional opaque identity shared by mirrored records in the source file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_name: Option<String>,
+    /// Tool-call details in the live `toolCall` shape, only when `toolCalls` was asked for.
+    /// Messages of one call share its ID: the call, then its result.
+    #[serde(
+        default,
+        rename = "toolCallID",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locations: Option<Vec<ReadLocation>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadLocation {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+}
+
+const MAX_TOOL_LABEL_BYTES: usize = 1024;
+const MAX_TOOL_LOCATIONS: usize = 64;
+
+/// Checks a message's tool-call details against the live `toolCall` event's bounds.
+fn valid_tool_details(message: &ReadMessage) -> bool {
+    let label = |text: &str| !text.is_empty() && text.len() <= MAX_TOOL_LABEL_BYTES;
+    let details = message.tool_call_id.is_some()
+        || message.status.is_some()
+        || message.tool_kind.is_some()
+        || message.title.is_some()
+        || message.locations.is_some();
+    if !details {
+        return true;
+    }
+    message.role == "tool"
+        && message.tool_call_id.as_deref().is_some_and(label)
+        && message.status.as_deref().is_none_or(|status| {
+            matches!(status, "pending" | "inProgress" | "completed" | "failed")
+        })
+        && message.tool_kind.as_deref().is_none_or(|kind| {
+            matches!(
+                kind,
+                "read"
+                    | "edit"
+                    | "delete"
+                    | "move"
+                    | "search"
+                    | "execute"
+                    | "think"
+                    | "fetch"
+                    | "other"
+            )
+        })
+        && message.title.as_deref().is_none_or(label)
+        && message.locations.as_ref().is_none_or(|locations| {
+            locations.len() <= MAX_TOOL_LOCATIONS
+                && locations.iter().all(|location| label(&location.path))
+        })
 }
 
 #[derive(Deserialize)]
@@ -1232,7 +1569,12 @@ struct ReadItem {
     messages: Vec<ReadMessage>,
 }
 
-fn decode_messages(item: Value) -> Result<Vec<ReadMessage>, CoreError> {
+/// The fields a reader may return only when the request asked for `toolCalls`.
+const TOOL_DETAIL_FIELDS: [&str; 5] = ["toolCallID", "status", "toolKind", "title", "locations"];
+
+/// Decodes one answer item. Without `tool_details` the original strict shape applies:
+/// a detail field, even an explicit null, makes the reading invalid.
+fn decode_messages(item: Value, tool_details: bool) -> Result<Vec<ReadMessage>, CoreError> {
     let invalid = || {
         refusal(
             ErrorCode::ParseFailed,
@@ -1240,6 +1582,17 @@ fn decode_messages(item: Value) -> Result<Vec<ReadMessage>, CoreError> {
             "The agent plugin returned an invalid reading of the session.",
         )
     };
+    let unrequested = !tool_details
+        && item["messages"].as_array().is_some_and(|messages| {
+            messages.iter().any(|message| {
+                TOOL_DETAIL_FIELDS
+                    .iter()
+                    .any(|field| message.get(field).is_some())
+            })
+        });
+    if unrequested {
+        return Err(invalid());
+    }
     let item: ReadItem = serde_json::from_value(item).map_err(|_| invalid())?;
     let valid = item.messages.len() <= MAX_MESSAGES_PER_ITEM
         && item.messages.iter().all(|message| {
@@ -1247,10 +1600,14 @@ fn decode_messages(item: Value) -> Result<Vec<ReadMessage>, CoreError> {
                 message.role.as_str(),
                 "user" | "assistant" | "thought" | "tool"
             ) && message.text.len() <= MAX_MESSAGE_TEXT_BYTES
+                && message.id.as_deref().is_none_or(|id| {
+                    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
+                })
                 && message
                     .tool_name
                     .as_deref()
                     .is_none_or(|name| !name.is_empty() && name.len() <= 256)
+                && valid_tool_details(message)
         });
     if valid {
         Ok(item.messages)

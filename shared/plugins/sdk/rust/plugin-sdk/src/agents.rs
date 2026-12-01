@@ -84,12 +84,28 @@ pub fn text_with_links(text: &str, attachments: &[AgentAttachment]) -> String {
     }
 }
 
+/// A validated answer to one question; option IDs stay opaque to the SDK.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct AgentQuestionAnswer {
+    /// Opaque ID of the question being answered.
+    pub question: String,
+    /// Opaque IDs of the selected options, in user-selected order.
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// User-authored text when the question permits it.
+    #[serde(default)]
+    pub text: String,
+}
+
 /// The plugin's translation of one native session. Every method runs on
 /// the session's own thread, one at a time and in the order Core sent the
 /// notifications, so a method may block on host requests.
 ///
 /// A failing [`prompt`](Self::prompt) ends its turn: the SDK reports
-/// `turnEnded` with reason `failed`. Other failures are only logged.
+/// `turnEnded` with reason `failed`. A failing [`steer`](Self::steer) restores
+/// the input through `inputResolved`; [`answer_question`](Self::answer_question)
+/// reports delivery so Core can retain a failed answer for retry. Other
+/// failures are logged without ending the turn.
 pub trait AgentSession: Send {
     /// Lines the CLI wrote to standard output, without line breaks.
     fn output(&mut self, lines: Vec<String>) -> Result<(), FunctionError>;
@@ -112,6 +128,27 @@ pub trait AgentSession: Send {
         }
         let text = text_with_links(&text, &attachments);
         self.prompt(turn, text)
+    }
+    /// Supplements the active turn. Report `inputResolved` only after the CLI
+    /// accepts or refuses it; this must never start another turn.
+    fn steer(
+        &mut self,
+        _turn: u64,
+        _input: String,
+        _text: String,
+        _attachments: Vec<AgentAttachment>,
+    ) -> Result<(), FunctionError> {
+        Err(FunctionError::internal("agent_steering_unsupported"))
+    }
+    /// Answers or cancels a structured question previously reported by this session.
+    fn answer_question(
+        &mut self,
+        _turn: u64,
+        _request: String,
+        _answers: Vec<AgentQuestionAnswer>,
+        _cancelled: bool,
+    ) -> Result<(), FunctionError> {
+        Err(FunctionError::internal("agent_questions_unsupported"))
     }
     /// The user cancelled `turn`.
     fn cancel(&mut self, _turn: u64) -> Result<(), FunctionError> {
@@ -172,6 +209,9 @@ pub struct Agents {
 }
 
 impl Agents {
+    /// Hourly usage grouping; each summary key carries its startMs.
+    pub const USAGE_BY_HOUR: &str = "hour";
+
     /// Writes `lines` to the standard input of `session`'s CLI.
     pub fn write<S: AsRef<str>>(&self, session: &str, lines: &[S]) -> Result<(), SdkError> {
         let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
@@ -194,7 +234,7 @@ impl Agents {
     }
 
     /// The usage totals `{ sinceMs, untilMs, summaries, speeds, rateLimits }` for
-    /// `{ groupBy, sinceMs?, untilMs?, utcOffsetSeconds? }`.
+    /// `{ groupBy, sinceMs?, untilMs?, utcOffsetSeconds?, hourAnchorMs? }`.
     pub fn usage(&self, params: Value) -> Result<Value, SdkError> {
         match self.host.request(methods::AGENTS_USAGE, params)? {
             result @ Value::Object(_) => Ok(result),
@@ -216,6 +256,8 @@ pub(crate) type AgentFactory = Arc<
 enum Notice {
     Output(Vec<String>),
     Prompt(u64, String, Vec<AgentAttachment>),
+    Steer(u64, String, String, Vec<AgentAttachment>),
+    Answer(u64, String, Vec<AgentQuestionAnswer>, bool),
     Cancel(u64),
     Decide(u64, String, String),
     Configure(String, String),
@@ -236,6 +278,7 @@ pub(crate) fn is_agent_notification(method: &str) -> bool {
         methods::AGENTS_DID_OUTPUT,
         methods::AGENTS_DID_PROMPT,
         methods::AGENTS_DID_CANCEL,
+        methods::AGENTS_DID_ANSWER_QUESTION,
         methods::AGENTS_DID_DECIDE_PERMISSION,
         methods::AGENTS_DID_SET_CONFIG_OPTION,
         methods::AGENTS_DID_EXIT,
@@ -287,10 +330,8 @@ impl AgentWorkers {
                     .map(|lines| lines.iter().map(text).collect())
                     .unwrap_or_default(),
             ),
-            methods::AGENTS_DID_PROMPT => Notice::Prompt(
-                turn(&params["turn"]),
-                text(&params["text"]),
-                params["attachments"]
+            methods::AGENTS_DID_PROMPT => {
+                let attachments = params["attachments"]
                     .as_array()
                     .map(|attachments| {
                         attachments
@@ -304,7 +345,23 @@ impl AgentWorkers {
                             })
                             .collect()
                     })
-                    .unwrap_or_default(),
+                    .unwrap_or_default();
+                if params["mode"] == "steer" {
+                    Notice::Steer(
+                        turn(&params["turn"]),
+                        text(&params["input"]),
+                        text(&params["text"]),
+                        attachments,
+                    )
+                } else {
+                    Notice::Prompt(turn(&params["turn"]), text(&params["text"]), attachments)
+                }
+            }
+            methods::AGENTS_DID_ANSWER_QUESTION => Notice::Answer(
+                turn(&params["turn"]),
+                text(&params["request"]),
+                serde_json::from_value(params["answers"].clone()).unwrap_or_default(),
+                params["cancelled"] == true,
             ),
             methods::AGENTS_DID_CANCEL => Notice::Cancel(turn(&params["turn"])),
             methods::AGENTS_DID_DECIDE_PERMISSION => Notice::Decide(
@@ -363,20 +420,35 @@ fn run(
             Notice::Prompt(turn, ..) => Some(*turn),
             _ => None,
         };
+        let answering = match &notice {
+            Notice::Answer(turn, request, ..) => Some((*turn, request.clone())),
+            _ => None,
+        };
+        let steering = match &notice {
+            Notice::Steer(turn, input, ..) => Some((*turn, input.clone())),
+            _ => None,
+        };
         let exit = matches!(notice, Notice::Exit(_));
         let outcome = match handler.as_mut() {
             Some(handler) => catch_unwind(AssertUnwindSafe(|| deliver(handler.as_mut(), notice))),
             None => Ok(Err(FunctionError::Cancelled)),
         };
+        let mut failure_code = "cancelled";
         let failed = match outcome {
             Ok(Ok(())) => false,
             Ok(Err(FunctionError::Cancelled)) => true,
             Ok(Err(error)) => {
-                shared.failed("notification", failure_kind(&error));
+                failure_code = failure_kind(&error);
+                if steering.is_none() {
+                    shared.failed("notification", failure_code);
+                }
                 true
             }
             Err(_) => {
-                shared.failed("notification", "panic");
+                failure_code = "panic";
+                if steering.is_none() {
+                    shared.failed("notification", failure_code);
+                }
                 true
             }
         };
@@ -386,8 +458,35 @@ fn run(
             let _ =
                 handle.report(&[json!({ "kind": "turnEnded", "turn": turn, "reason": "failed" })]);
         }
+        if let Some((turn, request)) = answering {
+            report_interaction(
+                shared,
+                &handle,
+                json!({"kind":"questionAnswered", "turn":turn, "request":request, "accepted":!failed}),
+            );
+        }
+        if let (true, Some((turn, input))) = (failed, steering) {
+            report_interaction(
+                shared,
+                &handle,
+                json!({"kind":"inputResolved","turn":turn,"input":input,"accepted":false,"code":failure_code}),
+            );
+        }
         if exit {
             break;
+        }
+    }
+}
+
+/// A withdrawn request or ended session may refuse its confirmation; other
+/// errors mean the SDK could not report the interaction's delivery result.
+fn report_interaction(shared: &Shared, handle: &AgentSessionHandle, event: Value) {
+    if let Err(error) = handle.report(&[event]) {
+        if !matches!(
+            error.code(),
+            "plugin.host.notFound" | "plugin.host.preconditionFailed" | "sdk.session.closed"
+        ) {
+            shared.failed("notification", "agent_interaction_report_failed");
         }
     }
 }
@@ -400,6 +499,12 @@ fn deliver(handler: &mut dyn AgentSession, notice: Notice) -> Result<(), Functio
         }
         Notice::Prompt(turn, text, attachments) => {
             handler.prompt_attachments(turn, text, attachments)
+        }
+        Notice::Steer(turn, input, text, attachments) => {
+            handler.steer(turn, input, text, attachments)
+        }
+        Notice::Answer(turn, request, answers, cancelled) => {
+            handler.answer_question(turn, request, answers, cancelled)
         }
         Notice::Cancel(turn) => handler.cancel(turn),
         Notice::Decide(turn, permission, option) => {
