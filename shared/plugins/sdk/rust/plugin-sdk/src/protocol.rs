@@ -113,6 +113,7 @@ pub(crate) mod methods {
     pub const AGENTS_DID_START: &str = "lithe/host/agents/didStart";
     pub const AGENTS_DID_OUTPUT: &str = "lithe/host/agents/didOutput";
     pub const AGENTS_DID_PROMPT: &str = "lithe/host/agents/didPrompt";
+    pub const AGENTS_DID_ANSWER_QUESTION: &str = "lithe/host/agents/didAnswerQuestion";
     pub const AGENTS_DID_CANCEL: &str = "lithe/host/agents/didCancel";
     pub const AGENTS_DID_DECIDE_PERMISSION: &str = "lithe/host/agents/didDecidePermission";
     pub const AGENTS_DID_SET_CONFIG_OPTION: &str = "lithe/host/agents/didSetConfigOption";

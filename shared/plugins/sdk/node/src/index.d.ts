@@ -984,6 +984,8 @@ export function textWithLinks(text: string, attachments: AgentAttachment[]): str
  * one before; a rejected `prompt` or `promptAttachments` ends its turn as
  * failed.
  */
+export interface AgentQuestionAnswer { question: string; options: string[]; text: string; }
+
 export interface AgentSession {
   /** Lines the CLI wrote to standard output, without line breaks. */
   output(lines: string[]): unknown;
@@ -998,6 +1000,10 @@ export interface AgentSession {
    * turn.
    */
   promptAttachments?(turn: number, text: string, attachments: AgentAttachment[]): unknown;
+  /** Supplements the active turn; report inputResolved after the CLI acknowledges it. */
+  steer?(turn: number, input: string, text: string, attachments: AgentAttachment[]): unknown;
+  /** Answers or cancels a structured question. */
+  answerQuestion?(turn: number, request: string, answers: AgentQuestionAnswer[], cancelled: boolean): unknown;
   /** The user cancelled `turn`. */
   cancel?(turn: number): unknown;
   /** The user answered permission request `permission` with `option`. */
@@ -1024,7 +1030,9 @@ export interface AgentSessionHandle {
 export type AgentSessionEvent = JsonObject & { kind: string };
 
 export interface AgentUsageParams {
-  groupBy: 'day' | 'agent' | 'model';
+  groupBy: 'hour' | 'day' | 'agent' | 'model';
+  /** For hour grouping, aligns 60-minute buckets to this Unix millisecond instant. */
+  hourAnchorMs?: number;
   sinceMs?: number;
   untilMs?: number;
   utcOffsetSeconds?: number;

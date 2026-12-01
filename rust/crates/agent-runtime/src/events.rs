@@ -49,6 +49,15 @@ const MAX_CONFIG_VALUES: usize = 128;
 /// says so.
 const MAX_QUEUED_EVENTS: usize = 8192;
 
+/// Encoded replay payload budget. Current live interaction snapshots are held
+/// once per session, separately, so output eviction cannot hide action state.
+const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reserved before accepting steering, including inputs awaiting resolution.
+/// Unacknowledged recovery cannot be evicted to make room for another input.
+const MAX_RECOVERY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RECOVERY_INPUTS: usize = 64;
+
 /// Most events one `agents.waitEvents` returns.
 const MAX_EVENTS_PER_WAIT: usize = 512;
 
@@ -69,6 +78,11 @@ pub(crate) enum SessionEvent {
     TurnEnded(TurnEnded),
     Notice(Notice),
     ConfigOptions(ConfigOptions),
+    InteractionCapabilities(crate::interaction::Capabilities),
+    QuestionRequested(crate::interaction::QuestionRequest),
+    QuestionClosed(crate::interaction::QuestionClosed),
+    QuestionAnswered(crate::interaction::QuestionAnswered),
+    InputResolved(crate::interaction::InputResolved),
 }
 
 /// What the agent says about its session.
@@ -384,6 +398,8 @@ pub(crate) struct TurnState {
     pub agent_session_id: Option<String>,
     /// The settings the backend last reported: ID to the values it may take.
     pub config: BTreeMap<String, Vec<String>>,
+    /// User collaboration state; queued bodies are shared across atomic report checks.
+    pub interaction: crate::interaction::Interaction,
 }
 
 impl TurnState {
@@ -399,7 +415,10 @@ impl TurnState {
 
     /// Checks `events` against this state and applies them. Nothing is applied
     /// when one event is refused.
-    pub fn apply(&mut self, events: &[SessionEvent]) -> Result<(), ReportRefusal> {
+    pub fn apply<'a>(
+        &mut self,
+        events: &'a [SessionEvent],
+    ) -> Result<Vec<&'a SessionEvent>, ReportRefusal> {
         let mut next = self.clone();
         for (index, event) in events.iter().enumerate() {
             next.apply_one(event)
@@ -408,8 +427,21 @@ impl TurnState {
                     message: format!("Event {index} of the report {problem}."),
                 })?;
         }
+        // A stopping CLI may ask and withdraw a question in its final batch.
+        // Suppress those cards while preserving atomic validation and turn end.
+        let stopping = self.interaction.stopping;
+        let visible = events
+            .iter()
+            .filter(|event| {
+                !stopping
+                    || !matches!(
+                        event,
+                        SessionEvent::QuestionRequested(_) | SessionEvent::QuestionClosed(_)
+                    )
+            })
+            .collect();
         *self = next;
-        Ok(())
+        Ok(visible)
     }
 
     fn apply_one(&mut self, event: &SessionEvent) -> Result<(), (&'static str, String)> {
@@ -417,6 +449,58 @@ impl TurnState {
         match event {
             SessionEvent::Session(info) => {
                 self.agent_session_id = Some(info.agent_session_id.clone());
+            }
+            SessionEvent::InteractionCapabilities(capabilities) => {
+                self.interaction.capabilities = capabilities.clone();
+            }
+            SessionEvent::QuestionRequested(request) => {
+                self.require_active(request.turn)?;
+                if self.interaction.stopping && self.interaction.capabilities.questions {
+                    return Ok(());
+                }
+                self.interaction
+                    .ask(request)
+                    .map_err(|code| (code, "has an invalid question request".to_string()))?;
+            }
+            SessionEvent::QuestionAnswered(answer) => {
+                self.require_active(answer.turn)?;
+                if !self.interaction.answering.remove(&answer.request) {
+                    return Err((
+                        PRECONDITION_FAILED,
+                        "names an answer not being delivered".to_string(),
+                    ));
+                }
+                if answer.accepted {
+                    self.interaction.questions.remove(&answer.request);
+                }
+            }
+            SessionEvent::QuestionClosed(request) => {
+                self.interaction.answering.remove(&request.request);
+                self.require_active(request.turn)?;
+                if self
+                    .interaction
+                    .questions
+                    .remove(&request.request)
+                    .is_none()
+                    && !self.interaction.stopping
+                {
+                    return Err((
+                        PRECONDITION_FAILED,
+                        "names a question no longer pending".to_string(),
+                    ));
+                }
+            }
+            SessionEvent::InputResolved(input) => {
+                let Some(pending) = &self.interaction.steering else {
+                    return Err((
+                        PRECONDITION_FAILED,
+                        "names an input no longer pending".to_string(),
+                    ));
+                };
+                if pending.id != input.input || pending.turn != input.turn {
+                    return Err((PRECONDITION_FAILED, "names a different input".to_string()));
+                }
+                self.interaction.steering = None;
             }
             SessionEvent::Message(message) => self.require_active(message.turn)?,
             SessionEvent::ToolCall(call) => self.require_active(call.turn)?,
@@ -464,6 +548,12 @@ impl TurnState {
             SessionEvent::TurnEnded(ended) => {
                 self.require_active(ended.turn)?;
                 self.active_turn = None;
+                self.interaction.stopping = false;
+                self.interaction.questions.clear();
+                self.interaction.answering.clear();
+                if ended.reason != StopReason::Completed {
+                    self.interaction.paused = true;
+                }
                 self.pending.retain(|_, (turn, _)| *turn != ended.turn);
             }
         }
@@ -603,6 +693,22 @@ fn check_bounds(event: &SessionEvent) -> Result<(), String> {
             optional_label(&notice.code, "code")?;
         }
         SessionEvent::ConfigOptions(options) => check_config_options(options)?,
+        SessionEvent::InteractionCapabilities(_) => {}
+        SessionEvent::QuestionRequested(request) => request.check_bounds()?,
+        SessionEvent::QuestionAnswered(request) => label(&request.request, "request")?,
+        SessionEvent::QuestionClosed(request) => label(&request.request, "request")?,
+        SessionEvent::InputResolved(input) => {
+            label(&input.input, "input")?;
+            text(input.message.as_deref().unwrap_or_default(), "message")?;
+            if input.code.as_deref().is_some_and(|code| {
+                !matches!(
+                    code,
+                    "plugin_error" | "internal_error" | "panic" | "cancelled"
+                )
+            }) {
+                return Err("has an invalid SDK input failure category".into());
+            }
+        }
     }
     Ok(())
 }
@@ -681,23 +787,41 @@ pub(crate) fn check_rate_limits(limits: &RateLimits) -> Result<(), String> {
     Ok(())
 }
 
-/// One event the host reads: Lithe's own lifecycle events and the events
-/// backends report, in the order Core accepted them.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// One compact event the host reads, ordered by Core's acceptance sequence.
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HostEvent {
     pub sequence: u64,
     pub session: String,
-    pub event: Value,
+    pub event: Box<serde_json::value::RawValue>,
+}
+
+impl HostEvent {
+    fn bytes(&self) -> usize {
+        self.event.get().len() + self.session.len() + std::mem::size_of::<Self>()
+    }
+}
+
+/// A steering input reserves space before it leaves the user's draft. Only
+/// explicit host acknowledgement releases a rejected input's recovery copy.
+struct RecoverySlot {
+    bytes: usize,
+    event: Option<HostEvent>,
 }
 
 #[derive(Default)]
 struct QueueState {
     events: VecDeque<HostEvent>,
+    replay_bytes: usize,
+    dropped_through: u64,
+    snapshots: BTreeMap<String, HostEvent>,
+    recoveries: BTreeMap<(String, String), RecoverySlot>,
+    recovery_bytes: usize,
     next_sequence: u64,
 }
 
-/// The events of every session, for `agents.waitEvents`.
+/// Bounded replay plus one current interaction snapshot per live session and
+/// a separately reserved, acknowledged recovery channel for rejected drafts.
 #[derive(Default)]
 pub(crate) struct EventQueue {
     state: Mutex<QueueState>,
@@ -705,25 +829,114 @@ pub(crate) struct EventQueue {
 }
 
 impl EventQueue {
-    /// Queues `event` of `session` and wakes a waiting reader.
+    /// Reserves a recovery before sending an input. The fixed headroom covers
+    /// Core's bounded failure code and envelope; recovery omits backend prose.
+    pub fn reserve_input(&self, session: &str, input: &crate::interaction::Input) -> bool {
+        let content = serde_json::to_string(input).expect("agent input serializes");
+        let bytes = content.len() + session.len() + input.id.len() + 512;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.recoveries.len() >= MAX_RECOVERY_INPUTS
+            || state.recovery_bytes + bytes > MAX_RECOVERY_BYTES
+        {
+            return false;
+        }
+        state.recovery_bytes += bytes;
+        state.recoveries.insert(
+            (session.into(), input.id.clone()),
+            RecoverySlot { bytes, event: None },
+        );
+        true
+    }
+
+    /// Releases an unsent input's reservation when the delivery queue refuses it.
+    pub fn release_input(&self, session: &str, input: &str) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = state.recoveries.remove(&(session.into(), input.into())) {
+            state.recovery_bytes -= slot.bytes;
+        }
+    }
+
+    /// Acknowledges only recovery events the host has restored, independently
+    /// of its replay cursor. Other windows cannot acknowledge by reading ahead.
+    pub fn acknowledge(&self, sequences: &[u64]) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut released = 0;
+        state.recoveries.retain(|_, slot| {
+            let acknowledged = slot
+                .event
+                .as_ref()
+                .is_some_and(|e| sequences.contains(&e.sequence));
+            if acknowledged {
+                released += slot.bytes;
+            }
+            !acknowledged
+        });
+        state.recovery_bytes -= released;
+    }
+
+    /// Stores compact encoded payloads. Superseded interaction snapshots are
+    /// replaced; only replay eviction marks a gap, not snapshot compaction.
     pub fn push(&self, session: &str, event: Value) {
+        let snapshot = event["kind"] == "interactionState";
+        let exited = event["kind"] == "exited";
+        let resolved = event["kind"] == "inputResolved";
+        let encoded = serde_json::value::to_raw_value(&event).expect("session event serializes");
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.next_sequence += 1;
         let sequence = state.next_sequence;
-        state.events.push_back(HostEvent {
+        if resolved {
+            let key = (
+                session.to_string(),
+                event["input"].as_str().unwrap_or_default().to_string(),
+            );
+            if event["accepted"] == true {
+                if let Some(slot) = state.recoveries.remove(&key) {
+                    state.recovery_bytes -= slot.bytes;
+                }
+            } else if let Some(slot) = state.recoveries.get_mut(&key) {
+                // The recovery channel guarantees original content, not an
+                // unbounded diagnostic message. Full prose remains in replay.
+                let mut recovery = event;
+                recovery
+                    .as_object_mut()
+                    .expect("input resolution is an object")
+                    .remove("message");
+                let recovery = HostEvent {
+                    sequence,
+                    session: session.into(),
+                    event: serde_json::value::to_raw_value(&recovery).expect("recovery serializes"),
+                };
+                debug_assert!(recovery.bytes() <= slot.bytes);
+                slot.event = Some(recovery);
+            }
+        }
+        let entry = HostEvent {
             sequence,
-            session: session.to_string(),
-            event,
-        });
-        while state.events.len() > MAX_QUEUED_EVENTS {
-            state.events.pop_front();
+            session: session.into(),
+            event: encoded,
+        };
+        if snapshot {
+            state.snapshots.insert(session.into(), entry);
+        } else {
+            if exited {
+                state.snapshots.remove(session);
+            }
+            state.replay_bytes += entry.bytes();
+            state.events.push_back(entry);
+            while state.events.len() > MAX_QUEUED_EVENTS || state.replay_bytes > MAX_REPLAY_BYTES {
+                if let Some(dropped) = state.events.pop_front() {
+                    state.replay_bytes -= dropped.bytes();
+                    state.dropped_through = dropped.sequence;
+                }
+            }
         }
         drop(state);
         self.ready.notify_all();
     }
 
-    /// The events after `after`, waiting up to `timeout` for the first one.
-    /// `missed` is true when events after `after` were already dropped.
+    /// Reads ordered replay and current snapshots after `after`. Recoveries
+    /// also travel outside the cursor until acknowledged, including after an
+    /// output gap or a lost response. A future cursor only probes the latest ID.
     pub fn wait(&self, after: u64, timeout: Duration, limit: usize) -> Value {
         let deadline = Instant::now() + timeout.min(MAX_WAIT);
         let limit = limit.clamp(1, MAX_EVENTS_PER_WAIT);
@@ -739,17 +952,31 @@ impl EventQueue {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        let oldest = state.events.front().map(|event| event.sequence);
-        let missed = oldest.is_some_and(|oldest| oldest > after + 1) && after < state.next_sequence;
-        let events: Vec<&HostEvent> = state
+        let missed = after < state.dropped_through;
+        let mut events: Vec<&HostEvent> = state
             .events
             .iter()
+            .chain(state.snapshots.values())
+            .chain(
+                state
+                    .recoveries
+                    .values()
+                    .filter_map(|slot| slot.event.as_ref()),
+            )
             .filter(|event| event.sequence > after)
-            .take(limit)
             .collect();
-        let next = events
-            .last()
-            .map_or(after.min(state.next_sequence), |e| e.sequence);
-        json!({ "events": events, "next": next, "missed": missed })
+        events.sort_by_key(|event| event.sequence);
+        events.dedup_by_key(|event| event.sequence);
+        events.truncate(limit);
+        let next = events.last().map_or(state.next_sequence, |e| e.sequence);
+        let recoveries: Vec<_> = state
+            .recoveries
+            .values()
+            .filter_map(|slot| slot.event.as_ref())
+            .filter(|event| after <= state.next_sequence && event.sequence <= next)
+            .collect();
+        let mut recoveries = recoveries;
+        recoveries.sort_by_key(|event| event.sequence);
+        json!({"events":events,"next":next,"missed":missed,"recoveries":recoveries})
     }
 }

@@ -133,6 +133,7 @@ public final class Protocol {
     public static final String HOST_AGENTS_DID_START = "lithe/host/agents/didStart";
     public static final String HOST_AGENTS_DID_OUTPUT = "lithe/host/agents/didOutput";
     public static final String HOST_AGENTS_DID_PROMPT = "lithe/host/agents/didPrompt";
+    public static final String HOST_AGENTS_DID_ANSWER_QUESTION = "lithe/host/agents/didAnswerQuestion";
     public static final String HOST_AGENTS_DID_CANCEL = "lithe/host/agents/didCancel";
     public static final String HOST_AGENTS_DID_DECIDE_PERMISSION = "lithe/host/agents/didDecidePermission";
     public static final String HOST_AGENTS_DID_SET_CONFIG_OPTION = "lithe/host/agents/didSetConfigOption";

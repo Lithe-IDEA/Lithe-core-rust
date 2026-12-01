@@ -7,6 +7,21 @@ use super::{EventMetadata, FieldMetadata, FieldType, LogLevel, SpanPhase};
 #[rustfmt::skip]
 pub static EVENTS: &[EventMetadata] = &[
     EventMetadata {
+        id: "agent.interaction.failed",
+        channel: "agent",
+        level: LogLevel::Error,
+        message: "Agent interaction failed",
+        fields: &[
+            FieldMetadata { name: "code", field_type: FieldType::Token, required: true, description: "Stable transport or input refusal category; never user content", reason: None },
+            FieldMetadata { name: "method", field_type: FieldType::Token, required: true, description: "Agent notification being delivered", reason: None },
+            FieldMetadata { name: "plugin", field_type: FieldType::Id, required: true, description: "Validated plugin identity", reason: None },
+            FieldMetadata { name: "session", field_type: FieldType::Id, required: true, description: "Opaque Core session ID", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
         id: "agent.library.change_applied",
         channel: "agent",
         level: LogLevel::Info,

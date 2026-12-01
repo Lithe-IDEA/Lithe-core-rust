@@ -211,6 +211,46 @@ fn calls_group_by_session_and_directory() {
 }
 
 #[test]
+fn hours_use_the_anchor_and_return_only_occupied_buckets() {
+    // UTC+05:45 midnight, a millisecond anchor, and the first New York 01:30
+    // on 2026-11-01. One elapsed hour later it is 01:30 again after the fall-back.
+    for anchor_ms in [-20_700_000, 37_800_123, 1_793_511_000_000] {
+        let mut sums = Summarizer::new(GroupBy::Hour { anchor_ms }, None);
+        for (id, delta) in [
+            ("a", -1),
+            ("b", 0),
+            ("c", 3_599_999),
+            ("d", 3_600_000),
+            ("e", 10_800_000),
+        ] {
+            sums.add(&entry(record(id, anchor_ms + delta)));
+        }
+        let actual: Vec<_> = sums
+            .finish()
+            .into_iter()
+            .map(|s| (s.key, s.calls))
+            .collect();
+        let bucket = |delta, calls| {
+            (
+                GroupKey::Hour {
+                    start_ms: anchor_ms + delta,
+                },
+                calls,
+            )
+        };
+        assert_eq!(
+            actual,
+            [
+                bucket(-3_600_000, 1),
+                bucket(0, 2),
+                bucket(3_600_000, 1),
+                bucket(10_800_000, 1)
+            ]
+        );
+    }
+}
+
+#[test]
 fn days_follow_the_user_time_zone() {
     // 2026-11-24T20:00:00Z and 2026-11-25T02:00:00Z.
     let entries = [

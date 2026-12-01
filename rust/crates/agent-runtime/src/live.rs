@@ -1,7 +1,8 @@
 //! Live agent sessions: the agent CLI processes Core runs for native
 //! sessions, and the requests their plugin backends make about them.
 //!
-//! Each session has three threads. The output thread reads the CLI's stdout
+//! Each session has three I/O threads and one ordered interaction worker.
+//! The output thread reads the CLI's stdout
 //! line by line and hands the lines to the backend in `didOutput` batches; the
 //! error thread keeps the last bytes of stderr for the user to see when the
 //! CLI fails; the input thread writes what the backend sends with
@@ -122,15 +123,30 @@ pub(crate) struct LiveSession {
     handle: Arc<dyn LspProcessHandle>,
     input: SyncSender<Vec<String>>,
     pub turns: Mutex<TurnState>,
+    pub interaction_sender: SyncSender<crate::interaction::Delivery>,
     end: Mutex<Option<EndReason>>,
     stderr_tail: Mutex<VecDeque<u8>>,
 }
 
 impl LiveSession {
-    fn mark_end(&self, reason: EndReason) {
+    fn mark_end(&self, reason: EndReason, queue: &EventQueue) {
         let mut end = self.end.lock().unwrap_or_else(PoisonError::into_inner);
-        if end.is_none() {
-            *end = Some(reason);
+        let reason = *end.get_or_insert(reason);
+        drop(end);
+        let mut state = self.lock_turns();
+        state.interaction.closed = true;
+        state.interaction.paused = true;
+        // Closing and recovering are one transition. A report or delivery
+        // worker cannot claim the same input after it has been returned.
+        if let Some(input) = state.interaction.steering.take() {
+            let cancelled = reason == EndReason::Closed || state.interaction.stopping;
+            let mut event = json!({"kind":"inputResolved", "turn":input.turn,"input":input.id,"accepted":false,"content":&*input});
+            if cancelled {
+                event["code"] = json!("cancelled");
+            } else {
+                crate::interaction::failed(self, AGENTS_DID_PROMPT, "agents.sessionEnded");
+            }
+            queue.push(&self.id, event);
         }
     }
 
@@ -145,7 +161,7 @@ impl LiveSession {
         self.plugin_id == backend.plugin_id && self.backend == backend.session_id
     }
 
-    fn lock_turns(&self) -> std::sync::MutexGuard<'_, TurnState> {
+    pub(crate) fn lock_turns(&self) -> std::sync::MutexGuard<'_, TurnState> {
         self.turns.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -176,7 +192,7 @@ impl Live {
         self.lock().get(session).cloned()
     }
 
-    fn session(&self, session: &str) -> Result<Arc<LiveSession>, CoreError> {
+    pub(crate) fn session(&self, session: &str) -> Result<Arc<LiveSession>, CoreError> {
         self.get(session).ok_or_else(|| {
             CoreError::new(
                 ErrorCode::EntryNotFound,
@@ -212,6 +228,7 @@ impl Live {
                 if let Some(id) = &turns.agent_session_id {
                     entry["agentSessionID"] = json!(id);
                 }
+                entry["interaction"] = turns.interaction.projection(turns.active_turn);
                 entry
             })
             .collect();
@@ -228,7 +245,7 @@ impl Live {
             .cloned()
             .collect();
         for session in ending {
-            session.mark_end(EndReason::Closed);
+            session.mark_end(EndReason::Closed, &self.queue);
             session.handle.terminate();
         }
     }
@@ -243,7 +260,7 @@ impl Live {
             .cloned()
             .collect();
         for session in ending {
-            session.mark_end(EndReason::BackendEnded);
+            session.mark_end(EndReason::BackendEnded, &self.queue);
             session.handle.terminate();
         }
     }
@@ -335,11 +352,36 @@ impl Live {
             })?;
             events.push(event);
         }
-        session
-            .lock_turns()
+        let mut state = session.lock_turns();
+        let steering = state.interaction.steering.clone();
+        let cancelled = state.interaction.stopping
+            || events.iter().any(|event| {
+                matches!(event, SessionEvent::TurnEnded(ended) if ended.reason == crate::events::StopReason::Cancelled)
+            });
+        let changed = events.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::InteractionCapabilities(_)
+                    | SessionEvent::QuestionRequested(_)
+                    | SessionEvent::QuestionClosed(_)
+                    | SessionEvent::QuestionAnswered(_)
+                    | SessionEvent::InputResolved(_)
+                    | SessionEvent::TurnEnded(_)
+            )
+        });
+        let events = state
             .apply(&events)
             .map_err(|ReportRefusal { code, message }| refuse(code, message))?;
         for event in &events {
+            if let SessionEvent::InputResolved(input) = event {
+                if !input.accepted && input.code.as_deref() != Some("cancelled") {
+                    crate::interaction::failed(
+                        &session,
+                        AGENTS_DID_PROMPT,
+                        input.code.as_deref().unwrap_or("agents.inputRejected"),
+                    );
+                }
+            }
             if let SessionEvent::RateLimits(limits) = event {
                 runtime.records.note_rate_limits(
                     &crate::catalog::record_key(&session.plugin_id, &session.agent_id),
@@ -347,8 +389,32 @@ impl Live {
                     crate::now_ms(),
                 );
             }
-            let value = serde_json::to_value(event).unwrap_or(Value::Null);
+            let mut value = serde_json::to_value(event).expect("session events serialize to JSON");
+            if matches!(event, SessionEvent::InputResolved(_)) {
+                value["content"] = json!(steering);
+            }
             self.queue.push(&session.id, value);
+        }
+        if changed {
+            // A steer with no CLI acknowledgement must remain recoverable when its
+            // target turn ends; do not carry it into the next turn.
+            if state.active_turn.is_none() {
+                if let Some(input) = state.interaction.steering.take() {
+                    let mut event = json!({"kind":"inputResolved", "turn":input.turn,"input":input.id,"accepted":false,"content":&*input});
+                    if cancelled {
+                        event["code"] = json!("cancelled");
+                    } else {
+                        crate::interaction::failed(
+                            &session,
+                            AGENTS_DID_PROMPT,
+                            "agents.turnChanged",
+                        );
+                    }
+                    self.queue.push(&session.id, event);
+                }
+            }
+            crate::interaction::advance(runtime, &session, &mut state);
+            crate::interaction::publish(runtime, &session, &state);
         }
         Ok(json!({}))
     }
@@ -397,11 +463,11 @@ struct StartRequest {
     environment: BTreeMap<String, String>,
 }
 
-fn refusal(code: ErrorCode, details: &'static str, message: &str) -> CoreError {
+pub(crate) fn refusal(code: ErrorCode, details: &'static str, message: &str) -> CoreError {
     CoreError::new(code, message).with_details(details)
 }
 
-fn require_user(action: &str) -> Result<(), CoreError> {
+pub(crate) fn require_user(action: &str) -> Result<(), CoreError> {
     if lithe_request_context::trace::current().source == Source::User {
         Ok(())
     } else {
@@ -566,6 +632,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         runtime.live.next_id.fetch_add(1, Ordering::Relaxed) + 1
     );
     let (input, input_queue) = mpsc::sync_channel(WRITE_QUEUE);
+    let (interaction_sender, interaction_receiver) = mpsc::sync_channel(64);
     let session = Arc::new(LiveSession {
         id: id.clone(),
         plugin_id: request.plugin_id.clone(),
@@ -576,6 +643,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         handle: streams.handle.clone(),
         input,
         turns: Mutex::new(TurnState::default()),
+        interaction_sender,
         end: Mutex::new(None),
         stderr_tail: Mutex::new(VecDeque::new()),
     });
@@ -618,6 +686,17 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         ],
     );
 
+    {
+        let owner = Arc::downgrade(runtime);
+        let target = Arc::downgrade(&session);
+        if !spawn("agent-interaction", move || {
+            crate::interaction::worker(owner, target, interaction_receiver)
+        }) {
+            session.mark_end(EndReason::Failed, &runtime.live.queue);
+            session.handle.terminate();
+        }
+    }
+    crate::interaction::publish(runtime, &session, &session.lock_turns());
     // A stream thread that cannot start ends the session as failed: without
     // its input the CLI never gets the backend's writes, and without a stderr
     // reader the CLI can block on a full pipe. The session already started,
@@ -628,7 +707,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     let errors = streams.errors;
     let errors_started = spawn("agent-errors", move || read_errors(&errors_session, errors));
     if !(input_started && errors_started) {
-        session.mark_end(EndReason::Failed);
+        session.mark_end(EndReason::Failed, &runtime.live.queue);
         session.handle.terminate();
     }
     let output_runtime = runtime.clone();
@@ -640,7 +719,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     });
     if !output_started {
         // Only the output thread ends a session, so end this one here.
-        session.mark_end(EndReason::Failed);
+        session.mark_end(EndReason::Failed, &runtime.live.queue);
         session.handle.terminate();
         finish(runtime, &session);
     }
@@ -817,7 +896,7 @@ fn read_output(runtime: &Arc<Runtime>, session: &Arc<LiveSession>, output: Box<d
             {
                 // The backend can no longer translate the CLI: end it rather
                 // than let it act without anyone seeing what it does.
-                session.mark_end(EndReason::Failed);
+                session.mark_end(EndReason::Failed, &runtime.live.queue);
                 session.handle.terminate();
                 return;
             }
@@ -841,13 +920,17 @@ fn finish(runtime: &Arc<Runtime>, session: &Arc<LiveSession>) {
     }
     let disposed = handle.dispose(DISPOSE_TIMEOUT).is_ok();
     let exit_code = status.or_else(|| handle.exit_status()).flatten();
-    session.mark_end(EndReason::Exited);
+    session.mark_end(EndReason::Exited, &runtime.live.queue);
     let reason = if disposed {
         session.end_reason()
     } else {
         EndReason::Failed
     };
 
+    // log-exempt: expected absence: The interaction worker may already have ended.
+    let _ = session
+        .interaction_sender
+        .try_send(crate::interaction::Delivery::Shutdown);
     runtime.live.lock().remove(&session.id);
     if reason != EndReason::BackendEnded {
         let mut params = json!({ "session": session.id });
@@ -966,6 +1049,13 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         text: String,
         #[serde(default)]
         attachments: Vec<AttachmentRequest>,
+        #[serde(default = "default_input_mode")]
+        mode: String,
+        #[serde(rename = "expectedTurn", default)]
+        expected_turn: Option<u64>,
+    }
+    fn default_input_mode() -> String {
+        "send".into()
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -996,70 +1086,158 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         .iter()
         .map(|attached| attachment(&attached.path, &session.image_types))
         .collect::<Result<Vec<_>, _>>()?;
-    let Some(turn) = session.lock_turns().start_turn() else {
+    let mut state = session.lock_turns();
+    if state.interaction.closed {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.unknownSession",
+            "The agent session is closing.",
+        ));
+    }
+    let mode = request.mode.as_str();
+    if !matches!(mode, "send" | "queue" | "steer") {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.invalidInputMode",
+            "Input mode must be send, queue or steer.",
+        ));
+    }
+    if mode == "steer"
+        && (!state.interaction.capabilities.steering
+            || state.interaction.stopping
+            || state.interaction.steering.is_some())
+    {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.steeringUnavailable",
+            "The agent cannot take a running-turn input now.",
+        ));
+    }
+    if mode == "steer"
+        && (request.expected_turn.is_none() || request.expected_turn != state.active_turn)
+    {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.turnChanged",
+            "The active turn changed; send this as a new prompt or queue it.",
+        ));
+    }
+    if mode == "send" && (state.active_turn.is_some() || !state.interaction.queue.is_empty()) {
         return Err(refusal(
             ErrorCode::InvalidRequest,
             "agents.turnInProgress",
-            "The agent is still working on the previous prompt.",
+            "Send a running-turn input or queue this prompt.",
         ));
-    };
-    runtime
-        .live
-        .queue
-        .push(&session.id, json!({ "kind": "turnStarted", "turn": turn }));
-    let mut params = json!({ "session": session.id, "turn": turn, "text": request.text });
-    if !attachments.is_empty() {
-        params["attachments"] = json!(attachments);
     }
-    if runtime
-        .link
-        .notify(&session.backend, AGENTS_DID_PROMPT, params)
-        .is_err()
+    let bytes = request.text.len()
+        + attachments
+            .iter()
+            .map(|v| v.to_string().len())
+            .sum::<usize>();
+    if mode == "queue"
+        && (state.interaction.queued_count() >= crate::interaction::MAX_QUEUED_INPUTS
+            || state.interaction.queued_bytes() + bytes > crate::interaction::MAX_QUEUE_BYTES)
     {
-        let mut turns = session.lock_turns();
-        if turns.active_turn == Some(turn) {
-            turns.active_turn = None;
-        }
-        drop(turns);
-        runtime.live.queue.push(
-            &session.id,
-            json!({ "kind": "turnEnded", "turn": turn, "reason": "failed" }),
-        );
         return Err(refusal(
-            ErrorCode::ProcessFailed,
-            "agents.backendUnavailable",
-            "The agent plugin's backend did not take the prompt.",
+            ErrorCode::InvalidRequest,
+            "agents.queueFull",
+            "The queue holds at most eight prompts and four MiB; remove or send an entry first.",
         ));
     }
-    Ok(json!({ "turn": turn }))
+    state.interaction.next_input += 1;
+    let turn = if mode == "steer" {
+        state.active_turn.unwrap_or(0)
+    } else {
+        state.last_turn + 1
+    };
+    let input = Arc::new(crate::interaction::Input {
+        id: if mode == "send" {
+            String::new()
+        } else {
+            format!("input-{}", state.interaction.next_input)
+        },
+        text: request.text,
+        attachments,
+        turn,
+    });
+    let (ack, receiver) = mpsc::sync_channel(1);
+    if mode == "queue" {
+        state.interaction.queue.push_back(input.clone());
+        crate::interaction::advance(runtime, &session, &mut state);
+    } else {
+        if mode == "steer" && !runtime.live.queue.reserve_input(&session.id, &input) {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agents.interactionBusy",
+                "Restore pending rejected inputs before sending another running-turn input.",
+            ));
+        }
+        if let Err(error) =
+            crate::interaction::send_prompt(&session, &input, mode, (mode == "send").then_some(ack))
+        {
+            if mode == "steer" {
+                runtime.live.queue.release_input(&session.id, &input.id);
+            }
+            return Err(error);
+        }
+        if mode == "steer" {
+            state.interaction.steering = Some(input.clone());
+        } else {
+            state.interaction.paused = false;
+            state.start_turn();
+            runtime
+                .live
+                .queue
+                .push(&session.id, json!({"kind":"turnStarted", "turn":turn}));
+        }
+    }
+    crate::interaction::publish(runtime, &session, &state);
+    drop(state);
+    if mode == "send" {
+        crate::interaction::delivered(receiver)?;
+    }
+    if mode == "send" {
+        Ok(json!({"turn":turn}))
+    } else {
+        Ok(json!({"turn":turn,"input":input.id}))
+    }
 }
 
-/// `agents.cancel`: asks the agent to stop the turn in progress.
+/// `agents.cancel`: pauses the queue and waits for the CLI's turn end.
 pub(crate) fn cancel(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
     let request: SessionRequest = crate::decode(payload)?;
+    require_user("stop")?;
     let session = runtime.live.session(&request.session)?;
-    let Some(turn) = session.lock_turns().active_turn else {
+    let mut state = session.lock_turns();
+    let Some(turn) = state.active_turn else {
         return Err(refusal(
             ErrorCode::InvalidRequest,
             "agents.noTurnInProgress",
             "The agent is not working on a prompt.",
         ));
     };
-    runtime
-        .link
-        .notify(
-            &session.backend,
-            AGENTS_DID_CANCEL,
-            json!({ "session": session.id, "turn": turn }),
-        )
-        .map_err(|_| {
-            refusal(
-                ErrorCode::ProcessFailed,
-                "agents.backendUnavailable",
-                "The agent plugin's backend did not take the cancellation.",
-            )
-        })?;
-    Ok(json!({ "turn": turn }))
+    let (ack, receiver) = mpsc::sync_channel(1);
+    let wait = !state.interaction.stopping;
+    if wait {
+        crate::interaction::send(
+            &session,
+            crate::interaction::Delivery::Notify {
+                method: AGENTS_DID_CANCEL,
+                params: json!({"session":session.id,"turn":turn}),
+                input: None,
+                question: None,
+                ack: Some(ack),
+            },
+        )?;
+        state.interaction.stopping = true;
+        state.interaction.paused = true;
+        crate::interaction::publish(runtime, &session, &state);
+    }
+    drop(state);
+    if wait {
+        crate::interaction::delivered(receiver)?;
+    }
+    Ok(json!({"turn":turn}))
 }
 
 /// `agents.respondPermission`: the user's answer to a permission request.
@@ -1170,7 +1348,7 @@ pub(crate) fn set_config_option(
 pub(crate) fn close(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
     let request: SessionRequest = crate::decode(payload)?;
     let session = runtime.live.session(&request.session)?;
-    session.mark_end(EndReason::Closed);
+    session.mark_end(EndReason::Closed, &runtime.live.queue);
     session.handle.close_input();
     let handle = session.handle.clone();
     let waiting = spawn("agent-close", move || {
@@ -1200,8 +1378,17 @@ pub(crate) fn wait_events(runtime: &Arc<Runtime>, payload: Value) -> Result<Valu
         timeout_milliseconds: u64,
         #[serde(default)]
         limit: Option<usize>,
+        #[serde(default)]
+        acknowledge: Vec<u64>,
     }
     let request: WaitRequest = crate::decode(payload)?;
+    if request.acknowledge.len() > 512 {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "At most 512 recovery sequences may be acknowledged.",
+        ));
+    }
+    runtime.live.queue.acknowledge(&request.acknowledge);
     Ok(runtime.live.queue.wait(
         request.after,
         Duration::from_millis(request.timeout_milliseconds),

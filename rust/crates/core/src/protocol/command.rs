@@ -236,6 +236,10 @@ pub enum AgentsCommand {
     Cancel,
     /// Answers a pending permission request (`agents.respondPermission`).
     RespondPermission,
+    /// Removes a queued prompt or resumes its paused queue (`agents.updateQueue`).
+    UpdateQueue,
+    /// Answers a structured question of the active turn (`agents.respondQuestion`).
+    RespondQuestion,
     /// Picks a value of a session setting the backend reported (`agents.setConfigOption`).
     SetConfigOption,
     /// Ends a live session (`agents.close`).
@@ -254,6 +258,8 @@ pub enum AgentsCommand {
     RecordsSearch,
     /// Reads one recorded range as messages (`agentSessions.read`).
     RecordsRead,
+    /// Reads a bounded window before or after a session cursor (`agentSessions.page`).
+    RecordsPage,
     /// Sums recorded usage with the latest rate limits (`agentSessions.stats`).
     RecordsStats,
     /// Lists a page of recorded calls, most recent first (`agentSessions.calls`).
@@ -283,6 +289,8 @@ impl AgentsCommand {
             Self::Prompt => "agents.prompt",
             Self::Cancel => "agents.cancel",
             Self::RespondPermission => "agents.respondPermission",
+            Self::UpdateQueue => "agents.updateQueue",
+            Self::RespondQuestion => "agents.respondQuestion",
             Self::SetConfigOption => "agents.setConfigOption",
             Self::Close => "agents.close",
             Self::WaitEvents => "agents.waitEvents",
@@ -292,6 +300,7 @@ impl AgentsCommand {
             Self::RecordsList => "agentSessions.list",
             Self::RecordsSearch => "agentSessions.search",
             Self::RecordsRead => "agentSessions.read",
+            Self::RecordsPage => "agentSessions.page",
             Self::RecordsStats => "agentSessions.stats",
             Self::RecordsCalls => "agentSessions.calls",
             Self::LibraryConfigure => "agentLibrary.configure",
@@ -1289,6 +1298,8 @@ impl CoreCommand {
             "agents.prompt" => Some(Self::Agents(AgentsCommand::Prompt)),
             "agents.cancel" => Some(Self::Agents(AgentsCommand::Cancel)),
             "agents.respondPermission" => Some(Self::Agents(AgentsCommand::RespondPermission)),
+            "agents.updateQueue" => Some(Self::Agents(AgentsCommand::UpdateQueue)),
+            "agents.respondQuestion" => Some(Self::Agents(AgentsCommand::RespondQuestion)),
             "agents.setConfigOption" => Some(Self::Agents(AgentsCommand::SetConfigOption)),
             "agents.close" => Some(Self::Agents(AgentsCommand::Close)),
             "agents.waitEvents" => Some(Self::Agents(AgentsCommand::WaitEvents)),
@@ -1298,6 +1309,7 @@ impl CoreCommand {
             "agentSessions.list" => Some(Self::Agents(AgentsCommand::RecordsList)),
             "agentSessions.search" => Some(Self::Agents(AgentsCommand::RecordsSearch)),
             "agentSessions.read" => Some(Self::Agents(AgentsCommand::RecordsRead)),
+            "agentSessions.page" => Some(Self::Agents(AgentsCommand::RecordsPage)),
             "agentSessions.stats" => Some(Self::Agents(AgentsCommand::RecordsStats)),
             "agentSessions.calls" => Some(Self::Agents(AgentsCommand::RecordsCalls)),
             "agentLibrary.configure" => Some(Self::Agents(AgentsCommand::LibraryConfigure)),

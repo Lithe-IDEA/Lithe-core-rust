@@ -682,16 +682,20 @@ fn a_rebuild_with_other_chunks_gives_the_same_records() {
         keys(&calls(&whole, &CallFilter::default())),
         ["c1", "c2", "c3", "c4"]
     );
-    assert_eq!(
-        sessions(&incremental, every_session()),
-        sessions(&whole, every_session())
-    );
+    // Each cache reads a file under its own generation; the records are the same.
+    let records = |store: &SessionStore| {
+        let mut entries = sessions(store, every_session());
+        entries.iter_mut().for_each(|entry| entry.generation = 0);
+        entries
+    };
+    assert_eq!(records(&incremental), records(&whole));
+    let hits = |store: &SessionStore, text: &str| {
+        let mut hits = search(store, text, &[]);
+        hits.iter_mut().for_each(|hit| hit.generation = 0);
+        hits
+    };
     for text in ["migration", "数据库", "数据库迁移", "an"] {
-        assert_eq!(
-            search(&incremental, text, &[]),
-            search(&whole, text, &[]),
-            "{text}"
-        );
+        assert_eq!(hits(&incremental, text), hits(&whole, text), "{text}");
     }
     assert_eq!(search(&whole, "migration", &[]).len(), 2);
 }
@@ -773,6 +777,15 @@ fn read_range_returns_the_bytes_until_the_file_changes() {
     let hits = fixture.search("deploy");
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
+    let file_size = std::fs::metadata(&path).expect("stat the file").len();
+    assert_eq!(hit.read_bytes, file_size);
+    assert_eq!(
+        Some(hit.generation),
+        fixture
+            .store
+            .generation(AGENT, &hit.path)
+            .expect("read the generation")
+    );
     let read = |store: &SessionStore, range: ByteRange| store.read_range(AGENT, &hit.path, range);
     assert_eq!(
         read(&fixture.store, hit.range)

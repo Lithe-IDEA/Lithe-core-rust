@@ -28,7 +28,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 final class AgentSessions {
     static final Set<String> NOTIFICATIONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             Protocol.HOST_AGENTS_DID_START, Protocol.HOST_AGENTS_DID_OUTPUT, Protocol.HOST_AGENTS_DID_PROMPT,
-            Protocol.HOST_AGENTS_DID_CANCEL, Protocol.HOST_AGENTS_DID_DECIDE_PERMISSION,
+            Protocol.HOST_AGENTS_DID_ANSWER_QUESTION, Protocol.HOST_AGENTS_DID_CANCEL, Protocol.HOST_AGENTS_DID_DECIDE_PERMISSION,
             Protocol.HOST_AGENTS_DID_SET_CONFIG_OPTION, Protocol.HOST_AGENTS_DID_EXIT)));
     private static final String OPERATION = "notification";
 
@@ -126,17 +126,49 @@ final class AgentSessions {
                 return;
             }
             boolean handled = false;
+            boolean steering = notice.method.equals(Protocol.HOST_AGENTS_DID_PROMPT) && notice.mode.equals("steer");
+            String failureCode = "cancelled";
             if (handler != null) {
                 try {
                     deliver(handler, notice);
                     handled = true;
                 } catch (Throwable error) {
-                    failed(error);
+                    Throwable cause = Backend.unwrap(error);
+                    failureCode = cause instanceof CancelledException ? "cancelled"
+                            : cause instanceof PluginError ? "plugin_error" : "internal_error";
+                    if (!steering) failed(error);
                 }
             }
-            if (!handled && notice.method.equals(Protocol.HOST_AGENTS_DID_PROMPT)) {
+            if (notice.method.equals(Protocol.HOST_AGENTS_DID_ANSWER_QUESTION)) {
+                Map<String, Object> event = new LinkedHashMap<>();
+                event.put("kind", "questionAnswered"); event.put("turn", notice.turn);
+                event.put("request", notice.request); event.put("accepted", handled);
+                reportInteraction(handle, event);
+            }
+            if (!handled && steering) {
+                Map<String,Object> event = new LinkedHashMap<>();
+                event.put("kind", "inputResolved"); event.put("turn", notice.turn);
+                event.put("input", notice.input); event.put("accepted", false);
+                event.put("code", failureCode);
+                reportInteraction(handle, event);
+            }
+            if (!handled && notice.method.equals(Protocol.HOST_AGENTS_DID_PROMPT) && !notice.mode.equals("steer")) {
                 endTurn(handle, notice.turn);
             }
+        }
+    }
+
+    private void reportInteraction(AgentSessionHandle handle, Map<String, Object> event) {
+        try {
+            handle.report(Collections.singletonList(event)).join();
+        } catch (RuntimeException error) {
+            Throwable cause = Backend.unwrap(error);
+            if (cause instanceof PluginSdkError) {
+                String code = ((PluginSdkError) cause).code();
+                if (code.equals("plugin.host.notFound") || code.equals("plugin.host.preconditionFailed")
+                        || code.equals("sdk.session.closed")) return;
+            }
+            failed(cause);
         }
     }
 
@@ -146,11 +178,18 @@ final class AgentSessions {
                 handler.output(notice.lines);
                 return;
             case Protocol.HOST_AGENTS_DID_PROMPT:
+                if (notice.mode.equals("steer")) {
+                    handler.steer(notice.turn, notice.input, notice.text, notice.attachments);
+                    return;
+                }
                 if (notice.attachments.isEmpty()) {
                     handler.prompt(notice.turn, notice.text);
                 } else {
                     handler.promptAttachments(notice.turn, notice.text, notice.attachments);
                 }
+                return;
+            case Protocol.HOST_AGENTS_DID_ANSWER_QUESTION:
+                handler.answerQuestion(notice.turn, notice.request, notice.answers, notice.cancelled);
                 return;
             case Protocol.HOST_AGENTS_DID_CANCEL:
                 handler.cancel(notice.turn);
@@ -211,10 +250,27 @@ final class AgentSessions {
         }
         Object turn = params.get("turn");
         Object exit = params.get("exitCode");
-        return new Notice(method, Collections.unmodifiableList(lines),
+        List<AgentQuestionAnswer> answers = new ArrayList<>();
+        Object rawAnswers = params.get("answers");
+        if (rawAnswers instanceof List) {
+            for (Object rawAnswer : (List<?>)rawAnswers) {
+                if (!(rawAnswer instanceof Map)) continue;
+                @SuppressWarnings("unchecked") Map<String,Object> fields = (Map<String,Object>)rawAnswer;
+                List<String> options = new ArrayList<>();
+                if (fields.get("options") instanceof List) {
+                    for (Object option : (List<?>)fields.get("options")) if (option instanceof String) options.add((String)option);
+                }
+                answers.add(new AgentQuestionAnswer(string(fields,"question"), options, string(fields,"text")));
+            }
+        }
+        Notice result = new Notice(method, Collections.unmodifiableList(lines),
                 turn instanceof Long && (Long) turn >= 0 ? (Long) turn : 0L,
                 string(params, "text"), Collections.unmodifiableList(attachments), string(params, "permission"),
                 string(params, "option"), string(params, "value"), exit instanceof Long ? (Long) exit : null);
+        result.mode = string(params,"mode"); result.input = string(params,"input");
+        result.request = string(params,"request"); result.answers = Collections.unmodifiableList(answers);
+        result.cancelled = Boolean.TRUE.equals(params.get("cancelled"));
+        return result;
     }
 
     private static String string(Map<String, Object> params, String key) {
@@ -227,6 +283,9 @@ final class AgentSessions {
         static final Notice CLOSED = new Notice("", Collections.<String>emptyList(), 0, "",
                 Collections.<AgentAttachment>emptyList(), "", "", "", null);
 
+        String mode = "", input = "", request = "";
+        List<AgentQuestionAnswer> answers = Collections.emptyList();
+        boolean cancelled;
         final String method;
         final List<String> lines;
         final long turn;

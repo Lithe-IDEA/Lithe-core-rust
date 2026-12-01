@@ -27,6 +27,7 @@ const (
 	methodAgentsDidStart  = "lithe/host/agents/didStart"
 	methodAgentsDidOutput = "lithe/host/agents/didOutput"
 	methodAgentsDidPrompt = "lithe/host/agents/didPrompt"
+	methodAgentsDidAnswer = "lithe/host/agents/didAnswerQuestion"
 	methodAgentsDidCancel = "lithe/host/agents/didCancel"
 	methodAgentsDidDecide = "lithe/host/agents/didDecidePermission"
 	methodAgentsDidConfig = "lithe/host/agents/didSetConfigOption"
@@ -36,7 +37,7 @@ const (
 func isAgentNotification(method string) bool {
 	switch method {
 	case methodAgentsDidStart, methodAgentsDidOutput, methodAgentsDidPrompt,
-		methodAgentsDidCancel, methodAgentsDidDecide, methodAgentsDidConfig, methodAgentsDidExit:
+		methodAgentsDidAnswer, methodAgentsDidCancel, methodAgentsDidDecide, methodAgentsDidConfig, methodAgentsDidExit:
 		return true
 	}
 	return false
@@ -78,6 +79,24 @@ type AgentSession interface {
 	SetConfigOption(option, value string) error
 	// Exited says the CLI ended; the session gets no further calls.
 	Exited(exitCode *int64)
+}
+
+// AgentQuestionAnswer is one validated question answer. IDs remain opaque.
+type AgentQuestionAnswer struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options"`
+	Text     string   `json:"text"`
+}
+
+// AgentSteerer optionally supplements the active turn, without starting another.
+// Report inputResolved only after the CLI accepts or refuses the input.
+type AgentSteerer interface {
+	Steer(turn uint64, input, text string, attachments []AgentAttachment) error
+}
+
+// AgentQuestionAnswerer optionally answers or cancels a structured question.
+type AgentQuestionAnswerer interface {
+	AnswerQuestion(turn uint64, request string, answers []AgentQuestionAnswer, cancelled bool) error
 }
 
 // AgentAttachment is one attachment of a prompt, the way an ACP client sends
@@ -201,8 +220,11 @@ func (a *Agents) Report(session string, events any) error {
 	return err
 }
 
+// AgentUsageByHour groups usage in hourly buckets identified by key.startMs.
+const AgentUsageByHour = "hour"
+
 // Usage answers { sinceMs, untilMs, summaries, speeds, rateLimits } for
-// { groupBy, sinceMs?, untilMs?, utcOffsetSeconds? }.
+// { groupBy, sinceMs?, untilMs?, utcOffsetSeconds?, hourAnchorMs? }.
 func (a *Agents) Usage(params any) (json.RawMessage, error) {
 	value, err := toValue(params)
 	if err != nil {
@@ -224,15 +246,18 @@ func (b *Backend) OnAgentSessions(start AgentSessionStarter) {
 
 // agentNotice is one notification for a session's worker.
 type agentNotice struct {
-	method      string
-	lines       []string
-	turn        uint64
-	text        string
-	attachments []AgentAttachment
-	permission  string
-	option      string
-	value       string
-	exitCode    *int64
+	mode, input, request string
+	answers              []AgentQuestionAnswer
+	cancelled            bool
+	method               string
+	lines                []string
+	turn                 uint64
+	text                 string
+	attachments          []AgentAttachment
+	permission           string
+	option               string
+	value                string
+	exitCode             *int64
 }
 
 // agentQueue is an unbounded queue of one session's notifications, so the
@@ -331,6 +356,26 @@ func (b *Backend) routeAgentNotification(method string, params map[string]any) {
 	notice := agentNotice{method: method}
 	notice.turn = unsigned(params["turn"])
 	notice.text, _ = params["text"].(string)
+	notice.mode, _ = params["mode"].(string)
+	notice.input, _ = params["input"].(string)
+	notice.request, _ = params["request"].(string)
+	notice.cancelled, _ = params["cancelled"].(bool)
+	if answers, ok := params["answers"].([]any); ok {
+		for _, raw := range answers {
+			fields, _ := raw.(map[string]any)
+			answer := AgentQuestionAnswer{}
+			answer.Question, _ = fields["question"].(string)
+			answer.Text, _ = fields["text"].(string)
+			if options, ok := fields["options"].([]any); ok {
+				for _, raw := range options {
+					if option, ok := raw.(string); ok {
+						answer.Options = append(answer.Options, option)
+					}
+				}
+			}
+			notice.answers = append(notice.answers, answer)
+		}
+	}
 	notice.permission, _ = params["permission"].(string)
 	notice.option, _ = params["option"].(string)
 	notice.value, _ = params["value"].(string)
@@ -402,17 +447,37 @@ func runAgentSession(s *shared, starter AgentSessionStarter, start AgentSessionS
 			return
 		}
 		err := errNoHandler
+		steering := notice.method == methodAgentsDidPrompt && notice.mode == "steer"
 		if handler != nil {
 			err = deliverAgentNotice(handler, notice)
-			if err != nil {
+			if err != nil && !steering {
 				logAgentFailure(s, err)
 			}
 		}
-		if err != nil && notice.method == methodAgentsDidPrompt {
+		if notice.method == methodAgentsDidAnswer {
+			reportAgentInteraction(s, handle, map[string]any{"kind": "questionAnswered", "turn": notice.turn, "request": notice.request, "accepted": err == nil})
+		}
+		if err != nil && steering {
+			reportAgentInteraction(s, handle, map[string]any{"kind": "inputResolved", "turn": notice.turn, "input": notice.input, "accepted": false, "code": failureKind(err)})
+		}
+		if err != nil && notice.method == methodAgentsDidPrompt && notice.mode != "steer" {
 			// No handler runs the turn, so it ends here. The handler may have
 			// ended it already; Core then refuses the second end.
 			_ = handle.Report([]any{map[string]any{"kind": "turnEnded", "turn": notice.turn, "reason": "failed"}})
 		}
+	}
+}
+
+func reportAgentInteraction(s *shared, handle *AgentSessionHandle, event map[string]any) {
+	if err := handle.Report([]any{event}); err != nil {
+		var sdk *SdkError
+		if errors.As(err, &sdk) {
+			switch sdk.Code() {
+			case "plugin.host.notFound", "plugin.host.preconditionFailed", "sdk.session.closed":
+				return
+			}
+		}
+		s.failed("notification", "agent_interaction_report_failed")
 	}
 }
 
@@ -441,6 +506,12 @@ func deliverAgentNotice(handler AgentSession, notice agentNotice) (err error) {
 	case methodAgentsDidOutput:
 		return handler.Output(notice.lines)
 	case methodAgentsDidPrompt:
+		if notice.mode == "steer" {
+			if handler, ok := handler.(AgentSteerer); ok {
+				return handler.Steer(notice.turn, notice.input, notice.text, notice.attachments)
+			}
+			return errors.New("agent_steering_unsupported")
+		}
 		if len(notice.attachments) == 0 {
 			return handler.Prompt(notice.turn, notice.text)
 		}
@@ -451,6 +522,11 @@ func deliverAgentNotice(handler AgentSession, notice agentNotice) (err error) {
 			return errNoImages
 		}
 		return handler.Prompt(notice.turn, TextWithLinks(notice.text, notice.attachments))
+	case methodAgentsDidAnswer:
+		if handler, ok := handler.(AgentQuestionAnswerer); ok {
+			return handler.AnswerQuestion(notice.turn, notice.request, notice.answers, notice.cancelled)
+		}
+		return errors.New("agent_questions_unsupported")
 	case methodAgentsDidCancel:
 		return handler.Cancel(notice.turn)
 	case methodAgentsDidDecide:

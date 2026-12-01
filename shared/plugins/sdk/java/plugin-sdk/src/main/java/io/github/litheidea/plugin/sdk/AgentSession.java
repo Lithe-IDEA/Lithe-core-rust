@@ -36,6 +36,15 @@ public interface AgentSession {
         prompt(turn, AgentAttachment.textWithLinks(text, attachments));
     }
 
+    /** Supplements the active turn; report inputResolved after the CLI acknowledges it. */
+    default void steer(long turn, String input, String text, List<AgentAttachment> attachments) throws Exception {
+        throw new UnsupportedOperationException("agent_steering_unsupported");
+    }
+    /** Answers or cancels a structured question reported by this session. */
+    default void answerQuestion(long turn, String request, List<AgentQuestionAnswer> answers, boolean cancelled) throws Exception {
+        throw new UnsupportedOperationException("agent_questions_unsupported");
+    }
+
     /** The user cancelled {@code turn}. Does nothing unless overridden. */
     default void cancel(long turn) throws Exception {}
 

@@ -41,6 +41,11 @@ pub enum GroupBy {
         /// The offset of the user's time zone.
         utc_offset_seconds: i32,
     },
+    /// By elapsed hours measured from an absolute instant.
+    Hour {
+        /// Start of any bucket in this hourly series, in Unix milliseconds.
+        anchor_ms: i64,
+    },
     /// By agent.
     Agent,
     /// By the model that answered, or the requested one when the answer did
@@ -60,6 +65,12 @@ pub enum GroupKey {
     Day {
         /// The date.
         date: String,
+    },
+    /// An hour identified by its absolute start, including across clock changes.
+    Hour {
+        /// Start of the bucket in Unix milliseconds.
+        #[serde(rename = "startMs")]
+        start_ms: i64,
     },
     /// An agent.
     Agent {
@@ -420,6 +431,15 @@ fn group_key(group_by: GroupBy, entry: &CallEntry) -> GroupKey {
         GroupBy::Day { utc_offset_seconds } => GroupKey::Day {
             date: civil_date(entry.call.started_at_ms, utc_offset_seconds),
         },
+        GroupBy::Hour { anchor_ms } => {
+            const HOUR: i64 = 3_600_000;
+            let started = entry.call.started_at_ms;
+            // Reduce both operands before subtracting so distant anchors cannot overflow.
+            let elapsed = (started.rem_euclid(HOUR) - anchor_ms.rem_euclid(HOUR)).rem_euclid(HOUR);
+            GroupKey::Hour {
+                start_ms: started.saturating_sub(elapsed),
+            }
+        }
         GroupBy::Agent => GroupKey::Agent {
             agent: entry.agent.clone(),
         },

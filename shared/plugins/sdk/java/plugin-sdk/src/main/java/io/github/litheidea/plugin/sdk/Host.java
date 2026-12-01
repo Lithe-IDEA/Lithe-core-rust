@@ -1045,6 +1045,9 @@ public final class Host {
     }
 
     public final class Agents {
+        /** Hourly usage grouping; each summary key carries its startMs. */
+        public static final String USAGE_BY_HOUR = "hour";
+
         /** Writes 1-256 lines, without line breaks, to the standard input of {@code session}'s CLI. */
         public CompletableFuture<Void> write(String session, List<String> lines) {
             return sessionRequest(Protocol.HOST_AGENTS_WRITE, session, "lines", lines);
@@ -1057,7 +1060,7 @@ public final class Host {
 
         /**
          * {@code { sinceMs, untilMs, summaries, speeds, rateLimits }} for
-         * {@code { groupBy, sinceMs?, untilMs?, utcOffsetSeconds? }}.
+         * {@code { groupBy, sinceMs?, untilMs?, utcOffsetSeconds?, hourAnchorMs? }}.
          */
         public CompletableFuture<Map<String, Object>> usage(Map<String, ?> params) {
             Object message = params == null ? new LinkedHashMap<String, Object>() : params;

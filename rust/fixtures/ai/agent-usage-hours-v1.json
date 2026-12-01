@@ -1,0 +1,13 @@
+{
+  "callStartMs": 1795948200246,
+  "cases": [
+    {
+      "query": { "groupBy": "hour", "utcOffsetSeconds": 20700, "sinceMs": 1795948200246, "untilMs": 1795948200247 },
+      "key": { "kind": "hour", "startMs": 1795947300000 }
+    },
+    {
+      "query": { "groupBy": "hour", "hourAnchorMs": 1795948200123, "sinceMs": 1795948200123, "untilMs": 1796034600123 },
+      "key": { "kind": "hour", "startMs": 1795948200123 }
+    }
+  ]
+}
