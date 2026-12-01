@@ -206,6 +206,7 @@ pub(crate) fn check_host_params(
                     || ["project", "target", "suite", "case"]
                         .iter()
                         .any(|key| params.contains_key(*key) && !text(key))
+                    || (params.contains_key("target") && !params.contains_key("project"))
                 {
                     return Err(invalid(
                         "Expected a build instance, exact selectors and a completion function.",

@@ -5801,7 +5801,9 @@ Neither requires a fake Build/Run provider.
 ### Native test sessions
 
 API-29 adds two plugin-owned host methods under `tests.start`. Discover them through
-`lithe/host/getCapabilities`. A host without the methods refuses them as unavailable.
+`lithe/host/getCapabilities`. Older Core revisions that do not recognize `tests.start`
+reject a manifest declaring it at installation with `plugin.permission.unknown`.
+A host that recognizes the permission but does not provide the service omits its methods.
 The permission is independent of reading build options and registering editor actions.
 The host requires a live context, its current generation and a trusted local workspace.
 
@@ -5811,8 +5813,9 @@ The host requires a live context, its current generation and a trusted local wor
 | `lithe/host/tests/results` | `{context,runID,offset?}` | `{tests:[{project?,suite,case,status}],nextOffset?}`. Start at zero and follow `nextOffset` until absent. |
 
 The build instance must belong to the caller. `root` is its workspace-relative root
-(`.` for the workspace). Project and target are model IDs. A target must belong to the
-selected project. Suite and case selectors are opaque strings, limited to 4096 UTF-8
+(`.` for the workspace). Project and target are model IDs. Supplying `target` requires
+`project`; a target alone returns `plugin.host.invalidParams`. The target must belong
+to the selected project. Suite and case selectors are opaque strings, limited to 4096 UTF-8
 bytes each. The declared test scopes and filters govern planning and row reruns.
 An already occupied project returns `plugin.host.busy`. Missing instances and projects
 return `plugin.host.notFound`; an incompatible target returns `plugin.host.preconditionFailed`.
@@ -5826,6 +5829,8 @@ the function once with `{runID,outcome,total}`. Outcome is a Core test verdict, 
 for a planning, launch or decoding failure. The callback may read its case results in
 pages of up to 16 rows while it runs. It returns `{documents:[documentID,...]}` (up to
 128 open document IDs) after updating its marker state, or `{}` if none changed.
+Return the document service's opaque ID unchanged. For a numeric document handle supplied
+when collecting editor actions, return its decimal representation as a JSON string.
 The host then recollects those documents' editor actions. A page belonging to a different
 session or context, or read after the callback returns, yields `plugin.host.notFound`.
 Closing the workspace or ending the backend cancels its run and releases pending work.
