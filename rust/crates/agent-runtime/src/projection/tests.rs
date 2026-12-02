@@ -183,7 +183,12 @@ fn resumed_view_keeps_loaded_rows_with_fresh_live_turn_numbers() {
     source.event(&json!({"kind":"promptDispatched","turn":1,"content":{"text":"previous"}}));
     let mut next = Projection::new();
     let mut revoked = Projection::new();
+    source.event(&json!({"kind":"outputLineDropped"}));
     revoked.resume_rows(&source, false);
+    assert_eq!(
+        revoked.read(0, 0, None)["dropped"],
+        source.read(0, 0, None)["dropped"]
+    );
     assert_eq!(revoked.rows.len(), 1);
     assert_eq!(revoked.rows[0].text, "previous");
     next.resume_rows(&source, true);
@@ -281,4 +286,35 @@ fn tool_location_bytes_are_bounded_and_paths_remain_whole() {
     for loc in &row.locations {
         assert!(locations.iter().any(|v| v["path"] == loc.path));
     }
+}
+
+#[test]
+fn messages_with_the_same_id_remain_distinct_by_role() {
+    let mut p = Projection::new();
+    for (role, data, delta) in [
+        ("thought", "think", false),
+        ("assistant", "answer", false),
+        ("thought", "!", true),
+        ("assistant", ".", true),
+    ] {
+        p.event(&json!({"kind":"message","turn":1,"role":role,"messageID":"same","text":data,"delta":delta}));
+    }
+    let page = [
+        json!({"role":"thought","id":"same","text":"old thought"}),
+        json!({"role":"assistant","id":"same","text":"old reply"}),
+    ];
+    p.history(&page, true, false, false);
+    p.history(&page, true, false, false);
+    assert_eq!(
+        p.rows
+            .iter()
+            .map(|r| (r.kind, r.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (THOUGHT, "old thought"),
+            (ASSISTANT, "old reply"),
+            (THOUGHT, "think!"),
+            (ASSISTANT, "answer.")
+        ]
+    );
 }

@@ -3843,7 +3843,9 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
 - `agents.prompt` takes at most 1 MiB of text, which may be empty only
   when the prompt carries attachments (`agents.invalidPrompt`), and refuses
   a second `send` while one runs (`agents.turnInProgress`). `mode` defaults
-  to `send`; other modes are defined below. `attachments` is
+  to `send`; other modes are defined below. A host retry may include `retrySerial` only
+  in `send` mode (`agents.invalidInputMode`). It must match the retained, retryable
+  opening prompt, including its text and attachment paths (`agents.retryUnavailable`). `attachments` is
   the files, folders and images the user picked, pasted or dropped, in the
   user's order: at most 64 `{path}` (`agents.tooManyAttachments`), each an
   absolute path to an existing file or directory

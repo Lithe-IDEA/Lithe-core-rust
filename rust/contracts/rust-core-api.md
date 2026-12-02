@@ -9217,7 +9217,8 @@ publishing their sequence. Ordinary sends enter the projection before backend
 delivery completes. Failed delivery retracts the corresponding row. Existing
 hosts can continue to use the original event stream. Pass `compact: true` to
 `agents.waitEvents` to receive change notifications and required UI events
-without streaming message and tool bodies a second time. Recovery delivery
+without streaming message and tool bodies a second time. Sessions without an active projection,
+including released views, deliver full event bodies even in compact mode. Recovery delivery
 and acknowledgements keep their existing semantics. Hosts drain through the header's `exitSequence` before they stop waiting for final recoveries. A compact wait can include
 `views`, a map of session IDs to installed revisions. Only events and recoveries for those sessions cross the boundary. Consecutive short text
 suffixes for one row then arrive in `inline[session]` with the new revision,
@@ -9240,7 +9241,8 @@ A tool row retains its latest supplied `diff`, including a missing versus empty
 `oldText`. The per-text and aggregate retention limits also cover these diffs.
 When `agents.start` resumes a session with `projection: true`, it can pass
 `previousView` to keep the same agent's retained rows and their serials.
-Earlier live turns then occupy historical turn numbers. Only rows read from disk carry
+The resumed view keeps the upstream dropped-line count. Assistant replies and thoughts
+with the same message ID remain distinct. Earlier live turns then occupy historical turn numbers. Only rows read from disk carry
 `recorded: true`. Clearing history or losing the read grant preserves earlier live turns and invalidates
 recorded data held by snapshots and response frames, even after row eviction. The old view remains
 owned by the caller until the new process starts successfully.
@@ -9255,7 +9257,9 @@ revision. A header or file list in the response replaces its previous value.
 Absent optional row fields have their empty or false value. Row kinds 0 through 4 mean user input, assistant text, thought, tool and notice.
 `serial` identifies a retained row across index changes. The original input
 identified by `opening` is eligible for retry when the row's `retryable` and the
-header's `canPrompt` are true. Pass its `retrySerial` to `agents.prompt`.
+header's `canPrompt` are true. Pass its `retrySerial` to `agents.prompt` in
+`send` mode. Other modes return `agents.invalidInputMode`. An unavailable opening
+prompt or a mismatch in its serial, text or attachments returns `agents.retryUnavailable`.
 A prompt whose original UTF-8 text exceeds the retention limit is ineligible for retry.
 On process exit, `header.exit.stderrTail` carries the bounded CLI diagnostic tail.
 Draft text, pending paste operations and native request progress remain local.

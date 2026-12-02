@@ -152,17 +152,8 @@ impl Row {
         if !self.mirror_id.is_empty() {
             return Some((true, TOOL_MIRROR_KEY, self.mirror_id.clone()));
         }
-        (!self.id.is_empty() && self.kind <= TOOL).then(|| {
-            (
-                self.recorded,
-                if self.kind == THOUGHT {
-                    ASSISTANT
-                } else {
-                    self.kind
-                },
-                self.id.clone(),
-            )
-        })
+        (!self.id.is_empty() && self.kind <= TOOL)
+            .then(|| (self.recorded, self.kind, self.id.clone()))
     }
 
     fn set_text(&mut self, original: &str) {
@@ -306,6 +297,7 @@ impl Projection {
             row.retryable = false;
         }
         self.trimmed = source.trimmed;
+        self.lost_output = source.lost_output;
         self.ticket = source.ticket;
         self.last_page = if include_history {
             source.last_page
@@ -444,8 +436,13 @@ impl Projection {
         match kind {
             "message" => {
                 let id = text(e, "messageID");
+                let role = if e["role"] == "thought" {
+                    THOUGHT
+                } else {
+                    ASSISTANT
+                };
                 let data = text(e, "text");
-                if let Some(&at) = self.index.get(&(false, ASSISTANT, id.into())) {
+                if let Some(&at) = self.index.get(&(false, role, id.into())) {
                     let row = &mut self.rows[at];
                     let before = row.text.len();
                     if e["delta"] == true {
@@ -459,11 +456,7 @@ impl Projection {
                     self.bytes = self.bytes - before + row.text.len();
                 } else {
                     let at = self.append(Row {
-                        kind: if e["role"] == "thought" {
-                            THOUGHT
-                        } else {
-                            ASSISTANT
-                        },
+                        kind: role,
                         turn,
                         id: id.into(),
                         text: prefix(data, MAX_TEXT).into(),

@@ -800,7 +800,17 @@ fn compact_wait_scopes_events_to_the_requesting_window() {
     );
     assert_eq!(reply["next"], 2);
     assert_eq!(reply["events"].as_array().unwrap().len(), 1);
-    assert_eq!(reply["events"][0]["session"], "shown");
+    assert_eq!(reply["events"][0]["event"]["text"], "shown");
+    let q = &h.runtime.live.queue;
+    q.views
+        .open_live("shown", AGENT_KEY.into(), "", None, &h.runtime.catalog);
+    q.push("shown", json!({"kind":"notice","text":"projected"}));
+    let all = h.run("agents.waitEvents", json!({"compact":true}));
+    assert_eq!(all["events"][1]["event"]["text"], "other");
+    assert_eq!(all["events"][2]["event"], json!({"kind":"notice"}));
+    q.views.release("shown");
+    let released = h.run("agents.waitEvents", json!({"compact":true,"after":2}));
+    assert_eq!(released["events"][0]["event"]["text"], "projected");
     assert!(
         h.run("agents.waitEvents", json!({"compact":true,"views":{}}))["events"]
             .as_array()
@@ -824,6 +834,15 @@ fn projected_session_reads_accepted_rows_before_replay_and_validates_retries() {
         {"kind":"message","role":"assistant","messageID":"r","turn":1,"text":"A"},
         {"kind":"permissionRequested","turn":1,"permission":"p","title":"Read?","options":[{"id":"yes","label":"Yes","optionKind":"allowOnce"}]}
     ])).unwrap();
+    for mode in ["queue", "steer", "invalid"] {
+        assert_eq!(
+            h.refused(
+                "agents.prompt",
+                json!({"session":session,"retrySerial":1,"text":"Inspect","mode":mode})
+            ),
+            "agents.invalidInputMode"
+        );
+    }
     let initial = h.run("agents.projection", read(0));
     let serial = &initial["rows"][0]["serial"];
     assert_eq!(initial["rows"][0]["text"], "Inspect");
@@ -849,7 +868,7 @@ fn projected_session_reads_accepted_rows_before_replay_and_validates_retries() {
             "agents.prompt",
             json!({"session":session,"retrySerial":serial,"text":"Changed"})
         ),
-        "agents.invalidPrompt"
+        "agents.retryUnavailable"
     );
     assert_eq!(
         h.run(

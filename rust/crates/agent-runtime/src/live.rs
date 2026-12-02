@@ -1117,7 +1117,21 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         ));
     }
     let mode = request.mode.as_str();
+    if !matches!(mode, "send" | "queue" | "steer") {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.invalidInputMode",
+            "Input mode must be send, queue or steer.",
+        ));
+    }
     if let Some(serial) = request.retry_serial {
+        if mode != "send" {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agents.invalidInputMode",
+                "Retrying a prompt requires send mode.",
+            ));
+        }
         let paths = request
             .attachments
             .iter()
@@ -1130,20 +1144,13 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
                 &paths,
             )
         });
-        if mode != "send" || !eligible {
+        if !eligible {
             return Err(refusal(
                 ErrorCode::InvalidRequest,
-                "agents.invalidPrompt",
+                "agents.retryUnavailable",
                 "The original prompt is no longer available.",
             ));
         }
-    }
-    if !matches!(mode, "send" | "queue" | "steer") {
-        return Err(refusal(
-            ErrorCode::InvalidRequest,
-            "agents.invalidInputMode",
-            "Input mode must be send, queue or steer.",
-        ));
     }
     if mode == "steer"
         && (!state.interaction.capabilities.steering

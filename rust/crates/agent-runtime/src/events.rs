@@ -1001,6 +1001,16 @@ impl EventQueue {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+        // A session may have released its view while the wait was asleep. Full event
+        // bodies remain its only way to receive an actionable permission or question.
+        let projected = if compact {
+            drop(state);
+            let ids = self.views.session_ids();
+            state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            Some(ids)
+        } else {
+            None
+        };
         let missed = after < state.dropped_through;
         let mut events: Vec<&HostEvent> = state
             .events
@@ -1032,18 +1042,20 @@ impl EventQueue {
             .collect();
         let mut recoveries = recoveries;
         recoveries.sort_by_key(|event| event.sequence);
-        if compact {
+        if let Some(projected) = projected {
             let events: Vec<_> = events
                 .iter()
                 .map(|e| {
-                    if matches!(
-                        e.kind.as_str(),
-                        "inputResolved"
-                            | "interactionFailed"
-                            | "questionAnswered"
-                            | "turnStarted"
-                            | "turnEnded"
-                    ) {
+                    if !projected.contains(&e.session)
+                        || matches!(
+                            e.kind.as_str(),
+                            "inputResolved"
+                                | "interactionFailed"
+                                | "questionAnswered"
+                                | "turnStarted"
+                                | "turnEnded"
+                        )
+                    {
                         json!(e)
                     } else {
                         json!({"session":e.session,"sequence":e.sequence,"event":{"kind":e.kind}})

@@ -93,6 +93,16 @@ impl Views {
             .cloned()
     }
 
+    /// Capture view membership after a long poll without nesting the registry and event locks.
+    pub(crate) fn session_ids(&self) -> std::collections::HashSet<String> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn release(&self, session: &str) {
         self.sessions
             .lock()
