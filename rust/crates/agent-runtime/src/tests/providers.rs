@@ -60,7 +60,10 @@ fn providers_read(params: &Value) -> Result<Value, AgentCallFailure> {
     if let Some(table) = config["providers"].as_object() {
         for (id, provider) in table {
             let mut row = provider.clone();
+            // A key is reported only as whether there is one.
+            let key_set = row.as_object_mut().unwrap().remove("key").is_some();
             row["id"] = json!(id);
+            row["keySet"] = json!(key_set);
             row["source"] = user.clone();
             providers.push(row);
         }
@@ -133,6 +136,12 @@ fn providers_edit(params: &Value, edit: Edit) -> Result<Value, AgentCallFailure>
             let mut provider = change["provider"].clone();
             let id = provider["id"].as_str().unwrap().to_string();
             provider.as_object_mut().unwrap().remove("id");
+            let kept = config["providers"][id.as_str()]["key"].clone();
+            if change.get("key").is_some() {
+                provider["key"] = change["key"].clone();
+            } else if change["clearKey"] != true && !kept.is_null() {
+                provider["key"] = kept;
+            }
             config["providers"][id.as_str()] = provider;
         }
         "removeProvider" => {
@@ -634,3 +643,7 @@ impl LibraryHarness {
         harness
     }
 }
+
+mod backups;
+mod keys;
+mod saved;

@@ -34,7 +34,9 @@
 //! Logs carry plugin and agent IDs, categories, counts and codes, never
 //! names, commands, paths or text.
 
+mod backups;
 mod providers;
+mod saved;
 
 #[cfg(test)]
 pub(crate) use providers::is_endpoint_for_test;
@@ -2120,19 +2122,22 @@ impl Library {
                 ))
             }
         };
-        self.edit_staged(config, &target_path, edit_file, shows_change)
+        self.edit_staged(config, &target_path, None, edit_file, shows_change)
     }
 
     /// Changes the file at `target` through a plugin: copies it into
     /// `staging/`, lets `edit` change only the copy and report whether it
     /// changed, lets `shows_change` confirm the copy holds the change, and
     /// replaces the file with the copy if the file is unchanged meanwhile.
-    /// The staged copy is removed whatever happens. Answers whether the file
-    /// changed.
+    /// The staged copy is removed whatever happens. With `backup` (the
+    /// agent's record key and the declared file's ID), the file's bytes are
+    /// backed up first and the change fails, unwritten, if they cannot be.
+    /// Answers whether the file changed.
     fn edit_staged(
         &self,
         config: &Config,
         target: &Path,
+        backup: Option<(&str, &str)>,
         edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
         shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
     ) -> Result<bool, CoreError> {
@@ -2160,10 +2165,19 @@ impl Library {
                     "The configuration file changed while it was being edited.",
                 ));
             }
-            if let Some(parent) = real.parent() {
-                ensure_directory(parent)?;
+            let taken = backup
+                .map(|(agent, file)| backups::take(config, agent, file, now.as_deref(), &edited))
+                .transpose()?;
+            let written = real
+                .parent()
+                .map_or(Ok(()), ensure_directory)
+                .and_then(|()| write_replacing(&real, &edited).map_err(|_| write_failed()));
+            if let Err(error) = written {
+                if let Some(taken) = taken {
+                    backups::undo(taken);
+                }
+                return Err(error);
             }
-            write_replacing(&real, &edited).map_err(|_| write_failed())?;
             Ok(true)
         })();
         let _ = fs::remove_file(&staging);

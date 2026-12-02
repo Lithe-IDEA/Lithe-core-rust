@@ -1053,7 +1053,7 @@ fn style_for_role(
             false,
         ),
         "module" => ("folder".into(), None, false, false, None, false, false),
-        "package" => ("folder".into(), None, false, false, None, false, false),
+        "package" => ("package".into(), None, false, false, None, false, false),
         _ => ("folder".into(), None, false, false, None, false, false),
     }
 }

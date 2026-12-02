@@ -690,10 +690,17 @@ way, with the same 10 seconds and the same `agents.configuration` permission:
   where `change.op` is one of the declared `operations`, changes only the
   file at `staging` and answers
   `{format: "litheAgentProvidersEdit", version: 0, changed}`.
-- Keys, headers and query parameters are reported by name only; a `baseUrl`
-  has no user, password, query or fragment. Neither function opens a CLI's
-  credential files (such as `auth.json` or `.credentials.json`) or the
-  system keychain. Core refuses any answer that breaks these rules.
+- Keys are write-only: a `change` may carry a `key` (or `clearKey`) for
+  `edit` to write, and `read` reports only `keySet`, never the value; no
+  answer, error or log carries a key. Headers and query parameters are
+  reported by name only; a `baseUrl` has no user, password, query or
+  fragment. Neither function opens a CLI's credential files (such as
+  `auth.json` or `.credentials.json`) or the system keychain. Core refuses
+  any answer that breaks these rules.
+- With `listKeptBy: "lithe"`, Lithe keeps the saved providers and the
+  plugin keeps their keys with `lithe/host/credentials/*` under the
+  `credentials.store` permission; see the contract for the extra `change`
+  fields.
 
 ## Testing
 

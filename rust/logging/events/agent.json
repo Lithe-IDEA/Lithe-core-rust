@@ -497,6 +497,71 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.providers.restore_applied",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent's configuration was restored from Lithe's backup",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "files": {
+          "type": "int",
+          "required": true,
+          "description": "Configuration files put back"
+        },
+        "discarded": {
+          "type": "bool",
+          "required": true,
+          "description": "Whether the user chose to discard changes made after Lithe's last write"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.restore_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "Restoring an agent's configuration from Lithe's backup was refused or failed",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentProviders.noBackup; never names, paths or file contents"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.library.skill_import_finished",
       "channel": "agent",
       "level": "info",

@@ -521,7 +521,7 @@
           "$ref": "#/$defs/pluginFunctionID"
         },
         "providers": {
-          "description": "Added within agents 0. Backend functions that report and change the CLI's model, model providers and profiles kept in files. Needs files. Answers carry names only, never a key, token, header or query value; endpoints have no user, password, query or fragment; plugins never read credential files or the keychain.",
+          "description": "Added within agents 0. Backend functions that report and change the CLI's model, model providers and profiles kept in files. Needs files. Keys are write-only: a change may carry one to the edit function, and answers report only whether one is set (keySet), never a key, token, header or query value; endpoints have no user, password, query or fragment; plugins never read credential files or the keychain.",
           "type": "object",
           "additionalProperties": false,
           "required": ["read"],
@@ -546,6 +546,10 @@
               "items": {
                 "enum": ["addProvider", "updateProvider", "removeProvider", "setProviderEnabled", "setModel", "setProvider", "setProfile"]
               }
+            },
+            "listKeptBy": {
+              "description": "Added within agents 0. Who keeps the list of custom providers. cli (the default): the CLI's configuration holds every provider, each with its key if one is set. lithe: the CLI's configuration holds one active custom endpoint, Lithe keeps the list of providers the user saved (without keys; the plugin keeps each key through credentials), and setProvider hands the plugin the chosen provider's whole definition.",
+              "enum": ["cli", "lithe"]
             }
           }
         }

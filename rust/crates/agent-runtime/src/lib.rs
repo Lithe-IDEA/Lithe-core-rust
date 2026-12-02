@@ -102,7 +102,11 @@ pub const AGENT_LIBRARY_COMMANDS: &[&str] = &[
 ];
 
 /// The commands of the `agentProviders.*` family.
-pub const AGENT_PROVIDER_COMMANDS: &[&str] = &["agentProviders.read", "agentProviders.apply"];
+pub const AGENT_PROVIDER_COMMANDS: &[&str] = &[
+    "agentProviders.read",
+    "agentProviders.apply",
+    "agentProviders.restore",
+];
 
 /// The agent catalog, the live sessions, the session records and the
 /// agent library.
@@ -169,6 +173,7 @@ impl Runtime {
             "agentLibrary.removeSkill" => self.library.remove_skill(self, payload),
             "agentProviders.read" => self.library.read_providers(self, payload),
             "agentProviders.apply" => self.library.apply_providers(self, payload),
+            "agentProviders.restore" => self.library.restore_providers(self, payload),
             _ => Err(CoreError::new(
                 ErrorCode::NotSupported,
                 format!("Unknown agent command {command}."),

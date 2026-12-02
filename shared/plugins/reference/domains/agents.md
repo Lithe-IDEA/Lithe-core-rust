@@ -62,16 +62,18 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 
 ### 模型与模型供应商
 
-`configuration` 里再声明 `providers: {read, edit?, operations?}`，宿主就能显示 CLI 当前用的模型、可用的模型供应商、配置档和登录账号标签，并让用户修改。它和 MCP 服务器、Hooks 共用 `files`、`agents.configuration` 授权和暂存副本流程：
+`configuration` 里再声明 `providers: {read, edit?, operations?, listKeptBy?}`，宿主就能显示 CLI 当前用的模型、可用的模型供应商、配置档和登录账号标签，并让用户修改。它和 MCP 服务器、Hooks 共用 `files`、`agents.configuration` 授权和暂存副本流程：
 
 - `read` 报告 `litheAgentProviders` 快照，每个值带来源层（`user`、`profile`、`default`、`environment`）和来源文件或变量名；`edit` 只改 Core 给的暂存副本，Core 再读一遍副本确认改动生效后原子替换。
 - `operations` 列出 `edit` 支持的操作（`addProvider`、`updateProvider`、`removeProvider`、`setProviderEnabled`、`setModel`、`setProvider`、`setProfile`）；没列出的操作 Core 在调用插件前就以 `agentProviders.unsupportedOperation` 拒绝。
-- **密钥永远不经过这个接口**：供应商的密钥只给环境变量名 `keyVariable`，请求头和查询参数只给名字，快照里没有能放值的字段，多一个字段整份拒绝。CLI 把端点写在设置文件的环境变量块里时，插件把它报成该供应商的 `baseUrl`，块里其他变量只把名字放进 `environmentNames`。
+- **密钥只写不读**：`addProvider`、`updateProvider` 可以带 `key`（1–1024 字节，不含控制字符和换行，否则 `agentProviders.invalidKey`），`updateProvider` 可以带 `clearKey: true`，两者同时给是 `agentProviders.invalidChange`，都不给就保留原来的密钥。Core 只在内存里把密钥交给插件的 `edit`，任何回答、日志、事件和错误都不带它；读取只回答 `keySet` 表示有没有密钥。密钥的环境变量名 `keyVariable`、请求头和查询参数只给名字，快照里没有能放值的字段，多一个字段整份拒绝。CLI 把端点写在设置文件的环境变量块里时，插件把它报成该供应商的 `baseUrl`，块里其他变量只把名字放进 `environmentNames`。
 - 端点只能是不带用户名、密码、查询和片段的 `http`/`https` 地址；名称、列表都有上限。
 - 插件不得读取 CLI 的凭据文件（如 `auth.json`、`.credentials.json`）和系统钥匙串，账号标签只来自不含凭据的设置或 CLI 命令。
 - 被环境变量覆盖的当前模型、供应商或配置档改文件不会生效，Core 以 `agentProviders.overridden` 拒绝；CLI 内置的供应商只显示，不能改或删。
+- **由 Lithe 保存供应商列表**：配置里只能放一个自定义端点的 CLI，插件声明 `listKeptBy: "lithe"`。Core 把用户保存的供应商 `{id, name, baseUrl, protocol?, model?}` 和“插件是否存了密钥”记在资源库目录的 `saved-providers.json`（仅所有者可读写，不含密钥）；密钥由插件用 `lithe/host/credentials/set|get|delete`（`credentials.store` 权限）存在自己的命名空间。读取时正在用的自定义供应商按 `baseUrl` 对上已保存的供应商，没在用的已保存供应商以 `origin: "lithe"` 追加。重复的 ID 是 `agentProviders.providerExists`，重复的端点是 `agentProviders.endpointExists`，删正在用的供应商是 `agentProviders.activeProvider`。Core 先存列表再调用插件，插件失败就把列表恢复原样。
+- **备份与恢复**：`apply` 替换文件前，Core 把它备份到资源库目录的 `backups/` 下（目录 `0700`、文件 `0600`），保留 Lithe 第一次修改前的原样和最近 20 份历史；备份不成功就不改文件（`agentProviders.backupFailed`）。备份是原配置的逐字节副本，可能含密钥，只存在本机 Lithe 数据目录，不进日志、不发给插件或宿主。`agentProviders.restore {agent, discardLaterChanges?}` 只接受用户发起的请求，把文件放回原样；没有备份是 `agentProviders.noBackup`，Lithe 最后一次写入后文件又被改过、且没给 `discardLaterChanges: true` 是 `agentProviders.changedSinceApply`，写不回去是 `agentProviders.restoreFailed`。读取在有备份时带 `backup: {savedAtMs, modifiedSince}`。
 
-命令是 `agentProviders.read {agent?}` 和 `agentProviders.apply {agent, change}`，字段、拒绝码和完整示例见[契约](../../contract/v1/README.md#models-and-providers)。
+命令是 `agentProviders.read {agent?}`、`agentProviders.apply {agent, change}` 和 `agentProviders.restore {agent, discardLaterChanges?}`，字段、拒绝码和完整示例见[契约](../../contract/v1/README.md#models-and-providers)。
 
 ### 契约章节
 
@@ -178,16 +180,18 @@ Every change comes only from a user action. Core reads and writes only the decla
 
 ### Models and model providers
 
-An agent whose `configuration` also declares `providers: {read, edit?, operations?}` lets the host show the model the CLI uses, its model providers, profiles and signed-in account label, and lets the user change them. It shares `files`, the `agents.configuration` grant and the staged-copy flow with MCP servers and hooks:
+An agent whose `configuration` also declares `providers: {read, edit?, operations?, listKeptBy?}` lets the host show the model the CLI uses, its model providers, profiles and signed-in account label, and lets the user change them. It shares `files`, the `agents.configuration` grant and the staged-copy flow with MCP servers and hooks:
 
 - `read` reports a `litheAgentProviders` snapshot, each value with its layer (`user`, `profile`, `default`, `environment`) and its source file or variable name; `edit` changes only the staged copy Core gives it, and Core reads the copy back to see the change before replacing the file atomically.
 - `operations` lists what `edit` does (`addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setProvider`, `setProfile`); Core refuses any other with `agentProviders.unsupportedOperation` before calling the plugin.
-- **No secret passes through this interface**: a provider's key is only the name of its environment variable, `keyVariable`; headers and query parameters are names only; the snapshot has no field that could hold a value, and an extra field refuses the whole answer. When the CLI keeps an endpoint in its settings' environment block, the plugin reports it as that provider's `baseUrl` and every other variable of the block by name only, in `environmentNames`.
+- **Keys are write-only**: `addProvider` and `updateProvider` may carry a `key` (1–1024 bytes without control characters or line breaks, else `agentProviders.invalidKey`), and `updateProvider` may carry `clearKey: true`; both together are `agentProviders.invalidChange`, and neither keeps the key. Core hands the key in memory to the plugin's `edit` only; no answer, log, event or error carries it, and a read answers only `keySet`, whether there is one. The key's environment variable `keyVariable`, headers and query parameters are names only; the snapshot has no field that could hold a value, and an extra field refuses the whole answer. When the CLI keeps an endpoint in its settings' environment block, the plugin reports it as that provider's `baseUrl` and every other variable of the block by name only, in `environmentNames`.
 - An endpoint is an `http` or `https` URL without a user, password, query or fragment; names and lists have upper limits.
 - Plugins never read the CLI's credential files (such as `auth.json` or `.credentials.json`) or the system keychain; the account label comes only from settings or CLI commands that carry no credentials.
 - A current model, provider or profile an environment variable sets would not change by editing the file, so Core refuses it with `agentProviders.overridden`; providers built into the CLI are shown, never changed or removed.
+- **Providers Lithe keeps**: a plugin for a CLI whose configuration holds one custom endpoint declares `listKeptBy: "lithe"`. Core keeps the providers the user saved, `{id, name, baseUrl, protocol?, model?}` and whether the plugin stored a key, in `saved-providers.json` in the library directory (owner-only, never a key); the plugin keeps each key in its own namespace with `lithe/host/credentials/set|get|delete` (the `credentials.store` permission). A read matches the custom provider in use to a saved one by `baseUrl` and appends the saved providers not in use with `origin: "lithe"`. A taken ID is `agentProviders.providerExists`, a taken endpoint `agentProviders.endpointExists`, and removing the provider in use `agentProviders.activeProvider`. Core saves the list before calling the plugin and puts it back when the plugin fails.
+- **Backups and restore**: before `apply` replaces a file, Core backs it up under `backups/` in the library directory (directories `0700`, files `0600`), keeping the file as it was before Lithe's first change and the newest 20 earlier contents; when it cannot, the file is not changed (`agentProviders.backupFailed`). A backup is a byte-for-byte copy of the configuration and may hold keys; it stays in the local Lithe data directory and never goes into a log, a plugin or the host. `agentProviders.restore {agent, discardLaterChanges?}` accepts only a request the user started and puts the files back; no backup is `agentProviders.noBackup`, a file changed after Lithe's last write without `discardLaterChanges: true` is `agentProviders.changedSinceApply`, and a restore that cannot be written is `agentProviders.restoreFailed`. A read carries `backup: {savedAtMs, modifiedSince}` while a backup exists.
 
-The commands are `agentProviders.read {agent?}` and `agentProviders.apply {agent, change}`; fields, refusal codes and a full example are in the [contract](../../contract/v1/README.md#models-and-providers).
+The commands are `agentProviders.read {agent?}`, `agentProviders.apply {agent, change}` and `agentProviders.restore {agent, discardLaterChanges?}`; fields, refusal codes and a full example are in the [contract](../../contract/v1/README.md#models-and-providers).
 
 ### Contract sections
 

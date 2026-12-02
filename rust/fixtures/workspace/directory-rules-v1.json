@@ -140,9 +140,10 @@
           {"pluginId": "com.example.a", "path": "db/migrations", "role": "plugin.migrations"},
           {"pluginId": "com.example.a", "path": "db/override", "role": "plugin.migrations"},
           {"pluginId": "com.example.a", "path": "manual", "role": "excluded"},
-          {"pluginId": "com.example.a", "path": "out", "role": "excluded", "color": "#ff0000"}
+          {"pluginId": "com.example.a", "path": "out", "role": "excluded", "color": "#ff0000"},
+          {"pluginId": "com.example.a", "path": "pkg/com/example", "role": "package"}
         ],
-        "paths": ["db/migrations", "db/migrations/V1", "db/override", "manual", "out", "pkg/.cache"]
+        "paths": ["db/migrations", "db/migrations/V1", "db/override", "manual", "out", "pkg/.cache", "pkg/com/example"]
       },
       "response": {
         "entries": {
@@ -151,7 +152,8 @@
           "db/override": {"role": "generated", "source": "shared", "icon": "generated", "color": "#9f7aea", "bgColor": "#9f7aea", "tintText": false, "tag": "generated", "excluded": false, "readOnlyHint": true},
           "manual": {"role": "sources", "source": "user", "icon": "sources", "color": "#4e8df5", "bgColor": "#4e8df5", "tintText": false, "tag": "sources", "excluded": false, "readOnlyHint": false, "autoFallbackRole": "excluded"},
           "out": {"role": "excluded", "source": "plugin", "pluginId": "com.example.a", "icon": "excluded", "color": "#ff0000", "bgColor": "#ff0000", "tintText": false, "tag": "excluded", "excluded": true, "readOnlyHint": false},
-          "pkg/.cache": {"role": "plugin.cache", "source": "glob", "pluginId": "com.example.a", "icon": "archive", "color": "#64748b", "tintText": false, "excluded": true, "readOnlyHint": false}
+          "pkg/.cache": {"role": "plugin.cache", "source": "glob", "pluginId": "com.example.a", "icon": "archive", "color": "#64748b", "tintText": false, "excluded": true, "readOnlyHint": false},
+          "pkg/com/example": {"role": "package", "source": "plugin", "pluginId": "com.example.a", "icon": "package", "tintText": false, "excluded": false, "readOnlyHint": false}
         },
         "manualExcludedDirectories": ["out", "pkg/.cache"]
       }

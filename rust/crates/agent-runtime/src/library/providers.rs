@@ -6,29 +6,43 @@
 //! MCP servers and hooks change. Core knows no agent, variable or file
 //! layout: every name comes from the plugin's answer.
 //!
+//! A plugin whose manifest says `listKeptBy: "lithe"` serves a CLI whose
+//! configuration holds one active custom endpoint. Core then keeps the list
+//! of providers the user saved (`saved` module), without keys; the plugin
+//! keeps each key in its own credentials, and `setProvider` hands it the
+//! chosen provider's whole definition to write.
+//!
 //! Privacy rules Core enforces on every answer and change:
 //!
-//! - Secret values never pass. A provider's key, headers and query
-//!   parameters are reported by name only, and the answer has no field that
-//!   could carry a value: an unknown field refuses the whole answer.
+//! - Keys are write-only. A change may carry a `key`, which Core checks and
+//!   hands only to the plugin's `edit` in memory; no log, error, event or
+//!   debug output shows it. Answers say only whether a key is set
+//!   (`keySet`); a provider's headers and query parameters are reported by
+//!   name only, and the answer has no field that could carry a value: an
+//!   unknown field refuses the whole answer.
 //! - An endpoint URL with a user, a password, a query or a fragment is
 //!   refused, in an answer and in a change.
 //! - Names, text and lists have upper limits.
 //! - Only a request the user started changes anything, and only operations
 //!   the manifest declares.
 
+use super::backups;
+use super::saved::{self, SavedProvider};
 use super::{
     agent_paths, backend_unavailable, check_name, configurable_agent, files_param, path_text,
-    refusal, require_user, with_staged, Check, Library, FUNCTION_TIMEOUT,
+    refusal, require_user, with_staged, AgentPaths, Check, Config, Library, FUNCTION_TIMEOUT,
 };
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;
 use crate::{log, Runtime};
-use lithe_plugin_agents::{ConfigurationDeclaration, ProvidersDeclaration, PROVIDER_OPERATIONS};
+use lithe_plugin_agents::{
+    ConfigurationDeclaration, ListKeptBy, ProvidersDeclaration, PROVIDER_OPERATIONS,
+};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -42,6 +56,44 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_TOKEN_BYTES: usize = 64;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_PATH_BYTES: usize = 4096;
+/// Longest key a change may carry. Windows Credential Manager holds at most
+/// 2560 bytes per item, where a plugin may keep it; this leaves room.
+pub(super) const MAX_KEY_BYTES: usize = 1024;
+
+// ---------------------------------------------------------------------------
+// Keys.
+
+/// A provider's key as a change carries it to the plugin. Its `Debug` output
+/// is redacted, and nothing else in Core formats it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Secret(String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Secret(<redacted>)")
+    }
+}
+
+impl Secret {
+    /// Non-empty, at most [`MAX_KEY_BYTES`], no control character or line
+    /// break.
+    fn is_valid(&self) -> bool {
+        !self.0.is_empty() && self.0.len() <= MAX_KEY_BYTES && !self.0.chars().any(char::is_control)
+    }
+}
+
+fn invalid_key() -> CoreError {
+    refusal(
+        ErrorCode::InvalidRequest,
+        "agentProviders.invalidKey",
+        "A key is 1 to 1024 bytes without control characters or line breaks.",
+    )
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 // ---------------------------------------------------------------------------
 // What a plugin reports.
@@ -105,7 +157,8 @@ struct CurrentProfile {
     source: Option<Source>,
 }
 
-/// One model provider. Its key, headers and query parameters are names only.
+/// One model provider. Whether it has a key is a boolean; its headers and
+/// query parameters are names only.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Provider {
@@ -119,6 +172,12 @@ struct Provider {
     /// The environment variable the key is read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key_variable: Option<String>,
+    /// Whether the configuration holds a key value for the provider.
+    #[serde(default)]
+    key_set: bool,
+    /// The model the configuration pairs with this provider, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     header_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -382,6 +441,9 @@ impl ProvidersSnapshot {
             if !ids.insert(provider.id.as_str()) {
                 return Err(format!("{field}.id"));
             }
+            if let Some(model) = &provider.model {
+                check_name(model, &format!("{field}.model"))?;
+            }
             check_names(
                 &provider.header_names,
                 &format!("{field}.headerNames"),
@@ -458,7 +520,8 @@ impl ProvidersSnapshot {
 // Changes.
 
 /// A provider as a change gives it: no headers or query parameters, which
-/// the plugin keeps as they are.
+/// the plugin keeps as they are, and no key, which the change carries
+/// beside it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderInput {
@@ -472,6 +535,9 @@ struct ProviderInput {
     key_variable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
+    /// The model to use with the provider; only where Lithe keeps the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 impl ProviderInput {
@@ -486,19 +552,53 @@ impl ProviderInput {
                 .enabled
                 .is_none_or(|enabled| provider.enabled == Some(enabled))
     }
+
+    fn saved(&self, key_set: bool) -> SavedProvider {
+        SavedProvider {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            base_url: self.base_url.clone().unwrap_or_default(),
+            protocol: self.protocol.clone(),
+            model: self.model.clone(),
+            key_set,
+        }
+    }
 }
 
 /// One change, by its `op`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum ProviderChange {
-    AddProvider { provider: ProviderInput },
-    UpdateProvider { provider: ProviderInput },
-    RemoveProvider { id: String },
-    SetProviderEnabled { id: String, enabled: bool },
-    SetModel { model: String },
-    SetProvider { id: String },
-    SetProfile { name: String },
+    AddProvider {
+        provider: ProviderInput,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Secret>,
+    },
+    UpdateProvider {
+        provider: ProviderInput,
+        /// A new key; none keeps the current one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Secret>,
+        /// Removes the key.
+        #[serde(default, rename = "clearKey", skip_serializing_if = "is_false")]
+        clear_key: bool,
+    },
+    RemoveProvider {
+        id: String,
+    },
+    SetProviderEnabled {
+        id: String,
+        enabled: bool,
+    },
+    SetModel {
+        model: String,
+    },
+    SetProvider {
+        id: String,
+    },
+    SetProfile {
+        name: String,
+    },
 }
 
 /// The file a change goes to.
@@ -523,10 +623,46 @@ impl ProviderChange {
         }
     }
 
-    /// Checks the change's own fields; a bad endpoint has its own code.
-    fn check(&self) -> Result<(), CoreError> {
+    /// Checks the change's own fields; a bad endpoint and a bad key have
+    /// their own codes. Where Lithe keeps the list, a provider has an
+    /// endpoint and may name a model; elsewhere it names none.
+    fn check(&self, kept_by: ListKeptBy) -> Result<(), CoreError> {
+        let (key, clear_key) = match self {
+            Self::AddProvider { key, .. } => (key.as_ref(), false),
+            Self::UpdateProvider { key, clear_key, .. } => (key.as_ref(), *clear_key),
+            _ => (None, false),
+        };
+        if key.is_some_and(|key| !key.is_valid()) {
+            return Err(invalid_key());
+        }
+        if key.is_some() && clear_key {
+            return Err(invalid_change(
+                "A change sets a key or clears it, not both.",
+            ));
+        }
         let fields = match self {
-            Self::AddProvider { provider } | Self::UpdateProvider { provider } => {
+            Self::AddProvider { provider, .. } | Self::UpdateProvider { provider, .. } => {
+                match (kept_by, &provider.model, &provider.base_url) {
+                    (ListKeptBy::Cli, Some(_), _) => return Err(invalid_change(
+                        "A provider names a model only where Lithe keeps the list of providers.",
+                    )),
+                    (ListKeptBy::Lithe, _, None) => {
+                        return Err(invalid_change("A provider Lithe keeps has an endpoint."))
+                    }
+                    (ListKeptBy::Lithe, _, _)
+                        if provider.key_variable.is_some() || provider.enabled.is_some() =>
+                    {
+                        return Err(invalid_change(
+                            "A provider Lithe keeps has no keyVariable or enabled.",
+                        ))
+                    }
+                    (_, Some(model), _) => {
+                        check_name(model, "provider.model").map_err(|field| {
+                            invalid_change(&format!("The change's {field} is invalid."))
+                        })?;
+                    }
+                    _ => {}
+                }
                 if provider
                     .base_url
                     .as_deref()
@@ -563,23 +699,18 @@ impl ProviderChange {
     }
 
     /// Refuses a change the current snapshot rules out, before the plugin
-    /// is asked.
-    fn check_against(&self, snapshot: &ProvidersSnapshot) -> Result<(), CoreError> {
-        let unknown_provider = || {
-            refusal(
-                ErrorCode::EntryNotFound,
-                "agentProviders.unknownProvider",
-                "The agent has no provider with this ID.",
-            )
-        };
+    /// is asked. `saved` is the list Lithe keeps, empty where the CLI keeps
+    /// it.
+    fn check_against(
+        &self,
+        snapshot: &ProvidersSnapshot,
+        kept_by: ListKeptBy,
+        saved: &[SavedProvider],
+    ) -> Result<(), CoreError> {
         let changeable = |id: &str| -> Result<&Provider, CoreError> {
             let provider = snapshot.find(id).ok_or_else(unknown_provider)?;
             if provider.built_in {
-                return Err(refusal(
-                    ErrorCode::NotSupported,
-                    "agentProviders.builtInProvider",
-                    "A provider built into the CLI cannot be changed or removed.",
-                ));
+                return Err(built_in_provider());
             }
             Ok(provider)
         };
@@ -595,17 +726,18 @@ impl ProviderChange {
                 Ok(())
             }
         };
+        if kept_by == ListKeptBy::Lithe {
+            if let Some(checked) = self.check_against_saved(snapshot, saved) {
+                return checked;
+            }
+        }
         match self {
-            Self::AddProvider { provider } => {
+            Self::AddProvider { provider, .. } => {
                 if snapshot.find(&provider.id).is_some() {
-                    return Err(refusal(
-                        ErrorCode::InvalidRequest,
-                        "agentProviders.providerExists",
-                        "The agent already has a provider with this ID.",
-                    ));
+                    return Err(provider_exists());
                 }
             }
-            Self::UpdateProvider { provider } => {
+            Self::UpdateProvider { provider, .. } => {
                 changeable(&provider.id)?;
             }
             Self::RemoveProvider { id } => {
@@ -624,7 +756,9 @@ impl ProviderChange {
                 overridden(snapshot.model.as_ref().and_then(|m| m.source.as_ref()))?;
             }
             Self::SetProvider { id } => {
-                snapshot.find(id).ok_or_else(unknown_provider)?;
+                if !saved.iter().any(|provider| provider.id == *id) {
+                    snapshot.find(id).ok_or_else(unknown_provider)?;
+                }
                 overridden(snapshot.provider.as_ref().and_then(|p| p.source.as_ref()))?;
             }
             Self::SetProfile { name } => {
@@ -645,12 +779,116 @@ impl ProviderChange {
         Ok(())
     }
 
-    /// Whether a re-read staged copy holds the change.
-    fn shows_in(&self, snapshot: &ProvidersSnapshot) -> bool {
+    /// The checks of add, update and remove where Lithe keeps the list:
+    /// they go to the saved providers, not the configuration. None for the
+    /// other changes, which the snapshot checks as usual.
+    fn check_against_saved(
+        &self,
+        snapshot: &ProvidersSnapshot,
+        saved: &[SavedProvider],
+    ) -> Option<Result<(), CoreError>> {
+        let find = |id: &str| saved.iter().find(|provider| provider.id == id);
+        let unknown = |id: &str| {
+            if snapshot.find(id).is_some_and(|provider| provider.built_in) {
+                built_in_provider()
+            } else {
+                unknown_provider()
+            }
+        };
+        let endpoint_taken = |provider: &ProviderInput| {
+            saved.iter().any(|other| {
+                other.id != provider.id && Some(&other.base_url) == provider.base_url.as_ref()
+            })
+        };
+        Some(match self {
+            Self::AddProvider { provider, .. } => {
+                if find(&provider.id).is_some() || snapshot.find(&provider.id).is_some() {
+                    Err(provider_exists())
+                } else if endpoint_taken(provider) {
+                    Err(endpoint_exists())
+                } else {
+                    Ok(())
+                }
+            }
+            Self::UpdateProvider { provider, .. } => match find(&provider.id) {
+                None => Err(unknown(&provider.id)),
+                Some(_) if endpoint_taken(provider) => Err(endpoint_exists()),
+                Some(_) => Ok(()),
+            },
+            Self::RemoveProvider { id } => match find(id) {
+                None => Err(unknown(id)),
+                Some(_) if active_saved(snapshot, saved).is_some_and(|active| active.id == *id) => {
+                    Err(refusal(
+                        ErrorCode::InvalidRequest,
+                        "agentProviders.activeProvider",
+                        "The provider is in use; switch to another before removing it.",
+                    ))
+                }
+                Some(_) => Ok(()),
+            },
+            _ => return None,
+        })
+    }
+
+    /// The saved providers after the change, where Lithe keeps the list.
+    /// The key itself is never kept; only whether the plugin has one.
+    fn saved_after(&self, saved: &[SavedProvider]) -> Vec<SavedProvider> {
+        let mut after = saved.to_vec();
         match self {
-            Self::AddProvider { provider } | Self::UpdateProvider { provider } => snapshot
+            Self::AddProvider { provider, key } => after.push(provider.saved(key.is_some())),
+            Self::UpdateProvider {
+                provider,
+                key,
+                clear_key,
+            } => {
+                if let Some(entry) = after.iter_mut().find(|entry| entry.id == provider.id) {
+                    let key_set = key.is_some() || (entry.key_set && !*clear_key);
+                    *entry = provider.saved(key_set);
+                }
+            }
+            Self::RemoveProvider { id } => after.retain(|entry| entry.id != *id),
+            _ => {}
+        }
+        after
+    }
+
+    /// Whether a re-read staged copy holds the change. `saved` is the list
+    /// Lithe keeps after the change, none where the CLI keeps it.
+    fn shows_in(&self, snapshot: &ProvidersSnapshot, saved: Option<&[SavedProvider]>) -> bool {
+        let key_shows = |found: &Provider, key: &Option<Secret>, clear_key: bool| {
+            (key.is_none() || found.key_set) && (!clear_key || !found.key_set)
+        };
+        if let Some(saved) = saved {
+            return match self {
+                // A saved provider that is not in use has nothing in the
+                // configuration to show.
+                Self::AddProvider { .. } | Self::RemoveProvider { .. } => true,
+                Self::UpdateProvider {
+                    provider,
+                    key,
+                    clear_key,
+                } => active_saved(snapshot, saved).is_some_and(|active| {
+                    active.id == provider.id
+                        && current_provider(snapshot)
+                            .is_some_and(|found| key_shows(found, key, *clear_key))
+                }),
+                Self::SetProvider { id } if saved.iter().any(|provider| provider.id == *id) => {
+                    active_saved(snapshot, saved).is_some_and(|active| active.id == *id)
+                }
+                _ => self.shows_in(snapshot, None),
+            };
+        }
+        match self {
+            Self::AddProvider { provider, key } => snapshot
                 .find(&provider.id)
-                .is_some_and(|found| provider.is_in(found)),
+                .is_some_and(|found| provider.is_in(found) && key_shows(found, key, false)),
+            Self::UpdateProvider {
+                provider,
+                key,
+                clear_key,
+            } => snapshot
+                .find(&provider.id)
+                .is_some_and(|found| provider.is_in(found) && key_shows(found, key, *clear_key)),
             Self::RemoveProvider { id } => snapshot.find(id).is_none(),
             Self::SetProviderEnabled { id, enabled } => snapshot
                 .find(id)
@@ -660,6 +898,57 @@ impl ProviderChange {
             Self::SetProfile { name } => snapshot.profile.as_ref().is_some_and(|p| p.name == *name),
         }
     }
+}
+
+/// The provider the configuration currently uses, as the plugin listed it.
+fn current_provider(snapshot: &ProvidersSnapshot) -> Option<&Provider> {
+    snapshot
+        .provider
+        .as_ref()
+        .and_then(|current| snapshot.find(&current.id))
+}
+
+/// The saved provider the configuration currently uses: the one whose
+/// endpoint the active custom provider has.
+fn active_saved<'a>(
+    snapshot: &ProvidersSnapshot,
+    saved: &'a [SavedProvider],
+) -> Option<&'a SavedProvider> {
+    let current = current_provider(snapshot).filter(|provider| !provider.built_in)?;
+    let base_url = current.base_url.as_ref()?;
+    saved.iter().find(|provider| provider.base_url == *base_url)
+}
+
+fn unknown_provider() -> CoreError {
+    refusal(
+        ErrorCode::EntryNotFound,
+        "agentProviders.unknownProvider",
+        "The agent has no provider with this ID.",
+    )
+}
+
+fn built_in_provider() -> CoreError {
+    refusal(
+        ErrorCode::NotSupported,
+        "agentProviders.builtInProvider",
+        "A provider built into the CLI cannot be changed or removed.",
+    )
+}
+
+fn provider_exists() -> CoreError {
+    refusal(
+        ErrorCode::InvalidRequest,
+        "agentProviders.providerExists",
+        "The agent already has a provider with this ID.",
+    )
+}
+
+fn endpoint_exists() -> CoreError {
+    refusal(
+        ErrorCode::InvalidRequest,
+        "agentProviders.endpointExists",
+        "Lithe already keeps a provider with this endpoint for the agent.",
+    )
 }
 
 fn invalid_change(message: &str) -> CoreError {
@@ -765,6 +1054,51 @@ fn snapshot_view(snapshot: &ProvidersSnapshot, files: &[(String, PathBuf)]) -> V
     view
 }
 
+/// Marks where each provider of `view` comes from. Where Lithe keeps the
+/// list (`saved` is some), the provider in use takes the ID and name of the
+/// saved provider with its endpoint, and the saved providers not in use
+/// follow, as Lithe keeps them; what is in use is always what the plugin
+/// read from the configuration.
+fn list_view(view: &mut Value, snapshot: &ProvidersSnapshot, saved: Option<&[SavedProvider]>) {
+    let active = saved.and_then(|saved| active_saved(snapshot, saved));
+    let current_id = snapshot
+        .provider
+        .as_ref()
+        .map(|current| current.id.as_str());
+    if let Some(Value::Array(providers)) = view.get_mut("providers") {
+        for provider in providers.iter_mut() {
+            let in_use = active.is_some() && provider["id"].as_str() == current_id;
+            if let (true, Some(active)) = (in_use, active) {
+                provider["id"] = json!(active.id);
+                provider["name"] = json!(active.name);
+            }
+            provider["saved"] = json!(in_use);
+            provider["origin"] = json!("configuration");
+        }
+    }
+    if let Some(active) = active {
+        view["provider"]["id"] = json!(active.id);
+        view["provider"]["name"] = json!(active.name);
+    }
+    let Some(saved) = saved else {
+        return;
+    };
+    let listed: Vec<Value> = saved
+        .iter()
+        .filter(|provider| active.is_none_or(|active| active.id != provider.id))
+        .map(|provider| {
+            let mut entry = json!(provider);
+            entry["saved"] = json!(true);
+            entry["origin"] = json!("lithe");
+            entry
+        })
+        .collect();
+    match view.get_mut("providers") {
+        Some(Value::Array(providers)) => providers.extend(listed),
+        _ => view["providers"] = json!(listed),
+    }
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -780,6 +1114,15 @@ struct ReadRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RestoreRequest {
+    agent: String,
+    #[serde(default)]
+    discard_later_changes: bool,
+}
+
+/// No `Debug`: `change` may carry a key.
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ApplyRequest {
     agent: String,
@@ -818,15 +1161,30 @@ impl Library {
                     "displayName": agent.agent.display_name,
                     "mayConfigure": agent.may_configure,
                     "operations": declared.operations,
+                    "listKeptBy": declared.list_kept_by,
                 });
                 if !agent.may_configure {
                     return entry;
                 }
                 let paths = agent_paths(&config, configuration);
                 entry["files"] = json!(files_param(&paths.files));
-                match read_providers(&*runtime.link, agent, configuration, declared, &paths.files) {
-                    Ok(snapshot) => {
-                        let view = snapshot_view(&snapshot, &paths.files);
+                if let Some(backup) = backups::status(&config, &agent.record_key(), &paths.files) {
+                    entry["backup"] = json!({
+                        "savedAtMs": backup.saved_at_ms,
+                        "modifiedSince": backup.modified_since,
+                    });
+                }
+                let read =
+                    read_providers(&*runtime.link, agent, configuration, declared, &paths.files)
+                        .and_then(|snapshot| match declared.list_kept_by {
+                            ListKeptBy::Lithe => saved::load(&config, &agent.record_key())
+                                .map(|saved| (snapshot, Some(saved))),
+                            ListKeptBy::Cli => Ok((snapshot, None)),
+                        });
+                match read {
+                    Ok((snapshot, saved)) => {
+                        let mut view = snapshot_view(&snapshot, &paths.files);
+                        list_view(&mut view, &snapshot, saved.as_deref());
                         if let (Value::Object(entry), Value::Object(view)) = (&mut entry, view) {
                             entry.extend(view);
                         }
@@ -920,26 +1278,114 @@ impl Library {
                 "A change's op is one of addProvider, updateProvider, removeProvider, setProviderEnabled, setModel, setProvider or setProfile.",
             ));
         }
-        let Some(edit) = declared
-            .edit
-            .as_deref()
-            .filter(|_| declared.operations.iter().any(|declared| declared == op))
-        else {
+        if declared.edit.is_none() || !declared.operations.iter().any(|declared| declared == op) {
             return Err(refusal(
                 ErrorCode::NotSupported,
                 "agentProviders.unsupportedOperation",
                 "The agent plugin does not declare this change.",
             ));
-        };
+        }
         let change: ProviderChange = serde_json::from_value(change)
             .map_err(|_| invalid_change("The change does not have the fields its op takes."))?;
-        change.check()?;
+        let kept_by = declared.list_kept_by;
+        change.check(kept_by)?;
 
         let config = self.config()?;
         let paths = agent_paths(&config, configuration);
         let link = &*runtime.link;
+        let agent_key = agent.record_key();
         let snapshot = read_providers(link, agent, configuration, declared, &paths.files)?;
-        change.check_against(&snapshot)?;
+        let saved_before = match kept_by {
+            ListKeptBy::Lithe => Some(saved::load(&config, &agent_key)?),
+            ListKeptBy::Cli => None,
+        };
+        change.check_against(
+            &snapshot,
+            kept_by,
+            saved_before.as_deref().unwrap_or_default(),
+        )?;
+        let Some(saved_before) = saved_before else {
+            let params = json!(change);
+            return self.edit_providers(
+                runtime, agent, &config, &paths, &snapshot, &change, params, None,
+            );
+        };
+
+        // Lithe keeps the list: the saved providers change first, and go
+        // back as they were when the plugin's part fails.
+        let saved_after = change.saved_after(&saved_before);
+        let mut params = json!(change);
+        let calls_plugin = match &change {
+            ProviderChange::AddProvider { key, .. } => key.is_some(),
+            ProviderChange::UpdateProvider {
+                provider,
+                key,
+                clear_key,
+            } => {
+                let active = active_saved(&snapshot, &saved_before)
+                    .is_some_and(|active| active.id == provider.id);
+                params["active"] = json!(active);
+                key.is_some() || *clear_key || active
+            }
+            ProviderChange::SetProvider { id } => {
+                if let Some(chosen) = saved_before.iter().find(|provider| provider.id == *id) {
+                    let mut definition = json!(chosen);
+                    if let Value::Object(fields) = &mut definition {
+                        fields.remove("keySet");
+                    }
+                    params["provider"] = definition;
+                }
+                true
+            }
+            _ => true,
+        };
+        let listed = saved_after != saved_before;
+        if listed {
+            let _writing = self.lock_writing();
+            saved::store(&config, &agent_key, saved_after.clone())?;
+        }
+        let edited = if calls_plugin {
+            self.edit_providers(
+                runtime,
+                agent,
+                &config,
+                &paths,
+                &snapshot,
+                &change,
+                params,
+                Some(&saved_after),
+            )
+        } else {
+            Ok(false)
+        };
+        if edited.is_err() && listed {
+            let _writing = self.lock_writing();
+            // The plugin's refusal is what the user needs to see; a list
+            // that cannot be put back reads as it was written.
+            let _ = saved::store(&config, &agent_key, saved_before);
+        }
+        edited.map(|changed| changed || listed)
+    }
+
+    /// Hands `change` (as `params`, which may carry more than the change)
+    /// to the plugin's `edit` on a staged copy of the change's target file,
+    /// and writes the copy when a re-read shows the change. `saved` is the
+    /// list Lithe keeps after the change, none where the CLI keeps it.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_providers(
+        &self,
+        runtime: &Runtime,
+        agent: &CatalogAgent,
+        config: &Config,
+        paths: &AgentPaths,
+        snapshot: &ProvidersSnapshot,
+        change: &ProviderChange,
+        params: Value,
+        saved: Option<&[SavedProvider]>,
+    ) -> Result<bool, CoreError> {
+        let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
+        let edit = declared.edit.as_deref().ok_or_else(not_declared)?;
+        let link = &*runtime.link;
         let target = match change.target() {
             Target::Providers => snapshot.targets.providers.as_deref(),
             Target::Model => snapshot.targets.model.as_deref(),
@@ -964,7 +1410,7 @@ impl Library {
             let params = json!({
                 "agentID": agent.agent.id,
                 "file": { "id": target_id, "staging": path_text(staging), "exists": exists },
-                "change": change,
+                "change": params,
             });
             let answer = link
                 .call(&backend, &agent.plugin_id, edit, params, FUNCTION_TIMEOUT)
@@ -992,7 +1438,7 @@ impl Library {
         let shows_change = |staging: &Path| -> Result<(), CoreError> {
             let staged_files = with_staged(&paths.files, &target_id, staging);
             let staged = read_providers(link, agent, configuration, declared, &staged_files)?;
-            if change.shows_in(&staged) {
+            if change.shows_in(&staged, saved) {
                 Ok(())
             } else {
                 Err(refusal(
@@ -1002,11 +1448,88 @@ impl Library {
                 ))
             }
         };
-        self.edit_staged(&config, &target_path, edit_file, shows_change)
+        let agent_key = agent.record_key();
+        self.edit_staged(
+            config,
+            &target_path,
+            Some((&agent_key, &target_id)),
+            edit_file,
+            shows_change,
+        )
+    }
+
+    /// `agentProviders.restore`: puts the agent's files back as they were
+    /// before Lithe's first change since the last restore. Refuses when a
+    /// file changed after Lithe's last write, unless `discardLaterChanges`.
+    pub fn restore_providers(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
+        require_user()?;
+        let request: RestoreRequest = crate::decode(payload)?;
+        let started = Instant::now();
+        let agent = configurable_agent(runtime, &request.agent)?;
+        let outcome = (|| {
+            let (configuration, _) = declaration(&agent).ok_or_else(not_declared)?;
+            let config = self.config()?;
+            let paths = agent_paths(&config, configuration);
+            let _writing = self.lock_writing();
+            backups::restore(
+                &config,
+                &agent.record_key(),
+                &paths.files,
+                request.discard_later_changes,
+            )
+            .map_err(|refused| backups::restore_error(&refused))
+        })();
+        match &outcome {
+            Ok(files) => log(
+                "agent.providers.restore_applied",
+                [
+                    ("plugin", json!(agent.plugin_id)),
+                    ("agent", json!(agent.agent.id)),
+                    ("files", json!(files)),
+                    ("discarded", json!(request.discard_later_changes)),
+                    ("duration_ms", json!(elapsed_ms(started))),
+                ],
+            ),
+            Err(error) => log(
+                "agent.providers.restore_failed",
+                [
+                    ("plugin", json!(agent.plugin_id)),
+                    ("agent", json!(agent.agent.id)),
+                    (
+                        "reason",
+                        json!(error
+                            .details
+                            .as_deref()
+                            .unwrap_or("agentProviders.restoreFailed")),
+                    ),
+                    ("duration_ms", json!(elapsed_ms(started))),
+                ],
+            ),
+        }
+        outcome.map(|_| json!({ "restored": true }))
     }
 }
 
 #[cfg(test)]
 pub(crate) fn is_endpoint_for_test(url: &str) -> bool {
     is_endpoint(url)
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::ProviderChange;
+    use serde_json::json;
+
+    #[test]
+    fn a_change_never_formats_its_key() {
+        let change: ProviderChange = serde_json::from_value(json!({
+            "op": "updateProvider",
+            "provider": { "id": "gamma", "name": "Gamma" },
+            "key": "test-key-not-real"
+        }))
+        .unwrap();
+        let text = format!("{change:?} {change:#?}");
+        assert!(!text.contains("test-key-not-real"));
+        assert!(text.contains("<redacted>"));
+    }
 }

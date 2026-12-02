@@ -280,6 +280,8 @@ pub enum AgentsCommand {
     ProvidersRead,
     /// Applies one declared model or provider change (`agentProviders.apply`).
     ProvidersApply,
+    /// Puts an agent's configuration back as Lithe backed it up (`agentProviders.restore`).
+    ProvidersRestore,
 }
 
 impl AgentsCommand {
@@ -315,6 +317,7 @@ impl AgentsCommand {
             Self::LibraryRemoveSkill => "agentLibrary.removeSkill",
             Self::ProvidersRead => "agentProviders.read",
             Self::ProvidersApply => "agentProviders.apply",
+            Self::ProvidersRestore => "agentProviders.restore",
         }
     }
 }
@@ -1326,6 +1329,7 @@ impl CoreCommand {
             "agentLibrary.removeSkill" => Some(Self::Agents(AgentsCommand::LibraryRemoveSkill)),
             "agentProviders.read" => Some(Self::Agents(AgentsCommand::ProvidersRead)),
             "agentProviders.apply" => Some(Self::Agents(AgentsCommand::ProvidersApply)),
+            "agentProviders.restore" => Some(Self::Agents(AgentsCommand::ProvidersRestore)),
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }

@@ -390,6 +390,7 @@ fn directory_marks_valid(p: &Map<String, Value>) -> bool {
                     | "testResources"
                     | "generated"
                     | "excluded"
+                    | "package"
             ) || is_plugin_directory_type_id(role)
         });
         let valid_color = obj
@@ -870,7 +871,8 @@ mod tests {
                 "context": context,
                 "marks": [
                     {"path": "db/migrations", "role": "plugin.migrations"},
-                    {"path": "src/main", "role": "sources", "color": "#3b82f6"}
+                    {"path": "src/main", "role": "sources", "color": "#3b82f6"},
+                    {"path": "src/main/java/com/example", "role": "package"}
                 ]
             }
         });
@@ -886,8 +888,8 @@ mod tests {
         });
         assert!(command(invalid_mark_path).is_err());
 
-        // The resolver draws `module` and `package` as plain folders and refuses blank
-        // names and Windows drive separators, so the host must never store them.
+        // The resolver draws `module` as a plain folder and refuses blank names and
+        // Windows drive separators, so the host must never store them.
         for (field, value) in [("icon", json!("module")), ("name", json!("   "))] {
             let mut item = json!({"id":"plugin.x","name":"X","icon":"folder","color":"#0d9488"});
             item[field] = value;

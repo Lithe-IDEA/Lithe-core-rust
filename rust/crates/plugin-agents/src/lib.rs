@@ -168,8 +168,9 @@ pub struct ConfigurationDeclaration {
 }
 
 /// The model and model providers of an agent, read and changed by backend
-/// functions in the declared configuration files. Secrets never pass: the
-/// functions report names of environment variables, never their values.
+/// functions in the declared configuration files. Keys are write-only: a
+/// change may carry one to `edit`, and `read` reports only whether one is
+/// set, never a value.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProvidersDeclaration {
@@ -184,6 +185,30 @@ pub struct ProvidersDeclaration {
     /// any other before calling the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<String>,
+    /// Who keeps the list of custom providers.
+    #[serde(default, skip_serializing_if = "ListKeptBy::is_cli")]
+    pub list_kept_by: ListKeptBy,
+}
+
+/// Who keeps an agent's list of custom providers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListKeptBy {
+    /// The CLI's configuration holds every provider, each with its key.
+    #[default]
+    Cli,
+    /// The CLI's configuration holds one active custom endpoint; Lithe keeps
+    /// the providers the user saved, without keys, and hands the chosen one
+    /// to the plugin's `edit` on `setProvider`. The plugin keeps each key in
+    /// its own credentials.
+    Lithe,
+}
+
+impl ListKeptBy {
+    /// Whether this is the default, which a manifest leaves out.
+    pub fn is_cli(&self) -> bool {
+        *self == Self::Cli
+    }
 }
 
 /// A path given as root candidates; the first that resolves is used.
