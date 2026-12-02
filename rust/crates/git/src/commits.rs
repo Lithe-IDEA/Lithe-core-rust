@@ -267,6 +267,88 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
     } else {
         validate_paths(&request.pathspecs)?
     };
+    if request.exact_paths
+        && (pathspecs.is_empty()
+            || pathspecs
+                .iter()
+                .any(|pathspec| normalized_path_depth(pathspec) == 0))
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Exact path comparison requires at least one non-root pathspec",
+        ));
+    }
+    let command_root = if pathspecs.is_empty() || repository_is_bare(&root)? {
+        root.clone()
+    } else {
+        repository_root(&root)?.to_string_lossy().into_owned()
+    };
+    let mut by_path = std::collections::BTreeMap::new();
+    if request.exact_paths {
+        // Run per pathspec so entries under a same-named former directory are filtered
+        // against that pathspec's own depth without losing Git's path normalization.
+        for pathspec in &pathspecs {
+            let depth = normalized_path_depth(pathspec);
+            let files = comparison_diff(&command_root, &reference, std::slice::from_ref(pathspec))?;
+            for file in filter_exact_depth(files, depth) {
+                by_path.insert(file.path.clone(), file);
+            }
+            if request.include_untracked {
+                let untracked = comparison_untracked_for_pathspec(
+                    &command_root,
+                    std::slice::from_ref(pathspec),
+                )?;
+                for file in filter_exact_depth(untracked, depth) {
+                    by_path.entry(file.path.clone()).or_insert(file);
+                }
+            }
+        }
+        return Ok(GitComparisonResponse {
+            files: by_path.into_values().collect(),
+        });
+    }
+    let files = comparison_diff(&command_root, &reference, &pathspecs)?;
+    if !request.include_untracked {
+        return Ok(GitComparisonResponse { files });
+    }
+    for file in files {
+        by_path.insert(file.path.clone(), file);
+    }
+    if pathspecs.is_empty() {
+        let snapshot = status(GitStatusRequest {
+            root,
+            include_index_only_changes: false,
+            repository_roots: Vec::new(),
+            summarize_untracked_directories: false,
+        })?;
+        for change in snapshot
+            .changes
+            .into_iter()
+            .filter(|change| change.untracked)
+        {
+            by_path
+                .entry(change.path.clone())
+                .or_insert(GitFileResponse {
+                    status: "A".into(),
+                    path: change.path,
+                    is_untracked: true,
+                });
+        }
+    } else {
+        for file in comparison_untracked_for_pathspec(&command_root, &pathspecs)? {
+            by_path.entry(file.path.clone()).or_insert(file);
+        }
+    }
+    Ok(GitComparisonResponse {
+        files: by_path.into_values().collect(),
+    })
+}
+
+fn comparison_diff(
+    command_root: &str,
+    reference: &str,
+    pathspecs: &[String],
+) -> Result<Vec<GitFileResponse>, CoreError> {
     let mut arguments = vec!["-c".to_string(), "core.quotepath=false".to_string()];
     if !pathspecs.is_empty() {
         arguments.push("--literal-pathspecs".to_string());
@@ -275,17 +357,12 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
         "diff".to_string(),
         "--name-status".to_string(),
         "--find-renames".to_string(),
-        reference,
+        reference.to_string(),
         "--".to_string(),
     ]);
     arguments.extend(pathspecs.iter().cloned());
-    let command_root = if pathspecs.is_empty() || repository_is_bare(&root)? {
-        root.clone()
-    } else {
-        repository_root(&root)?.to_string_lossy().into_owned()
-    };
     let response = readonly_command(GitCommandRequest {
-        root: command_root,
+        root: command_root.to_string(),
         arguments,
         input: None,
     })?;
@@ -295,56 +372,61 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
                 .with_details(response.output),
         );
     }
-    let files = parse_name_status(&response.output);
-    if !request.include_untracked {
-        return Ok(GitComparisonResponse { files });
-    }
-    let snapshot = status(GitStatusRequest {
-        root,
-        include_index_only_changes: false,
-        repository_roots: Vec::new(),
-        summarize_untracked_directories: false,
-    })?;
-    let mut by_path: std::collections::BTreeMap<_, _> = files
-        .into_iter()
-        .map(|file| (file.path.clone(), file))
-        .collect();
-    for change in snapshot.changes.into_iter().filter(|change| {
-        change.untracked
-            && (pathspecs.is_empty()
-                || pathspecs
-                    .iter()
-                    .any(|pathspec| literal_pathspec_matches(pathspec, &change.path)))
-    }) {
-        by_path
-            .entry(change.path.clone())
-            .or_insert(GitFileResponse {
-                status: "A".into(),
-                path: change.path,
-                is_untracked: true,
-            });
-    }
-    Ok(GitComparisonResponse {
-        files: by_path.into_values().collect(),
-    })
+    Ok(parse_name_status(&response.output))
 }
 
-/// Matches a repository-relative status path against a literal pathspec. As in
-/// Git, naming a directory also covers everything below it, and `.` or empty
-/// path components do not change the pathspec.
-fn literal_pathspec_matches(pathspec: &str, path: &str) -> bool {
-    let components = pathspec
-        .split('/')
-        .filter(|component| !component.is_empty() && *component != ".")
-        .collect::<Vec<_>>();
-    if components.is_empty() {
-        return true;
+fn comparison_untracked_for_pathspec(
+    command_root: &str,
+    pathspecs: &[String],
+) -> Result<Vec<GitFileResponse>, CoreError> {
+    let mut arguments = vec![
+        "-c".to_string(),
+        "core.quotepath=false".to_string(),
+        "--literal-pathspecs".to_string(),
+        "ls-files".to_string(),
+        "--others".to_string(),
+        "--exclude-standard".to_string(),
+        "-z".to_string(),
+        "--".to_string(),
+    ];
+    arguments.extend(pathspecs.iter().cloned());
+    let response = readonly_command(GitCommandRequest {
+        root: command_root.to_string(),
+        arguments,
+        input: None,
+    })?;
+    if response.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Git comparison failed")
+                .with_details(response.output),
+        );
     }
-    let pathspec = components.join("/");
-    path == pathspec
-        || path
-            .strip_prefix(&pathspec)
-            .is_some_and(|rest| rest.starts_with('/'))
+    Ok(response
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| GitFileResponse {
+            status: "A".into(),
+            path: path.to_string(),
+            is_untracked: true,
+        })
+        .collect())
+}
+
+/// Counts normalized non-root path components so exact-path comparisons can drop
+/// descendants of a same-named former directory without rejecting Git's Unicode
+/// or case normalization.
+fn normalized_path_depth(path: &str) -> usize {
+    path.split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .count()
+}
+
+fn filter_exact_depth(files: Vec<GitFileResponse>, depth: usize) -> Vec<GitFileResponse> {
+    files
+        .into_iter()
+        .filter(|file| normalized_path_depth(&file.path) == depth)
+        .collect()
 }
 
 pub(crate) fn commit_selected_paths(
@@ -704,5 +786,33 @@ pub(crate) fn required_text(value: Option<&str>, label: &str) -> Result<String, 
             ErrorCode::InvalidRequest,
             format!("Missing or invalid Git {label}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_depth_keeps_normalized_unicode_matches_and_drops_descendants() {
+        let depth = normalized_path_depth("./dir/cafe\u{0301}.txt");
+        assert_eq!(depth, 2);
+        let kept = filter_exact_depth(
+            vec![
+                GitFileResponse {
+                    status: "M".into(),
+                    path: "dir/caf\u{00e9}.txt".into(),
+                    is_untracked: false,
+                },
+                GitFileResponse {
+                    status: "D".into(),
+                    path: "dir/caf\u{00e9}.txt/nested.txt".into(),
+                    is_untracked: false,
+                },
+            ],
+            depth,
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, "dir/caf\u{00e9}.txt");
     }
 }

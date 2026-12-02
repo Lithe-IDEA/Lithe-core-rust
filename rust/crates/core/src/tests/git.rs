@@ -349,6 +349,124 @@ fn git_comparison_pathspecs_limit_tracked_and_untracked_files() {
 }
 
 #[test]
+fn git_comparison_exact_paths_exclude_same_named_directory_contents() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = temporary_root("comparison-exact-paths");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let run = |arguments: &[&str]| {
+        let result = Command::new("git")
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{:?}: {}",
+            arguments,
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["init", "--template=", "-q"]);
+    run(&["config", "core.autocrlf", "false"]);
+    run(&["config", "user.name", "Lithe Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    fs::create_dir_all(root.join("z-target.txt")).unwrap();
+    fs::write(root.join("z-target.txt/nested.txt"), "nested\n").unwrap();
+    fs::create_dir_all(root.join("u-target.txt")).unwrap();
+    fs::write(root.join("u-target.txt/nested.txt"), "nested\n").unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/other.txt"), "before\n").unwrap();
+    run(&["add", "."]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "directories"]);
+    run(&["branch", "dir-branch"]);
+
+    // Replace both directories with regular files (one tracked, one untracked).
+    fs::remove_dir_all(root.join("z-target.txt")).unwrap();
+    fs::remove_dir_all(root.join("u-target.txt")).unwrap();
+    fs::write(root.join("z-target.txt"), "tracked\n").unwrap();
+    run(&["add", "z-target.txt"]);
+    run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "tracked file",
+    ]);
+    fs::write(root.join("z-target.txt"), "tracked-edit\n").unwrap();
+    fs::write(root.join("u-target.txt"), "untracked\n").unwrap();
+    fs::write(root.join("sub/other.txt"), "after\n").unwrap();
+
+    // Without exactPaths, pathspecs include the former directory's nested entry.
+    let broad: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-broad",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "dir-branch",
+                "includeUntracked": true,
+                "pathspecs": ["z-target.txt"],
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(broad["ok"], true, "{broad}");
+    assert_eq!(broad["data"]["files"].as_array().unwrap().len(), 2);
+
+    // With exactPaths, tracked and untracked files match while z-target.txt/nested.txt is excluded,
+    // even when combined with a deeper pathspec (sub/other.txt).
+    let exact: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "dir-branch",
+                "includeUntracked": true,
+                "pathspecs": ["z-target.txt", "u-target.txt", "sub/other.txt"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(exact["ok"], true, "{exact}");
+    let files = exact["data"]["files"].as_array().unwrap();
+    let paths: Vec<_> = files
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["sub/other.txt", "u-target.txt", "z-target.txt"]);
+    assert_eq!(files[1]["isUntracked"], true);
+
+    for invalid_pathspecs in [serde_json::json!([]), serde_json::json!(["."])] {
+        let invalid: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({
+                "id": "comparison-exact-invalid",
+                "command": "git.comparison",
+                "payload": {
+                    "root": root,
+                    "reference": "dir-branch",
+                    "pathspecs": invalid_pathspecs,
+                    "exactPaths": true,
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(invalid["ok"], false, "{invalid}");
+        assert_eq!(invalid["error"]["code"], "invalid_request");
+    }
+}
+
+#[test]
 fn git_status_returns_contract_shape() {
     let root = temporary_root("git");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");

@@ -2180,7 +2180,11 @@ range comparisons.
 files. Optional `pathspecs` limit both sides of the comparison as literal
 repository-relative paths; naming a directory covers the paths below it, `.`
 names the repository root, and empty or `.` path components are normalized as
-in Git. They remain repository-relative when `root` is a subdirectory of the
+in Git. Optional `exactPaths: true` restricts each pathspec to exact entries at
+that pathspec's depth (excluding descendants when the compared reference has a
+directory at the same path) while preserving Git's repository path normalization
+(`core.precomposeUnicode`, `core.ignorecase`); it requires at least one non-root
+pathspec. They remain repository-relative when `root` is a subdirectory of the
 repository, and they also limit two-reference tree comparisons in bare
 repositories. Omitting the list keeps the whole-repository response. `includeUntracked: true`
 adds untracked worktree files with status `A` and `isUntracked: true`,
