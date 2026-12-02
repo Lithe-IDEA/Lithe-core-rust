@@ -10,11 +10,13 @@
 //! Core knows no agent: every agent-specific name, argument, protocol and file
 //! layout comes from a plugin manifest and its backend.
 //!
-//! The host drives the runtime with three command families. `agents.*`
+//! The host drives the runtime with four command families. `agents.*`
 //! covers the catalog of declared agents and the live sessions;
 //! `agentSessions.*` covers the local session records; `agentLibrary.*`
 //! covers Lithe's library of MCP servers, hooks, skills and instructions and
-//! applies them to the agents' own configuration (the `library` module). Backends reach it with
+//! applies them to the agents' own configuration (the `library` module);
+//! `agentProviders.*` reads and changes an agent's model, model providers
+//! and profiles through the same staged copy. Backends reach it with
 //! `lithe/host/agents/*` requests, which the engine hands to the installed
 //! [`AgentHost`] and which never reach the host application.
 //!
@@ -101,6 +103,13 @@ pub const AGENT_LIBRARY_COMMANDS: &[&str] = &[
     "agentLibrary.removeSkill",
 ];
 
+/// The commands of the `agentProviders.*` family.
+pub const AGENT_PROVIDER_COMMANDS: &[&str] = &[
+    "agentProviders.read",
+    "agentProviders.apply",
+    "agentProviders.restore",
+];
+
 /// The agent catalog, the live sessions, the session records and the
 /// agent library.
 pub(crate) struct Runtime {
@@ -170,6 +179,9 @@ impl Runtime {
             "agentLibrary.apply" => self.library.apply(self, payload),
             "agentLibrary.importSkill" => self.library.import_skill(self, payload),
             "agentLibrary.removeSkill" => self.library.remove_skill(self, payload),
+            "agentProviders.read" => self.library.read_providers(self, payload),
+            "agentProviders.apply" => self.library.apply_providers(self, payload),
+            "agentProviders.restore" => self.library.restore_providers(self, payload),
             _ => Err(CoreError::new(
                 ErrorCode::NotSupported,
                 format!("Unknown agent command {command}."),

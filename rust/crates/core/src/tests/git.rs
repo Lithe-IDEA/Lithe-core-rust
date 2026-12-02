@@ -230,6 +230,346 @@ fn git_comparison_can_include_untracked_worktree_files() {
 }
 
 #[test]
+fn git_comparison_pathspecs_limit_tracked_and_untracked_files() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = temporary_root("comparison-pathspecs");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let run = |arguments: &[&str]| {
+        let result = Command::new("git")
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{:?}: {}",
+            arguments,
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["init", "--template=", "-q"]);
+    run(&["config", "core.autocrlf", "false"]);
+    run(&["config", "user.name", "Lithe Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    fs::write(root.join("a-first.txt"), "before\n").unwrap();
+    fs::write(root.join("z-target.txt"), "before\n").unwrap();
+    run(&["add", "a-first.txt", "z-target.txt"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "initial"]);
+    fs::write(root.join("a-first.txt"), "committed\n").unwrap();
+    fs::write(root.join("z-target.txt"), "committed\n").unwrap();
+    run(&["add", "a-first.txt", "z-target.txt"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "committed"]);
+    fs::write(root.join("a-first.txt"), "after\n").unwrap();
+    fs::write(root.join("z-target.txt"), "after\n").unwrap();
+    fs::write(root.join("a-untracked.txt"), "new\n").unwrap();
+    fs::create_dir(root.join("subdirectory")).unwrap();
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/comparison-pathspecs-v1.json"
+    ))
+    .unwrap();
+    let mut payload = fixture["request"].clone();
+    payload["root"] = serde_json::json!(root);
+    let response: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-pathspecs", "command": "git.comparison", "payload": payload
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["data"]["files"], fixture["expected"]);
+
+    let compare_paths = |command_root: std::path::PathBuf, pathspecs: &[&str]| {
+        let response: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({
+                "id": "comparison-pathspecs-normalized",
+                "command": "git.comparison",
+                "payload": {
+                    "root": command_root,
+                    "reference": "HEAD",
+                    "includeUntracked": true,
+                    "pathspecs": pathspecs,
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        response["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        compare_paths(root.clone(), &["."]),
+        vec!["a-first.txt", "a-untracked.txt", "z-target.txt"]
+    );
+    assert_eq!(
+        compare_paths(root.clone(), &["./z-target.txt"]),
+        vec!["z-target.txt"]
+    );
+    assert_eq!(
+        compare_paths(root.clone(), &["a-untracked.txt/."]),
+        vec!["a-untracked.txt"]
+    );
+    assert_eq!(
+        compare_paths(root.join("subdirectory"), &["."]),
+        vec!["a-first.txt", "a-untracked.txt", "z-target.txt"]
+    );
+
+    run(&["clone", "--bare", ".", "bare"]);
+    let bare_response: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-pathspecs-bare",
+            "command": "git.comparison",
+            "payload": {
+                "root": root.join("bare"),
+                "reference": "HEAD~1..HEAD",
+                "pathspecs": ["z-target.txt"],
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(bare_response["ok"], true, "{bare_response}");
+    assert_eq!(
+        bare_response["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        vec!["z-target.txt"]
+    );
+}
+
+#[test]
+fn git_comparison_exact_paths_exclude_same_named_directory_contents() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = temporary_root("comparison-exact-paths");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let run = |arguments: &[&str]| {
+        let result = Command::new("git")
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{:?}: {}",
+            arguments,
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["init", "--template=", "-q"]);
+    run(&["config", "core.autocrlf", "false"]);
+    run(&["config", "user.name", "Lithe Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    fs::create_dir_all(root.join("z-target.txt")).unwrap();
+    fs::write(root.join("z-target.txt/nested.txt"), "nested\n").unwrap();
+    fs::create_dir_all(root.join("u-target.txt")).unwrap();
+    fs::write(root.join("u-target.txt/nested.txt"), "nested\n").unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/other.txt"), "before\n").unwrap();
+    run(&["add", "."]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "directories"]);
+    run(&["branch", "dir-branch"]);
+
+    // Replace both directories with regular files (one tracked, one untracked).
+    fs::remove_dir_all(root.join("z-target.txt")).unwrap();
+    fs::remove_dir_all(root.join("u-target.txt")).unwrap();
+    fs::write(root.join("z-target.txt"), "tracked\n").unwrap();
+    run(&["add", "z-target.txt"]);
+    run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "tracked file",
+    ]);
+    fs::write(root.join("z-target.txt"), "tracked-edit\n").unwrap();
+    fs::write(root.join("u-target.txt"), "untracked\n").unwrap();
+    fs::write(root.join("sub/other.txt"), "after\n").unwrap();
+
+    // Without exactPaths, pathspecs include the former directory's nested entry.
+    let broad: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-broad",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "dir-branch",
+                "includeUntracked": true,
+                "pathspecs": ["z-target.txt"],
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(broad["ok"], true, "{broad}");
+    assert_eq!(broad["data"]["files"].as_array().unwrap().len(), 2);
+
+    // With exactPaths, tracked and untracked files match while z-target.txt/nested.txt is excluded,
+    // even when combined with a deeper pathspec (sub/other.txt).
+    let exact: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "dir-branch",
+                "includeUntracked": true,
+                "pathspecs": ["z-target.txt", "u-target.txt", "sub/other.txt"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(exact["ok"], true, "{exact}");
+    let files = exact["data"]["files"].as_array().unwrap();
+    let paths: Vec<_> = files
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["sub/other.txt", "u-target.txt", "z-target.txt"]);
+    assert_eq!(files[1]["isUntracked"], true);
+
+    for invalid_pathspecs in [serde_json::json!([]), serde_json::json!(["."])] {
+        let invalid: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({
+                "id": "comparison-exact-invalid",
+                "command": "git.comparison",
+                "payload": {
+                    "root": root,
+                    "reference": "dir-branch",
+                    "pathspecs": invalid_pathspecs,
+                    "exactPaths": true,
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(invalid["ok"], false, "{invalid}");
+        assert_eq!(invalid["error"]["code"], "invalid_request");
+    }
+
+    // Selecting both endpoints of a rename with exactPaths keeps the rename pairing.
+    fs::write(root.join("old.txt"), "same content\n").unwrap();
+    run(&["add", "old.txt"]);
+    run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "before rename",
+    ]);
+    run(&["mv", "old.txt", "new.txt"]);
+    let rename: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-rename",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "HEAD",
+                "pathspecs": ["old.txt", "new.txt"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(rename["ok"], true, "{rename}");
+    let rename_files = rename["data"]["files"].as_array().unwrap();
+    assert_eq!(rename_files.len(), 1);
+    assert!(rename_files[0]["status"].as_str().unwrap().starts_with('R'));
+    assert_eq!(rename_files[0]["path"], "new.txt");
+
+    // With core.ignorecase=2 (nonstandard Git bool), differently cased exact pathspecs match.
+    run(&["config", "core.ignorecase", "2"]);
+    fs::write(root.join("Readme.md"), "before\n").unwrap();
+    run(&["add", "Readme.md"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "case file"]);
+    fs::write(root.join("Readme.md"), "after\n").unwrap();
+    fs::write(root.join("OtherCase.txt"), "untracked\n").unwrap();
+    let icase: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-icase",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "HEAD",
+                "includeUntracked": true,
+                "pathspecs": ["README.md", "OTHERCASE.TXT"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(icase["ok"], true, "{icase}");
+    let icase_paths: Vec<_> = icase["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(icase_paths, vec!["OtherCase.txt", "Readme.md"]);
+
+    // Moving a selected file under another selected path emits a deletion when destination is unselected.
+    run(&["config", "core.ignorecase", "false"]);
+    fs::write(root.join("docs-slot"), "slot\n").unwrap();
+    fs::write(
+        root.join("notes.md"),
+        "note body to keep rename detection high\n",
+    )
+    .unwrap();
+    run(&["add", "docs-slot", "notes.md"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "move source"]);
+    run(&["branch", "before-move"]);
+    fs::remove_file(root.join("docs-slot")).unwrap();
+    fs::create_dir_all(root.join("docs-slot")).unwrap();
+    run(&["mv", "notes.md", "docs-slot/index.md"]);
+    let moved: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-moved-source",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "before-move",
+                "pathspecs": ["docs-slot", "notes.md"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(
+        moved["data"]["files"],
+        serde_json::json!([
+            { "path": "docs-slot", "status": "D" },
+            { "path": "notes.md", "status": "D" },
+        ])
+    );
+}
+
+#[test]
 fn git_status_returns_contract_shape() {
     let root = temporary_root("git");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");

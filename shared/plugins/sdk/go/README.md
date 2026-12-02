@@ -696,6 +696,32 @@ and gives each call 10 seconds.
   `origin: "agent"`; it never opens credential files. `edit` writes only
   the file at `staging`.
 
+An agent may also declare
+[`configuration.providers`](../../contract/v1/README.md#models-and-providers)
+with a `read` function, an optional `edit` function and the `operations`
+`edit` makes. They are ordinary plugin functions too, registered the same
+way, with the same 10 seconds and the same `agents.configuration` permission:
+
+- `providers.read` receives `{agentID, files: [{id, path, exists}]}` and
+  answers `{format: "litheAgentProviders", version: 0, ...}`: the model,
+  provider and profile in use, the providers, profiles, account label, other
+  environment variable names and the file `targets` of each kind of change.
+- `providers.edit` receives `{agentID, file: {id, staging, exists}, change}`,
+  where `change.op` is one of the declared `operations`, changes only the
+  file at `staging` and answers
+  `{format: "litheAgentProvidersEdit", version: 0, changed}`.
+- Keys are write-only: a `change` may carry a `key` (or `clearKey`) for
+  `edit` to write, and `read` reports only `keySet`, never the value; no
+  answer, error or log carries a key. Headers and query parameters are
+  reported by name only; a `baseUrl` has no user, password, query or
+  fragment. Neither function opens a CLI's credential files (such as
+  `auth.json` or `.credentials.json`) or the system keychain. Core refuses
+  any answer that breaks these rules.
+- With `listKeptBy: "lithe"`, Lithe keeps the saved providers and the
+  plugin keeps their keys with `lithe/host/credentials/*` under the
+  `credentials.store` permission; see the contract for the extra `change`
+  fields.
+
 ## Testing
 
 Run these from this directory:

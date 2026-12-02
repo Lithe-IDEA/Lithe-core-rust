@@ -639,6 +639,92 @@ fn skill_front_matter_and_instruction_text_are_read_as_written() {
 }
 
 #[test]
+fn library_read_filters_and_sorts_item_keys_and_keeps_the_library_whole() {
+    let test = LibraryTest::new("library filters", CONFIGURATION_GRANTS);
+    test.save(library_with(
+        json!([
+            { "name": "beta-web", "transport": "http", "url": "https://beta.example.test/mcp" },
+            { "name": "alpha-docs", "transport": "stdio", "command": "alpha-docs" },
+            { "name": "Alpha-files", "transport": "stdio", "command": "alpha-files" }
+        ]),
+        json!([
+            { "id": "check-on-stop", "event": "Stop", "command": "beta-check" },
+            { "id": "guard", "event": "PreToolUse", "command": "alpha-guard", "matcher": "Write" }
+        ]),
+    ));
+    let (changed, logs) = capture::run(false, || {
+        test.apply(json!({ "category": "mcpServers", "op": "put", "name": "beta-web" }))
+    });
+    assert!(changed);
+    assert!(
+        logs.iter()
+            .any(|log| log.event == "agent.library.change_applied"
+                && log.fields.contains_key("duration_ms")),
+        "the change is logged with its duration"
+    );
+    assert!(test.apply(json!({ "category": "hooks", "op": "put", "id": "guard" })));
+
+    let whole = test.read();
+    assert!(
+        whole.get("matches").is_none(),
+        "without filters the answer is as before"
+    );
+    let read = |request: Value| test.harness.run("agentLibrary.read", request);
+    let filtered = read(json!({ "query": "ALPHA" }));
+    assert_eq!(
+        filtered["library"], whole["library"],
+        "the library stays whole"
+    );
+    assert_eq!(filtered["states"], whole["states"]);
+    assert_eq!(
+        filtered["matches"],
+        json!({ "mcpServers": ["alpha-docs", "Alpha-files"], "hooks": ["guard"], "skills": [] }),
+        "without a sort the library order is kept; hooks match their command"
+    );
+    assert_eq!(
+        read(json!({ "query": "write" }))["matches"]["hooks"],
+        json!(["guard"]),
+        "a hook's matcher is searched"
+    );
+    assert_eq!(
+        read(json!({ "agent": AGENT_KEY, "presence": "present" }))["matches"],
+        json!({ "mcpServers": ["beta-web"], "hooks": ["guard"], "skills": [] })
+    );
+    assert_eq!(
+        read(json!({ "agent": AGENT_KEY, "presence": "missing", "sort": "name" }))["matches"],
+        json!({ "mcpServers": ["alpha-docs", "Alpha-files"], "hooks": ["check-on-stop"], "skills": [] })
+    );
+    assert_eq!(
+        read(json!({ "sort": "name" }))["matches"]["mcpServers"],
+        json!(["alpha-docs", "Alpha-files", "beta-web"])
+    );
+    assert_eq!(
+        read(json!({ "sort": "agentCount" }))["matches"]["mcpServers"],
+        json!(["beta-web", "alpha-docs", "Alpha-files"])
+    );
+
+    let refused = |request: Value| test.harness.refused("agentLibrary.read", request);
+    assert_eq!(
+        refused(json!({ "agent": AGENT_KEY })),
+        "agentLibrary.invalidFilter"
+    );
+    assert_eq!(
+        refused(json!({ "presence": "present" })),
+        "agentLibrary.invalidFilter"
+    );
+    assert_eq!(
+        refused(json!({ "query": "a".repeat(257) })),
+        "agentLibrary.invalidFilter"
+    );
+    assert_eq!(
+        refused(json!({ "agent": "dev.lithe.test.agents/absent", "presence": "present" })),
+        "agentLibrary.unknownAgent"
+    );
+    assert_eq!(refused(json!({ "sort": "size" })), "agents.invalidPayload");
+    assert_eq!(refused(json!({ "limit": 1 })), "agents.invalidPayload");
+}
+
+#[test]
 fn malformed_requests_and_a_damaged_library_file_are_refused_each_with_its_own_code() {
     let test = LibraryTest::new("library refusals", CONFIGURATION_GRANTS);
     assert_eq!(

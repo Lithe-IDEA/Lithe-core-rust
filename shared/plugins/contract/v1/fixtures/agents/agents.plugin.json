@@ -81,7 +81,18 @@
           }
         ],
         "read": "example.configuration.read",
-        "edit": "example.configuration.edit"
+        "edit": "example.configuration.edit",
+        "providers": {
+          "read": "example.providers.read",
+          "edit": "example.providers.edit",
+          "operations": [
+            "addProvider",
+            "updateProvider",
+            "removeProvider",
+            "setModel",
+            "setProvider"
+          ]
+        }
       }
     }
   ],

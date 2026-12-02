@@ -262,17 +262,127 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
     )?
     .ok_or_else(|| CoreError::new(ErrorCode::InvalidRequest, "Missing Git reference"))?;
     validate_revision(&reference)?;
+    let platform = lithe_platform::Platform::HOST;
+    let pathspecs = if request.pathspecs.is_empty() {
+        Vec::new()
+    } else {
+        validate_paths(&request.pathspecs)?
+            .into_iter()
+            .map(|pathspec| normalize_comparison_pathspec(&pathspec, platform))
+            .collect()
+    };
+    if request.exact_paths
+        && (pathspecs.is_empty() || pathspecs.iter().any(|pathspec| pathspec == "."))
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Exact path comparison requires at least one non-root pathspec",
+        ));
+    }
+    let command_root = if pathspecs.is_empty() || repository_is_bare(&root)? {
+        root.clone()
+    } else {
+        repository_root(&root)?.to_string_lossy().into_owned()
+    };
+    let ignore_case = !pathspecs.is_empty() && git_bool_config(&command_root, "core.ignorecase")?;
+    let git_pathspecs: Vec<String> = pathspecs
+        .iter()
+        .map(|pathspec| format_literal_pathspec(pathspec, ignore_case))
+        .collect();
+    let diff_entries = comparison_diff(&command_root, &reference, &git_pathspecs)?;
+    let precompose_unicode = if request.exact_paths {
+        git_bool_config(&command_root, "core.precomposeunicode")?
+    } else {
+        false
+    };
+    let exact_keys: std::collections::HashSet<String> = if request.exact_paths {
+        pathspecs
+            .iter()
+            .map(|pathspec| {
+                canonical_comparison_key(pathspec, platform, ignore_case, precompose_unicode)
+            })
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let files = filter_comparison_diff_entries(
+        diff_entries,
+        request.exact_paths,
+        &exact_keys,
+        ignore_case,
+        precompose_unicode,
+    );
+    if !request.include_untracked {
+        return Ok(GitComparisonResponse { files });
+    }
+    let mut by_path = std::collections::BTreeMap::new();
+    for file in files {
+        by_path.insert(file.path.clone(), file);
+    }
+    if pathspecs.is_empty() {
+        let snapshot = status(GitStatusRequest {
+            root,
+            include_index_only_changes: false,
+            repository_roots: Vec::new(),
+            summarize_untracked_directories: false,
+        })?;
+        for change in snapshot
+            .changes
+            .into_iter()
+            .filter(|change| change.untracked)
+        {
+            by_path
+                .entry(change.path.clone())
+                .or_insert(GitFileResponse {
+                    status: "A".into(),
+                    path: change.path,
+                    is_untracked: true,
+                });
+        }
+    } else {
+        for file in comparison_untracked_for_pathspec(&command_root, &git_pathspecs)? {
+            if !request.exact_paths
+                || exact_keys.contains(&canonical_comparison_key(
+                    &file.path,
+                    lithe_platform::Platform::Unix,
+                    ignore_case,
+                    precompose_unicode,
+                ))
+            {
+                by_path.entry(file.path.clone()).or_insert(file);
+            }
+        }
+    }
+    Ok(GitComparisonResponse {
+        files: by_path.into_values().collect(),
+    })
+}
+
+struct ComparisonDiffEntry {
+    status: String,
+    previous_path: Option<String>,
+    path: String,
+}
+
+fn comparison_diff(
+    command_root: &str,
+    reference: &str,
+    git_pathspecs: &[String],
+) -> Result<Vec<ComparisonDiffEntry>, CoreError> {
+    let mut arguments = vec![
+        "-c".to_string(),
+        "core.quotepath=false".to_string(),
+        "diff".to_string(),
+        "--name-status".to_string(),
+        "--find-renames".to_string(),
+        "-z".to_string(),
+        reference.to_string(),
+        "--".to_string(),
+    ];
+    arguments.extend(git_pathspecs.iter().cloned());
     let response = readonly_command(GitCommandRequest {
-        root: root.clone(),
-        arguments: vec![
-            "-c".to_string(),
-            "core.quotepath=false".to_string(),
-            "diff".to_string(),
-            "--name-status".to_string(),
-            "--find-renames".to_string(),
-            reference,
-            "--".to_string(),
-        ],
+        root: command_root.to_string(),
+        arguments,
         input: None,
     })?;
     if response.exit_code != 0 {
@@ -281,36 +391,232 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
                 .with_details(response.output),
         );
     }
-    let files = parse_name_status(&response.output);
-    if !request.include_untracked {
-        return Ok(GitComparisonResponse { files });
+    Ok(parse_comparison_name_status_nul(&response.stdout))
+}
+
+fn parse_comparison_name_status_nul(output: &str) -> Vec<ComparisonDiffEntry> {
+    let mut entries = Vec::new();
+    let mut parts = output.split('\0');
+    while let Some(status) = parts.next() {
+        if status.is_empty() {
+            continue;
+        }
+        if status.starts_with('R') || status.starts_with('C') {
+            let Some(previous) = parts.next() else {
+                break;
+            };
+            let Some(path) = parts.next() else {
+                break;
+            };
+            if !path.is_empty() {
+                entries.push(ComparisonDiffEntry {
+                    status: status.to_string(),
+                    previous_path: (!previous.is_empty()).then(|| previous.to_string()),
+                    path: path.to_string(),
+                });
+            }
+        } else if let Some(path) = parts.next() {
+            if !path.is_empty() {
+                entries.push(ComparisonDiffEntry {
+                    status: status.to_string(),
+                    previous_path: None,
+                    path: path.to_string(),
+                });
+            }
+        }
     }
-    let snapshot = status(GitStatusRequest {
-        root,
-        include_index_only_changes: false,
-        repository_roots: Vec::new(),
-        summarize_untracked_directories: false,
+    entries
+}
+
+fn filter_comparison_diff_entries(
+    entries: Vec<ComparisonDiffEntry>,
+    exact_paths: bool,
+    exact_keys: &std::collections::HashSet<String>,
+    ignore_case: bool,
+    precompose_unicode: bool,
+) -> Vec<GitFileResponse> {
+    if !exact_paths {
+        return entries
+            .into_iter()
+            .map(|entry| GitFileResponse {
+                status: entry.status,
+                path: entry.path,
+                is_untracked: false,
+            })
+            .collect();
+    }
+    let is_exact = |path: &str| {
+        exact_keys.contains(&canonical_comparison_key(
+            path,
+            lithe_platform::Platform::Unix,
+            ignore_case,
+            precompose_unicode,
+        ))
+    };
+    let mut by_path = std::collections::BTreeMap::new();
+    for entry in entries {
+        if let Some(previous) = entry.previous_path {
+            let previous_match = is_exact(&previous);
+            let path_match = is_exact(&entry.path);
+            if entry.status.starts_with('R') {
+                match (previous_match, path_match) {
+                    (true, true) => {
+                        by_path.insert(
+                            entry.path.clone(),
+                            GitFileResponse {
+                                status: entry.status,
+                                path: entry.path,
+                                is_untracked: false,
+                            },
+                        );
+                    }
+                    (true, false) => {
+                        by_path.insert(
+                            previous.clone(),
+                            GitFileResponse {
+                                status: "D".into(),
+                                path: previous,
+                                is_untracked: false,
+                            },
+                        );
+                    }
+                    (false, true) => {
+                        by_path.insert(
+                            entry.path.clone(),
+                            GitFileResponse {
+                                status: "A".into(),
+                                path: entry.path,
+                                is_untracked: false,
+                            },
+                        );
+                    }
+                    (false, false) => {}
+                }
+            } else if path_match {
+                by_path.insert(
+                    entry.path.clone(),
+                    GitFileResponse {
+                        status: "A".into(),
+                        path: entry.path,
+                        is_untracked: false,
+                    },
+                );
+            }
+        } else if is_exact(&entry.path) {
+            by_path.insert(
+                entry.path.clone(),
+                GitFileResponse {
+                    status: entry.status,
+                    path: entry.path,
+                    is_untracked: false,
+                },
+            );
+        }
+    }
+    by_path.into_values().collect()
+}
+
+fn comparison_untracked_for_pathspec(
+    command_root: &str,
+    git_pathspecs: &[String],
+) -> Result<Vec<GitFileResponse>, CoreError> {
+    let mut arguments = vec![
+        "-c".to_string(),
+        "core.quotepath=false".to_string(),
+        "ls-files".to_string(),
+        "--others".to_string(),
+        "--exclude-standard".to_string(),
+        "-z".to_string(),
+        "--".to_string(),
+    ];
+    arguments.extend(git_pathspecs.iter().cloned());
+    let response = readonly_command(GitCommandRequest {
+        root: command_root.to_string(),
+        arguments,
+        input: None,
     })?;
-    let mut by_path: std::collections::BTreeMap<_, _> = files
-        .into_iter()
-        .map(|file| (file.path.clone(), file))
-        .collect();
-    for change in snapshot
-        .changes
-        .into_iter()
-        .filter(|change| change.untracked)
-    {
-        by_path
-            .entry(change.path.clone())
-            .or_insert(GitFileResponse {
-                status: "A".into(),
-                path: change.path,
-                is_untracked: true,
-            });
+    if response.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Git comparison failed")
+                .with_details(response.output),
+        );
     }
-    Ok(GitComparisonResponse {
-        files: by_path.into_values().collect(),
-    })
+    Ok(response
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| GitFileResponse {
+            status: "A".into(),
+            path: path.to_string(),
+            is_untracked: true,
+        })
+        .collect())
+}
+
+fn normalize_comparison_pathspec(pathspec: &str, platform: lithe_platform::Platform) -> String {
+    let separated = lithe_platform::paths::slash_separated(pathspec, platform);
+    let components: Vec<_> = separated
+        .split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
+    if components.is_empty() {
+        ".".to_string()
+    } else {
+        components.join("/")
+    }
+}
+
+fn format_literal_pathspec(pathspec: &str, ignore_case: bool) -> String {
+    if ignore_case {
+        format!(":(literal,icase){pathspec}")
+    } else {
+        format!(":(literal){pathspec}")
+    }
+}
+
+fn git_bool_config(root: &str, key: &str) -> Result<bool, CoreError> {
+    let root = validate_root(root)?;
+    let arguments = [
+        "config".to_string(),
+        "--type=bool".to_string(),
+        "--get".to_string(),
+        key.to_string(),
+    ];
+    let configured =
+        capture_git_with_options(&root, &arguments, None, true)?.into_command_response(&arguments);
+    if configured.exit_code == 1 {
+        return Ok(false);
+    }
+    if configured.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Could not read Git configuration")
+                .with_details(configured.output),
+        );
+    }
+    Ok(configured.output.trim() == "true")
+}
+
+/// Builds the exact-comparison lookup key matching the repository's configured
+/// case sensitivity and Unicode composition behavior.
+fn canonical_comparison_key(
+    path: &str,
+    platform: lithe_platform::Platform,
+    ignore_case: bool,
+    precompose_unicode: bool,
+) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    let normalized = normalize_comparison_pathspec(path, platform);
+    let composed = if precompose_unicode {
+        normalized.nfc().collect::<String>()
+    } else {
+        normalized
+    };
+    if ignore_case {
+        composed.to_lowercase()
+    } else {
+        composed
+    }
 }
 
 pub(crate) fn commit_selected_paths(
@@ -670,5 +976,79 @@ pub(crate) fn required_text(value: Option<&str>, label: &str) -> Result<String, 
             ErrorCode::InvalidRequest,
             format!("Missing or invalid Git {label}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_comparison_key_respects_unicode_and_case_flags() {
+        use lithe_platform::Platform;
+
+        assert_eq!(
+            normalize_comparison_pathspec("./draft.txt/.", Platform::Unix),
+            "draft.txt"
+        );
+        assert_eq!(
+            normalize_comparison_pathspec(r".\README.md", Platform::Windows),
+            "README.md"
+        );
+        assert_eq!(
+            normalize_comparison_pathspec(r".\README.md", Platform::Unix),
+            r".\README.md"
+        );
+        assert_eq!(
+            canonical_comparison_key("./dir/cafe\u{0301}.txt", Platform::Unix, false, true),
+            canonical_comparison_key("dir/caf\u{00e9}.txt", Platform::Unix, false, true)
+        );
+        assert_ne!(
+            canonical_comparison_key("dir/cafe\u{0301}.txt", Platform::Unix, false, false),
+            canonical_comparison_key("dir/caf\u{00e9}.txt", Platform::Unix, false, false)
+        );
+        assert_eq!(
+            canonical_comparison_key("README.md", Platform::Unix, true, false),
+            canonical_comparison_key("Readme.md", Platform::Unix, true, false)
+        );
+        assert_ne!(
+            canonical_comparison_key("README.md", Platform::Unix, false, false),
+            canonical_comparison_key("Readme.md", Platform::Unix, false, false)
+        );
+    }
+
+    #[test]
+    fn exact_comparison_filter_preserves_renames_and_quoted_paths() {
+        let exact_keys: std::collections::HashSet<String> = [
+            "alpha.md",
+            "beta.md",
+            "notes.md",
+            "target.md",
+            "draft\"one.txt",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let raw = concat!(
+            "R100\0alpha.md\0beta.md\0",
+            "R100\0notes.md\0docs/index.md\0",
+            "R100\0other.md\0target.md\0",
+            "M\0draft\"one.txt\0"
+        );
+        let entries = parse_comparison_name_status_nul(raw);
+        let filtered: Vec<_> =
+            filter_comparison_diff_entries(entries, true, &exact_keys, false, false)
+                .into_iter()
+                .map(|file| (file.status, file.path, file.is_untracked))
+                .collect();
+        assert_eq!(
+            filtered,
+            vec![
+                ("R100".to_string(), "beta.md".to_string(), false),
+                ("M".to_string(), "draft\"one.txt".to_string(), false),
+                ("D".to_string(), "notes.md".to_string(), false),
+                ("A".to_string(), "target.md".to_string(), false),
+            ]
+        );
     }
 }

@@ -9,12 +9,12 @@
 | 项目 | 内容 |
 | --- | --- |
 | 清单字段 | `agents[]`：`{id, displayName, icon?, tool, native?, acp?, terminal?, update?, sessionSources?, configuration?}`，每个插件最多 8 个 |
-| 能力版本 | `agents` 0；有 Agent 声明 `native`、`sessionSources` 或带 `read` 的 `configuration` 时还需要 `backend` 0。`configuration`、`agents.configuration`、`native.imageTypes` 和提示附件是 `agents` 0 内的补充，不认识它们的 Core 拒绝这样的清单和带 `attachments` 的 `agents.prompt`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
+| 能力版本 | `agents` 0；有 Agent 声明 `native`、`sessionSources` 或带 `read`、`providers` 的 `configuration` 时还需要 `backend` 0。`configuration`、`agents.configuration`、`native.imageTypes`、提示附件、`configuration.providers` 和 `agentLibrary.read` 的筛选排序参数是 `agents` 0 内的补充，不认识它们的 Core 拒绝这样的清单、带 `attachments` 的 `agents.prompt` 和带筛选参数的 `agentLibrary.read`，也不回答 `agentProviders.*`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | API 编号 | API-45 |
 | 权限 | `agents.run`（有 Agent 就必须声明）；`agents.native`（有 `native`）；`agents.sessions.read`（有 `sessionSources`）；`agents.configuration`（有 `configuration`）；`agents.usage.read`（读用量汇总，需要后端，没有 Agent 的插件也可以声明）。多声明或少声明都会被拒绝 |
-| 激活事件 | 声明了 `native`、`sessionSources` 或带 `read` 的 `configuration` 的 Agent 必须有 `onAgent:<id>`，其他 Agent 不能有 |
+| 激活事件 | 声明了 `native`、`sessionSources` 或带 `read`、`providers` 的 `configuration` 的 Agent 必须有 `onAgent:<id>`，其他 Agent 不能有 |
 | 后端启动 | 只有终端形式的 Agent 不需要后端 |
-| 官方 SDK | [Rust](../../sdk/rust/README.md#native-agent-sessions)、[Go](../../sdk/go/README.md#native-agent-sessions)、[Node.js](../../sdk/node/README.md#native-agent-sessions)、[Java](../../sdk/java/README.md#native-agent-sessions) 的 `main` 源码都有原生会话接口（`onAgentSessions`，Rust 是 `on_agent_sessions`）和 `agents` 宿主服务（`write`、`report`、`usage`），随各 SDK 的下一次发布提供；已发布的 SDK 版本没有。`configuration` 的 `read` 和 `edit` 是普通插件函数，任何 SDK 版本都能注册，见各 SDK 的 Agent configuration functions 一节 |
+| 官方 SDK | [Rust](../../sdk/rust/README.md#native-agent-sessions)、[Go](../../sdk/go/README.md#native-agent-sessions)、[Node.js](../../sdk/node/README.md#native-agent-sessions)、[Java](../../sdk/java/README.md#native-agent-sessions) 的 `main` 源码都有原生会话接口（`onAgentSessions`，Rust 是 `on_agent_sessions`）和 `agents` 宿主服务（`write`、`report`、`usage`），随各 SDK 的下一次发布提供；已发布的 SDK 版本没有。`configuration` 的 `read`、`edit` 和 `providers` 的 `read`、`edit` 都是普通插件函数，任何 SDK 版本都能注册，见各 SDK 的 Agent configuration functions 一节 |
 | 安装审查 | 每种运行形式列成一条 `agent` 程序，每个会话来源列成一条 `agentSessions` 程序，声明了 `configuration` 的 Agent 列成一条 `agentConfiguration` 程序，用户安装前看到 CLI 会被怎样运行、哪些目录和文件会被读取或修改 |
 | Lithe 桌面端 | 接入中，尚未声明 `agents` |
 
@@ -58,6 +58,23 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 
 所有改动都只能由用户的操作发起；Core 只读写声明的路径；插件没有获得 `agents.configuration` 授权时，它的 Agent 以 `mayConfigure: false` 列出，Core 什么都不读、不改。命令见 Rust Core API 的 `agentLibrary.*`。
 
+`agentLibrary.read` 可以带可选参数 `query`（名称、描述等文字，忽略大小写）、`agent` 加 `presence`（`present` 或 `missing`，两者一起给）和 `sort`（`name` 或 `agentCount`）。不带参数时结果和以前完全一样；带了参数，资源库本身仍完整返回（`save` 要整份替换），另加 `matches`，按顺序列出留下的 MCP 服务器名、Hook `id` 和技能名。
+
+### 模型与模型供应商
+
+`configuration` 里再声明 `providers: {read, edit?, operations?, listKeptBy?}`，宿主就能显示 CLI 当前用的模型、可用的模型供应商、配置档和登录账号标签，并让用户修改。它和 MCP 服务器、Hooks 共用 `files`、`agents.configuration` 授权和暂存副本流程：
+
+- `read` 报告 `litheAgentProviders` 快照，每个值带来源层（`user`、`profile`、`default`、`environment`）和来源文件或变量名；`edit` 只改 Core 给的暂存副本，Core 再读一遍副本确认改动生效后原子替换。
+- `operations` 列出 `edit` 支持的操作（`addProvider`、`updateProvider`、`removeProvider`、`setProviderEnabled`、`setModel`、`setProvider`、`setProfile`）；没列出的操作 Core 在调用插件前就以 `agentProviders.unsupportedOperation` 拒绝。
+- **密钥只写不读**：`addProvider`、`updateProvider` 可以带 `key`（1–1024 字节，不含控制字符和换行，否则 `agentProviders.invalidKey`），`updateProvider` 可以带 `clearKey: true`，两者同时给是 `agentProviders.invalidChange`，都不给就保留原来的密钥。Core 只在内存里把密钥交给插件的 `edit`，任何回答、日志、事件和错误都不带它；读取只回答 `keySet` 表示有没有密钥。密钥的环境变量名 `keyVariable`、请求头和查询参数只给名字，快照里没有能放值的字段，多一个字段整份拒绝。CLI 把端点写在设置文件的环境变量块里时，插件把它报成该供应商的 `baseUrl`，块里其他变量只把名字放进 `environmentNames`。
+- 端点只能是不带用户名、密码、查询和片段的 `http`/`https` 地址；名称、列表都有上限。
+- 插件不得读取 CLI 的凭据文件（如 `auth.json`、`.credentials.json`）和系统钥匙串，账号标签只来自不含凭据的设置或 CLI 命令。
+- 被环境变量覆盖的当前模型、供应商或配置档改文件不会生效，Core 以 `agentProviders.overridden` 拒绝；CLI 内置的供应商只显示，不能改或删。
+- **由 Lithe 保存供应商列表**：配置里只能放一个自定义端点的 CLI，插件声明 `listKeptBy: "lithe"`。Core 把用户保存的供应商 `{id, name, baseUrl, protocol?, model?}` 和“插件是否存了密钥”记在资源库目录的 `saved-providers.json`（仅所有者可读写，不含密钥）；密钥由插件用 `lithe/host/credentials/set|get|delete`（`credentials.store` 权限）存在自己的命名空间。读取时正在用的自定义供应商按 `baseUrl` 对上已保存的供应商，没在用的已保存供应商以 `origin: "lithe"` 追加。重复的 ID 是 `agentProviders.providerExists`，重复的端点是 `agentProviders.endpointExists`，删正在用的供应商是 `agentProviders.activeProvider`。Core 先存列表再调用插件，插件失败就把列表恢复原样。
+- **备份与恢复**：`apply` 替换文件前，Core 把它备份到资源库目录的 `backups/` 下（目录 `0700`、文件 `0600`），保留 Lithe 第一次修改前的原样和最近 20 份历史；备份不成功就不改文件（`agentProviders.backupFailed`）。备份是原配置的逐字节副本，可能含密钥，只存在本机 Lithe 数据目录，不进日志、不发给插件或宿主。`agentProviders.restore {agent, discardLaterChanges?}` 只接受用户发起的请求，把文件放回原样；没有备份是 `agentProviders.noBackup`，Lithe 最后一次写入后文件又被改过、且没给 `discardLaterChanges: true` 是 `agentProviders.changedSinceApply`，写不回去是 `agentProviders.restoreFailed`。读取在有备份时带 `backup: {savedAtMs, modifiedSince}`。
+
+命令是 `agentProviders.read {agent?}`、`agentProviders.apply {agent, change}` 和 `agentProviders.restore {agent, discardLaterChanges?}`，字段、拒绝码和完整示例见[契约](../../contract/v1/README.md#models-and-providers)。
+
 ### 契约章节
 
 | 章节 | 内容 |
@@ -68,10 +85,11 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 | [Host commands](../../contract/v1/README.md#host-commands) | 宿主调用的 `agents.*` 命令和事件队列 |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | 启动流程、通知、宿主方法、会话事件 |
 | [Session records](../../contract/v1/README.md#session-records) | 会话来源、`scan` 与 `read` 函数、汇总和拒绝码 |
-| [Agent configuration](../../contract/v1/README.md#agent-configuration) | `configuration` 声明、资源库的存储和命令、`read` 与 `edit` 函数、限制和拒绝码 |
+| [Agent configuration](../../contract/v1/README.md#agent-configuration) | `configuration` 声明、资源库的存储、命令和筛选、`read` 与 `edit` 函数、限制和拒绝码 |
+| [Models and providers](../../contract/v1/README.md#models-and-providers) | `configuration.providers`、`agentProviders.*` 命令、快照与修改、隐私规则和拒绝码 |
 | [Privacy and logging](../../contract/v1/README.md#privacy-and-logging) | 日志只记 ID 和元数据，不读凭据文件 |
 | [Limits of version 0](../../contract/v1/README.md#limits-of-version-0) | 不运行 ACP 客户端，只在可信本地工作区运行 |
-| [Rust Core API：Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | `agents.*`、`agentSessions.*` 与 `agentLibrary.*` 命令（Rust Core API 文档） |
+| [Rust Core API：Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | `agents.*`、`agentSessions.*`、`agentLibrary.*` 与 `agentProviders.*` 命令（Rust Core API 文档） |
 
 ### 示例与用例
 
@@ -91,12 +109,12 @@ A plugin can connect an agent command-line tool that the user installed and sign
 | Item | Value |
 | --- | --- |
 | Manifest field | `agents[]`: `{id, displayName, icon?, tool, native?, acp?, terminal?, update?, sessionSources?, configuration?}`, at most 8 per plugin |
-| Capability versions | `agents` 0, and also `backend` 0 when an agent declares `native`, `sessionSources` or a `configuration` with `read`. `configuration`, `agents.configuration`, `native.imageTypes` and prompt attachments were added within `agents` 0; a Core that does not know them refuses such a manifest and an `agents.prompt` with `attachments`. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
+| Capability versions | `agents` 0, and also `backend` 0 when an agent declares `native`, `sessionSources` or a `configuration` with `read` or `providers`. `configuration`, `agents.configuration`, `native.imageTypes`, prompt attachments, `configuration.providers` and the filter and sort parameters of `agentLibrary.read` were added within `agents` 0; a Core that does not know them refuses such a manifest, an `agents.prompt` with `attachments` and an `agentLibrary.read` with filters, and answers no `agentProviders.*` command. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | API IDs | API-45 |
 | Permissions | `agents.run` (required whenever there are agents); `agents.native` (with `native`); `agents.sessions.read` (with `sessionSources`); `agents.configuration` (with `configuration`); `agents.usage.read` (reads usage totals, needs a backend, and may be declared by a plugin without agents). Declaring one too many or one too few is refused |
-| Activation events | An agent that declares `native`, `sessionSources` or a `configuration` with `read` needs `onAgent:<id>`; other agents may not have one |
+| Activation events | An agent that declares `native`, `sessionSources` or a `configuration` with `read` or `providers` needs `onAgent:<id>`; other agents may not have one |
 | Backend launch | A terminal-only agent needs no backend |
-| Official SDKs | The [Rust](../../sdk/rust/README.md#native-agent-sessions), [Go](../../sdk/go/README.md#native-agent-sessions), [Node.js](../../sdk/node/README.md#native-agent-sessions), and [Java](../../sdk/java/README.md#native-agent-sessions) SDK sources on `main` have the native session interface (`onAgentSessions`, `on_agent_sessions` in Rust) and the `agents` host service (`write`, `report`, `usage`), shipping in each SDK's next release; released SDK versions do not. The `read` and `edit` of `configuration` are ordinary plugin functions any SDK version registers; see each SDK's Agent configuration functions section |
+| Official SDKs | The [Rust](../../sdk/rust/README.md#native-agent-sessions), [Go](../../sdk/go/README.md#native-agent-sessions), [Node.js](../../sdk/node/README.md#native-agent-sessions), and [Java](../../sdk/java/README.md#native-agent-sessions) SDK sources on `main` have the native session interface (`onAgentSessions`, `on_agent_sessions` in Rust) and the `agents` host service (`write`, `report`, `usage`), shipping in each SDK's next release; released SDK versions do not. The `read` and `edit` of `configuration` and of `providers` are ordinary plugin functions any SDK version registers; see each SDK's Agent configuration functions section |
 | Install review | Each form is an `agent` program, each session source an `agentSessions` program, and each agent that declares `configuration` an `agentConfiguration` program, so the user sees how the CLI will run and which directories and files will be read or changed before installing |
 | Lithe desktop | Integration in progress; does not declare `agents` yet |
 
@@ -158,6 +176,23 @@ The host's agent library keeps one copy of instructions, skills, MCP servers and
 
 Every change comes only from a user action. Core reads and writes only the declared paths. An agent whose plugin is not granted `agents.configuration` is listed with `mayConfigure: false`, and Core reads and changes nothing of it. The commands are the `agentLibrary.*` commands of the Rust Core API.
 
+`agentLibrary.read` takes optional `query` (text in a name, description and so on, ignoring case), `agent` with `presence` (`present` or `missing`, given together) and `sort` (`name` or `agentCount`). Without them the answer is exactly as before; with them the library still comes whole, since `save` replaces all of it, and `matches` lists the kept MCP server names, hook `id`s and skill names in order.
+
+### Models and model providers
+
+An agent whose `configuration` also declares `providers: {read, edit?, operations?, listKeptBy?}` lets the host show the model the CLI uses, its model providers, profiles and signed-in account label, and lets the user change them. It shares `files`, the `agents.configuration` grant and the staged-copy flow with MCP servers and hooks:
+
+- `read` reports a `litheAgentProviders` snapshot, each value with its layer (`user`, `profile`, `default`, `environment`) and its source file or variable name; `edit` changes only the staged copy Core gives it, and Core reads the copy back to see the change before replacing the file atomically.
+- `operations` lists what `edit` does (`addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setProvider`, `setProfile`); Core refuses any other with `agentProviders.unsupportedOperation` before calling the plugin.
+- **Keys are write-only**: `addProvider` and `updateProvider` may carry a `key` (1–1024 bytes without control characters or line breaks, else `agentProviders.invalidKey`), and `updateProvider` may carry `clearKey: true`; both together are `agentProviders.invalidChange`, and neither keeps the key. Core hands the key in memory to the plugin's `edit` only; no answer, log, event or error carries it, and a read answers only `keySet`, whether there is one. The key's environment variable `keyVariable`, headers and query parameters are names only; the snapshot has no field that could hold a value, and an extra field refuses the whole answer. When the CLI keeps an endpoint in its settings' environment block, the plugin reports it as that provider's `baseUrl` and every other variable of the block by name only, in `environmentNames`.
+- An endpoint is an `http` or `https` URL without a user, password, query or fragment; names and lists have upper limits.
+- Plugins never read the CLI's credential files (such as `auth.json` or `.credentials.json`) or the system keychain; the account label comes only from settings or CLI commands that carry no credentials.
+- A current model, provider or profile an environment variable sets would not change by editing the file, so Core refuses it with `agentProviders.overridden`; providers built into the CLI are shown, never changed or removed.
+- **Providers Lithe keeps**: a plugin for a CLI whose configuration holds one custom endpoint declares `listKeptBy: "lithe"`. Core keeps the providers the user saved, `{id, name, baseUrl, protocol?, model?}` and whether the plugin stored a key, in `saved-providers.json` in the library directory (owner-only, never a key); the plugin keeps each key in its own namespace with `lithe/host/credentials/set|get|delete` (the `credentials.store` permission). A read matches the custom provider in use to a saved one by `baseUrl` and appends the saved providers not in use with `origin: "lithe"`. A taken ID is `agentProviders.providerExists`, a taken endpoint `agentProviders.endpointExists`, and removing the provider in use `agentProviders.activeProvider`. Core saves the list before calling the plugin and puts it back when the plugin fails.
+- **Backups and restore**: before `apply` replaces a file, Core backs it up under `backups/` in the library directory (directories `0700`, files `0600`), keeping the file as it was before Lithe's first change and the newest 20 earlier contents; when it cannot, the file is not changed (`agentProviders.backupFailed`). A backup is a byte-for-byte copy of the configuration and may hold keys; it stays in the local Lithe data directory and never goes into a log, a plugin or the host. `agentProviders.restore {agent, discardLaterChanges?}` accepts only a request the user started and puts the files back; no backup is `agentProviders.noBackup`, a file changed after Lithe's last write without `discardLaterChanges: true` is `agentProviders.changedSinceApply`, and a restore that cannot be written is `agentProviders.restoreFailed`. A read carries `backup: {savedAtMs, modifiedSince}` while a backup exists.
+
+The commands are `agentProviders.read {agent?}`, `agentProviders.apply {agent, change}` and `agentProviders.restore {agent, discardLaterChanges?}`; fields, refusal codes and a full example are in the [contract](../../contract/v1/README.md#models-and-providers).
+
 ### Contract sections
 
 | Section | Content |
@@ -168,10 +203,11 @@ Every change comes only from a user action. Core reads and writes only the decla
 | [Host commands](../../contract/v1/README.md#host-commands) | The `agents.*` commands the host calls and the event queue |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | Launch flow, notifications, host methods, session events |
 | [Session records](../../contract/v1/README.md#session-records) | Session sources, the `scan` and `read` functions, totals, and refusal codes |
-| [Agent configuration](../../contract/v1/README.md#agent-configuration) | The `configuration` declaration, the library's storage and commands, the `read` and `edit` functions, limits, and refusal codes |
+| [Agent configuration](../../contract/v1/README.md#agent-configuration) | The `configuration` declaration, the library's storage, commands and filters, the `read` and `edit` functions, limits, and refusal codes |
+| [Models and providers](../../contract/v1/README.md#models-and-providers) | `configuration.providers`, the `agentProviders.*` commands, snapshots and changes, privacy rules, and refusal codes |
 | [Privacy and logging](../../contract/v1/README.md#privacy-and-logging) | Logs carry only IDs and metadata; no credential file is read |
 | [Limits of version 0](../../contract/v1/README.md#limits-of-version-0) | No ACP client; trusted local workspaces only |
-| [Rust Core API: Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | The `agents.*`, `agentSessions.*`, and `agentLibrary.*` commands (Rust Core API document) |
+| [Rust Core API: Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | The `agents.*`, `agentSessions.*`, `agentLibrary.*`, and `agentProviders.*` commands (Rust Core API document) |
 
 ### Examples and cases
 

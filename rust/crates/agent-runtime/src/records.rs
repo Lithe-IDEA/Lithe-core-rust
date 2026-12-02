@@ -254,7 +254,7 @@ impl Records {
                     ("files_read", report["filesRead"].clone()),
                     ("files_failed", report["filesFailed"].clone()),
                     (
-                        "duration",
+                        "duration_ms",
                         json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
                     ),
                 ],

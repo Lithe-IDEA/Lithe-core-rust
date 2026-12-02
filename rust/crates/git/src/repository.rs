@@ -390,6 +390,28 @@ pub(crate) fn repository_root(root: &str) -> Result<PathBuf, CoreError> {
     git_resolved_path(root, &["rev-parse", "--show-toplevel"], "repository root")
 }
 
+pub(crate) fn repository_is_bare(root: &str) -> Result<bool, CoreError> {
+    let response = execute_git_readonly(
+        root,
+        &["rev-parse".into(), "--is-bare-repository".into()],
+        None,
+    )?;
+    if response.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Could not inspect repository")
+                .with_details(response.output),
+        );
+    }
+    match response.stdout.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not inspect repository",
+        )),
+    }
+}
+
 pub(crate) fn git_path(root: &str, path: &str) -> Result<PathBuf, CoreError> {
     git_resolved_path(
         root,

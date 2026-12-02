@@ -1,4 +1,4 @@
-//! `agents.*`, `agentSessions.*` and `agentLibrary.*` commands, run by
+//! `agents.*`, `agentSessions.*`, `agentLibrary.*` and `agentProviders.*` commands, run by
 //! `lithe-agent-runtime` (plan API-45).
 
 use crate::protocol::{AgentsCommand, CoreResponse};

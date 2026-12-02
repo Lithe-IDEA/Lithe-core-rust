@@ -278,6 +278,12 @@ pub enum AgentsCommand {
     LibraryImportSkill,
     /// Removes a library skill and its links (`agentLibrary.removeSkill`).
     LibraryRemoveSkill,
+    /// Reads each agent's model, providers and profiles (`agentProviders.read`).
+    ProvidersRead,
+    /// Applies one declared model or provider change (`agentProviders.apply`).
+    ProvidersApply,
+    /// Puts an agent's configuration back as Lithe backed it up (`agentProviders.restore`).
+    ProvidersRestore,
 }
 
 impl AgentsCommand {
@@ -312,6 +318,9 @@ impl AgentsCommand {
             Self::LibraryApply => "agentLibrary.apply",
             Self::LibraryImportSkill => "agentLibrary.importSkill",
             Self::LibraryRemoveSkill => "agentLibrary.removeSkill",
+            Self::ProvidersRead => "agentProviders.read",
+            Self::ProvidersApply => "agentProviders.apply",
+            Self::ProvidersRestore => "agentProviders.restore",
         }
     }
 }
@@ -1322,6 +1331,9 @@ impl CoreCommand {
             "agentLibrary.apply" => Some(Self::Agents(AgentsCommand::LibraryApply)),
             "agentLibrary.importSkill" => Some(Self::Agents(AgentsCommand::LibraryImportSkill)),
             "agentLibrary.removeSkill" => Some(Self::Agents(AgentsCommand::LibraryRemoveSkill)),
+            "agentProviders.read" => Some(Self::Agents(AgentsCommand::ProvidersRead)),
+            "agentProviders.apply" => Some(Self::Agents(AgentsCommand::ProvidersApply)),
+            "agentProviders.restore" => Some(Self::Agents(AgentsCommand::ProvidersRestore)),
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }

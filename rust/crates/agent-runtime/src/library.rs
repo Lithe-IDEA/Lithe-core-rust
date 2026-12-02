@@ -28,9 +28,18 @@
 //! - Instructions: Core writes the active instruction set and the agent's
 //!   extra text, and refuses to replace text it did not write unless the user
 //!   confirms.
+//! - Model, providers and profiles (`providers` module): the same staged
+//!   copy, for the operations the manifest declares.
 //!
 //! Logs carry plugin and agent IDs, categories, counts and codes, never
 //! names, commands, paths or text.
+
+mod backups;
+mod providers;
+mod saved;
+
+#[cfg(test)]
+pub(crate) use providers::is_endpoint_for_test;
 
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;
@@ -1086,6 +1095,14 @@ fn read_failure(failure: ReadFailure) -> CoreError {
     }
 }
 
+fn backend_unavailable() -> CoreError {
+    refusal(
+        ErrorCode::InvalidRequest,
+        "agentLibrary.backendUnavailable",
+        "The agent plugin's backend is not running.",
+    )
+}
+
 fn invalid_change(message: &str) -> CoreError {
     refusal(
         ErrorCode::InvalidRequest,
@@ -1136,6 +1153,36 @@ fn agent_paths(config: &Config, configuration: &ConfigurationDeclaration) -> Age
     }
 }
 
+/// The `files` a read function receives: each declared file's ID, path and
+/// whether it exists.
+fn files_param(files: &[(String, PathBuf)]) -> Vec<Value> {
+    files
+        .iter()
+        .map(|(id, path)| {
+            json!({
+                "id": id,
+                "path": path_text(path),
+                "exists": fs::symlink_metadata(path).is_ok(),
+            })
+        })
+        .collect()
+}
+
+/// The declared files with `staging` standing in for the file `target`.
+fn with_staged(
+    files: &[(String, PathBuf)],
+    target: &str,
+    staging: &Path,
+) -> Vec<(String, PathBuf)> {
+    files
+        .iter()
+        .map(|(id, path)| {
+            let path = if id == target { staging } else { path };
+            (id.clone(), path.to_path_buf())
+        })
+        .collect()
+}
+
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -1161,24 +1208,8 @@ fn read_snapshot(
     };
     let backend = link
         .session_for(&agent.plugin_id, function, None)
-        .ok_or_else(|| {
-            refusal(
-                ErrorCode::InvalidRequest,
-                "agentLibrary.backendUnavailable",
-                "The agent plugin's backend is not running.",
-            )
-        })?;
-    let params = json!({
-        "agentID": agent.agent.id,
-        "files": files
-            .iter()
-            .map(|(id, path)| json!({
-                "id": id,
-                "path": path_text(path),
-                "exists": fs::symlink_metadata(path).is_ok(),
-            }))
-            .collect::<Vec<_>>(),
-    });
+        .ok_or_else(backend_unavailable)?;
+    let params = json!({ "agentID": agent.agent.id, "files": files_param(files) });
     let answer = link
         .call(
             &backend,
@@ -1236,9 +1267,125 @@ struct AgentView {
 // ---------------------------------------------------------------------------
 // Commands.
 
-#[derive(Deserialize)]
+/// Longest `query` of `agentLibrary.read`, in characters.
+const MAX_QUERY_CHARS: usize = 256;
+
+/// Whether a library item is on for an agent (`present`) or not
+/// (`missing`: off, a conflicting item of the same name, or unsupported).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Presence {
+    Present,
+    Missing,
+}
+
+/// The order of the matches of `agentLibrary.read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Sort {
+    /// By name, ignoring case.
+    Name,
+    /// By how many agents have the item on, most first, then by name.
+    AgentCount,
+}
+
+/// `agentLibrary.read`'s optional filters. With none, the answer is the
+/// whole library and has no `matches`.
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmptyRequest {}
+struct ReadRequest {
+    /// Text the item's name or description contains, ignoring case.
+    #[serde(default)]
+    query: Option<String>,
+    /// The agent key `presence` looks at; both come together.
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    presence: Option<Presence>,
+    #[serde(default)]
+    sort: Option<Sort>,
+}
+
+impl ReadRequest {
+    fn filters(&self) -> bool {
+        self.query.is_some() || self.agent.is_some() || self.sort.is_some()
+    }
+
+    fn check(&self) -> Result<(), CoreError> {
+        let invalid = |message: &str| {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentLibrary.invalidFilter",
+                message,
+            )
+        };
+        if self
+            .query
+            .as_deref()
+            .is_some_and(|query| query.chars().count() > MAX_QUERY_CHARS || query.contains('\0'))
+        {
+            return Err(invalid("The query is at most 256 characters."));
+        }
+        if self.agent.is_some() != self.presence.is_some() {
+            return Err(invalid(
+                "An agent filter names both the agent and the presence.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One library item as the filters see it.
+struct Candidate<'a> {
+    key: &'a str,
+    /// The texts `query` looks in.
+    texts: Vec<&'a str>,
+    /// The item's state for each readable agent.
+    states: &'a Value,
+}
+
+/// The keys of the items `request` keeps, in its order.
+fn matching(request: &ReadRequest, candidates: Vec<Candidate<'_>>) -> Vec<String> {
+    let query = request.query.as_deref().map(str::to_lowercase);
+    let on = |states: &Value| {
+        states.as_object().map_or(0, |states| {
+            states.values().filter(|state| *state == "on").count()
+        })
+    };
+    let mut kept: Vec<(&str, usize)> = candidates
+        .into_iter()
+        .filter(|candidate| {
+            query.as_deref().is_none_or(|query| {
+                candidate
+                    .texts
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(query))
+            })
+        })
+        .filter(|candidate| match (&request.agent, request.presence) {
+            (Some(agent), Some(presence)) => match candidate.states.get(agent.as_str()) {
+                Some(state) => (*state == "on") == (presence == Presence::Present),
+                // An agent whose configuration could not be read has no state.
+                None => false,
+            },
+            _ => true,
+        })
+        .map(|candidate| (candidate.key, on(candidate.states)))
+        .collect();
+    let by_name = |left: &str, right: &str| {
+        left.to_lowercase()
+            .cmp(&right.to_lowercase())
+            .then_with(|| left.cmp(right))
+    };
+    match request.sort {
+        Some(Sort::Name) => kept.sort_by(|left, right| by_name(left.0, right.0)),
+        Some(Sort::AgentCount) => {
+            kept.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| by_name(left.0, right.0)))
+        }
+        None => {}
+    }
+    kept.into_iter().map(|(key, _)| key.to_string()).collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1403,9 +1550,13 @@ impl Library {
     /// `agentLibrary.read`: the library, its skills, and each agent that
     /// declares configuration with what its files hold.
     pub fn read(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        let _: EmptyRequest = crate::decode(payload)?;
+        let request: ReadRequest = crate::decode(payload)?;
+        request.check()?;
         let started = Instant::now();
         let config = self.config()?;
+        if let Some(key) = &request.agent {
+            configurable_agent(runtime, key)?;
+        }
         let (library, revision) = self.load(&config)?;
         let state = Self::load_state(&config);
         let skills = library_skills(&config.directory);
@@ -1493,18 +1644,65 @@ impl Library {
                 ("agents", json!(views.len())),
                 ("failed", json!(failed)),
                 (
-                    "duration",
+                    "duration_ms",
                     json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
                 ),
             ],
         );
-        Ok(json!({
+        // `library` stays whole, since `save` replaces all of it; the filters
+        // only choose and order item keys.
+        let matches = request.filters().then(|| {
+            let servers = library
+                .mcp_servers
+                .iter()
+                .map(|server| Candidate {
+                    key: &server.name,
+                    texts: vec![&server.name],
+                    states: &server_states[&server.name],
+                })
+                .collect();
+            let hooks = library
+                .hooks
+                .iter()
+                .map(|hook| {
+                    let mut texts = vec![hook.id.as_str(), &hook.event, &hook.command];
+                    texts.extend(hook.matcher.as_deref());
+                    Candidate {
+                        key: &hook.id,
+                        texts,
+                        states: &hook_states[&hook.id],
+                    }
+                })
+                .collect();
+            let skills = skill_rows
+                .iter()
+                .map(|row| {
+                    let mut texts = vec![row["name"].as_str().unwrap_or_default()];
+                    texts.extend(row["description"].as_str());
+                    Candidate {
+                        key: row["name"].as_str().unwrap_or_default(),
+                        texts,
+                        states: &row["agents"],
+                    }
+                })
+                .collect();
+            json!({
+                "mcpServers": matching(&request, servers),
+                "hooks": matching(&request, hooks),
+                "skills": matching(&request, skills),
+            })
+        });
+        let mut answer = json!({
             "revision": revision,
             "library": library,
             "skills": skill_rows,
             "states": { "mcpServers": server_states, "hooks": hook_states },
             "agents": views.into_iter().map(|view| view.entry).collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(matches) = matches {
+            answer["matches"] = matches;
+        }
+        Ok(answer)
     }
 
     fn view(
@@ -1695,7 +1893,7 @@ impl Library {
                     ("change", json!(op.token())),
                     ("changed", json!(changed)),
                     (
-                        "duration",
+                        "duration_ms",
                         json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
                     ),
                 ],
@@ -1875,25 +2073,16 @@ impl Library {
             }
         };
 
-        let real = real_file(&target_path)?;
-        let original = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).map_err(read_failure)?;
-        let staging = self.stage(config, &real, original.as_deref())?;
-        let outcome = (|| {
+        let edit_file = |staging: &Path, exists: bool| -> Result<bool, CoreError> {
             let backend = link
                 .session_for(&agent.plugin_id, edit, None)
-                .ok_or_else(|| {
-                    refusal(
-                        ErrorCode::InvalidRequest,
-                        "agentLibrary.backendUnavailable",
-                        "The agent plugin's backend is not running.",
-                    )
-                })?;
+                .ok_or_else(backend_unavailable)?;
             let params = json!({
                 "agentID": agent.agent.id,
                 "file": {
                     "id": target_id,
-                    "staging": path_text(&staging),
-                    "exists": original.is_some(),
+                    "staging": path_text(staging),
+                    "exists": exists,
                 },
                 "change": plugin_change,
             });
@@ -1916,7 +2105,47 @@ impl Library {
                         "The agent plugin returned an invalid edit answer.",
                     )
                 })?;
-            if !answer.changed {
+            Ok(answer.changed)
+        };
+        // The plugin reads the staged copy in place of the file, which shows
+        // it can read what it wrote and that the change is there.
+        let shows_change = |staging: &Path| -> Result<(), CoreError> {
+            let staged_files = with_staged(&paths.files, &target_id, staging);
+            let staged = read_snapshot(link, agent, configuration, &staged_files)?;
+            if applied(&staged) {
+                Ok(())
+            } else {
+                Err(refusal(
+                    ErrorCode::ParseFailed,
+                    "agentLibrary.editNotApplied",
+                    "The agent plugin's edit did not make the change.",
+                ))
+            }
+        };
+        self.edit_staged(config, &target_path, None, edit_file, shows_change)
+    }
+
+    /// Changes the file at `target` through a plugin: copies it into
+    /// `staging/`, lets `edit` change only the copy and report whether it
+    /// changed, lets `shows_change` confirm the copy holds the change, and
+    /// replaces the file with the copy if the file is unchanged meanwhile.
+    /// The staged copy is removed whatever happens. With `backup` (the
+    /// agent's record key and the declared file's ID), the file's bytes are
+    /// backed up first and the change fails, unwritten, if they cannot be.
+    /// Answers whether the file changed.
+    fn edit_staged(
+        &self,
+        config: &Config,
+        target: &Path,
+        backup: Option<(&str, &str)>,
+        edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
+        shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
+    ) -> Result<bool, CoreError> {
+        let real = real_file(target)?;
+        let original = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).map_err(read_failure)?;
+        let staging = self.stage(config, &real, original.as_deref())?;
+        let outcome = (|| {
+            if !edit(&staging, original.is_some())? {
                 return Ok(false);
             }
             let edited = read_bounded(&staging, MAX_CONFIGURATION_FILE_BYTES)
@@ -1925,28 +2154,7 @@ impl Library {
             if original.as_deref() == Some(edited.as_slice()) {
                 return Ok(false);
             }
-
-            // The plugin reads the staged copy in place of the file, which
-            // shows it can read what it wrote and that the change is there.
-            let staged_files: Vec<(String, PathBuf)> = paths
-                .files
-                .iter()
-                .map(|(id, path)| {
-                    if *id == target_id {
-                        (id.clone(), staging.clone())
-                    } else {
-                        (id.clone(), path.clone())
-                    }
-                })
-                .collect();
-            let staged = read_snapshot(link, agent, configuration, &staged_files)?;
-            if !applied(&staged) {
-                return Err(refusal(
-                    ErrorCode::ParseFailed,
-                    "agentLibrary.editNotApplied",
-                    "The agent plugin's edit did not make the change.",
-                ));
-            }
+            shows_change(&staging)?;
 
             let _writing = self.lock_writing();
             let now = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).map_err(read_failure)?;
@@ -1957,10 +2165,19 @@ impl Library {
                     "The configuration file changed while it was being edited.",
                 ));
             }
-            if let Some(parent) = real.parent() {
-                ensure_directory(parent)?;
+            let taken = backup
+                .map(|(agent, file)| backups::take(config, agent, file, now.as_deref(), &edited))
+                .transpose()?;
+            let written = real
+                .parent()
+                .map_or(Ok(()), ensure_directory)
+                .and_then(|()| write_replacing(&real, &edited).map_err(|_| write_failed()));
+            if let Err(error) = written {
+                if let Some(taken) = taken {
+                    backups::undo(taken);
+                }
+                return Err(error);
             }
-            write_replacing(&real, &edited).map_err(|_| write_failed())?;
             Ok(true)
         })();
         let _ = fs::remove_file(&staging);

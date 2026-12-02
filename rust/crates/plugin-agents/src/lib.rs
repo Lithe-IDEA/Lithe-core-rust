@@ -21,6 +21,8 @@
 //!   the files that hold its MCP servers and hooks, and the backend functions
 //!   that read and edit those files. Core writes them only when the user
 //!   applies a change, and only through a staged copy it checks first.
+//!   `configuration.providers` names the backend functions that report and
+//!   change the CLI's model, model providers and profiles in those files.
 //!
 //! Note: the decision is recorded in .agents/notes/proposed/architecture/2026-11-25-agent-native-cli-and-local-session-records.md
 
@@ -88,6 +90,18 @@ pub const PERMISSION_AGENTS_CONFIGURATION: &str = "agents.configuration";
 /// Most configuration files one agent declares.
 pub const MAX_CONFIGURATION_FILES: usize = 8;
 
+/// The changes a providers `edit` function can make, in the order the
+/// contract lists them. An agent declares the ones its CLI supports.
+pub const PROVIDER_OPERATIONS: [&str; 7] = [
+    "addProvider",
+    "updateProvider",
+    "removeProvider",
+    "setProviderEnabled",
+    "setModel",
+    "setProvider",
+    "setProfile",
+];
+
 /// Template variable of the user's home directory in a session root.
 const USER_HOME_VARIABLE: &str = "${userHome}";
 
@@ -147,6 +161,54 @@ pub struct ConfigurationDeclaration {
     /// Backend function that applies changes to a staged copy of one file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<String>,
+    /// Backend functions that report and change the CLI's model, model
+    /// providers and profiles kept in `files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<ProvidersDeclaration>,
+}
+
+/// The model and model providers of an agent, read and changed by backend
+/// functions in the declared configuration files. Keys are write-only: a
+/// change may carry one to `edit`, and `read` reports only whether one is
+/// set, never a value.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProvidersDeclaration {
+    /// Backend function that reports the model, providers, profiles and
+    /// account label.
+    pub read: String,
+    /// Backend function that applies one change to a staged copy of one
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<String>,
+    /// The changes `edit` makes, from [`PROVIDER_OPERATIONS`]; Core refuses
+    /// any other before calling the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<String>,
+    /// Who keeps the list of custom providers.
+    #[serde(default, skip_serializing_if = "ListKeptBy::is_cli")]
+    pub list_kept_by: ListKeptBy,
+}
+
+/// Who keeps an agent's list of custom providers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListKeptBy {
+    /// The CLI's configuration holds every provider, each with its key.
+    #[default]
+    Cli,
+    /// The CLI's configuration holds one active custom endpoint; Lithe keeps
+    /// the providers the user saved, without keys, and hands the chosen one
+    /// to the plugin's `edit` on `setProvider`. The plugin keeps each key in
+    /// its own credentials.
+    Lithe,
+}
+
+impl ListKeptBy {
+    /// Whether this is the default, which a manifest leaves out.
+    pub fn is_cli(&self) -> bool {
+        *self == Self::Cli
+    }
 }
 
 /// A path given as root candidates; the first that resolves is used.
@@ -256,10 +318,9 @@ impl AgentDeclaration {
     pub fn needs_backend(&self) -> bool {
         self.native.is_some()
             || !self.session_sources.is_empty()
-            || self
-                .configuration
-                .as_ref()
-                .is_some_and(|configuration| configuration.read.is_some())
+            || self.configuration.as_ref().is_some_and(|configuration| {
+                configuration.read.is_some() || configuration.providers.is_some()
+            })
     }
 }
 
@@ -549,7 +610,7 @@ fn check_configuration(configuration: &ConfigurationDeclaration, field: &str) ->
         check_roots(&file.roots, &format!("{file_field}.roots"))?;
     }
     match (configuration.files.is_empty(), &configuration.read) {
-        (false, None) => {
+        (false, None) if configuration.providers.is_none() => {
             return Err(invalid(
                 format!("{field}.read"),
                 "Configuration files need a read function.",
@@ -577,6 +638,58 @@ fn check_configuration(configuration: &ConfigurationDeclaration, field: &str) ->
             return Err(invalid(
                 format!("{field}.{name}"),
                 "A configuration function ID is dot-separated lowerCamelCase segments.",
+            ));
+        }
+    }
+    if let Some(providers) = &configuration.providers {
+        check_providers(providers, configuration, &format!("{field}.providers"))?;
+    }
+    Ok(())
+}
+
+fn check_providers(
+    providers: &ProvidersDeclaration,
+    configuration: &ConfigurationDeclaration,
+    field: &str,
+) -> Validation<()> {
+    if configuration.files.is_empty() {
+        return Err(invalid(
+            field,
+            "Providers are read from the declared configuration files.",
+        ));
+    }
+    for (name, function) in [
+        ("read", Some(&providers.read)),
+        ("edit", providers.edit.as_ref()),
+    ] {
+        if function.is_some_and(|function| !is_function_id(function)) {
+            return Err(invalid(
+                format!("{field}.{name}"),
+                "A providers function ID is dot-separated lowerCamelCase segments.",
+            ));
+        }
+    }
+    match (&providers.edit, providers.operations.is_empty()) {
+        (Some(_), true) => {
+            return Err(invalid(
+                format!("{field}.operations"),
+                "A providers edit function declares the changes it makes.",
+            ))
+        }
+        (None, false) => {
+            return Err(invalid(
+                format!("{field}.edit"),
+                "Provider operations need an edit function.",
+            ))
+        }
+        _ => {}
+    }
+    let mut seen = BTreeSet::new();
+    for (index, operation) in providers.operations.iter().enumerate() {
+        if !PROVIDER_OPERATIONS.contains(&operation.as_str()) || !seen.insert(operation.as_str()) {
+            return Err(invalid(
+                format!("{field}.operations[{index}]"),
+                "A provider operation is one of the contract's operations, listed once.",
             ));
         }
     }
@@ -769,6 +882,9 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration) -> Value {
             "files": !configuration.files.is_empty(),
             "editable": configuration.edit.is_some(),
         });
+        if let Some(providers) = &configuration.providers {
+            entry["configuration"]["providers"] = json!({ "operations": providers.operations });
+        }
     }
     if let Some(icon) = &agent.icon {
         entry["icon"] = json!(icon);
@@ -846,6 +962,9 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         }
         if let Some(skills) = &configuration.skills {
             program["skills"] = json!(skills.roots);
+        }
+        if let Some(providers) = &configuration.providers {
+            program["providers"] = json!({ "operations": providers.operations });
         }
         programs.push(program);
     }

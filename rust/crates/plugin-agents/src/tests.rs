@@ -401,3 +401,109 @@ fn configuration_is_bounded_and_consistent() {
     unknown["configuration"]["environment"] = json!({});
     assert!(serde_json::from_value::<AgentDeclaration>(unknown).is_err());
 }
+
+fn with_providers(providers: Value) -> Value {
+    let mut value = configured();
+    value["configuration"]["providers"] = providers;
+    value
+}
+
+#[test]
+fn accepts_providers_and_reports_their_operations() {
+    let mut agents = [agent(with_providers(json!({
+        "read": "configuration.providers.read",
+        "edit": "configuration.providers.edit",
+        "operations": ["addProvider", "setModel"]
+    })))];
+    check(&mut agents, true).expect("providers validate");
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0]);
+    assert_eq!(
+        entry["configuration"]["providers"],
+        json!({ "operations": ["addProvider", "setModel"] })
+    );
+    let programs = programs(&agents[0]);
+    let program = programs
+        .iter()
+        .find(|program| program["kind"] == "agentConfiguration")
+        .expect("configuration is in the install review");
+    assert_eq!(
+        program["providers"],
+        json!({ "operations": ["addProvider", "setModel"] })
+    );
+
+    // A read-only providers function needs no edit and no operations, and
+    // serves the files even without a library read function.
+    let mut value = with_providers(json!({ "read": "configuration.providers.read" }));
+    let configuration = value["configuration"].as_object_mut().unwrap();
+    configuration.remove("read");
+    configuration.remove("edit");
+    let mut agents = [agent(value)];
+    check(&mut agents, true).expect("providers alone read the files");
+    assert!(agents[0].needs_backend());
+    assert_eq!(
+        catalog_entry("dev.lithe.test.agents", &agents[0])["configuration"]["providers"],
+        json!({ "operations": [] })
+    );
+}
+
+#[test]
+fn providers_are_consistent_with_files_and_operations() {
+    let cases: [(&str, Value, &str); 6] = [
+        (
+            "without files",
+            json!({
+                "instructions": { "roots": ["${userHome}/A.md"] },
+                "providers": { "read": "configuration.providers.read" }
+            }),
+            "agents[0].configuration.providers",
+        ),
+        (
+            "an invalid read ID",
+            json!({
+                "files": [{ "id": "settings", "roots": ["${userHome}/a.json"] }],
+                "providers": { "read": "Providers Read" }
+            }),
+            "agents[0].configuration.providers.read",
+        ),
+        (
+            "edit without operations",
+            json!({
+                "files": [{ "id": "settings", "roots": ["${userHome}/a.json"] }],
+                "providers": { "read": "providers.read", "edit": "providers.edit" }
+            }),
+            "agents[0].configuration.providers.operations",
+        ),
+        (
+            "operations without edit",
+            json!({
+                "files": [{ "id": "settings", "roots": ["${userHome}/a.json"] }],
+                "providers": { "read": "providers.read", "operations": ["setModel"] }
+            }),
+            "agents[0].configuration.providers.edit",
+        ),
+        (
+            "an unknown operation",
+            json!({
+                "files": [{ "id": "settings", "roots": ["${userHome}/a.json"] }],
+                "providers": { "read": "providers.read", "edit": "providers.edit", "operations": ["setKey"] }
+            }),
+            "agents[0].configuration.providers.operations[0]",
+        ),
+        (
+            "a repeated operation",
+            json!({
+                "files": [{ "id": "settings", "roots": ["${userHome}/a.json"] }],
+                "providers": { "read": "providers.read", "edit": "providers.edit", "operations": ["setModel", "setModel"] }
+            }),
+            "agents[0].configuration.providers.operations[1]",
+        ),
+    ];
+    for (name, configuration, field) in cases {
+        let mut value = sample();
+        value["configuration"] = configuration;
+        assert_eq!(rejected_field(value, true), field, "{name}");
+    }
+
+    let unknown = with_providers(json!({ "read": "providers.read", "secrets": true }));
+    assert!(serde_json::from_value::<AgentDeclaration>(unknown).is_err());
+}

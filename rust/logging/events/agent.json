@@ -382,6 +382,186 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.providers.read_finished",
+      "channel": "agent",
+      "level": "debug",
+      "message": "Agents' models and providers read",
+      "fields": {
+        "agents": {
+          "type": "int",
+          "required": true,
+          "description": "Agents declaring providers that were reported"
+        },
+        "failed": {
+          "type": "int",
+          "required": true,
+          "description": "Agents whose plugin could not report their models and providers"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took, including plugin calls"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.read_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "An agent plugin could not report the agent's models and providers",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentProviders.invalidSnapshot; never names, URLs, paths or text"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.change_applied",
+      "channel": "agent",
+      "level": "info",
+      "message": "A model or provider change was applied to an agent's configuration",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "change": {
+          "type": "token",
+          "required": true,
+          "description": "Operation applied, such as addProvider or setModel"
+        },
+        "changed": {
+          "type": "bool",
+          "required": true,
+          "description": "False when the agent's configuration already matched"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took, including plugin calls"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.change_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A model or provider change to an agent's configuration was refused",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "change": {
+          "type": "token",
+          "required": true,
+          "description": "Operation asked for, such as addProvider or setModel; invalid when it is not one"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentProviders.unsupportedOperation; never names, URLs, paths or text"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.restore_applied",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent's configuration was restored from Lithe's backup",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "files": {
+          "type": "int",
+          "required": true,
+          "description": "Configuration files put back"
+        },
+        "discarded": {
+          "type": "bool",
+          "required": true,
+          "description": "Whether the user chose to discard changes made after Lithe's last write"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.restore_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "Restoring an agent's configuration from Lithe's backup was refused or failed",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentProviders.noBackup; never names, paths or file contents"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.library.skill_import_finished",
       "channel": "agent",
       "level": "info",

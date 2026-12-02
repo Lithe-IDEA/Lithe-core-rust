@@ -975,7 +975,7 @@ fn finish(runtime: &Arc<Runtime>, session: &Arc<LiveSession>) {
         ("session", json!(session.id)),
         ("reason", json!(reason.token())),
         (
-            "duration",
+            "duration_ms",
             json!(u64::try_from(session.started.elapsed().as_millis()).unwrap_or(u64::MAX)),
         ),
     ];
