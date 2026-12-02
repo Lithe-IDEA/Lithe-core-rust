@@ -2722,6 +2722,75 @@ fn exiting_before_steering_acknowledgement_returns_the_original_input() {
 }
 
 #[test]
+fn projected_pages_acknowledge_only_complete_source_lines_that_fit_the_view() {
+    let h = Harness::new("project-page-capacity", ALL_GRANTS);
+    let file = write_session_file(&h, 1_795_824_000_000);
+    h.run(
+        "agentSessions.sync",
+        json!({"pluginID":PLUGIN,"agentID":AGENT}),
+    );
+    let size = fs::metadata(&file).unwrap().len();
+    let generation = generation_of(&h);
+    let source = fs::read_to_string(&file).unwrap();
+    let page = |view: &Value, direction: &str, cursor: u64, ticket: u64| {
+        h.run("agentSessions.page", json!({"agent":AGENT_KEY,"path":path_text(&file),"size":size,
+            "generation":generation,"direction":direction,"cursor":cursor,"projection":{"session":view,"ticket":ticket}}))
+    };
+    for (direction, start, finish, edge) in
+        [("after", 0, size, "end"), ("before", size, 0, "start")]
+    {
+        let view =
+            h.run("agents.projection", json!({"op":"open","agent":AGENT_KEY}))["session"].clone();
+        h.link.set_answer(|_, params| {
+            let messages: Vec<_> = params["items"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|line| {
+                    let kind = serde_json::from_str::<Value>(line.as_str().unwrap()).unwrap()
+                        ["type"]
+                        .clone();
+                    (0..510).map(move |n| json!({"role":"assistant","text":format!("{kind} {n}")}))
+                })
+                .collect();
+            Ok(json!({"items":[{"messages":messages}]}))
+        });
+        let first = page(&view, direction, start, 1);
+        let middle = first[edge].as_u64().unwrap();
+        assert!(middle > 0 && middle < size);
+        assert_eq!(source.as_bytes()[middle as usize - 1], b'\n');
+        let second = page(&view, direction, middle, 2);
+        assert_eq!(second[edge], finish);
+        assert_eq!(
+            second[if direction == "after" { "start" } else { "end" }],
+            middle
+        );
+        assert_eq!(second["restarted"], true);
+        let rows = h.run("agents.projection", json!({"op":"read","session":view}));
+        let expected = if direction == "after" {
+            &source[middle as usize..]
+        } else {
+            &source[..middle as usize]
+        };
+        let first_line: Value = serde_json::from_str(expected.lines().next().unwrap()).unwrap();
+        assert_eq!(rows["rows"][0]["text"], format!("{} 0", first_line["type"]));
+
+        h.link.set_answer(|_, _| {
+            Ok(json!({"items":[{"messages":vec![json!({"role":"assistant","text":"x"});2048]}]}))
+        });
+        let huge = page(&view, direction, start, 3);
+        assert_eq!(
+            (
+                huge["tooLong"].as_bool(),
+                huge["start"].as_u64(),
+                huge["end"].as_u64()
+            ),
+            (Some(true), Some(start), Some(start))
+        );
+    }
+}
+
+#[test]
 fn projected_disk_pages_survive_retry_and_are_purged_when_access_is_revoked() {
     let h = Harness::new("project-record", ALL_GRANTS);
     let file = write_session_file(&h, 1_795_824_000_000);

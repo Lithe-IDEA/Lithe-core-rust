@@ -111,7 +111,7 @@ impl Views {
             .collect();
         for view in sessions {
             let mut p = view.lock().unwrap_or_else(PoisonError::into_inner);
-            if p.high != 0
+            if p.rows.iter().any(|row| row.recorded)
                 && p.owner
                     .as_ref()
                     .is_some_and(|key| !catalog.find_key(key).is_some_and(|a| a.may_read_sessions))
@@ -197,6 +197,16 @@ impl Views {
                     ));
                 }
                 crate::records::validate_projection_page(&messages)?;
+                if viewer
+                    && (messages.len() > super::MAX_ROWS
+                        || Projection::record_page_bytes(&p.cwd, &messages) > super::MAX_BYTES)
+                {
+                    return Err(refusal(
+                        ErrorCode::InvalidRequest,
+                        "agentSessions.invalidPage",
+                        "The page exceeds the viewer window.",
+                    ));
+                }
                 p.page(ticket, (start, end, before), &messages, viewer, replace);
                 Ok(json!({"restarted":p.restarted,"ticket":p.ticket}))
             }

@@ -11,8 +11,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-const MAX_ROWS: usize = 2000;
-const MAX_BYTES: usize = 4 << 20;
+pub(super) const MAX_ROWS: usize = 2000;
+pub(super) const MAX_BYTES: usize = 4 << 20;
 const MAX_TEXT: usize = 256 << 10;
 const MAX_OUTPUT: usize = 16 << 10;
 const RECORD_BASE: u64 = 1 << 62;
@@ -25,6 +25,8 @@ const ASSISTANT: u8 = 1;
 const THOUGHT: u8 = 2;
 const TOOL: u8 = 3;
 const NOTICE: u8 = 4;
+// Index namespace only, never sent as a row kind.
+const TOOL_MIRROR_KEY: u8 = 5;
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -63,6 +65,20 @@ fn changed_path(cwd: &std::path::Path, raw: &str) -> String {
     }
 }
 
+// A changed path can also appear in the session, turn and reply file lists.
+fn location_bytes(cwd: &std::path::Path, path: &str, indexed: bool) -> usize {
+    let payload = std::mem::size_of::<crate::events::ToolLocation>() + path.len();
+    if !indexed {
+        return payload;
+    }
+    let base = if std::path::Path::new(path).is_relative() {
+        cwd.as_os_str().len() + 1
+    } else {
+        0
+    };
+    payload + 3 * (std::mem::size_of::<String>() + path.len() + base)
+}
+
 /// One retained row. Serial is stable across replacements, trims and historical prepends.
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +86,12 @@ struct Row {
     kind: u8,
     serial: u64,
     turn: u64,
+    // Disk provenance is independent of the turn number assigned on CLI restart.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    recorded: bool,
+    // A source message ID without a tool call is only for deduplicating disk mirrors.
+    #[serde(skip)]
+    mirror_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -102,13 +124,21 @@ struct Row {
 }
 
 impl Row {
-    fn size(&self) -> usize {
-        64 + self.text.len()
+    fn size(&self, cwd: &std::path::Path) -> usize {
+        let indexed = matches!(self.tool_kind.as_str(), "edit" | "delete" | "move");
+        64 + self.id.len()
+            + self.mirror_id.len()
+            + self.text.len()
+            + self
+                .locations
+                .iter()
+                .map(|l| location_bytes(cwd, &l.path, indexed))
+                .sum::<usize>()
             + self.title.len()
             + self.command.len()
             + self.output.len()
             + self.diff.as_ref().map_or(0, |d| {
-                64 + d.path.len()
+                64 + location_bytes(cwd, &d.path, true)
                     + d.new_text.len()
                     + d.old_text.as_deref().unwrap_or_default().len()
             })
@@ -116,9 +146,15 @@ impl Row {
     }
 
     fn key(&self) -> Option<(bool, u8, String)> {
+        if !self.recorded && self.turn >= RECORD_FLOOR {
+            return None;
+        }
+        if !self.mirror_id.is_empty() {
+            return Some((true, TOOL_MIRROR_KEY, self.mirror_id.clone()));
+        }
         (!self.id.is_empty() && self.kind <= TOOL).then(|| {
             (
-                self.turn >= RECORD_FLOOR,
+                self.recorded,
                 if self.kind == THOUGHT {
                     ASSISTANT
                 } else {
@@ -129,15 +165,16 @@ impl Row {
         })
     }
 
-    fn retryable(&mut self) {
+    fn set_text(&mut self, original: &str) {
+        self.text = prefix(original, MAX_TEXT).into();
         self.retryable = self.kind == USER
             && !self.supplement
             && self.turn != 0
-            && self.text.len() < MAX_TEXT
+            && original.len() <= MAX_TEXT
             && (!self.text.is_empty() || !self.attachments.is_empty());
     }
 
-    fn tool_update(&mut self, later: &Value, recorded: bool) {
+    fn tool_update(&mut self, later: &Value, recorded: bool, cwd: &std::path::Path) {
         for (target, value) in [
             (&mut self.status, text(later, "status")),
             (&mut self.tool_kind, text(later, "toolKind")),
@@ -177,11 +214,18 @@ impl Row {
             });
         }
         if let Some(locations) = later["locations"].as_array().filter(|a| !a.is_empty()) {
+            let mut budget = 4 * MAX_TEXT;
             self.locations = locations
                 .iter()
-                .map(|v| crate::events::ToolLocation {
-                    path: text(v, "path").to_owned(),
-                    line: v["line"].as_u64(),
+                .filter_map(|v| {
+                    let path = text(v, "path");
+                    // Keep whole, usable paths. A status update may later turn a read into an edit.
+                    let cost = location_bytes(cwd, path, true);
+                    budget = budget.checked_sub(cost)?;
+                    Some(crate::events::ToolLocation {
+                        path: path.into(),
+                        line: v["line"].as_u64(),
+                    })
                 })
                 .collect();
         }
@@ -195,7 +239,7 @@ impl Row {
 /// A reader which falls behind replaces its local rows from bounded snapshot pages.
 #[derive(Default)]
 pub(crate) struct Projection {
-    cwd: std::path::PathBuf,
+    pub(super) cwd: std::path::PathBuf,
     rows: Vec<Row>,
     index: HashMap<(bool, u8, String), usize>,
     serial: u64,
@@ -238,7 +282,7 @@ impl Projection {
             source
                 .rows
                 .iter()
-                .filter(|row| include_history || row.turn < RECORD_FLOOR)
+                .filter(|row| include_history || !row.recorded)
                 .cloned(),
         );
         self.serial = source.serial;
@@ -266,6 +310,7 @@ impl Projection {
             None
         };
         self.reindex();
+        self.trim();
         self.opening = None;
         self.changed_files();
     }
@@ -297,7 +342,7 @@ impl Projection {
             if let Some(key) = row.key() {
                 self.index.insert(key, at);
             }
-            self.bytes += row.size();
+            self.bytes += row.size(&self.cwd);
         }
     }
 
@@ -374,7 +419,6 @@ impl Projection {
     fn append(&mut self, mut row: Row) -> usize {
         self.serial += 1;
         row.serial = self.serial;
-        row.retryable();
         let at = self.rows.len();
         if row.kind == USER && !row.supplement {
             self.opening = Some(at);
@@ -382,7 +426,7 @@ impl Projection {
         if let Some(key) = row.key() {
             self.index.insert(key, at);
         }
-        self.bytes += row.size();
+        self.bytes += row.size(&self.cwd);
         self.rows.push(row);
         at
     }
@@ -438,22 +482,21 @@ impl Projection {
                     })
                 };
                 let row = &mut self.rows[at];
-                let before = row.size();
+                let before = row.size(&self.cwd);
                 files = e.get("locations").is_some()
                     || e.get("toolKind").is_some()
                     || e.get("diff").is_some();
-                row.tool_update(e, false);
-                self.bytes = self.bytes - before + row.size();
+                row.tool_update(e, false, &self.cwd);
+                self.bytes = self.bytes - before + row.size(&self.cwd);
                 edit = json!({"at":at,"row":row});
             }
             "promptDispatched" | "inputResolved"
                 if kind == "promptDispatched" || e["accepted"] == true =>
             {
                 if let Some(content) = e.get("content").filter(|v| v.is_object()) {
-                    let at = self.append(Row {
+                    let mut row = Row {
                         turn,
                         id: text(content, "id").into(),
-                        text: prefix(text(content, "text"), MAX_TEXT).into(),
                         attachments: content["attachments"]
                             .as_array()
                             .into_iter()
@@ -462,7 +505,9 @@ impl Projection {
                             .collect(),
                         supplement: kind == "inputResolved",
                         ..Row::default()
-                    });
+                    };
+                    row.set_text(text(content, "text"));
+                    let at = self.append(row);
                     edit = json!({"at":at,"row":self.rows[at]});
                 }
             }
@@ -572,7 +617,7 @@ impl Projection {
                 h["ratePlan"] = e["plan"].clone();
             }
             "exited" => {
-                h["exit"] = json!({"reason":e["reason"],"exitCode":e["exitCode"]});
+                h["exit"] = json!({"reason":e["reason"],"exitCode":e["exitCode"],"stderrTail":e["stderrTail"]});
                 h["activeTurn"] = 0.into();
                 h["pending"] = Value::Null;
                 h["configOptions"] = Value::Null;
@@ -639,10 +684,10 @@ impl Projection {
                 .iter()
                 .take(128)
                 .take_while(|r| {
-                    if bytes > 0 && bytes + r.size() > PAGE_BYTES {
+                    if bytes > 0 && bytes + r.size(&self.cwd) > PAGE_BYTES {
                         return false;
                     }
-                    bytes += r.size();
+                    bytes += r.size(&self.cwd);
                     true
                 })
                 .collect();

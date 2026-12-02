@@ -835,18 +835,42 @@ impl Records {
         if group_start < bytes.len() {
             groups.push((group_start, bytes.len()));
         }
-        if before {
+        // Work from the cursor outwards. Splitting a group below keeps the cursor at
+        // a real source-line boundary so the adjacent page can be read in either direction.
+        if !before {
             groups.reverse();
         }
+        let viewer = request
+            .projection
+            .as_ref()
+            .filter(|t| t.session.starts_with("history-"));
+        let cwd = if let Some(target) = viewer {
+            let view = runtime
+                .live
+                .queue
+                .views
+                .get(&target.session)
+                .ok_or_else(invalid)?;
+            let view = view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if view.owner.as_deref() != Some(&request.agent) {
+                return Err(invalid());
+            }
+            Some(view.cwd.clone())
+        } else {
+            None
+        };
         let mut collected = VecDeque::new();
         let mut total = 0;
         let mut count = 0;
+        let mut row_bytes = 0;
         let (mut from, mut to) = if before {
             (bytes.len(), bytes.len())
         } else {
             (0, 0)
         };
-        for (low, high) in groups {
+        while let Some((low, high)) = groups.pop() {
             let answer = call_read(
                 &*runtime.link,
                 &agent,
@@ -859,12 +883,41 @@ impl Records {
                 decode_messages(answer.into_iter().next().unwrap_or_else(|| json!({})), true)?;
             let size =
                 serde_json::to_vec(&messages).map_or(RECORD_RESULT_BYTES + 1, |data| data.len());
+            let messages: Vec<Value> = messages.into_iter().map(|m| json!(m)).collect();
+            let cost = cwd.as_deref().map_or(0, |dir| {
+                crate::projection::Projection::record_page_bytes(dir, &messages)
+            });
+            let over_window = cwd.is_some()
+                && (count + messages.len() > crate::projection::MAX_ROWS
+                    || row_bytes + cost > crate::projection::MAX_BYTES);
             if count > 0
                 && (total + size > RECORD_RESULT_BYTES
-                    || count + messages.len() > MAX_MESSAGES_PER_ITEM)
+                    || count + messages.len() > MAX_MESSAGES_PER_ITEM
+                    || over_window)
             {
                 break;
             }
+            if over_window {
+                // One source line cannot be split by a byte cursor. Report the existing
+                // too-long condition without acknowledging any of its messages.
+                let middle = low + (high - low) / 2;
+                let split = bytes[low..high - 1]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| **b == b'\n')
+                    .map(|(i, _)| low + i + 1)
+                    .min_by_key(|at| at.abs_diff(middle));
+                let Some(split) = split else {
+                    return Ok(empty(false, true));
+                };
+                if before {
+                    groups.extend([(low, split), (split, high)]);
+                } else {
+                    groups.extend([(split, high), (low, split)]);
+                }
+                continue;
+            }
+            row_bytes += cost;
             total += size;
             count += messages.len();
             if before {
@@ -875,7 +928,7 @@ impl Records {
                 collected.push_back(messages);
             }
         }
-        let messages: Vec<ReadMessage> = collected.into_iter().flatten().collect();
+        let messages: Vec<Value> = collected.into_iter().flatten().collect();
         let low = start + from as u64;
         let high = start + to as u64;
         if let Some(target) = request.projection {
@@ -893,7 +946,6 @@ impl Records {
             }
             // The catalog may have changed while the backend read the file.
             readable_agent(runtime, plugin_id, agent_id)?;
-            let messages = messages.into_iter().map(|m| json!(m)).collect::<Vec<_>>();
             let restart = view.page(
                 target.ticket,
                 (low, high, before),

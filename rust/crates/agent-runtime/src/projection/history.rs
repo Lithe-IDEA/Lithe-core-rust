@@ -2,11 +2,54 @@
 //! Pages are supplied only after the existing record reader checks the source generation.
 
 use super::{
-    prefix, text, Projection, Row, Value, ASSISTANT, MAX_BYTES, MAX_ROWS, MAX_TEXT, RECORD_BASE,
+    prefix, text, Projection, Row, Value, ASSISTANT, MAX_BYTES, MAX_ROWS, RECORD_BASE,
     RECORD_FLOOR, THOUGHT, TOOL, USER,
 };
 
+impl Row {
+    fn from_record(m: &Value, kind: u8, turn: u64, cwd: &std::path::Path) -> Self {
+        let mut row = Self {
+            recorded: true,
+            turn,
+            kind,
+            at_ms: m["atMs"].as_i64().unwrap_or_default(),
+            ..Self::default()
+        };
+        if kind == TOOL {
+            row.id = text(m, "toolCallID").into();
+            if row.id.is_empty() {
+                row.mirror_id = text(m, "id").into();
+            }
+            row.tool_update(m, true, cwd);
+            if row.title.is_empty() {
+                row.title = prefix(text(m, "toolName"), 1024).into();
+            }
+        } else {
+            row.id = text(m, "id").into();
+            row.set_text(text(m, "text"));
+        }
+        row
+    }
+}
+
 impl Projection {
+    /// Count the bounded rows a decoded source group can contribute before combining groups.
+    /// Overlapping IDs may reduce this estimate once the page joins its neighbours.
+    pub(crate) fn record_page_bytes(cwd: &std::path::Path, messages: &[Value]) -> usize {
+        messages
+            .iter()
+            .map(|m| {
+                let kind = match text(m, "role") {
+                    "tool" => TOOL,
+                    "user" => USER,
+                    "thought" => THOUGHT,
+                    _ => ASSISTANT,
+                };
+                Row::from_record(m, kind, 0, cwd).size(cwd)
+            })
+            .sum()
+    }
+
     /// A retried read of the same byte range can return after its first result was lost.
     pub(crate) fn page(
         &mut self,
@@ -83,12 +126,8 @@ impl Projection {
                 "tool" => TOOL,
                 _ => continue,
             };
-            let id = if kind == TOOL {
-                text(m, "toolCallID")
-            } else {
-                text(m, "id")
-            };
             if kind == USER {
+                let id = text(m, "id");
                 let key = (true, USER, id.to_owned());
                 turn = page
                     .index
@@ -100,37 +139,22 @@ impl Projection {
                         next_turn
                     });
             }
-            let at_ms = m["atMs"].as_i64().unwrap_or_default();
-            let mut row = Row {
-                turn,
-                kind,
-                at_ms,
-                id: id.into(),
-                ..Row::default()
-            };
-            if kind == TOOL {
-                row.tool_update(m, true);
-                if row.title.is_empty() {
-                    row.title = prefix(text(m, "toolName"), 1024).into()
-                }
-            } else {
-                row.text = prefix(text(m, "text"), MAX_TEXT).into()
-            }
+            let mut row = Row::from_record(m, kind, turn, &self.cwd);
             let key = row.key();
             if let Some(&at) = key.as_ref().and_then(|k| page.index.get(k)) {
                 if kind == TOOL {
-                    page.rows[at].tool_update(m, true)
+                    page.rows[at].tool_update(m, true, &self.cwd)
                 }
                 continue;
             }
             if let Some(&at) = key.as_ref().and_then(|k| self.index.get(k)) {
                 let later = &mut self.rows[at];
-                if later.turn < RECORD_FLOOR {
+                if !later.recorded {
                     continue;
                 }
                 if !before {
                     if kind == TOOL {
-                        later.tool_update(m, true)
+                        later.tool_update(m, true, &self.cwd)
                     }
                     continue;
                 }
@@ -182,26 +206,43 @@ impl Projection {
             let live = self
                 .rows
                 .iter()
-                .position(|r| r.turn < RECORD_FLOOR)
+                .position(|r| !r.recorded)
                 .unwrap_or(self.rows.len());
             self.rows.splice(live..live, page.rows);
+        }
+        self.reindex();
+        if viewer && !restart && (self.rows.len() > MAX_ROWS || self.bytes > MAX_BYTES) {
+            // Rebuild from the actual requested page, including its overlapping rows.
+            self.trimmed = 0;
+            self.lost_output = 0;
+            self.history(messages, before, false, true);
+            return true;
         }
         self.reset_readers();
         restart
     }
 
     pub(crate) fn clear_history(&mut self) {
-        self.rows.retain(|r| r.turn < RECORD_FLOOR);
+        self.rows.retain(|r| !r.recorded);
         self.last_page = None;
         self.low = 0;
-        self.high = 0;
+        self.high = self
+            .rows
+            .iter()
+            .map(|row| row.turn)
+            .filter(|turn| *turn >= RECORD_FLOOR)
+            .max()
+            .unwrap_or(0);
+        if self.high != 0 {
+            self.low = RECORD_BASE;
+        }
+        self.reindex();
         self.reset_readers();
     }
 
     fn reset_readers(&mut self) {
         self.wire.clear();
         self.snapshot = None;
-        self.reindex();
         self.trim();
         self.revision += 1;
         self.journal.clear();

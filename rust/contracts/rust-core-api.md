@@ -9226,7 +9226,8 @@ A tool row retains its latest supplied `diff`, including a missing versus empty
 `oldText`. The per-text and aggregate retention limits also cover these diffs.
 When `agents.start` resumes a session with `projection: true`, it can pass
 `previousView` to keep the same agent's retained rows and their serials.
-Earlier live turns then occupy historical turn numbers. The old view remains
+Earlier live turns then occupy historical turn numbers. Only rows read from disk carry
+`recorded: true`. Clearing history or losing the read grant preserves earlier live turns. The old view remains
 owned by the caller until the new process starts successfully.
 
 On a first read or an expired cursor, `reset` is true. Replace rows starting
@@ -9240,6 +9241,8 @@ Absent optional row fields have their empty or false value. Row kinds 0 through 
 `serial` identifies a retained row across index changes. The original input
 identified by `opening` is eligible for retry when the row's `retryable` and the
 header's `canPrompt` are true. Pass its `retrySerial` to `agents.prompt`.
+A prompt whose original UTF-8 text exceeds the retention limit is ineligible for retry.
+On process exit, `header.exit.stderrTail` carries the bounded CLI diagnostic tail.
 Draft text, pending paste operations and native request progress remain local.
 
 Read responses fit a 512 KiB payload budget. If a header, file list or row
@@ -9248,13 +9251,18 @@ the chunks and decode the resulting page when `nextByte` is zero. A discarded
 frame returns `agentSessions.invalidPage`. Retry from the last installed
 revision. Ordinary file reads can pass `projection: {session,ticket}` to
 `agentSessions.page` to merge the authorized page directly and return its byte
-range. Use the separate `page` operation for a page captured before resuming
+range. A detached viewer restarts at the requested page if the combined rows
+would exceed its capacity. Its cursor advances over complete source lines that
+fit. If one line alone normalizes beyond that capacity, it returns `tooLong`
+with both offsets at the original cursor. Use the separate `page` operation for a page captured before resuming
 a CLI that may immediately append to the source.
 
 Files preserve their first-occurrence order within the retained session, a
 turn, or a visible reply segment keyed by its first row serial. Empty paths
 and non-mutating tools contribute no files. The retained view keeps up to
-2,000 rows and a 4 MiB estimated row budget. Reply text keeps a 256 KiB
+2,000 rows and a 4 MiB estimated row budget, including tool paths and their
+changed-file index entries. Each tool row retains whole locations within a
+1 MiB location budget. Reply text keeps a 256 KiB
 prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
 gap, row eviction and dropped upstream output keep their respective meanings.
 

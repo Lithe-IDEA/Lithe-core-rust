@@ -163,7 +163,7 @@ fn tool_diffs_survive_partial_updates_and_share_the_file_and_byte_budgets() {
     let diff = first.diff.as_ref().unwrap();
     assert!(diff.old_text.is_none());
     assert_eq!(diff.new_text.len(), MAX_TEXT);
-    assert!(first.size() >= MAX_TEXT);
+    assert!(first.size(&p.cwd) >= MAX_TEXT);
     assert_eq!(p.files["session"], json!([file]));
     for n in 0..20 {
         p.event(&json!({"kind":"toolCall","toolCallID":n.to_string(),"turn":1,"diff":{"path":"a.txt","oldText":huge,"newText":huge}}));
@@ -195,4 +195,90 @@ fn resumed_view_keeps_loaded_rows_with_fresh_live_turn_numbers() {
     assert!(next.rows[1].turn >= RECORD_FLOOR && !next.rows[1].retryable);
     assert_eq!(next.rows[2].turn, 1);
     assert!(next.rows[2].serial > source.serial);
+}
+
+#[test]
+fn revoked_disk_history_does_not_remove_retained_live_turns() {
+    let mut original = Projection::new();
+    original.history(&[json!({"role":"user","text":"disk"})], true, false, false);
+    original.event(&json!({"kind":"promptDispatched","turn":1,"content":{"text":"first live"}}));
+    let mut resumed = Projection::new();
+    resumed.resume_rows(&original, false);
+    let serial = resumed.rows[0].serial;
+    resumed.clear_history();
+    let mut again = Projection::new();
+    again.resume_rows(&resumed, false);
+    assert_eq!(again.rows.len(), 1);
+    assert_eq!(
+        (again.rows[0].text.as_str(), again.rows[0].serial),
+        ("first live", serial)
+    );
+}
+
+#[test]
+fn a_viewer_reopens_on_the_requested_page_before_trimming_it() {
+    let mut view = Projection::new();
+    let page = |start: usize| {
+        (start..start + 1100)
+            .map(|n| json!({"role":"user","text":n.to_string()}))
+            .collect::<Vec<_>>()
+    };
+    view.history(&page(1100), true, true, false);
+    assert!(view.history(&page(0), true, true, false));
+    assert_eq!(view.rows.len(), 1100);
+    assert_eq!(view.rows[0].text, "0");
+    assert_eq!(view.rows.last().unwrap().text, "1099");
+}
+
+#[test]
+fn mirrored_tool_messages_and_call_ids_have_separate_keys() {
+    let mirror = json!({"role":"tool","id":"s","toolName":"Read","text":"mirror"});
+    let call = json!({"role":"tool","toolCallID":"s","text":"call"});
+    let mut view = Projection::new();
+    view.history(&[mirror.clone(), call], true, true, false);
+    let serial = view.rows[0].serial;
+    view.history(&[mirror.clone(), mirror], true, true, false);
+    assert_eq!(view.rows.len(), 2);
+    assert_eq!(view.rows[0].serial, serial);
+    assert_eq!(view.rows[1].output, "call");
+}
+
+#[test]
+fn only_fully_retained_utf8_prompts_can_be_retried() {
+    let mut p = Projection::new();
+    let kept = "a".repeat(MAX_TEXT - 1);
+    p.event(&json!({"kind":"promptDispatched","turn":1,"content":{"text":format!("{kept}界")}}));
+    assert_eq!(p.rows[0].text, kept);
+    assert!(!p.can_retry(p.rows[0].serial, &kept, &[]));
+    let exact = "a".repeat(MAX_TEXT);
+    p.event(&json!({"kind":"promptDispatched","turn":2,"content":{"text":exact}}));
+    assert!(p.can_retry(p.rows[1].serial, &exact, &[]));
+}
+
+#[test]
+fn failed_exit_keeps_the_cli_diagnostic_in_the_projection_header() {
+    let mut p = Projection::new();
+    p.event(&json!({"kind":"exited","reason":"failed","exitCode":1,"stderrTail":"agent error"}));
+    assert_eq!(
+        p.read(0, 0, None)["header"]["exit"]["stderrTail"],
+        "agent error"
+    );
+}
+
+#[test]
+fn tool_location_bytes_are_bounded_and_paths_remain_whole() {
+    let mut p = Projection::new();
+    let path = "a".repeat(32768);
+    let locations = (0..64)
+        .map(|i| json!({"path":format!("{path}{i}")}))
+        .collect::<Vec<_>>();
+    for n in 0..22 {
+        p.event(&json!({"kind":"toolCall","toolKind":"edit","turn":1,"toolCallID":n.to_string(),"locations":locations}));
+    }
+    assert!(p.trimmed > 0 && p.bytes <= MAX_BYTES);
+    let row = p.rows.last().unwrap();
+    assert!(!row.locations.is_empty() && row.locations.len() < locations.len());
+    for loc in &row.locations {
+        assert!(locations.iter().any(|v| v["path"] == loc.path));
+    }
 }
