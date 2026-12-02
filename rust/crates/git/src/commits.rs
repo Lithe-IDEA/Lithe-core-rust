@@ -266,12 +266,12 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
         Vec::new()
     } else {
         validate_paths(&request.pathspecs)?
+            .into_iter()
+            .map(|pathspec| normalize_comparison_pathspec(&pathspec))
+            .collect()
     };
     if request.exact_paths
-        && (pathspecs.is_empty()
-            || pathspecs
-                .iter()
-                .any(|pathspec| normalized_path_depth(pathspec) == 0))
+        && (pathspecs.is_empty() || pathspecs.iter().any(|pathspec| pathspec == "."))
     {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -283,34 +283,45 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
     } else {
         repository_root(&root)?.to_string_lossy().into_owned()
     };
-    let mut by_path = std::collections::BTreeMap::new();
-    if request.exact_paths {
-        // Run per pathspec so entries under a same-named former directory are filtered
-        // against that pathspec's own depth without losing Git's path normalization.
-        for pathspec in &pathspecs {
-            let depth = normalized_path_depth(pathspec);
-            let files = comparison_diff(&command_root, &reference, std::slice::from_ref(pathspec))?;
-            for file in filter_exact_depth(files, depth) {
-                by_path.insert(file.path.clone(), file);
-            }
-            if request.include_untracked {
-                let untracked = comparison_untracked_for_pathspec(
-                    &command_root,
-                    std::slice::from_ref(pathspec),
-                )?;
-                for file in filter_exact_depth(untracked, depth) {
-                    by_path.entry(file.path.clone()).or_insert(file);
-                }
-            }
+    let ignore_case = !pathspecs.is_empty() && git_bool_config(&command_root, "core.ignorecase")?;
+    let git_pathspecs: Vec<String> = pathspecs
+        .iter()
+        .map(|pathspec| format_literal_pathspec(pathspec, ignore_case))
+        .collect();
+    let files = comparison_diff(&command_root, &reference, &git_pathspecs)?;
+    let precompose_unicode = if request.exact_paths {
+        git_bool_config(&command_root, "core.precomposeunicode")?
+    } else {
+        false
+    };
+    let exact_keys: std::collections::HashSet<String> = if request.exact_paths {
+        pathspecs
+            .iter()
+            .map(|pathspec| canonical_comparison_key(pathspec, ignore_case, precompose_unicode))
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let filter_files = |items: Vec<GitFileResponse>| -> Vec<GitFileResponse> {
+        if !request.exact_paths {
+            return items;
         }
-        return Ok(GitComparisonResponse {
-            files: by_path.into_values().collect(),
-        });
-    }
-    let files = comparison_diff(&command_root, &reference, &pathspecs)?;
+        items
+            .into_iter()
+            .filter(|file| {
+                exact_keys.contains(&canonical_comparison_key(
+                    &file.path,
+                    ignore_case,
+                    precompose_unicode,
+                ))
+            })
+            .collect()
+    };
+    let files = filter_files(files);
     if !request.include_untracked {
         return Ok(GitComparisonResponse { files });
     }
+    let mut by_path = std::collections::BTreeMap::new();
     for file in files {
         by_path.insert(file.path.clone(), file);
     }
@@ -335,7 +346,10 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
                 });
         }
     } else {
-        for file in comparison_untracked_for_pathspec(&command_root, &pathspecs)? {
+        for file in filter_files(comparison_untracked_for_pathspec(
+            &command_root,
+            &git_pathspecs,
+        )?) {
             by_path.entry(file.path.clone()).or_insert(file);
         }
     }
@@ -347,20 +361,18 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
 fn comparison_diff(
     command_root: &str,
     reference: &str,
-    pathspecs: &[String],
+    git_pathspecs: &[String],
 ) -> Result<Vec<GitFileResponse>, CoreError> {
-    let mut arguments = vec!["-c".to_string(), "core.quotepath=false".to_string()];
-    if !pathspecs.is_empty() {
-        arguments.push("--literal-pathspecs".to_string());
-    }
-    arguments.extend([
+    let mut arguments = vec![
+        "-c".to_string(),
+        "core.quotepath=false".to_string(),
         "diff".to_string(),
         "--name-status".to_string(),
         "--find-renames".to_string(),
         reference.to_string(),
         "--".to_string(),
-    ]);
-    arguments.extend(pathspecs.iter().cloned());
+    ];
+    arguments.extend(git_pathspecs.iter().cloned());
     let response = readonly_command(GitCommandRequest {
         root: command_root.to_string(),
         arguments,
@@ -377,19 +389,18 @@ fn comparison_diff(
 
 fn comparison_untracked_for_pathspec(
     command_root: &str,
-    pathspecs: &[String],
+    git_pathspecs: &[String],
 ) -> Result<Vec<GitFileResponse>, CoreError> {
     let mut arguments = vec![
         "-c".to_string(),
         "core.quotepath=false".to_string(),
-        "--literal-pathspecs".to_string(),
         "ls-files".to_string(),
         "--others".to_string(),
         "--exclude-standard".to_string(),
         "-z".to_string(),
         "--".to_string(),
     ];
-    arguments.extend(pathspecs.iter().cloned());
+    arguments.extend(git_pathspecs.iter().cloned());
     let response = readonly_command(GitCommandRequest {
         root: command_root.to_string(),
         arguments,
@@ -413,20 +424,51 @@ fn comparison_untracked_for_pathspec(
         .collect())
 }
 
-/// Counts normalized non-root path components so exact-path comparisons can drop
-/// descendants of a same-named former directory without rejecting Git's Unicode
-/// or case normalization.
-fn normalized_path_depth(path: &str) -> usize {
-    path.split('/')
+fn normalize_comparison_pathspec(pathspec: &str) -> String {
+    let components: Vec<_> = pathspec
+        .split('/')
         .filter(|component| !component.is_empty() && *component != ".")
-        .count()
+        .collect();
+    if components.is_empty() {
+        ".".to_string()
+    } else {
+        components.join("/")
+    }
 }
 
-fn filter_exact_depth(files: Vec<GitFileResponse>, depth: usize) -> Vec<GitFileResponse> {
-    files
-        .into_iter()
-        .filter(|file| normalized_path_depth(&file.path) == depth)
-        .collect()
+fn format_literal_pathspec(pathspec: &str, ignore_case: bool) -> String {
+    if ignore_case {
+        format!(":(literal,icase){pathspec}")
+    } else {
+        format!(":(literal){pathspec}")
+    }
+}
+
+fn git_bool_config(root: &str, key: &str) -> Result<bool, CoreError> {
+    Ok(read_git_config_value(root, key)?.is_some_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "yes" | "on" | "1"
+        )
+    }))
+}
+
+/// Builds the exact-comparison lookup key matching the repository's configured
+/// case sensitivity and Unicode composition behavior.
+fn canonical_comparison_key(path: &str, ignore_case: bool, precompose_unicode: bool) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    let normalized = normalize_comparison_pathspec(path);
+    let composed = if precompose_unicode {
+        normalized.nfc().collect::<String>()
+    } else {
+        normalized
+    };
+    if ignore_case {
+        composed.to_lowercase()
+    } else {
+        composed
+    }
 }
 
 pub(crate) fn commit_selected_paths(
@@ -794,25 +836,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_depth_keeps_normalized_unicode_matches_and_drops_descendants() {
-        let depth = normalized_path_depth("./dir/cafe\u{0301}.txt");
-        assert_eq!(depth, 2);
-        let kept = filter_exact_depth(
-            vec![
-                GitFileResponse {
-                    status: "M".into(),
-                    path: "dir/caf\u{00e9}.txt".into(),
-                    is_untracked: false,
-                },
-                GitFileResponse {
-                    status: "D".into(),
-                    path: "dir/caf\u{00e9}.txt/nested.txt".into(),
-                    is_untracked: false,
-                },
-            ],
-            depth,
+    fn exact_comparison_key_respects_unicode_and_case_flags() {
+        assert_eq!(normalize_comparison_pathspec("./draft.txt/."), "draft.txt");
+        assert_eq!(
+            canonical_comparison_key("./dir/cafe\u{0301}.txt", false, true),
+            canonical_comparison_key("dir/caf\u{00e9}.txt", false, true)
         );
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].path, "dir/caf\u{00e9}.txt");
+        assert_ne!(
+            canonical_comparison_key("dir/cafe\u{0301}.txt", false, false),
+            canonical_comparison_key("dir/caf\u{00e9}.txt", false, false)
+        );
+        assert_eq!(
+            canonical_comparison_key("README.md", true, false),
+            canonical_comparison_key("Readme.md", true, false)
+        );
+        assert_ne!(
+            canonical_comparison_key("README.md", false, false),
+            canonical_comparison_key("Readme.md", false, false)
+        );
     }
 }

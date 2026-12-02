@@ -318,6 +318,10 @@ fn git_comparison_pathspecs_limit_tracked_and_untracked_files() {
         vec!["z-target.txt"]
     );
     assert_eq!(
+        compare_paths(root.clone(), &["a-untracked.txt/."]),
+        vec!["a-untracked.txt"]
+    );
+    assert_eq!(
         compare_paths(root.join("subdirectory"), &["."]),
         vec!["a-first.txt", "a-untracked.txt", "z-target.txt"]
     );
@@ -464,6 +468,68 @@ fn git_comparison_exact_paths_exclude_same_named_directory_contents() {
         assert_eq!(invalid["ok"], false, "{invalid}");
         assert_eq!(invalid["error"]["code"], "invalid_request");
     }
+
+    // Selecting both endpoints of a rename with exactPaths keeps the rename pairing.
+    fs::write(root.join("old.txt"), "same content\n").unwrap();
+    run(&["add", "old.txt"]);
+    run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "before rename",
+    ]);
+    run(&["mv", "old.txt", "new.txt"]);
+    let rename: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-rename",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "HEAD",
+                "pathspecs": ["old.txt", "new.txt"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(rename["ok"], true, "{rename}");
+    let rename_files = rename["data"]["files"].as_array().unwrap();
+    assert_eq!(rename_files.len(), 1);
+    assert!(rename_files[0]["status"].as_str().unwrap().starts_with('R'));
+    assert_eq!(rename_files[0]["path"], "new.txt");
+
+    // With core.ignorecase=true, differently cased exact pathspecs match tracked and untracked files.
+    run(&["config", "core.ignorecase", "true"]);
+    fs::write(root.join("Readme.md"), "before\n").unwrap();
+    run(&["add", "Readme.md"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "case file"]);
+    fs::write(root.join("Readme.md"), "after\n").unwrap();
+    fs::write(root.join("OtherCase.txt"), "untracked\n").unwrap();
+    let icase: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-icase",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "HEAD",
+                "includeUntracked": true,
+                "pathspecs": ["README.md", "OTHERCASE.TXT"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(icase["ok"], true, "{icase}");
+    let icase_paths: Vec<_> = icase["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(icase_paths, vec!["OtherCase.txt", "Readme.md"]);
 }
 
 #[test]
