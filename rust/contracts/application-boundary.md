@@ -107,6 +107,18 @@ turn is suppressed, allowing a same-batch terminal result to finish Stop.
 See [the native session contract](../../shared/plugins/contract/v1/README.md#native-sessions)
 and [the shared fixture](../fixtures/agents/turn-interaction-v1.json).
 
+### Agent conversation views
+
+Core assigns stable row IDs, merges live message deltas and tool updates, and
+applies previously loaded history pages to the same row index and retention
+budget. A restored conversation places historical turns before live turns.
+Retry names the original row and Core checks its identity and contents again
+when it accepts the prompt. The desktop owns the unconfirmed input preview,
+draft, scroll anchor and selection. Closing a process leaves its conversation
+readable until the host releases the view. The projection lives in memory.
+See the [command contract](rust-core-api.md#agent-conversation-projection)
+and [mixed-session example](../fixtures/agents/session-projection-v1.json).
+
 ### Dev Container configuration and execution environment
 
 The same explicit runtime target follows discovery, configuration lookup, build,

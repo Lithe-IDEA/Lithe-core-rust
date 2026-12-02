@@ -655,6 +655,12 @@ impl Records {
     /// The plugin still receives the existing, format-neutral `read` request.
     pub fn page(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PageTarget {
+            session: String,
+            ticket: u64,
+        }
+        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct PageRequest {
             agent: String,
@@ -664,6 +670,7 @@ impl Records {
             generation: i64,
             cursor: u64,
             direction: String,
+            projection: Option<PageTarget>,
         }
         let request: PageRequest = crate::decode(payload)?;
         let invalid = || {
@@ -869,9 +876,36 @@ impl Records {
             }
         }
         let messages: Vec<ReadMessage> = collected.into_iter().flatten().collect();
-        Ok(
-            json!({ "changed": false, "tooLong": false, "start": start + from as u64, "end": start + to as u64, "messages": messages }),
-        )
+        let low = start + from as u64;
+        let high = start + to as u64;
+        if let Some(target) = request.projection {
+            let view = runtime
+                .live
+                .queue
+                .views
+                .get(&target.session)
+                .ok_or_else(invalid)?;
+            let mut view = view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if view.owner.as_deref() != Some(request.agent.as_str()) {
+                return Err(invalid());
+            }
+            // The catalog may have changed while the backend read the file.
+            readable_agent(runtime, plugin_id, agent_id)?;
+            let messages = messages.into_iter().map(|m| json!(m)).collect::<Vec<_>>();
+            let restart = view.page(
+                target.ticket,
+                (low, high, before),
+                &messages,
+                target.session.starts_with("history-"),
+                false,
+            );
+            return Ok(
+                json!({"changed":false,"tooLong":false,"start":low,"end":high,"restarted":restart}),
+            );
+        }
+        Ok(json!({"changed":false,"tooLong":false,"start":low,"end":high,"messages":messages}))
     }
 
     /// `agentSessions.stats`: usage of the readable agents for the host.
@@ -1755,6 +1789,12 @@ fn decode_messages(item: Value, tool_details: bool) -> Result<Vec<ReadMessage>, 
     } else {
         Err(invalid())
     }
+}
+
+/// Pages submitted by a host use the same normalized record shape and per-item
+/// limits as pages returned by the authorized record reader.
+pub(crate) fn validate_projection_page(messages: &[Value]) -> Result<(), CoreError> {
+    decode_messages(json!({"messages":messages}), true).map(|_| ())
 }
 
 /// Where the files of one source go to be scanned.

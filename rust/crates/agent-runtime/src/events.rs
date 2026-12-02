@@ -803,6 +803,8 @@ pub(crate) struct HostEvent {
     pub sequence: u64,
     pub session: String,
     pub event: Box<serde_json::value::RawValue>,
+    #[serde(skip)]
+    kind: String,
 }
 
 impl HostEvent {
@@ -834,10 +836,19 @@ struct QueueState {
 #[derive(Default)]
 pub(crate) struct EventQueue {
     state: Mutex<QueueState>,
+    pub(crate) views: crate::projection::command::Views,
     ready: Condvar,
 }
 
 impl EventQueue {
+    pub(crate) fn project_input(&self, id: &str, event: impl FnOnce() -> Value) {
+        if let Some(p) = self.views.get(id) {
+            p.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .event(&event())
+        }
+    }
+
     /// Reserves a recovery before sending an input. The fixed headroom covers
     /// Core's bounded failure code and envelope; recovery omits backend prose.
     pub fn reserve_input(&self, session: &str, input: &crate::interaction::Input) -> bool {
@@ -886,13 +897,28 @@ impl EventQueue {
     /// Stores compact encoded payloads. Superseded interaction snapshots are
     /// replaced; only replay eviction marks a gap, not snapshot compaction.
     pub fn push(&self, session: &str, event: Value) {
+        let kind = event["kind"].as_str().unwrap_or_default().to_owned();
         let snapshot = event["kind"] == "interactionState";
         let exited = event["kind"] == "exited";
         let resolved = event["kind"] == "inputResolved";
         let encoded = serde_json::value::to_raw_value(&event).expect("session event serializes");
+        // Serialize a session's projection and replay order without holding the
+        // shared queue lock while merging rows or evicting old content.
+        let view = self.views.get(session);
+        let mut projection = view
+            .as_ref()
+            .map(|v| v.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(p) = projection.as_mut() {
+            p.event(&event)
+        }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.next_sequence += 1;
         let sequence = state.next_sequence;
+        if exited {
+            if let Some(p) = projection.as_mut() {
+                p.set_exit_sequence(sequence);
+            }
+        }
         if resolved {
             let key = (
                 session.to_string(),
@@ -911,6 +937,7 @@ impl EventQueue {
                     .expect("input resolution is an object")
                     .remove("message");
                 let recovery = HostEvent {
+                    kind: kind.clone(),
                     sequence,
                     session: session.into(),
                     event: serde_json::value::to_raw_value(&recovery).expect("recovery serializes"),
@@ -920,6 +947,7 @@ impl EventQueue {
             }
         }
         let entry = HostEvent {
+            kind,
             sequence,
             session: session.into(),
             event: encoded,
@@ -946,7 +974,19 @@ impl EventQueue {
     /// Reads ordered replay and current snapshots after `after`. Recoveries
     /// also travel outside the cursor until acknowledged, including after an
     /// output gap or a lost response. A future cursor only probes the latest ID.
+    #[cfg(test)]
     pub fn wait(&self, after: u64, timeout: Duration, limit: usize) -> Value {
+        self.wait_mode(after, timeout, limit, false, None)
+    }
+
+    pub fn wait_mode(
+        &self,
+        after: u64,
+        timeout: Duration,
+        limit: usize,
+        compact: bool,
+        views: Option<&BTreeMap<String, u64>>,
+    ) -> Value {
         let deadline = Instant::now() + timeout.min(MAX_WAIT);
         let limit = limit.clamp(1, MAX_EVENTS_PER_WAIT);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -978,14 +1018,40 @@ impl EventQueue {
         events.dedup_by_key(|event| event.sequence);
         events.truncate(limit);
         let next = events.last().map_or(state.next_sequence, |e| e.sequence);
+        // Advance the shared cursor over every event, then deliver only this
+        // window's sessions and rejected drafts across the application boundary.
+        let visible = |session: &str| !compact || views.is_none_or(|ids| ids.contains_key(session));
+        events.retain(|e| visible(&e.session));
         let recoveries: Vec<_> = state
             .recoveries
             .values()
             .filter_map(|slot| slot.event.as_ref())
-            .filter(|event| after <= state.next_sequence && event.sequence <= next)
+            .filter(|event| {
+                after <= state.next_sequence && event.sequence <= next && visible(&event.session)
+            })
             .collect();
         let mut recoveries = recoveries;
         recoveries.sort_by_key(|event| event.sequence);
+        if compact {
+            let events: Vec<_> = events
+                .iter()
+                .map(|e| {
+                    if matches!(
+                        e.kind.as_str(),
+                        "inputResolved"
+                            | "interactionFailed"
+                            | "questionAnswered"
+                            | "turnStarted"
+                            | "turnEnded"
+                    ) {
+                        json!(e)
+                    } else {
+                        json!({"session":e.session,"sequence":e.sequence,"event":{"kind":e.kind}})
+                    }
+                })
+                .collect();
+            return json!({"events":events,"next":next,"missed":missed,"recoveries":recoveries});
+        }
         json!({"events":events,"next":next,"missed":missed,"recoveries":recoveries})
     }
 }

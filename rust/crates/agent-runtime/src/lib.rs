@@ -41,6 +41,7 @@ mod events;
 mod interaction;
 mod library;
 mod live;
+mod projection;
 mod records;
 
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "agents.setConfigOption",
     "agents.close",
     "agents.waitEvents",
+    "agents.projection",
 ];
 
 /// The commands of the `agentSessions.*` family.
@@ -128,6 +130,7 @@ impl Runtime {
         match command {
             "agents.configure" => {
                 let answer = self.catalog.configure(payload)?;
+                self.live.queue.views.purge_unreadable(&self.catalog);
                 // A session whose agent is gone or no longer granted ends.
                 self.live.end_where(|plugin_id, agent_id| {
                     self.catalog
@@ -147,6 +150,11 @@ impl Runtime {
             "agents.setConfigOption" => live::set_config_option(self, payload),
             "agents.close" => live::close(self, payload),
             "agents.waitEvents" => live::wait_events(self, payload),
+            "agents.projection" => self
+                .live
+                .queue
+                .views
+                .execute(&self.catalog, crate::decode(payload)?),
             "agentSessions.configure" => self.records.configure(payload),
             "agentSessions.sync" => self.records.sync(self, payload),
             "agentSessions.forget" => self.records.forget(payload),

@@ -492,6 +492,7 @@ or removing a command fails until the table changes in the same commit.
 | `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
 | `agents.close` | End a live agent session |
 | `agents.waitEvents` | Wait, bounded, for agent session events after a sequence |
+| `agents.projection` | Read a bounded conversation view or apply a loaded history page |
 | `agentSessions.configure` | Open the agent session record cache |
 | `agentSessions.sync` | Read one agent's changed session files through its plugin |
 | `agentSessions.forget` | Drop one agent's cached session records |
@@ -9193,6 +9194,62 @@ may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
 
 ### Recorded conversation windows
+
+#### Agent conversation projection
+
+A desktop that requests `projection: true` in `agents.start` owns a view
+identified by the returned session ID. Core applies accepted events before
+publishing their sequence. Ordinary sends enter the projection before backend
+delivery completes. Failed delivery retracts the corresponding row. Existing
+hosts can continue to use the original event stream. Pass `compact: true` to
+`agents.waitEvents` to receive change notifications and required UI events
+without streaming message and tool bodies a second time. Recovery delivery
+and acknowledgements keep their existing semantics. Hosts drain through the header's `exitSequence` before they stop waiting for final recoveries. A compact wait can include
+`views`, a map of session IDs to installed revisions. Only events and recoveries for those sessions cross the boundary. Consecutive short text
+suffixes for one row then arrive in `inline[session]` with the new revision,
+row position, appended text and budget status in the same response.
+
+`agents.projection` takes one application operation.
+
+| Operation | Request | Result |
+| --- | --- | --- |
+| `open` | No arguments | An independent history viewer ID in `session`. Supply its catalog `agent` key to bind cached pages to its read grant. |
+| `page` | `session, ticket, start, end, messages, before, replace?` | Applies one page from the existing record reader. An increasing ticket orders page changes. Replaying the same ticket is idempotent. `restarted` marks a full history viewer that reopened at this page. |
+| `chunk` | `session, frame, offset` | Reads the next UTF-8 fragment of an oversized response. |
+| `clearHistory` | `session, ticket` | Removes recorded rows, preserving live rows. |
+| `read` | `session, after?, offset?, snapshot?` | A bounded update with `revision`, history `ticket`, `trimmed` rows, `outputDropped` upstream lines, their display total `dropped`, and `room` for another record page. |
+| `release` | `session` | Releases rows, buffered updates and snapshot resources. Releasing twice is safe. |
+
+On a first read or an expired cursor, `reset` is true. Replace rows starting
+at `start`. Request `nextOffset` with the returned revision in `snapshot`
+until the snapshot ends. In ordinary reads, apply `edits` in order. Each edit
+specifies a zero-based position `at` and a row to insert at the end or replace,
+a text suffix to append, or a row to remove. Apply any `cut` to the front
+after that edit. `more` asks the reader to continue after the delivered
+revision. A header or file list in the response replaces its previous value.
+Absent optional row fields have their empty or false value. Row kinds 0 through 4 mean user input, assistant text, thought, tool and notice.
+`serial` identifies a retained row across index changes. The original input
+identified by `opening` is eligible for retry when the row's `retryable` and the
+header's `canPrompt` are true. Pass its `retrySerial` to `agents.prompt`.
+Draft text, pending paste operations and native request progress remain local.
+
+Read responses fit a 512 KiB payload budget. If a header, file list or row
+would exceed it, the response carries `frame`, `chunk` and `nextByte`. Join
+the chunks and decode the resulting page when `nextByte` is zero. A discarded
+frame returns `agentSessions.invalidPage`. Retry from the last installed
+revision. Ordinary file reads can pass `projection: {session,ticket}` to
+`agentSessions.page` to merge the authorized page directly and return its byte
+range. Use the separate `page` operation for a page captured before resuming
+a CLI that may immediately append to the source.
+
+Files preserve their first-occurrence order within the retained session, a
+turn, or a visible reply segment keyed by its first row serial. Empty paths
+and non-mutating tools contribute no files. The retained view keeps up to
+2,000 rows and a 4 MiB estimated row budget. Reply text keeps a 256 KiB
+prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
+gap, row eviction and dropped upstream output keep their respective meanings.
+
+#### Recorded session pages
 
 `agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a
 readable agent. `size` is a listed session's nonzero `readBytes` snapshot and

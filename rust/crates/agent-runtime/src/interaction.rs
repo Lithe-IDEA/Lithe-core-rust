@@ -393,6 +393,12 @@ pub(crate) fn worker(
                     runtime.live.queue.push(&session.id, json!({"kind":"inputResolved", "turn":params["turn"], "input":params["input"], "accepted":false, "content":input}));
                 }
             } else if state.active_turn == params["turn"].as_u64() {
+                if input.as_ref().is_some_and(|i| i.id.is_empty()) {
+                    runtime.live.queue.project_input(
+                        &session.id,
+                        || json!({"kind":"promptRetracted","input":"","turn":params["turn"]}),
+                    );
+                }
                 let event = json!({"kind":"turnEnded", "turn":params["turn"], "reason":"failed"});
                 state.active_turn = None;
                 state.interaction.stopping = false;

@@ -246,6 +246,8 @@ pub enum AgentsCommand {
     Close,
     /// Waits, bounded, for session events after a sequence (`agents.waitEvents`).
     WaitEvents,
+    /// Reads or releases a bounded Agent conversation view.
+    Projection,
     /// Opens the session record cache (`agentSessions.configure`).
     RecordsConfigure,
     /// Reads one agent's changed session files through its plugin (`agentSessions.sync`).
@@ -294,6 +296,7 @@ impl AgentsCommand {
             Self::SetConfigOption => "agents.setConfigOption",
             Self::Close => "agents.close",
             Self::WaitEvents => "agents.waitEvents",
+            Self::Projection => "agents.projection",
             Self::RecordsConfigure => "agentSessions.configure",
             Self::RecordsSync => "agentSessions.sync",
             Self::RecordsForget => "agentSessions.forget",
@@ -1303,6 +1306,7 @@ impl CoreCommand {
             "agents.setConfigOption" => Some(Self::Agents(AgentsCommand::SetConfigOption)),
             "agents.close" => Some(Self::Agents(AgentsCommand::Close)),
             "agents.waitEvents" => Some(Self::Agents(AgentsCommand::WaitEvents)),
+            "agents.projection" => Some(Self::Agents(AgentsCommand::Projection)),
             "agentSessions.configure" => Some(Self::Agents(AgentsCommand::RecordsConfigure)),
             "agentSessions.sync" => Some(Self::Agents(AgentsCommand::RecordsSync)),
             "agentSessions.forget" => Some(Self::Agents(AgentsCommand::RecordsForget)),
