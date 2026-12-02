@@ -500,8 +500,8 @@ fn git_comparison_exact_paths_exclude_same_named_directory_contents() {
     assert!(rename_files[0]["status"].as_str().unwrap().starts_with('R'));
     assert_eq!(rename_files[0]["path"], "new.txt");
 
-    // With core.ignorecase=true, differently cased exact pathspecs match tracked and untracked files.
-    run(&["config", "core.ignorecase", "true"]);
+    // With core.ignorecase=2 (nonstandard Git bool), differently cased exact pathspecs match.
+    run(&["config", "core.ignorecase", "2"]);
     fs::write(root.join("Readme.md"), "before\n").unwrap();
     run(&["add", "Readme.md"]);
     run(&["-c", "commit.gpgsign=false", "commit", "-qm", "case file"]);
@@ -530,6 +530,43 @@ fn git_comparison_exact_paths_exclude_same_named_directory_contents() {
         .map(|file| file["path"].as_str().unwrap())
         .collect();
     assert_eq!(icase_paths, vec!["OtherCase.txt", "Readme.md"]);
+
+    // Moving a selected file under another selected path emits a deletion when destination is unselected.
+    run(&["config", "core.ignorecase", "false"]);
+    fs::write(root.join("docs-slot"), "slot\n").unwrap();
+    fs::write(
+        root.join("notes.md"),
+        "note body to keep rename detection high\n",
+    )
+    .unwrap();
+    run(&["add", "docs-slot", "notes.md"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "move source"]);
+    run(&["branch", "before-move"]);
+    fs::remove_file(root.join("docs-slot")).unwrap();
+    fs::create_dir_all(root.join("docs-slot")).unwrap();
+    run(&["mv", "notes.md", "docs-slot/index.md"]);
+    let moved: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-moved-source",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "before-move",
+                "pathspecs": ["docs-slot", "notes.md"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(
+        moved["data"]["files"],
+        serde_json::json!([
+            { "path": "docs-slot", "status": "D" },
+            { "path": "notes.md", "status": "D" },
+        ])
+    );
 }
 
 #[test]
