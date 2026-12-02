@@ -11,8 +11,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub(super) const MAX_ROWS: usize = 2000;
-pub(super) const MAX_BYTES: usize = 4 << 20;
+const MAX_ROWS: usize = 2000;
+const MAX_BYTES: usize = 4 << 20;
 const MAX_TEXT: usize = 256 << 10;
 const MAX_OUTPUT: usize = 16 << 10;
 const RECORD_BASE: u64 = 1 << 62;
@@ -252,6 +252,8 @@ pub(crate) struct Projection {
     revision: u64,
     ticket: u64,
     pub(crate) owner: Option<String>,
+    // Frames and snapshots can outlive the last recorded row in the current window.
+    has_record_cache: bool,
     restarted: bool,
     last_page: Option<(u64, u64, bool)>,
     journal: VecDeque<(u64, Value, usize)>,
@@ -285,6 +287,7 @@ impl Projection {
                 .filter(|row| include_history || !row.recorded)
                 .cloned(),
         );
+        self.has_record_cache = self.rows.iter().any(|row| row.recorded);
         self.serial = source.serial;
         self.low = if source.low == 0 {
             RECORD_BASE

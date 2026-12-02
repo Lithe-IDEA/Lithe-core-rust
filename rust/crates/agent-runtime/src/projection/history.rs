@@ -33,21 +33,14 @@ impl Row {
 }
 
 impl Projection {
-    /// Count the bounded rows a decoded source group can contribute before combining groups.
-    /// Overlapping IDs may reduce this estimate once the page joins its neighbours.
-    pub(crate) fn record_page_bytes(cwd: &std::path::Path, messages: &[Value]) -> usize {
-        messages
-            .iter()
-            .map(|m| {
-                let kind = match text(m, "role") {
-                    "tool" => TOOL,
-                    "user" => USER,
-                    "thought" => THOUGHT,
-                    _ => ASSISTANT,
-                };
-                Row::from_record(m, kind, 0, cwd).size(cwd)
-            })
-            .sum()
+    /// Measure a complete standalone page after all partial calls and mirrors have been folded.
+    pub(crate) fn record_page_fits(cwd: &std::path::Path, messages: &[Value]) -> bool {
+        let mut page = Self {
+            cwd: cwd.into(),
+            ..Self::default()
+        };
+        page.fold_history(messages, false);
+        page.rows.len() <= MAX_ROWS && page.bytes <= MAX_BYTES
     }
 
     /// A retried read of the same byte range can return after its first result was lost.
@@ -78,7 +71,7 @@ impl Projection {
         viewer: bool,
         replace: bool,
     ) -> bool {
-        let restart =
+        let mut restart =
             viewer && (self.rows.len() >= MAX_ROWS * 3 / 4 || self.bytes >= MAX_BYTES * 3 / 4);
         if restart {
             self.trimmed = 0;
@@ -87,6 +80,22 @@ impl Projection {
         if restart || replace {
             self.clear_history()
         }
+        self.fold_history(messages, before);
+        if viewer && !restart && (self.rows.len() > MAX_ROWS || self.bytes > MAX_BYTES) {
+            // The source page fits on its own. Preserve its full range, including overlaps.
+            self.clear_history();
+            self.trimmed = 0;
+            self.lost_output = 0;
+            self.fold_history(messages, before);
+            restart = true;
+        }
+        self.reset_readers();
+        restart
+    }
+
+    /// Merge in file order without trimming or publishing a partial window.
+    fn fold_history(&mut self, messages: &[Value], before: bool) {
+        self.has_record_cache |= !messages.is_empty();
         if self.high == 0 {
             self.high = RECORD_BASE;
             self.low = RECORD_BASE
@@ -211,18 +220,10 @@ impl Projection {
             self.rows.splice(live..live, page.rows);
         }
         self.reindex();
-        if viewer && !restart && (self.rows.len() > MAX_ROWS || self.bytes > MAX_BYTES) {
-            // Rebuild from the actual requested page, including its overlapping rows.
-            self.trimmed = 0;
-            self.lost_output = 0;
-            self.history(messages, before, false, true);
-            return true;
-        }
-        self.reset_readers();
-        restart
     }
 
     pub(crate) fn clear_history(&mut self) {
+        self.has_record_cache = false;
         self.rows.retain(|r| !r.recorded);
         self.last_page = None;
         self.low = 0;

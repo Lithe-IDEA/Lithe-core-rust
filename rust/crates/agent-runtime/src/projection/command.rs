@@ -111,7 +111,7 @@ impl Views {
             .collect();
         for view in sessions {
             let mut p = view.lock().unwrap_or_else(PoisonError::into_inner);
-            if p.rows.iter().any(|row| row.recorded)
+            if p.has_record_cache
                 && p.owner
                     .as_ref()
                     .is_some_and(|key| !catalog.find_key(key).is_some_and(|a| a.may_read_sessions))
@@ -197,10 +197,7 @@ impl Views {
                     ));
                 }
                 crate::records::validate_projection_page(&messages)?;
-                if viewer
-                    && (messages.len() > super::MAX_ROWS
-                        || Projection::record_page_bytes(&p.cwd, &messages) > super::MAX_BYTES)
-                {
+                if viewer && !Projection::record_page_fits(&p.cwd, &messages) {
                     return Err(refusal(
                         ErrorCode::InvalidRequest,
                         "agentSessions.invalidPage",

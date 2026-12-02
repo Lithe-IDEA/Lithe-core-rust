@@ -9227,7 +9227,8 @@ A tool row retains its latest supplied `diff`, including a missing versus empty
 When `agents.start` resumes a session with `projection: true`, it can pass
 `previousView` to keep the same agent's retained rows and their serials.
 Earlier live turns then occupy historical turn numbers. Only rows read from disk carry
-`recorded: true`. Clearing history or losing the read grant preserves earlier live turns. The old view remains
+`recorded: true`. Clearing history or losing the read grant preserves earlier live turns and invalidates
+recorded data held by snapshots and response frames, even after row eviction. The old view remains
 owned by the caller until the new process starts successfully.
 
 On a first read or an expired cursor, `reset` is true. Replace rows starting
@@ -9253,7 +9254,7 @@ revision. Ordinary file reads can pass `projection: {session,ticket}` to
 `agentSessions.page` to merge the authorized page directly and return its byte
 range. A detached viewer restarts at the requested page if the combined rows
 would exceed its capacity. Its cursor advances over complete source lines that
-fit. If one line alone normalizes beyond that capacity, it returns `tooLong`
+fit after folding mirrors and partial tool updates. If one line alone normalizes beyond that capacity, it returns `tooLong`
 with both offsets at the original cursor. Use the separate `page` operation for a page captured before resuming
 a CLI that may immediately append to the source.
 

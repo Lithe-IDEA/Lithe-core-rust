@@ -2791,6 +2791,88 @@ fn projected_pages_acknowledge_only_complete_source_lines_that_fit_the_view() {
 }
 
 #[test]
+fn detached_pages_measure_partial_tool_calls_after_their_edits_are_folded() {
+    let h = Harness::new("folded-page-budget", ALL_GRANTS);
+    let file = write_session_file(&h, 1_795_824_000_000);
+    h.run(
+        "agentSessions.sync",
+        json!({"pluginID":PLUGIN,"agentID":AGENT}),
+    );
+    let generation = generation_of(&h);
+    let size = fs::metadata(&file).unwrap().len();
+    let cwd = h.work.join("d".repeat(230));
+    let view = h.run(
+        "agents.projection",
+        json!({"op":"open","agent":AGENT_KEY,"cwd":path_text(&cwd)}),
+    )["session"]
+        .clone();
+    let locations: Vec<_> = (0..64)
+        .map(|n| json!({"path":format!("{}{n}", "p".repeat(250))}))
+        .collect();
+    let mut messages = Vec::new();
+    for n in 0..40 {
+        messages
+            .push(json!({"role":"tool","text":"","toolCallID":n.to_string(),"toolKind":"edit"}));
+        messages.push(
+            json!({"role":"tool","text":"done","toolCallID":n.to_string(),"locations":locations}),
+        );
+    }
+    let submit = |messages: &[Value]| json!({"op":"page","session":view,"ticket":1,"start":0,"end":size,"messages":messages,"before":false});
+    assert_eq!(
+        h.refused("agents.projection", submit(&messages)),
+        "agentSessions.invalidPage"
+    );
+    h.link
+        .set_answer(move |_, _| Ok(json!({"items":[{"messages":messages}]})));
+    let page=h.run("agentSessions.page",json!({"agent":AGENT_KEY,"path":path_text(&file),"size":size,"generation":generation,"direction":"after","cursor":0,"projection":{"session":view,"ticket":1}}));
+    assert_eq!(
+        (page["tooLong"].as_bool(), page["end"].as_u64()),
+        (Some(true), Some(0))
+    );
+    let mirrors = vec![json!({"role":"tool","text":"done","toolCallID":"same"}); 2048];
+    h.run("agents.projection", submit(&mirrors));
+    let installed = h.run("agents.projection", json!({"op":"read","session":view}));
+    assert_eq!(installed["rows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn revoking_records_discards_snapshots_and_frames_after_live_rows_evict_history() {
+    let h = Harness::new("purge-evicted-records", ALL_GRANTS);
+    let session = h.run("agents.projection", json!({"op":"open","agent":AGENT_KEY}))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let view = h.runtime.live.queue.views.get(&session).unwrap();
+    let history = vec![json!({"role":"assistant","text":"\u{1}".repeat(1024)}); 130];
+    let revision = {
+        let mut p = view.lock().unwrap();
+        p.page(1, (0, 1, false), &history, true, false);
+        let first = p.read(0, 0, None);
+        assert_eq!(first["nextOffset"], 128);
+        first["revision"].clone()
+    };
+    let frame = h.run("agents.projection", json!({"op":"read","session":session}));
+    assert!(frame["nextByte"].as_u64().unwrap() > 0);
+    {
+        let mut p = view.lock().unwrap();
+        for _ in 0..2100 {
+            p.event(&json!({"kind":"notice","text":"live"}));
+        }
+    }
+    h.grant(&[]);
+    assert_eq!(h.refused("agents.projection",json!({"op":"chunk","session":session,"frame":frame["frame"],"offset":frame["nextByte"]})),"agentSessions.invalidPage");
+    let page = view
+        .lock()
+        .unwrap()
+        .read(0, 128, Some(revision.as_u64().unwrap()));
+    assert!(page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["recorded"] != true));
+}
+
+#[test]
 fn projected_disk_pages_survive_retry_and_are_purged_when_access_is_revoked() {
     let h = Harness::new("project-record", ALL_GRANTS);
     let file = write_session_file(&h, 1_795_824_000_000);
