@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::CallRecord;
 use crate::pricing::{call_cost, PriceTable};
@@ -69,7 +69,7 @@ pub enum GroupBy {
 }
 
 /// The group a [`Summary`] covers.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum GroupKey {
     /// A calendar day, as `YYYY-MM-DD`.
@@ -128,7 +128,7 @@ pub enum GroupKey {
 }
 
 /// Sums of the token counts calls report.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenTotals {
     /// Uncached input tokens.
@@ -146,7 +146,7 @@ pub struct TokenTotals {
 }
 
 /// What a cost stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CostBasis {
     /// The tokens priced at the provider's API prices, whatever the user
@@ -155,7 +155,7 @@ pub enum CostBasis {
 }
 
 /// The cost of a group of calls.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CostTotal {
     /// US dollars, over the priced calls.
@@ -174,7 +174,7 @@ pub struct CostTotal {
 
 /// The median output speed of a group of calls, over the calls a speed
 /// ranking uses (see [`MIN_RANKED_OUTPUT_TOKENS`]).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeedSummary {
     /// Calls the median covers.
@@ -186,7 +186,7 @@ pub struct SpeedSummary {
 }
 
 /// The average wait for the first output token of a group of calls.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FirstTokenSummary {
     /// Successful calls that report the time of their first token.
@@ -196,7 +196,7 @@ pub struct FirstTokenSummary {
 }
 
 /// Statistics of one group of calls.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     /// The group.
@@ -245,11 +245,12 @@ pub struct Summarizer<'a> {
     groups: BTreeMap<(GroupKey, Option<GroupKey>), Accumulator>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Accumulator {
     summary: Summary,
     cache_read: u64,
     cache_input: u64,
+    #[serde(skip)]
     speeds: Vec<f64>,
     lower_bound: bool,
     first_token_total_ms: u128,
@@ -290,35 +291,103 @@ impl<'a> Summarizer<'a> {
         let accumulator = self
             .groups
             .entry((key.clone(), split.clone()))
-            .or_insert_with(|| Accumulator {
-                summary: Summary {
-                    key,
-                    split,
-                    calls: 0,
-                    failed_calls: 0,
-                    compaction_calls: 0,
-                    tokens: TokenTotals::default(),
-                    cache_hit_rate: None,
-                    cost: self.prices.map(|_| CostTotal {
-                        usd: 0.0,
-                        basis: CostBasis::ApiPriceEquivalent,
-                        priced_calls: 0,
-                        unpriced_calls: 0,
-                        approximate_calls: 0,
-                    }),
-                    first_started_at_ms: call.started_at_ms,
-                    last_started_at_ms: call.started_at_ms,
-                    speed: None,
-                    first_token: None,
-                },
-                cache_read: 0,
-                cache_input: 0,
-                speeds: Vec::new(),
-                lower_bound: false,
-                first_token_total_ms: 0,
-                first_token_calls: 0,
+            .or_insert_with(|| Accumulator::new(key, split, self.prices));
+        accumulator.add(call, self.prices, self.detailed);
+    }
+
+    /// The groups, in order of their keys, then of their second keys.
+    pub fn finish(self) -> Vec<Summary> {
+        self.groups.into_values().map(Accumulator::finish).collect()
+    }
+}
+
+impl Accumulator {
+    fn new(key: GroupKey, split: Option<GroupKey>, prices: Option<&PriceTable>) -> Self {
+        Self {
+            summary: Summary {
+                key,
+                split,
+                calls: 0,
+                failed_calls: 0,
+                compaction_calls: 0,
+                tokens: TokenTotals::default(),
+                cache_hit_rate: None,
+                cost: prices.map(|_| CostTotal {
+                    usd: 0.0,
+                    basis: CostBasis::ApiPriceEquivalent,
+                    priced_calls: 0,
+                    unpriced_calls: 0,
+                    approximate_calls: 0,
+                }),
+                first_started_at_ms: i64::MAX,
+                last_started_at_ms: i64::MIN,
+                speed: None,
+                first_token: None,
+            },
+            cache_read: 0,
+            cache_input: 0,
+            speeds: Vec::new(),
+            lower_bound: false,
+            first_token_total_ms: 0,
+            first_token_calls: 0,
+        }
+    }
+
+    fn finish(mut self) -> Summary {
+        let mut summary = self.summary;
+        summary.cache_hit_rate =
+            (self.cache_input > 0).then(|| self.cache_read as f64 / self.cache_input as f64);
+        if !self.speeds.is_empty() {
+            summary.speed = Some(SpeedSummary {
+                calls: self.speeds.len() as u64,
+                median_tokens_per_second: median(&mut self.speeds),
+                lower_bound: self.lower_bound,
             });
-        let summary = &mut accumulator.summary;
+        }
+        if self.first_token_calls > 0 {
+            summary.first_token = Some(FirstTokenSummary {
+                calls: self.first_token_calls,
+                average_ms: self.first_token_total_ms as f64 / self.first_token_calls as f64,
+            });
+        }
+        summary
+    }
+
+    fn merge_counts(&mut self, other: &Self) {
+        let dst = &mut self.summary;
+        let src = &other.summary;
+        dst.calls += src.calls;
+        dst.failed_calls += src.failed_calls;
+        dst.compaction_calls += src.compaction_calls;
+        dst.first_started_at_ms = dst.first_started_at_ms.min(src.first_started_at_ms);
+        dst.last_started_at_ms = dst.last_started_at_ms.max(src.last_started_at_ms);
+        dst.tokens.input = dst.tokens.input.saturating_add(src.tokens.input);
+        dst.tokens.output = dst.tokens.output.saturating_add(src.tokens.output);
+        dst.tokens.cache_read = dst.tokens.cache_read.saturating_add(src.tokens.cache_read);
+        dst.tokens.cache_write_5m = dst
+            .tokens
+            .cache_write_5m
+            .saturating_add(src.tokens.cache_write_5m);
+        dst.tokens.cache_write_1h = dst
+            .tokens
+            .cache_write_1h
+            .saturating_add(src.tokens.cache_write_1h);
+        dst.tokens.reasoning = dst.tokens.reasoning.saturating_add(src.tokens.reasoning);
+        if let (Some(a), Some(b)) = (&mut dst.cost, &src.cost) {
+            a.usd += b.usd;
+            a.priced_calls += b.priced_calls;
+            a.unpriced_calls += b.unpriced_calls;
+            a.approximate_calls += b.approximate_calls;
+        }
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_input = self.cache_input.saturating_add(other.cache_input);
+        self.first_token_total_ms += other.first_token_total_ms;
+        self.first_token_calls += other.first_token_calls;
+        self.lower_bound |= other.lower_bound;
+    }
+
+    fn add(&mut self, call: &CallRecord, prices: Option<&PriceTable>, detailed: bool) {
+        let summary = &mut self.summary;
         summary.calls += 1;
         summary.failed_calls += u64::from(call.error_category.is_some());
         summary.compaction_calls += u64::from(call.compaction);
@@ -339,8 +408,8 @@ impl<'a> Summarizer<'a> {
         }
         if tokens.reports_cache() {
             let read = tokens.cache_read.unwrap_or(0);
-            accumulator.cache_read = accumulator.cache_read.saturating_add(read);
-            accumulator.cache_input = [
+            self.cache_read = self.cache_read.saturating_add(read);
+            self.cache_input = [
                 tokens.input,
                 Some(read),
                 tokens.cache_write_5m,
@@ -348,10 +417,10 @@ impl<'a> Summarizer<'a> {
             ]
             .into_iter()
             .flatten()
-            .fold(accumulator.cache_input, u64::saturating_add);
+            .fold(self.cache_input, u64::saturating_add);
         }
 
-        if let (Some(prices), Some(cost)) = (self.prices, summary.cost.as_mut()) {
+        if let (Some(prices), Some(cost)) = (prices, summary.cost.as_mut()) {
             let priced = model_name(call)
                 .and_then(|model| prices.lookup(call.provider.as_deref(), model))
                 .and_then(|price| call_cost(price, tokens));
@@ -365,43 +434,16 @@ impl<'a> Summarizer<'a> {
             }
         }
 
-        if self.detailed {
+        if detailed {
             if let Some(speed) = ranked_speed(call) {
-                accumulator.speeds.push(speed.tokens_per_second());
-                accumulator.lower_bound |= matches!(speed, Speed::AtLeast(_));
+                self.speeds.push(speed.tokens_per_second());
+                self.lower_bound |= matches!(speed, Speed::AtLeast(_));
             }
             if let (None, Some(first)) = (&call.error_category, call.first_token_ms) {
-                accumulator.first_token_total_ms += u128::from(first);
-                accumulator.first_token_calls += 1;
+                self.first_token_total_ms += u128::from(first);
+                self.first_token_calls += 1;
             }
         }
-    }
-
-    /// The groups, in order of their keys, then of their second keys.
-    pub fn finish(self) -> Vec<Summary> {
-        self.groups
-            .into_values()
-            .map(|mut accumulator| {
-                let mut summary = accumulator.summary;
-                summary.cache_hit_rate = (accumulator.cache_input > 0)
-                    .then(|| accumulator.cache_read as f64 / accumulator.cache_input as f64);
-                if !accumulator.speeds.is_empty() {
-                    summary.speed = Some(SpeedSummary {
-                        calls: accumulator.speeds.len() as u64,
-                        median_tokens_per_second: median(&mut accumulator.speeds),
-                        lower_bound: accumulator.lower_bound,
-                    });
-                }
-                if accumulator.first_token_calls > 0 {
-                    summary.first_token = Some(FirstTokenSummary {
-                        calls: accumulator.first_token_calls,
-                        average_ms: accumulator.first_token_total_ms as f64
-                            / accumulator.first_token_calls as f64,
-                    });
-                }
-                summary
-            })
-            .collect()
     }
 }
 
@@ -688,3 +730,6 @@ pub(crate) fn civil_date(at_ms: i64, utc_offset_seconds: i32) -> String {
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
+
+mod overview;
+pub use overview::{CalendarOffset, Overview, OverviewQuery};

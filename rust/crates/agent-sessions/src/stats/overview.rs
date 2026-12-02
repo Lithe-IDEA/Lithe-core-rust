@@ -1,0 +1,590 @@
+//! Daily usage shared by the overview totals, breakdown and chart.
+//! Each finished local day contains only observed model/provider/outcome combinations.
+//! Its counts and speed block bounds can be read without loading the speed samples.
+
+use super::*;
+use crate::store::{sql_error, CallFilter, SessionStore};
+use lithe_protocol::{cancellation, CoreError, ErrorCode};
+use rusqlite::{params, OptionalExtension};
+use std::rc::Rc;
+
+/// One change in the calendar's UTC offset.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalendarOffset {
+    /// First instant using the new offset.
+    pub at_ms: i64,
+    /// Seconds east of UTC.
+    pub seconds: i32,
+}
+
+/// Local calendar supplied by the desktop for an overview read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewQuery {
+    /// Midnight starting the still-changing day.
+    pub today_ms: i64,
+    /// Offset before the first change.
+    pub initial_offset: i32,
+    /// Subsequent changes in chronological order.
+    #[serde(default)]
+    pub offsets: Vec<CalendarOffset>,
+}
+
+impl OverviewQuery {
+    /// Checks bounds before using the supplied calendar in date arithmetic.
+    pub fn valid(&self) -> bool {
+        let valid_offset = |v: i32| (-86400..86400).contains(&v);
+        self.offsets.len() <= 4096
+            && valid_offset(self.initial_offset)
+            && self.offsets.iter().all(|o| valid_offset(o.seconds))
+            && self.offsets.windows(2).all(|w| w[0].at_ms < w[1].at_ms)
+    }
+
+    fn day(&self, at: i64) -> (i64, i64, String) {
+        let index = self.offsets.partition_point(|o| o.at_ms <= at);
+        let offset = |i: usize| {
+            if i == 0 {
+                self.initial_offset
+            } else {
+                self.offsets[i - 1].seconds
+            }
+        };
+        let date = civil_date(at, offset(index));
+        let midnight = |ms: i64, seconds: i32| {
+            let shift = i64::from(seconds) * 1000;
+            ms.saturating_sub(
+                (ms.rem_euclid(MILLISECONDS_PER_DAY) + shift).rem_euclid(MILLISECONDS_PER_DAY),
+            )
+        };
+        let mut start = midnight(at, offset(index));
+        for i in (1..=index).rev() {
+            let transition = self.offsets[i - 1].at_ms;
+            if start > transition {
+                break;
+            }
+            let previous = transition.saturating_sub(1);
+            if civil_date(previous, offset(i - 1)) != date {
+                start = transition;
+                break;
+            }
+            start = midnight(previous, offset(i - 1));
+        }
+        let mut end = midnight(at, offset(index)).saturating_add(MILLISECONDS_PER_DAY);
+        for change in &self.offsets[index..] {
+            if end < change.at_ms {
+                break;
+            }
+            if civil_date(change.at_ms, change.seconds) != date {
+                end = change.at_ms;
+                break;
+            }
+            end = midnight(change.at_ms, change.seconds).saturating_add(MILLISECONDS_PER_DAY);
+        }
+        (start, end, date)
+    }
+}
+
+/// Three projections of the same filtered records, from one database snapshot.
+#[derive(Default, Serialize)]
+pub struct Overview {
+    /// Period totals (empty when there are no matching calls).
+    pub summaries: Vec<Summary>,
+    /// Breakdown by the selected dimension.
+    pub groups: Vec<Summary>,
+    /// Sparse hour or local day buckets, split by that dimension.
+    pub series: Vec<Summary>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct CellKey {
+    agent: String,
+    model: Option<String>,
+    provider: Option<String>,
+    failed: bool,
+}
+
+impl CellKey {
+    fn of(entry: &CallEntry) -> Self {
+        Self {
+            agent: entry.agent.clone(),
+            model: model_name(&entry.call).map(str::to_owned),
+            provider: entry.call.provider.clone(),
+            failed: entry.call.error_category.is_some(),
+        }
+    }
+
+    fn keeps(&self, selector: &CallSelector) -> bool {
+        let matches = |names: &[String], value: Option<&str>| {
+            names.is_empty() || names.iter().any(|s| s == value.unwrap_or(""))
+        };
+        matches(&selector.models, self.model.as_deref())
+            && matches(&selector.providers, self.provider.as_deref())
+            && selector.failed.is_none_or(|f| f == self.failed)
+    }
+
+    fn group(&self, by: GroupBy) -> GroupKey {
+        match by {
+            GroupBy::Agent => GroupKey::Agent {
+                agent: self.agent.clone(),
+            },
+            GroupBy::Model => GroupKey::Model {
+                model: self.model.clone(),
+            },
+            GroupBy::Provider => GroupKey::Provider {
+                provider: self.provider.clone(),
+            },
+            GroupBy::ModelProvider => GroupKey::ModelProvider {
+                model: self.model.clone(),
+                provider: self.provider.clone(),
+            },
+            _ => unreachable!("validated overview split"),
+        }
+    }
+}
+
+/// Bounds let the median read just blocks that can contain a middle value.
+#[derive(Clone, Serialize, Deserialize)]
+struct Block {
+    low: f64,
+    high: f64,
+    count: usize,
+    offset: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cell {
+    key: CellKey,
+    counts: Accumulator,
+    blocks: Vec<Block>,
+}
+
+#[derive(Clone)]
+enum Samples {
+    Stored(i64),
+    Fresh(Rc<[u8]>),
+}
+
+impl Samples {
+    fn read(&self, store: &SessionStore, block: &Block) -> Result<Vec<u8>, CoreError> {
+        let size = block.count * 8;
+        match self {
+            Self::Stored(id) => {
+                let blob = store
+                    .connection
+                    .blob_open(
+                        rusqlite::DatabaseName::Main,
+                        "usage_days",
+                        "samples",
+                        *id,
+                        true,
+                    )
+                    .map_err(db_error)?;
+                let mut bytes = vec![0; size];
+                blob.read_at_exact(&mut bytes, block.offset)
+                    .map_err(db_error)?;
+                Ok(bytes)
+            }
+            Self::Fresh(bytes) => Ok(bytes[block.offset..block.offset + size].to_vec()),
+        }
+    }
+}
+
+struct Group {
+    counts: Accumulator,
+    blocks: Vec<(Block, Samples)>,
+}
+
+#[derive(Default)]
+struct Projection {
+    groups: BTreeMap<(GroupKey, Option<GroupKey>), Group>,
+}
+
+impl Projection {
+    fn add(&mut self, key: GroupKey, split: Option<GroupKey>, cell: &Cell, samples: &Samples) {
+        use std::collections::btree_map::Entry;
+        let blocks = match self.groups.entry((key.clone(), split.clone())) {
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().counts.merge_counts(&cell.counts);
+                &mut entry.into_mut().blocks
+            }
+            Entry::Vacant(entry) => {
+                let mut counts = cell.counts.clone();
+                counts.summary.key = key;
+                counts.summary.split = split;
+                &mut entry
+                    .insert(Group {
+                        counts,
+                        blocks: Vec::new(),
+                    })
+                    .blocks
+            }
+        };
+        blocks.extend(cell.blocks.iter().map(|b| (b.clone(), samples.clone())));
+    }
+
+    fn finish(self, store: &SessionStore) -> Result<Vec<Summary>, CoreError> {
+        self.groups
+            .into_values()
+            .map(|Group { mut counts, blocks }| {
+                if !blocks.is_empty() {
+                    let n: usize = blocks.iter().map(|(b, _)| b.count).sum();
+                    counts.summary.speed = Some(SpeedSummary {
+                        calls: n as u64,
+                        median_tokens_per_second: block_median(store, &blocks, n)?,
+                        lower_bound: counts.lower_bound,
+                    });
+                }
+                Ok(counts.finish())
+            })
+            .collect()
+    }
+}
+
+fn block_median(
+    store: &SessionStore,
+    blocks: &[(Block, Samples)],
+    n: usize,
+) -> Result<f64, CoreError> {
+    let bound = |upper: bool, rank: usize| {
+        let mut ends: Vec<_> = blocks
+            .iter()
+            .map(|(b, _)| (if upper { b.high } else { b.low }, b.count))
+            .collect();
+        ends.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut remaining = rank;
+        for (value, count) in ends {
+            if remaining < count {
+                return value;
+            }
+            remaining -= count;
+        }
+        unreachable!("bounds cover every sample")
+    };
+    let low = bound(false, (n - 1) / 2);
+    let high = bound(true, n / 2);
+    if low == high {
+        return Ok(low);
+    }
+    let mut below = 0;
+    let mut middle = Vec::new();
+    for (block, source) in blocks {
+        cancellation::check()?;
+        if block.high < low {
+            below += block.count;
+        } else if block.low <= high {
+            let bytes = source.read(store, block)?;
+            if bytes.len() != block.count * 8 {
+                return Err(cache_error());
+            }
+            for value in bytes.as_chunks::<8>().0 {
+                let speed = f64::from_le_bytes(*value);
+                if speed < low {
+                    below += 1;
+                } else if speed <= high {
+                    middle.push(speed);
+                }
+            }
+        }
+    }
+    middle.sort_unstable_by(f64::total_cmp);
+    Ok((middle[(n - 1) / 2 - below] + middle[n / 2 - below]) / 2.0)
+}
+
+fn db_error(e: rusqlite::Error) -> CoreError {
+    sql_error("Could not read or update daily agent usage", e)
+}
+
+fn cache_error() -> CoreError {
+    CoreError::new(ErrorCode::ParseFailed, "Invalid daily agent usage data.")
+}
+
+fn pack(groups: BTreeMap<CellKey, Accumulator>) -> (Vec<Cell>, Vec<u8>) {
+    let mut bytes = Vec::new();
+    let cells = groups
+        .into_iter()
+        .map(|(key, mut counts)| {
+            let mut speeds = std::mem::take(&mut counts.speeds);
+            speeds.sort_unstable_by(f64::total_cmp);
+            let mut blocks = Vec::new();
+            for part in speeds.chunks(32) {
+                blocks.push(Block {
+                    low: part[0],
+                    high: part[part.len() - 1],
+                    count: part.len(),
+                    offset: bytes.len(),
+                });
+                for speed in part {
+                    bytes.extend_from_slice(&speed.to_le_bytes());
+                }
+            }
+            Cell {
+                key,
+                counts,
+                blocks,
+            }
+        })
+        .collect();
+    (cells, bytes)
+}
+
+struct Period<'a> {
+    filter: &'a CallFilter,
+    calendar: &'a OverviewQuery,
+    prices: Option<&'a PriceTable>,
+}
+
+impl Period<'_> {
+    // Only the rates used by this day's models matter. Updating an unrelated
+    // model in the price catalog keeps every statistic of this day reusable.
+    fn day_prices(&self, cells: &[Cell]) -> Result<Vec<u8>, CoreError> {
+        let used = self.prices.map(|table| {
+            cells
+                .iter()
+                .filter_map(|cell| Some((cell.key.model.as_deref()?, cell.key.provider.as_deref())))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|(model, provider)| (model, provider, table.lookup(provider, model)))
+                .collect::<Vec<_>>()
+        });
+        serde_json::to_vec(&used).map_err(|_| cache_error())
+    }
+
+    fn prices_match(&self, saved: &[u8]) -> Result<bool, CoreError> {
+        let Some(table) = self.prices else {
+            return Ok(saved == b"null");
+        };
+        type ModelPrice = (String, Option<String>, Option<crate::pricing::Price>);
+        let used: Option<Vec<ModelPrice>> =
+            serde_json::from_slice(saved).map_err(|_| cache_error())?;
+        Ok(used.is_some_and(|rows| {
+            rows.iter().all(|(model, provider, price)| {
+                table.lookup(provider.as_deref(), model) == price.as_ref()
+            })
+        }))
+    }
+
+    fn visit_days(
+        &self,
+        store: &SessionStore,
+        mut visit: impl FnMut(&str, i64, i64, String, bool) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        let mut next = store.connection.prepare_cached(
+            "SELECT started_at_ms FROM selected_calls WHERE agent = ?1 AND started_at_ms >= ?2 AND started_at_ms <= ?3 ORDER BY started_at_ms LIMIT 1"
+        ).map_err(db_error)?;
+        for agent in self
+            .filter
+            .agents
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let mut from = self.filter.since_ms.unwrap_or(i64::MIN);
+            let last = match self.filter.until_ms {
+                Some(ms) => match ms.checked_sub(1) {
+                    Some(ms) => ms,
+                    None => continue,
+                },
+                None => i64::MAX,
+            };
+            while from <= last {
+                cancellation::check()?;
+                let at: Option<i64> = next
+                    .query_row(params![agent, from, last], |r| r.get(0))
+                    .optional()
+                    .map_err(db_error)?;
+                let Some(at) = at else {
+                    break;
+                };
+                let (start, end, date) = self.calendar.day(at);
+                let complete = start >= self.filter.since_ms.unwrap_or(i64::MIN)
+                    && end <= self.filter.until_ms.unwrap_or(i64::MAX)
+                    && end <= self.calendar.today_ms
+                    && end > at;
+                visit(agent, start, end, date, complete)?;
+                if end <= at || end == i64::MAX {
+                    break;
+                }
+                from = end;
+            }
+        }
+        Ok(())
+    }
+
+    fn warm(&self, store: &SessionStore) -> Result<(), CoreError> {
+        self.visit_days(store, |agent, start, end, _, complete| {
+            if complete {
+                self.warm_day(store, agent, start, end)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn warm_day(
+        &self,
+        store: &SessionStore,
+        agent: &str,
+        start: i64,
+        end: i64,
+    ) -> Result<(), CoreError> {
+        let tx = store.connection.unchecked_transaction().map_err(db_error)?;
+        let saved: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT prices FROM usage_days WHERE agent=?1 AND start_ms=?2 AND end_ms=?3",
+                params![agent, start, end],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        if let Some(saved) = saved {
+            if self.prices_match(&saved)? {
+                return Ok(());
+            }
+        }
+        let filter = CallFilter {
+            agents: vec![agent.to_owned()],
+            since_ms: Some(start),
+            until_ms: Some(end),
+            session_id: None,
+        };
+        let mut cells = BTreeMap::new();
+        store.for_each_call(&filter, |entry| {
+            cells
+                .entry(CellKey::of(&entry))
+                .or_insert_with(|| Accumulator::new(GroupKey::All, None, self.prices))
+                .add(&entry.call, self.prices, true);
+            Ok(())
+        })?;
+        // A sync can remove the last copy between discovering a day and opening
+        // its snapshot. In particular, never recreate a forgotten agent's cache row.
+        if cells.is_empty() {
+            return Ok(());
+        }
+        let (cells, bytes) = pack(cells);
+        let data = serde_json::to_vec(&cells).map_err(|_| cache_error())?;
+
+        // Build under a read snapshot. If a sync has taken the writer or changed
+        // that snapshot, skip publishing. The final read still has its exact path.
+        let publish = tx.execute(
+            "DELETE FROM usage_days WHERE agent=?1 AND start_ms < ?3 AND end_ms > ?2",
+            params![agent, start, end],
+        );
+        if publish
+            .as_ref()
+            .is_err_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+        {
+            return Ok(());
+        }
+        publish.map_err(db_error)?;
+        tx.execute(
+            "INSERT INTO usage_days(agent,start_ms,end_ms,prices,counts,samples)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![agent, start, end, self.day_prices(&cells)?, data, bytes],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)
+    }
+}
+
+impl SessionStore {
+    /// Reads the three overview projections. The caller supplies the readable agents,
+    /// a day or hour series and a validated non-temporal split dimension.
+    pub fn usage_overview(
+        &self,
+        filter: &CallFilter,
+        selector: &CallSelector,
+        prices: Option<&PriceTable>,
+        series: GroupBy,
+        split: GroupBy,
+        calendar: &OverviewQuery,
+    ) -> Result<Overview, CoreError> {
+        if !calendar.valid()
+            || !matches!(series, GroupBy::Day { .. } | GroupBy::Hour { .. })
+            || !matches!(
+                split,
+                GroupBy::Model | GroupBy::Agent | GroupBy::Provider | GroupBy::ModelProvider
+            )
+        {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid usage overview grouping or calendar.",
+            ));
+        }
+        let period = Period {
+            filter,
+            calendar,
+            prices,
+        };
+        let reusable = matches!(series, GroupBy::Day { .. })
+            && selector.words.is_empty()
+            && filter.session_id.is_none();
+        if reusable {
+            period.warm(self)?;
+        }
+        let snapshot = self.connection.unchecked_transaction().map_err(db_error)?;
+        let (mut totals, mut groups, mut chart) = (
+            Projection::default(),
+            Projection::default(),
+            Projection::default(),
+        );
+        let mut consume = |cell: &Cell, time: &GroupKey, samples: &Samples| {
+            let group = cell.key.group(split);
+            totals.add(GroupKey::All, None, cell, samples);
+            groups.add(group.clone(), None, cell, samples);
+            chart.add(time.clone(), Some(group), cell, samples);
+        };
+        period.visit_days(self, |agent, start, end, date, complete| {
+            let day = GroupKey::Day { date };
+            if reusable && complete {
+                let cached = snapshot.query_row(
+                    "SELECT id, counts, prices FROM usage_days WHERE agent=?1 AND start_ms=?2 AND end_ms=?3",
+                    params![agent, start, end],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_,Vec<u8>>(2)?)),
+                ).optional().map_err(db_error)?;
+                if let Some((id, bytes, rates)) = cached {
+                    if period.prices_match(&rates)? {
+                    let cells: Vec<Cell> = serde_json::from_slice(&bytes).map_err(|_| cache_error())?;
+                    for cell in cells.iter().filter(|cell| cell.key.keeps(selector)) {
+                        consume(cell, &day, &Samples::Stored(id));
+                    }
+                    return Ok(());
+                    }
+                }
+            }
+
+            let mut part = filter.clone();
+            part.agents = vec![agent.to_owned()];
+            part.since_ms = Some(start.max(filter.since_ms.unwrap_or(i64::MIN)));
+            if end < i64::MAX {
+                part.until_ms = Some(end.min(filter.until_ms.unwrap_or(i64::MAX)));
+            }
+            let mut buckets = BTreeMap::<GroupKey, BTreeMap<CellKey, Accumulator>>::new();
+            self.for_each_call(&part, |entry| {
+                if selector.keeps(&entry) {
+                    let time = match series {
+                        GroupBy::Hour { .. } => group_key(series, &entry),
+                        _ => day.clone(),
+                    };
+                    buckets.entry(time).or_default().entry(CellKey::of(&entry))
+                        .or_insert_with(|| Accumulator::new(GroupKey::All, None, prices))
+                        .add(&entry.call, prices, true);
+                }
+                Ok(())
+            })?;
+            for (time, entries) in buckets {
+                let (cells, bytes) = pack(entries);
+                let samples = Samples::Fresh(bytes.into());
+                for cell in &cells {
+                    consume(cell, &time, &samples);
+                }
+            }
+            Ok(())
+        })?;
+        let answer = Overview {
+            summaries: totals.finish(self)?,
+            groups: groups.finish(self)?,
+            series: chart.finish(self)?,
+        };
+        snapshot.commit().map_err(db_error)?;
+        Ok(answer)
+    }
+}

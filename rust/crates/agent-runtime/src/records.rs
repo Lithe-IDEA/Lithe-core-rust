@@ -20,7 +20,7 @@ use crate::events::{check_rate_limits, RateLimits, RateWindow, MAX_RATE_WINDOWS}
 use crate::{log, now_ms, Runtime};
 use lithe_agent_sessions::pricing::{call_cost, PriceTable};
 use lithe_agent_sessions::stats::{
-    call_speed, model_name, CallSelector, GroupBy, SpeedRanker, Summarizer,
+    call_speed, model_name, CallSelector, GroupBy, Overview, OverviewQuery, SpeedRanker, Summarizer,
 };
 use lithe_agent_sessions::{
     discover, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery, SessionFilter,
@@ -904,6 +904,8 @@ impl Records {
             search: Option<String>,
             #[serde(default)]
             detail: bool,
+            #[serde(default)]
+            overview: Option<OverviewQuery>,
         }
         let request: StatsRequest = crate::decode(payload)?;
         let group_by = parse_group_by(
@@ -938,7 +940,44 @@ impl Records {
             request.failed,
             request.search.as_deref(),
         )?;
-        let (summaries, speeds) = match allowed_agents(runtime, request.agents) {
+        let readable = allowed_agents(runtime, request.agents);
+        if let Some(calendar) = request.overview {
+            let split = split_by
+                .filter(|_| {
+                    request.detail
+                        && calendar.valid()
+                        && matches!(group_by, GroupBy::Day { .. } | GroupBy::Hour { .. })
+                })
+                .ok_or_else(|| {
+                    refusal(ErrorCode::InvalidRequest, "agentSessions.invalidGroup",
+                    "An overview needs a day or hour series, a split, detail and a valid calendar.")
+                })?;
+            let result = if let Some(agents) = readable {
+                let reader = self.lock_reader();
+                let store = reader.as_ref().ok_or_else(not_configured)?;
+                let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
+                store.usage_overview(
+                    &CallFilter {
+                        agents,
+                        session_id: request.session_id,
+                        since_ms: request.since_ms,
+                        until_ms: request.until_ms,
+                    },
+                    &selector,
+                    prices.as_ref(),
+                    group_by,
+                    split,
+                    &calendar,
+                )?
+            } else {
+                Overview::default()
+            };
+            return Ok(
+                json!({"summaries": result.summaries, "groups": result.groups,
+                "series": result.series, "rateLimits": self.rate_limit_entries(runtime)}),
+            );
+        }
+        let (summaries, speeds) = match readable {
             None => (json!([]), json!([])),
             Some(agents) => {
                 let filter = CallFilter {

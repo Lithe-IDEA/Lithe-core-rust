@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use lithe_protocol::{CoreError, ErrorCode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Tokens;
@@ -19,7 +20,7 @@ pub const MAX_PRICE_TABLE_BYTES: usize = 32 * 1024 * 1024;
 const CONTEXT_OVER_200K_TOKENS: u64 = 200_000;
 
 /// Prices of one model in one context range, in US dollars per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rates {
     /// Uncached input.
     pub input: f64,
@@ -34,7 +35,7 @@ pub struct Rates {
 }
 
 /// Prices that apply when a prompt is larger than `above_prompt_tokens`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Tier {
     /// Prompt tokens (input, cache reads and cache writes) the prompt must exceed.
     pub above_prompt_tokens: u64,
@@ -43,7 +44,7 @@ pub struct Tier {
 }
 
 /// Prices of one model.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Price {
     /// Prices of prompts no larger than the first tier.
     pub base: Rates,

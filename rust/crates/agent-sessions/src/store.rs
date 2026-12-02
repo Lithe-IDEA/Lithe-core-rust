@@ -29,7 +29,7 @@ use crate::text;
 
 /// Version of the database layout. A cache of another version is deleted and
 /// rebuilt from the session files, so it is never migrated.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Longest identifier, in bytes: agent, session, call, thread and request IDs.
 pub const MAX_ID_BYTES: usize = 256;
@@ -144,6 +144,69 @@ CREATE TABLE calls (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX calls_by_key ON calls (call_key);
 
+-- Keep the same first copy as the former ROW_NUMBER query. Readers can then
+-- seek to a time range without ranking the whole history first.
+CREATE TABLE selected_calls (
+    agent TEXT NOT NULL,
+    call_key TEXT NOT NULL,
+    file_id INTEGER NOT NULL,
+    started_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (agent, call_key)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX selected_by_time ON selected_calls(started_at_ms, agent, call_key);
+CREATE VIEW first_copies AS
+    SELECT f.agent, c.call_key, c.file_id, c.started_at_ms, f.path
+    FROM calls c JOIN files f ON f.id = c.file_id;
+
+-- The payload holds counts and offsets into the sorted speed samples.
+CREATE TABLE usage_days (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    prices BLOB NOT NULL,
+    counts BLOB NOT NULL,
+    samples BLOB NOT NULL,
+    UNIQUE(agent, start_ms)
+) STRICT;
+CREATE INDEX selected_by_agent_time ON selected_calls(agent, started_at_ms);
+CREATE TRIGGER select_inserted_call AFTER INSERT ON calls
+WHEN NEW.file_id = (
+    SELECT file_id FROM first_copies WHERE call_key = NEW.call_key
+      AND agent = (SELECT agent FROM files WHERE id = NEW.file_id)
+    ORDER BY path LIMIT 1
+)
+BEGIN
+    DELETE FROM selected_calls WHERE agent = (SELECT agent FROM files WHERE id = NEW.file_id)
+      AND call_key = NEW.call_key;
+    INSERT INTO selected_calls SELECT agent, NEW.call_key, NEW.file_id, NEW.started_at_ms
+      FROM files WHERE id = NEW.file_id;
+END;
+CREATE TRIGGER replace_removed_call AFTER DELETE ON calls
+WHEN EXISTS (SELECT 1 FROM selected_calls WHERE call_key = OLD.call_key
+             AND agent = (SELECT agent FROM files WHERE id = OLD.file_id) AND file_id = OLD.file_id)
+BEGIN
+    DELETE FROM selected_calls WHERE agent = (SELECT agent FROM files WHERE id = OLD.file_id)
+        AND call_key = OLD.call_key;
+    INSERT INTO selected_calls
+    SELECT agent, call_key, file_id, started_at_ms FROM first_copies
+    WHERE call_key = OLD.call_key AND agent = (SELECT agent FROM files WHERE id = OLD.file_id)
+    ORDER BY path LIMIT 1;
+END;
+
+-- Days for one agent never overlap. Seek to the one preceding the instant
+-- instead of checking every historical day on every write.
+CREATE TRIGGER invalidate_old_day AFTER DELETE ON selected_calls BEGIN
+    DELETE FROM usage_days WHERE id = (SELECT id FROM usage_days
+        WHERE agent = OLD.agent AND start_ms <= OLD.started_at_ms ORDER BY start_ms DESC LIMIT 1)
+        AND end_ms > OLD.started_at_ms;
+END;
+CREATE TRIGGER invalidate_new_day AFTER INSERT ON selected_calls BEGIN
+    DELETE FROM usage_days WHERE id = (SELECT id FROM usage_days
+        WHERE agent = NEW.agent AND start_ms <= NEW.started_at_ms ORDER BY start_ms DESC LIMIT 1)
+        AND end_ms > NEW.started_at_ms;
+END;
+
 CREATE TABLE spans (
     id INTEGER PRIMARY KEY,
     file_id INTEGER NOT NULL,
@@ -166,7 +229,7 @@ CREATE VIRTUAL TABLE span_terms USING fts5 (
 
 /// The local cache of session records.
 pub struct SessionStore {
-    connection: Connection,
+    pub(crate) connection: Connection,
     pub(crate) limits: ChunkLimits,
 }
 
@@ -565,22 +628,12 @@ impl SessionStore {
         mut visit: impl FnMut(CallEntry) -> Result<(), CoreError>,
     ) -> Result<u64, CoreError> {
         const SQL: &str = "
-            WITH ranked AS (
-                SELECT f.agent, f.path, c.*,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY f.agent, c.call_key
-                           ORDER BY f.path, c.range_start
-                       ) AS copy_rank
-                FROM calls c JOIN files f ON f.id = c.file_id
-                WHERE json_array_length(?1) = 0
-                   OR f.agent IN (SELECT value FROM json_each(?1))
-            )
-            SELECT r.agent, r.path,
+            SELECT w.agent, f.path,
                    COALESCE(
                        (SELECT s.cwd FROM sessions s
                         WHERE s.file_id = r.file_id AND s.session_id = r.session_id),
                        (SELECT s.cwd FROM sessions s JOIN files sf ON sf.id = s.file_id
-                        WHERE s.session_id = r.session_id AND sf.agent = r.agent
+                        WHERE s.session_id = r.session_id AND sf.agent = w.agent
                           AND s.cwd IS NOT NULL
                         ORDER BY sf.path LIMIT 1)),
                    r.call_key, r.session_id, r.thread_id, r.started_at_ms,
@@ -589,12 +642,14 @@ impl SessionStore {
                    r.cache_write_5m_tokens, r.cache_write_1h_tokens, r.reasoning_tokens,
                    r.first_token_ms, r.duration_ms, r.compaction, r.request_id,
                    r.error_category, r.range_start, r.range_end
-            FROM ranked r
-            WHERE r.copy_rank = 1
+            FROM selected_calls w
+            JOIN calls r ON r.file_id = w.file_id AND r.call_key = w.call_key
+            JOIN files f ON f.id = w.file_id
+            WHERE (json_array_length(?1) = 0 OR w.agent IN (SELECT value FROM json_each(?1)))
               AND (?2 IS NULL OR r.session_id = ?2)
-              AND (?3 IS NULL OR r.started_at_ms >= ?3)
-              AND (?4 IS NULL OR r.started_at_ms < ?4)
-            ORDER BY r.started_at_ms, r.agent, r.call_key";
+              AND w.started_at_ms >= COALESCE(?3, -9223372036854775808)
+              AND w.started_at_ms <= COALESCE(?4, 9223372036854775807) AND (?4 IS NULL OR w.started_at_ms < ?4)
+            ORDER BY w.started_at_ms, w.agent, w.call_key";
         let mut statement = self
             .connection
             .prepare_cached(SQL)
@@ -1650,7 +1705,7 @@ pub(crate) fn io_error(message: &str, error: io::Error) -> CoreError {
 
 /// A SQLite failure. SQLite's own message can quote a statement or a value,
 /// so only its result code is kept.
-fn sql_error(message: &str, error: rusqlite::Error) -> CoreError {
+pub(crate) fn sql_error(message: &str, error: rusqlite::Error) -> CoreError {
     let details = match &error {
         rusqlite::Error::SqliteFailure(failure, _)
         | rusqlite::Error::SqlInputError { error: failure, .. } => {

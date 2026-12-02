@@ -1086,3 +1086,245 @@ fn session_counts_ignore_the_page_and_group_by_directory() {
                 "groupsTruncated": false })
     );
 }
+
+#[test]
+fn daily_overview_tracks_replaced_and_forgotten_copies() {
+    use crate::pricing::PriceTable;
+    use crate::stats::{CallSelector, GroupBy, OverviewQuery, Summarizer};
+    const DAY: i64 = 86_400_000;
+    let mut f = Fixture::new("daily-copies");
+    let a = f.file("a");
+    let b = f.file("b");
+    let c = f.file("c");
+    append(
+        &a,
+        &(session_line("s", "/work", 0) + &call_line("copy", 1, "m", 12, 100)),
+    );
+    append(
+        &b,
+        &(session_line("s", "/work", 0)
+            + &call_line("copy", DAY + 5, "m", 24, 300)
+            + &call_line("unique", DAY + 10, "m", 12, 100)),
+    );
+    append(
+        &c,
+        &(session_line("s", "/work", 0) + &call_line("stable", 2 * DAY + 1, "m", 12, 100)),
+    );
+    f.sync(&[a.clone(), b.clone(), c.clone()]);
+    let calendar = OverviewQuery {
+        today_ms: 5 * DAY,
+        initial_offset: 0,
+        offsets: vec![],
+    };
+    let filter = CallFilter {
+        agents: vec![AGENT.into()],
+        ..CallFilter::default()
+    };
+    let check = |store: &SessionStore, prices: Option<&PriceTable>, selector: CallSelector| {
+        let overview = store
+            .usage_overview(
+                &filter,
+                &selector,
+                prices,
+                GroupBy::Day {
+                    utc_offset_seconds: 0,
+                },
+                GroupBy::Model,
+                &calendar,
+            )
+            .expect("overview");
+        let mut total = Summarizer::new(GroupBy::All, prices).detailed();
+        let mut series = Summarizer::new(
+            GroupBy::Day {
+                utc_offset_seconds: 0,
+            },
+            prices,
+        )
+        .split_by(GroupBy::Model)
+        .detailed();
+        store
+            .for_each_call(&filter, |entry| {
+                if selector.keeps(&entry) {
+                    total.add(&entry);
+                    series.add(&entry);
+                }
+                Ok(())
+            })
+            .expect("scan");
+        assert_eq!(overview.summaries, total.finish());
+        assert_eq!(overview.series, series.finish());
+    };
+    check(&f.store, None, CallSelector::default());
+    f.store = SessionStore::open(&f.dir.path().join("cache")).expect("reopen");
+    check(&f.store, None, CallSelector::default());
+    let days = |s: &SessionStore| {
+        s.connection
+            .prepare("SELECT start_ms FROM usage_days ORDER BY start_ms")
+            .unwrap()
+            .query_map([], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(days(&f.store), [0, DAY, 2 * DAY]);
+    f.sync(&[b.clone(), c.clone()]);
+    assert_eq!(days(&f.store), [2 * DAY]);
+    check(&f.store, None, CallSelector::default());
+    append(&b, &call_line("unique", 3 * DAY + 10, "m", 7, 400));
+    f.sync(&[b, c]);
+    assert_eq!(days(&f.store), [2 * DAY]);
+    for rate in [1, 2] {
+        let table = PriceTable::from_models_dev(
+            &serde_json::to_vec(
+                &json!({"vendor":{"models":{"m":{"cost":{"input":rate,"output":rate}}}}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        check(&f.store, Some(&table), CallSelector::default());
+    }
+    check(&f.store, None, CallSelector::default().with_search("work"));
+    f.store.remove_agent(AGENT).unwrap();
+    assert!(days(&f.store).is_empty());
+    check(&f.store, None, CallSelector::default());
+}
+
+#[test]
+fn warm_overview_answers_from_saved_days_and_busy_writer_keeps_precise_results() {
+    use crate::stats::{CallSelector, GroupBy, OverviewQuery, Summarizer};
+    const DAY: i64 = 86_400_000;
+    let mut f = Fixture::new("warm-speeds");
+    let file = f.file("history");
+    let mut input = session_line("session", "/workspace", 0);
+    for i in 0..256 {
+        input += &format!(
+            "{}\n",
+            json!({"type":"call","key":format!("c{i}"),"at":i%2*DAY+1,
+            "model": if i%3==0 {"a"} else {"b"}, "provider":"p", "input":100,"cacheRead":5,
+            "output":120+i, "durationMs":1700+i%23, "firstTokenMs":100+i%11})
+        );
+    }
+    append(&file, &input);
+    f.sync(&[file]);
+    let filter = CallFilter {
+        agents: vec![AGENT.into()],
+        ..CallFilter::default()
+    };
+    let calendar = OverviewQuery {
+        today_ms: 3 * DAY,
+        initial_offset: 0,
+        offsets: vec![],
+    };
+    let expected = |filter: &CallFilter| {
+        let mut sums = Summarizer::new(GroupBy::All, None).detailed();
+        f.store
+            .for_each_call(filter, |entry| {
+                sums.add(&entry);
+                Ok(())
+            })
+            .unwrap();
+        sums.finish()
+    };
+    let read = |filter: &CallFilter| {
+        f.store
+            .usage_overview(
+                filter,
+                &CallSelector::default(),
+                None,
+                GroupBy::Day {
+                    utc_offset_seconds: 0,
+                },
+                GroupBy::Model,
+                &calendar,
+            )
+            .unwrap()
+            .summaries
+    };
+    let total = expected(&filter);
+    let writer = SessionStore::open(&f.dir.path().join("cache")).unwrap();
+    writer.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(read(&filter), total);
+    writer.connection.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(read(&filter), total);
+    let partial = CallFilter {
+        since_ms: Some(2),
+        until_ms: Some(DAY + 2),
+        ..filter.clone()
+    };
+    assert_eq!(read(&partial), expected(&partial));
+
+    let priced = |rates: &[u8]| {
+        let table = crate::pricing::PriceTable::from_models_dev(rates).unwrap();
+        f.store
+            .usage_overview(
+                &filter,
+                &CallSelector::default(),
+                Some(&table),
+                GroupBy::Day {
+                    utc_offset_seconds: 0,
+                },
+                GroupBy::Model,
+                &calendar,
+            )
+            .unwrap()
+            .summaries
+    };
+    let price_before = priced(br#"{"p":{"models":{"a":{"cost":{"input":1,"output":2}}}}}"#);
+    // Shadow the detail table on the reader only. Changing a price for a model
+    // absent from this day must still allow the warm read to complete.
+    f.store
+        .connection
+        .execute_batch("CREATE TEMP VIEW calls AS SELECT 1 AS blocked")
+        .unwrap();
+    assert_eq!(priced(br#"{"p":{"models":{"a":{"cost":{"input":1,"output":2}},"unused":{"cost":{"input":3,"output":4}}}}}"#), price_before);
+}
+
+#[test]
+fn overview_reuses_only_days_with_identical_calendar_bounds() {
+    use crate::stats::{CallSelector, GroupBy, GroupKey, OverviewQuery};
+    const DAY: i64 = 86_400_000;
+    let mut f = Fixture::new("changed-zone");
+    let file = f.file("calls");
+    let time = DAY - 5 * 3_600_000 - 40 * 60_000;
+    append(
+        &file,
+        &(session_line("s", "/work", 0) + &call_line("boundary", time, "m", 100, 20)),
+    );
+    f.sync(&[file]);
+    let filter = CallFilter {
+        agents: vec![AGENT.into()],
+        ..CallFilter::default()
+    };
+    for (offset, expected) in [
+        (0, "1970-01-01"),
+        (20_700, "1970-01-02"),
+        (19_800, "1970-01-01"),
+    ] {
+        let query = OverviewQuery {
+            today_ms: 4 * DAY - i64::from(offset) * 1000,
+            initial_offset: offset,
+            offsets: vec![],
+        };
+        let answer = f
+            .store
+            .usage_overview(
+                &filter,
+                &CallSelector::default(),
+                None,
+                GroupBy::Day {
+                    utc_offset_seconds: offset,
+                },
+                GroupBy::Agent,
+                &query,
+            )
+            .unwrap();
+        assert_eq!(answer.series.len(), 1);
+        assert_eq!(
+            answer.series[0].key,
+            GroupKey::Day {
+                date: expected.into()
+            }
+        );
+        assert_eq!(answer.summaries[0].calls, 1);
+    }
+}
