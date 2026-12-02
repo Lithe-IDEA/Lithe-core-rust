@@ -5419,8 +5419,8 @@ at most 64 bytes; `tag` is at most 24 bytes; `icon` is one of `folder`,
 A mark has a unique workspace-relative `path`: nonempty, at most 1024 bytes,
 `/`-separated, without a leading or trailing `/`, an empty, `.` or `..`
 segment, `\`, `:` or a control character. Its `role` is `plain`, `sources`,
-`tests`, `resources`, `testResources`, `generated`, `excluded` or a `plugin.*`
-ID, which may name a type another plugin registers; a mark whose type no live
+`tests`, `resources`, `testResources`, `generated`, `excluded`, `package` or a
+`plugin.*` ID, which may name a type another plugin registers; a mark whose type no live
 session registered displays as a plain folder. `color` is optional `#rrggbb`.
 
 The host merges every live registration below the user's own marks, colors and
