@@ -150,6 +150,9 @@ impl Projection {
                     if !later.output.is_empty() {
                         row.output.clone_from(&later.output)
                     }
+                    if later.diff.is_some() {
+                        row.diff.clone_from(&later.diff);
+                    }
                     if !later.locations.is_empty() {
                         row.locations.clone_from(&later.locations)
                     }

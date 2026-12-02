@@ -38,6 +38,31 @@ fn tail(s: &str) -> &str {
     &s[s.ceil_char_boundary(s.len().saturating_sub(MAX_OUTPUT))..]
 }
 
+/// Resolve a reported change lexically; a deleted or moved file need not exist on disk.
+fn changed_path(cwd: &std::path::Path, raw: &str) -> String {
+    use std::path::{Component, PathBuf};
+    if cwd.as_os_str().is_empty() {
+        return raw.into();
+    }
+    let joined = cwd.join(raw);
+    let mut clean = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if clean.file_name().is_some() => {
+                clean.pop();
+            }
+            Component::ParentDir if clean.has_root() => {}
+            part => clean.push(part.as_os_str()),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        clean.to_string_lossy().into_owned()
+    }
+}
+
 /// One retained row. Serial is stable across replacements, trims and historical prepends.
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +90,8 @@ struct Row {
     locations: Vec<crate::events::ToolLocation>,
     #[serde(skip_serializing_if = "String::is_empty")]
     output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<crate::events::ToolDiff>,
     #[serde(skip_serializing_if = "String::is_empty")]
     level: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -80,6 +107,11 @@ impl Row {
             + self.title.len()
             + self.command.len()
             + self.output.len()
+            + self.diff.as_ref().map_or(0, |d| {
+                64 + d.path.len()
+                    + d.new_text.len()
+                    + d.old_text.as_deref().unwrap_or_default().len()
+            })
             + self.attachments.iter().map(|s| s.len() + 16).sum::<usize>()
     }
 
@@ -124,6 +156,26 @@ impl Row {
                 target.push_str(value);
             }
         }
+        if let Some(diff) = later["diff"].as_object() {
+            self.diff = Some(crate::events::ToolDiff {
+                path: prefix(
+                    diff.get("path").and_then(Value::as_str).unwrap_or_default(),
+                    1024,
+                )
+                .into(),
+                old_text: diff
+                    .get("oldText")
+                    .and_then(Value::as_str)
+                    .map(|s| prefix(s, MAX_TEXT).into()),
+                new_text: prefix(
+                    diff.get("newText")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    MAX_TEXT,
+                )
+                .into(),
+            });
+        }
         if let Some(locations) = later["locations"].as_array().filter(|a| !a.is_empty()) {
             self.locations = locations
                 .iter()
@@ -143,6 +195,7 @@ impl Row {
 /// A reader which falls behind replaces its local rows from bounded snapshot pages.
 #[derive(Default)]
 pub(crate) struct Projection {
+    cwd: std::path::PathBuf,
     rows: Vec<Row>,
     index: HashMap<(bool, u8, String), usize>,
     serial: u64,
@@ -176,6 +229,45 @@ impl Projection {
             files: json!({"session":[],"turns":{}}),
             ..Self::default()
         }
+    }
+
+    /// A restarted CLI starts numbering turns at one again. Keep the source window's
+    /// row identities and page boundaries, and give its finished turns historical IDs.
+    pub(crate) fn resume_rows(&mut self, source: &Self, include_history: bool) {
+        self.rows.extend(
+            source
+                .rows
+                .iter()
+                .filter(|row| include_history || row.turn < RECORD_FLOOR)
+                .cloned(),
+        );
+        self.serial = source.serial;
+        self.low = if source.low == 0 {
+            RECORD_BASE
+        } else {
+            source.low
+        };
+        self.high = source.high.max(RECORD_BASE);
+        let mut turns = HashMap::new();
+        for row in &mut self.rows {
+            if row.turn < RECORD_FLOOR && row.turn != 0 {
+                row.turn = *turns.entry(row.turn).or_insert_with(|| {
+                    self.high += 1;
+                    self.high
+                });
+            }
+            row.retryable = false;
+        }
+        self.trimmed = source.trimmed;
+        self.ticket = source.ticket;
+        self.last_page = if include_history {
+            source.last_page
+        } else {
+            None
+        };
+        self.reindex();
+        self.opening = None;
+        self.changed_files();
     }
 
     /// The state reader can see exit ahead of the wait cursor. The host drains
@@ -223,10 +315,10 @@ impl Projection {
 
     fn changed_files(&mut self) {
         let mut all = Vec::new();
-        let mut turns = std::collections::BTreeMap::<u64, Vec<&str>>::new();
+        let mut turns = std::collections::BTreeMap::<u64, Vec<String>>::new();
         let mut seen = HashSet::new();
         let mut turn_seen = HashSet::new();
-        let mut spans = std::collections::BTreeMap::<u64, Vec<&str>>::new();
+        let mut spans = std::collections::BTreeMap::<u64, Vec<String>>::new();
         let mut span_seen = HashSet::new();
         let mut previous = None;
         let mut span = 0;
@@ -239,23 +331,25 @@ impl Projection {
                 span = row.serial;
                 previous = Some(row.turn)
             }
-            if row.kind != TOOL || !matches!(row.tool_kind.as_str(), "edit" | "delete" | "move") {
+            if row.kind != TOOL {
                 continue;
             }
-            for path in row
+            let locations = row
                 .locations
                 .iter()
-                .map(|l| l.path.as_str())
-                .filter(|p| !p.is_empty())
-            {
-                if seen.insert(path) {
-                    all.push(path)
+                .filter(|_| matches!(row.tool_kind.as_str(), "edit" | "delete" | "move"))
+                .map(|l| l.path.as_str());
+            let paths = row.diff.iter().map(|d| d.path.as_str()).chain(locations);
+            for raw in paths.filter(|p| !p.is_empty()) {
+                let path = changed_path(&self.cwd, raw);
+                if seen.insert(path.clone()) {
+                    all.push(path.clone());
                 }
-                if span_seen.insert((span, path)) {
-                    spans.entry(span).or_default().push(path)
+                if span_seen.insert((span, path.clone())) {
+                    spans.entry(span).or_default().push(path.clone());
                 }
-                if turn_seen.insert((row.turn, path)) {
-                    turns.entry(row.turn).or_default().push(path)
+                if turn_seen.insert((row.turn, path.clone())) {
+                    turns.entry(row.turn).or_default().push(path);
                 }
             }
         }
@@ -345,7 +439,9 @@ impl Projection {
                 };
                 let row = &mut self.rows[at];
                 let before = row.size();
-                files = e.get("locations").is_some() || e.get("toolKind").is_some();
+                files = e.get("locations").is_some()
+                    || e.get("toolKind").is_some()
+                    || e.get("diff").is_some();
                 row.tool_update(e, false);
                 self.bytes = self.bytes - before + row.size();
                 edit = json!({"at":at,"row":row});

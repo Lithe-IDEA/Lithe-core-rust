@@ -9213,12 +9213,21 @@ row position, appended text and budget status in the same response.
 
 | Operation | Request | Result |
 | --- | --- | --- |
-| `open` | No arguments | An independent history viewer ID in `session`. Supply its catalog `agent` key to bind cached pages to its read grant. |
+| `open` | `agent?, cwd?` | An independent history viewer ID in `session`. Supply its catalog `agent` key to bind cached pages to its read grant. |
 | `page` | `session, ticket, start, end, messages, before, replace?` | Applies one page from the existing record reader. An increasing ticket orders page changes. Replaying the same ticket is idempotent. `restarted` marks a full history viewer that reopened at this page. |
 | `chunk` | `session, frame, offset` | Reads the next UTF-8 fragment of an oversized response. |
 | `clearHistory` | `session, ticket` | Removes recorded rows, preserving live rows. |
 | `read` | `session, after?, offset?, snapshot?` | A bounded update with `revision`, history `ticket`, `trimmed` rows, `outputDropped` upstream lines, their display total `dropped`, and `room` for another record page. |
 | `release` | `session` | Releases rows, buffered updates and snapshot resources. Releasing twice is safe. |
+
+A detached view can supply its session directory as `cwd` on `open`. Changed
+files resolve against that directory, or against the live CLI working directory.
+A tool row retains its latest supplied `diff`, including a missing versus empty
+`oldText`. The per-text and aggregate retention limits also cover these diffs.
+When `agents.start` resumes a session with `projection: true`, it can pass
+`previousView` to keep the same agent's retained rows and their serials.
+Earlier live turns then occupy historical turn numbers. The old view remains
+owned by the caller until the new process starts successfully.
 
 On a first read or an expired cursor, `reset` is true. Replace rows starting
 at `start`. Request `nextOffset` with the returned revision in `snapshot`

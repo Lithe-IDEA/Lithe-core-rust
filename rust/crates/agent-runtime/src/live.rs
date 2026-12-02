@@ -456,6 +456,8 @@ struct StartRequest {
     resume: Option<String>,
     #[serde(default)]
     projection: bool,
+    /// View whose retained rows precede this resumed process.
+    previous_view: Option<String>,
     /// Whether the user trusts the workspace.
     #[serde(default)]
     workspace_trusted: bool,
@@ -653,6 +655,12 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         runtime.live.queue.views.open_live(
             &id,
             crate::catalog::record_key(&request.plugin_id, &request.agent_id),
+            &request.cwd,
+            request
+                .resume
+                .as_ref()
+                .and(request.previous_view.as_deref()),
+            &runtime.catalog,
         );
     }
     runtime.live.lock().insert(id.clone(), session.clone());

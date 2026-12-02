@@ -149,3 +149,50 @@ fn overlapping_user_rows_keep_the_turn_of_replies_already_visible() {
     assert_eq!(p.rows[1].turn, p.rows[2].turn);
     assert_ne!(p.rows[0].turn, p.rows[1].turn);
 }
+
+#[test]
+fn tool_diffs_survive_partial_updates_and_share_the_file_and_byte_budgets() {
+    let mut p = Projection::new();
+    p.cwd = std::env::temp_dir().join("projected-files");
+    let file = p.cwd.join("a.txt");
+    let huge = "é".repeat(MAX_TEXT);
+    p.event(&json!({"kind":"toolCall","toolCallID":"a","turn":1,"diff":{"path":"sub/../a.txt","newText":huge}}));
+    p.event(&json!({"kind":"toolCall","toolCallID":"a","turn":1,"status":"completed"}));
+    p.event(&json!({"kind":"toolCall","toolCallID":"b","turn":1,"toolKind":"edit","locations":[{"path":file}]}));
+    let first = &p.rows[0];
+    let diff = first.diff.as_ref().unwrap();
+    assert!(diff.old_text.is_none());
+    assert_eq!(diff.new_text.len(), MAX_TEXT);
+    assert!(first.size() >= MAX_TEXT);
+    assert_eq!(p.files["session"], json!([file]));
+    for n in 0..20 {
+        p.event(&json!({"kind":"toolCall","toolCallID":n.to_string(),"turn":1,"diff":{"path":"a.txt","oldText":huge,"newText":huge}}));
+    }
+    assert!(p.bytes <= MAX_BYTES && p.trimmed > 0);
+}
+
+#[test]
+fn resumed_view_keeps_loaded_rows_with_fresh_live_turn_numbers() {
+    let mut source = Projection::new();
+    source.history(
+        &[json!({"role":"user","text":"recorded","id":"r"})],
+        true,
+        true,
+        false,
+    );
+    source.event(&json!({"kind":"promptDispatched","turn":1,"content":{"text":"previous"}}));
+    let mut next = Projection::new();
+    let mut revoked = Projection::new();
+    revoked.resume_rows(&source, false);
+    assert_eq!(revoked.rows.len(), 1);
+    assert_eq!(revoked.rows[0].text, "previous");
+    next.resume_rows(&source, true);
+    next.event(&json!({"kind":"promptDispatched","turn":1,"content":{"text":"continued"}}));
+    assert_eq!(next.rows.len(), 3);
+    assert_eq!(next.rows[0].serial, source.rows[0].serial);
+    assert_eq!(next.rows[1].serial, source.rows[1].serial);
+    assert_ne!(next.rows[1].turn, next.rows[0].turn);
+    assert!(next.rows[1].turn >= RECORD_FLOOR && !next.rows[1].retryable);
+    assert_eq!(next.rows[2].turn, 1);
+    assert!(next.rows[2].serial > source.serial);
+}

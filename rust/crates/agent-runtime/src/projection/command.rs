@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub(crate) enum Request {
     Open {
         agent: Option<String>,
+        cwd: Option<String>,
     },
     Release {
         session: String,
@@ -55,17 +56,33 @@ pub(crate) struct Views {
 }
 
 impl Views {
-    pub(crate) fn open_live(&self, session: &str, owner: String) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                session.into(),
-                Arc::new(Mutex::new(Projection {
-                    owner: Some(owner),
-                    ..Projection::new()
-                })),
-            );
+    pub(crate) fn open_live(
+        &self,
+        session: &str,
+        owner: String,
+        cwd: &str,
+        previous: Option<&str>,
+        catalog: &crate::catalog::Catalog,
+    ) {
+        let mut view = Projection {
+            cwd: cwd.into(),
+            owner: Some(owner),
+            ..Projection::new()
+        };
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(source) = previous.and_then(|id| sessions.get(id)) {
+            let source = source.lock().unwrap_or_else(PoisonError::into_inner);
+            if source.owner == view.owner {
+                // A grant update can be purging the source while this view is published.
+                let readable = source
+                    .owner
+                    .as_deref()
+                    .and_then(|key| catalog.find_key(key))
+                    .is_some_and(|agent| agent.may_read_sessions);
+                view.resume_rows(&source, readable);
+            }
+        }
+        sessions.insert(session.into(), Arc::new(Mutex::new(view)));
     }
 
     pub(crate) fn get(&self, session: &str) -> Option<Arc<Mutex<Projection>>> {
@@ -110,10 +127,11 @@ impl Views {
         request: Request,
     ) -> Result<Value, CoreError> {
         let session = match &request {
-            Request::Open { agent } => {
+            Request::Open { agent, cwd } => {
                 let id = format!("history-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
                 let mut p = Projection {
                     owner: agent.clone(),
+                    cwd: cwd.as_deref().unwrap_or_default().into(),
                     ..Projection::new()
                 };
                 p.header = json!({"canPrompt":false,"exit":{"reason":"recorded"}});
