@@ -176,6 +176,11 @@ pub(super) fn dispatch(
             payload,
             crate::project::name_ranking::rank_names_command,
         ),
+        WorkspaceCommand::SymbolQuery => plugin_response(
+            id,
+            payload,
+            crate::project::name_ranking::symbol_query_command,
+        ),
         WorkspaceCommand::PlanDuplicate => plugin_response(
             id,
             payload,

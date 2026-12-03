@@ -683,6 +683,8 @@ pub enum WorkspaceCommand {
     OrderEntries,
     /// Ranks host-supplied candidate names with the shared matcher (`workspace.rankNames`).
     RankNames,
+    /// Splits a symbol search query into its optional qualifier and member (`workspace.symbolQuery`).
+    SymbolQuery,
     /// Plans the name of a duplicated project item (`workspace.planDuplicate`).
     PlanDuplicate,
     /// Creates a file, directory or symbolic link below a root
@@ -1582,6 +1584,7 @@ impl CoreCommand {
             }
             "workspace.orderEntries" => Some(Self::Workspace(WorkspaceCommand::OrderEntries)),
             "workspace.rankNames" => Some(Self::Workspace(WorkspaceCommand::RankNames)),
+            "workspace.symbolQuery" => Some(Self::Workspace(WorkspaceCommand::SymbolQuery)),
             "workspace.planDuplicate" => Some(Self::Workspace(WorkspaceCommand::PlanDuplicate)),
             "workspace.createEntry" => Some(Self::Workspace(WorkspaceCommand::CreateEntry)),
             "workspace.renameEntry" => Some(Self::Workspace(WorkspaceCommand::RenameEntry)),
