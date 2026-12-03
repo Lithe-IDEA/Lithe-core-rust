@@ -583,17 +583,22 @@ impl SessionStore {
         report.files_listed = listed.len() as u64;
 
         let known = self.known_files(agent)?;
-        let transaction = self.transaction()?;
-        for (id, path) in &known {
-            if listed
-                .binary_search_by(|(text, _)| (*text).cmp(path.as_str()))
-                .is_err()
-            {
+        let mut missing = known
+            .iter()
+            .filter(|(_, path)| {
+                listed
+                    .binary_search_by(|(text, _)| (*text).cmp(path.as_str()))
+                    .is_err()
+            })
+            .peekable();
+        if missing.peek().is_some() {
+            let transaction = self.transaction()?;
+            for (id, _) in missing {
                 forget_file(&transaction, *id)?;
                 report.files_removed += 1;
             }
+            commit(transaction)?;
         }
-        commit(transaction)?;
 
         for (text, path) in listed {
             cancellation::check()?;
@@ -611,6 +616,9 @@ impl SessionStore {
     pub fn remove_agent(&mut self, agent: &str) -> Result<u64, CoreError> {
         check_caller_id("agent", agent)?;
         let known = self.known_files(agent)?;
+        if known.is_empty() {
+            return Ok(0);
+        }
         let transaction = self.transaction()?;
         for (id, _) in &known {
             forget_file(&transaction, *id)?;
@@ -1161,8 +1169,10 @@ impl SessionStore {
     }
 
     fn transaction(&mut self) -> Result<Transaction<'_>, CoreError> {
+        // Reserve the writer before reading span IDs. A concurrent overview can still
+        // read its snapshot, but cannot publish a usage day underneath a record deletion.
         self.connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| sql_error("Could not write the agent session cache", error))
     }
 }
@@ -1717,4 +1727,60 @@ pub(crate) fn sql_error(message: &str, error: rusqlite::Error) -> CoreError {
         _ => "SQLite access failed".to_string(),
     };
     CoreError::new(ErrorCode::Unknown, message).with_details(details)
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use crate::stats::{CallSelector, GroupBy, OverviewQuery};
+    use crate::tests::{append, call_line, session_line, LinesParser, TempDir};
+
+    #[test]
+    fn forgetting_records_takes_priority_over_publishing_a_usage_day() {
+        let dir = TempDir::new("forget-while-publishing");
+        let mut writer = SessionStore::open(dir.path()).unwrap();
+        for agent in ["keep", "forget"] {
+            let path = dir.path().join(agent);
+            append(
+                &path,
+                &(session_line("s", "/work", 0) + &call_line("c", 1, "m", 2, 3)),
+            );
+            writer
+                .sync_agent(agent, &[path], &mut LinesParser::default())
+                .unwrap();
+        }
+        let reader = SessionStore::open(dir.path()).unwrap();
+        reader.connection.busy_timeout(Duration::ZERO).unwrap();
+        let tx = writer.transaction().unwrap();
+        let id = tx
+            .query_row("SELECT id FROM files WHERE agent='forget'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        // Publish after the deletion has read its snapshot, before its first write.
+        let answer = reader
+            .usage_overview(
+                &CallFilter {
+                    agents: vec!["keep".into()],
+                    ..Default::default()
+                },
+                &CallSelector::default(),
+                None,
+                GroupBy::Day {
+                    utc_offset_seconds: 0,
+                },
+                GroupBy::Agent,
+                &OverviewQuery {
+                    today_ms: 86_400_000,
+                    initial_offset: 0,
+                    offsets: vec![],
+                },
+            )
+            .unwrap();
+        assert_eq!(answer.summaries[0].calls, 1);
+        forget_file(&tx, id).expect("the overview must yield to record deletion");
+        commit(tx).unwrap();
+        assert!(writer.known_files("forget").unwrap().is_empty());
+        assert!(answer.cache_warning.is_some());
+    }
 }
