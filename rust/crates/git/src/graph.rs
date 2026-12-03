@@ -20,7 +20,7 @@
 //! `GraphColorManagerImpl`, `DottedFilterEdgesGenerator`,
 //! `PrintElementGeneratorImpl`, `GraphElementComparatorByLayoutIndex`,
 //! `NaturalComparator`), Apache-2.0, Copyright 2000-2024 JetBrains s.r.o. and
-//! contributors. See `macos/Resources/GitGraph/NOTICE.txt`.
+//! contributors. See `rust/fixtures/git/graph-idea/NOTICE.txt`.
 
 use lithe_core_rules::file_names::compare_reference_names;
 use lithe_protocol::{CoreError, ErrorCode};

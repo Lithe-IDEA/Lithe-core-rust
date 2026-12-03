@@ -621,7 +621,7 @@ fn validation_probe_cannot_use_settings() {
 }
 
 /// A setting declaration is part of the normalized manifest, ordered by ID so
-/// two hosts show and store the same list.
+/// every host shows and stores the same list.
 #[test]
 fn settings_are_normalized_in_identifier_order() {
     let outcome = validate(fixture("node-runtime.plugin.json"));

@@ -1,8 +1,8 @@
 //! Native Git process ownership, incremental pipe reads, and bounded cleanup.
 //!
 //! This adapter does not construct Git arguments or interpret Git output.
-//! The compatibility Core caller supplies policy and cancellation; both hosts
-//! share this native adapter while the existing Git command ABI is retained.
+//! The compatibility Core caller supplies policy and cancellation; every host
+//! shares this native adapter while the existing Git command ABI is retained.
 //! [`ProcessTree`] exposes the same process-tree ownership to long-lived
 //! processes whose output a host streams itself.
 

@@ -293,7 +293,7 @@ mod tests {
         .unwrap()
     }
 
-    // Each scenario replays the same plan/reduce sequence both hosts run, so a
+    // Each scenario replays the same plan/reduce sequence a host runs, so a
     // change in the stop rules shows up in the shared fixture first.
     #[test]
     fn variable_page_plan_matches_the_shared_fixture() {

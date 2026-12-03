@@ -2175,7 +2175,7 @@ records are reusable worktree build resources: a content hash does not transfer
 user consent or provide a version/platform/architecture/toolchain identity stamp.
 They are excluded as `plugin-disk-install-state`. No runtime write targets the
 signed app bundle or Windows installation resources, so these paths do not
-change code signatures or Sparkle differential-update baselines.
+change code signatures or Viva incremental-patch baselines.
 
 Static checks alone do not verify the UI confirmation, complete program rendering,
 cleanup, or bundle hashes in a real workflow.
@@ -5731,7 +5731,7 @@ A document summary has `documentID,version,path,languageID,isReadOnly,isDirty,
 encoding,lineEnding`. `path` is workspace-relative or null for a document outside
 the root; `languageID` may be null. Positions `{line,column}` are one-based UTF-16;
 ranges `{start,end}` are half-open and cannot split a surrogate pair. Selections
-keep anchor/active direction. Batches are atomic and one Monaco undo step. Stale
+keep anchor/active direction. Batches are atomic and one editor undo step. Stale
 versions, read-only buffers, pending editor synchronization and IME composition
 are refused. Background documents without a mounted editor can be listed/read,
 but edits/selections may return `busy`; opening a foreground tab does not imply

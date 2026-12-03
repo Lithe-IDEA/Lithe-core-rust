@@ -5,7 +5,7 @@
 //! declares. The backend answers each view event with a whole view, patches
 //! against the view the host drew last, or nothing. Core checks the result
 //! against the surface's vocabulary and the plugin's declared settings,
-//! actions and tools, so both products draw the same nodes and refuse the
+//! actions and tools, so every host draws the same nodes and refuses the
 //! same results; the host only renders.
 
 use crate::{validate_manifest_value, DeclarativePluginManifest};

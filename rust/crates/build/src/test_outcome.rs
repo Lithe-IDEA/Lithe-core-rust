@@ -151,7 +151,7 @@ mod tests {
         .unwrap()
     }
 
-    // The shared fixture is the cross-platform contract: both hosts feed the
+    // The shared fixture is the cross-platform contract: every host feeds the
     // same facts and must show the same verdict.
     #[test]
     fn shared_fixture_cases_resolve_to_their_expected_verdicts() {

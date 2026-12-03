@@ -28,29 +28,6 @@ pub fn execute_json(request: &str) -> String {
     runtime::execute_json(request)
 }
 
-/// Starts the existing LSP engine with a native resource owner attached before
-/// initialization. The callback only records the ID; it must not call Core.
-/// Unlike a wire request, this also preserves ownership when the first write
-/// fails and the ordinary start command returns an error.
-pub fn start_lsp_owned(
-    mut payload: serde_json::Value,
-    registered: impl FnOnce(&str),
-) -> Result<serde_json::Value, CoreError> {
-    lithe_document_uri::resolve_request_paths("lsp.startServer", &mut payload)?;
-    let request = serde_json::from_value(payload).map_err(|error| {
-        CoreError::new(ErrorCode::InvalidRequest, "Invalid language-server launch.")
-            .with_details(error.to_string())
-    })?;
-    let response = lithe_lsp_engine::start_server_owned(request, registered)?;
-    serde_json::to_value(response).map_err(|error| {
-        CoreError::new(
-            ErrorCode::Unknown,
-            "Could not encode language-server launch.",
-        )
-        .with_details(error.to_string())
-    })
-}
-
 /// Requests cooperative cancellation of an active operation.
 ///
 /// Rust callers use this entry point; C ABI hosts call `lithe_core_cancel`.

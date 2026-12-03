@@ -2,7 +2,7 @@
 //!
 //! Hosts read their process table (PIDs, sessions, inherited environment) and
 //! signal processes; everything between those two steps is decided here so
-//! both products classify the same snapshot the same way:
+//! every host classifies the same snapshot the same way:
 //!
 //! - which processes belong to the instance (its `LITHE_PROCESS_SCOPE` token),
 //! - which of an Agent's processes are its own infrastructure and which are
@@ -577,7 +577,7 @@ mod tests {
         expected: serde_json::Value,
     }
 
-    // Both hosts replay this file, so a rule change must update it.
+    // Hosts replay this file, so a rule change must update it.
     #[test]
     fn shared_fixture_inventories_match() {
         let fixture: Fixture = serde_json::from_str(include_str!(

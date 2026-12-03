@@ -33,11 +33,6 @@ pub const REPOSITORY_INDEX_FILE_NAME: &str = "lithe-plugin-index.json";
 /// Companion workspace-recommendation file resolved beside a marketplace index.
 pub const REPOSITORY_RECOMMENDATIONS_FILE_NAME: &str = "lithe-plugin-recommendations.json";
 const DELTAS_FILE_NAME: &str = "lithe-plugin-deltas.json";
-/// Platforms with a Lithe host today. Other well-formed identifiers are
-/// accepted so an index can list future platforms without breaking older
-/// hosts; they simply never match.
-pub const KNOWN_PLATFORMS: &[&str] =
-    &["darwin-arm64", "darwin-x64", "windows-arm64", "windows-x64"];
 
 /// Who maintains a marketplace source. Only the host's built-in default
 /// source is `official`; every user-added source is `thirdParty`.

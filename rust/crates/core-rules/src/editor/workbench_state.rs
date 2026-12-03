@@ -1,8 +1,8 @@
 //! Membership and selection rules for editor tab groups.
 //!
-//! Both hosts keep a different shape of the same fact: which tabs live in which group, which tab a
+//! Each host keeps its own shape of the same fact: which tabs live in which group, which tab a
 //! group shows, and what happens to that when a tab opens, closes or moves. This module defines one
-//! canonical group model (the union of what the two hosts track) and one reducer over it. A host
+//! canonical group model (the union of what hosts track) and one reducer over it. A host
 //! maps its own state into [`State`], runs one [`Action`], and maps the result back.
 //!
 //! Layout trees, split ratios, pixels and dragging stay in the host. The reducer only reports which

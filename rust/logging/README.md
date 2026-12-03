@@ -174,6 +174,6 @@ Rust 通过静态 `EVENTS`（按 ID 排序）和二分查找的 `event_by_id` �
 
 ## 十三、CI、工作树与发行包
 
-- Draft PR 只运行 Linux 检查；ready PR 和 preview push 运行三平台检查。
+- Draft PR 只运行 Linux 检查；ready PR 运行三平台检查。
 - 目录输入和已提交的生成物都由 Git 管理，每个 worktree 在本地重建和检查；它们没有跨工作树可复用的 identity stamp，不复制其他工作树的生成物。
-- 生成的类型没有运行时 I/O，不写 app bundle、插件资源或安装目录，不影响代码签名和 Sparkle delta。日志文件位于平台可写存储适配器提供的目录。
+- 生成的类型没有运行时 I/O，不写 app bundle、插件资源或安装目录，不影响代码签名和 Viva 增量补丁的基线。日志文件位于平台可写存储适配器提供的目录。

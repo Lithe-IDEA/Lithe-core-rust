@@ -136,14 +136,6 @@ pub fn start_server(request: StartServerRequest) -> Result<StartServerResponse, 
     engine().start_server(request)
 }
 
-/// Native host ownership hook; it does not add an application command.
-pub fn start_server_owned(
-    request: StartServerRequest,
-    registered: impl FnOnce(&str),
-) -> Result<StartServerResponse, CoreError> {
-    engine().start_server_owned(request, registered)
-}
-
 /// Performs a bounded graceful shutdown while retaining the session record.
 pub fn stop_server(request: SessionRequest) -> Result<(), CoreError> {
     engine().session(&request.session_id)?.stop()

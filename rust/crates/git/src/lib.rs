@@ -7,7 +7,7 @@
 //! serialized responses, which `lithe-core` re-exports unchanged.
 
 // The initial projection/routing IR is deliberately not command- or host-facing
-// until both native products can consume the same versioned contract.
+// until hosts can consume one versioned contract.
 mod authentication_failure;
 mod branch_names;
 pub mod catalog;

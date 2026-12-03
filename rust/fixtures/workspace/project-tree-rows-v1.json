@@ -730,6 +730,109 @@
       }
     },
     {
+      "name": "a folder that keeps a row of its own is in no chain",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "common",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true,
+            "alone": true
+          },
+          {
+            "path": "common/src",
+            "depth": 2,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "common/src/main",
+            "depth": 3,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "common/src/main/java",
+            "depth": 4,
+            "open": true,
+            "folder": true,
+            "listed": true,
+            "alone": true
+          },
+          {
+            "path": "common/src/main/java/A.java",
+            "depth": 5
+          },
+          {
+            "path": "lib",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "lib/x",
+            "depth": 2,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "lib/x/y.txt",
+            "depth": 3
+          }
+        ],
+        "compact": true
+      },
+      "response": {
+        "rows": [
+          0,
+          1,
+          3,
+          4,
+          5,
+          7,
+          8
+        ],
+        "selection": {
+          "selected": null,
+          "marked": []
+        },
+        "selectionMoved": false,
+        "topRow": null,
+        "targets": [],
+        "heads": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          8
+        ],
+        "depths": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          1,
+          2
+        ]
+      }
+    },
+    {
       "name": "without compact a folder that holds one folder keeps its own row",
       "request": {
         "nodes": [

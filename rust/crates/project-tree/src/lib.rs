@@ -23,7 +23,9 @@
 //! whether the row is open, and `heads` says each row's head so the host can name the row
 //! after the chain and keep every folder of the chain open or closed with it; `depths` says how
 //! deep each row is indented, since a chain takes one level whatever its length. A folder that
-//! is not listed yet ends a chain, since nothing says what is in it.
+//! is not listed yet ends a chain, since nothing says what is in it, and a folder the host
+//! says is `alone` (a module root, a marked source root) is never part of one, so what marks
+//! it stays on a row of its own, as IntelliJ IDEA keeps them.
 
 use std::collections::HashMap;
 
@@ -67,6 +69,11 @@ struct Node {
     /// that is in it. Only `compact` reads it.
     #[serde(default)]
     listed: bool,
+    /// The node is a folder that keeps a row of its own, such as one the host shows as a
+    /// module root or marks as a source root: it shares its row with no folder above it or
+    /// inside it. Only `compact` reads it.
+    #[serde(default)]
+    alone: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -236,7 +243,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
 }
 
 /// Which nodes share their row with the one folder inside them: a folder other than the root
-/// that is listed and holds exactly one node, a folder.
+/// that is listed and holds exactly one node, a folder, when neither keeps a row of its own.
 fn joined_folders(nodes: &[Node], parent: &[Option<usize>]) -> Vec<bool> {
     let mut inside = vec![0usize; nodes.len()];
     for above in parent.iter().flatten() {
@@ -250,9 +257,11 @@ fn joined_folders(nodes: &[Node], parent: &[Option<usize>]) -> Vec<bool> {
             joins[above] = above != 0
                 && folder.folder
                 && folder.listed
+                && !folder.alone
                 && inside[above] == 1
                 && index == above + 1
-                && nodes[index].folder;
+                && nodes[index].folder
+                && !nodes[index].alone;
         }
     }
     joins

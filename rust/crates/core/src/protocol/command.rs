@@ -518,7 +518,7 @@ pub enum KeymapCommand {
     /// Finds conflicts among the final layered shortcut bindings (`keymap.analyzeConflicts`).
     AnalyzeConflicts,
     /// Advances the double-Shift gesture recognizer by one event (`keymap.modifierGestureStep`).
-    /// The rule itself lives in `lithe-core-rules` so the Windows frontend can run it synchronously.
+    /// The rule itself lives in `lithe-core-rules`.
     ModifierGestureStep,
     /// Reduces named shortcut schemes (`keymap.schemes.reduce`).
     SchemesReduce,
@@ -735,7 +735,7 @@ pub enum WorkspaceCommand {
     /// Searches provider-owned text snapshots in one request (`workspace.searchTextBatch`).
     SearchTextBatch,
     /// Classifies a batch of workspace-relative paths as hidden or visible (`workspace.classifyVisibility`).
-    /// The rule lives in `lithe-core-rules` so the Windows frontend can run it synchronously.
+    /// The rule lives in `lithe-core-rules`.
     ClassifyVisibility,
     /// Returns the default hidden-path lists (`workspace.visibilityDefaults`), also from `lithe-core-rules`.
     VisibilityDefaults,
@@ -778,8 +778,7 @@ pub enum HistoryCommand {
 /// The `editor.*` commands; their names live in [`CoreCommand::parse`].
 pub enum EditorCommand {
     /// Applies one editor-group state transition: open, close, move, pin, preview, merge or normalize
-    /// (`editor.workbenchState.reduce`). The rule lives in `lithe-core-rules` so the Windows frontend
-    /// can run it synchronously inside store updates.
+    /// (`editor.workbenchState.reduce`). The rule lives in `lithe-core-rules`.
     WorkbenchStateReduce,
     /// Applies one transition to the editor groups and the tree that divides the editor area
     /// among them: a workbench state action, opening a tab, dropping a dragged one or removing

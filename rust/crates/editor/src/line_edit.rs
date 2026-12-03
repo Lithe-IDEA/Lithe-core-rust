@@ -1,8 +1,7 @@
-//! Deterministic line-level editing transforms shared by both products.
+//! Deterministic line-level editing transforms shared by every host.
 //!
-//! The algorithms operate on UTF-16 code units so offsets map directly onto
-//! NSTextView ranges on macOS and JavaScript string indices on Windows. The
-//! transforms are pure: they take the source text plus a selection and return
+//! The algorithms operate on UTF-16 code units; a host converts its own text
+//! offsets to them. The transforms are pure: they take the source text plus a selection and return
 //! the replacement text, the replaced range, and the selection to restore.
 //! Platform code only applies the result through its native text engine.
 

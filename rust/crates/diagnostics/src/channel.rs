@@ -7,11 +7,6 @@ use std::collections::BTreeSet;
 
 /// Maximum distinct persisted channels in one session, excluding the overflow sink.
 pub const MAX_SESSION_CHANNELS: usize = 128;
-/// Fixed routing roots shared by both native hosts.
-pub const CHANNEL_ROOTS: [&str; 12] = [
-    "app", "editor", "perf", "lsp", "vcs", "run", "debug", "terminal", "remote", "agent", "update",
-    "plugins",
-];
 
 /// Closed routing domains; hosts may specialize a domain only with validated segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

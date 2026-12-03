@@ -10,7 +10,7 @@
 //!
 //! Hosts never merge values themselves. They send the stored layers and Core
 //! answers with the effective value of every setting and the layer it came
-//! from, so both products show and launch with the same value.
+//! from, so every host shows and launches with the same value.
 //!
 //! Note: the decision is recorded in .agents/notes/implemented/architecture/2026-10-21-plugin-settings-surfaces.md
 

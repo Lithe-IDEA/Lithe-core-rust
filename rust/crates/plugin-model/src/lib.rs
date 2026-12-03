@@ -10,7 +10,7 @@
 //! each domain can live in its own crate; assembling a whole manifest stays
 //! with the plugin host in `lithe-core`.
 //!
-//! Note: the contract is `shared/plugins/contract/v1/`; both products must
+//! Note: the contract is `shared/plugins/contract/v1/`; every host must
 //! produce the same outcome for its fixtures.
 
 pub mod capabilities;

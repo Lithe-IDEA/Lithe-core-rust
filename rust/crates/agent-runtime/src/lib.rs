@@ -63,53 +63,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The commands of the `agents.*` family.
-pub const AGENT_COMMANDS: &[&str] = &[
-    "agents.configure",
-    "agents.catalog",
-    "agents.sessions",
-    "agents.start",
-    "agents.prompt",
-    "agents.cancel",
-    "agents.updateQueue",
-    "agents.respondQuestion",
-    "agents.respondPermission",
-    "agents.setConfigOption",
-    "agents.close",
-    "agents.waitEvents",
-    "agents.projection",
-];
-
-/// The commands of the `agentSessions.*` family.
-pub const AGENT_SESSION_COMMANDS: &[&str] = &[
-    "agentSessions.configure",
-    "agentSessions.sync",
-    "agentSessions.forget",
-    "agentSessions.list",
-    "agentSessions.search",
-    "agentSessions.read",
-    "agentSessions.page",
-    "agentSessions.stats",
-    "agentSessions.calls",
-];
-
-/// The commands of the `agentLibrary.*` family.
-pub const AGENT_LIBRARY_COMMANDS: &[&str] = &[
-    "agentLibrary.configure",
-    "agentLibrary.read",
-    "agentLibrary.save",
-    "agentLibrary.apply",
-    "agentLibrary.importSkill",
-    "agentLibrary.removeSkill",
-];
-
-/// The commands of the `agentProviders.*` family.
-pub const AGENT_PROVIDER_COMMANDS: &[&str] = &[
-    "agentProviders.read",
-    "agentProviders.apply",
-    "agentProviders.restore",
-];
-
 /// The agent catalog, the live sessions, the session records and the
 /// agent library.
 pub(crate) struct Runtime {

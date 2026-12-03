@@ -323,13 +323,14 @@ order, and every id a setting may choose, in menu order, so a settings page can 
 machine. It fails as `outputStyle.decode` does for an unsupported id or an unknown member. See
 `rust/fixtures/terminal/output-encoding-v1.json`.
 
-The Rust core is the shared application runtime for macOS SwiftUI and Windows
-React/Tauri. macOS calls the stable C ABI while the Tauri host links the Rust
-crate directly. The C ABI remains:
+The Rust core is the application runtime shared by every Lithe host. The Go
+desktop host links the `staticlib` through cgo and calls the stable C ABI:
 
 ```c
 const char *lithe_core_version(void);
+int32_t lithe_core_is_plain_text(const uint8_t *bytes, size_t length);
 char *lithe_core_execute_json(const char *request);
+char *lithe_core_execute_document_json(const char *request, const uint8_t *bytes, size_t length);
 char *lithe_core_execute_json_with_events(const char *request, void (*callback)(const char *, void *), void *context);
 int32_t lithe_core_git_askpass(const char *prompt);
 int32_t lithe_core_cancel(const char *operation_id);
@@ -338,10 +339,7 @@ void lithe_core_install_log_waker(void (*callback)(void *), void *context);
 int32_t lithe_core_remove_log_waker(void *context);
 ```
 
-The macOS package uses the small C bridge in `macos/Sources/LitheRustCore/`. The
-canonical C declarations are in `rust/crates/core/include/lithe_core.h`.
-Native clients link the `staticlib`; Rust hosts call
-`lithe_core::execute_json` and `lithe_core::cancel_operation` directly.
+The canonical C declarations are in `rust/crates/core/include/lithe_core.h`.
 Strings returned by the core are UTF-8 JSON allocated by Rust. The caller must
 release response strings with `lithe_core_free_string`.
 
@@ -1095,8 +1093,11 @@ the folder inside them, so a chain takes one level whatever its length. The head
 ignored. A selection or `top` on a
 folder of a chain goes to the chain's row, and `selectionMoved` says so. A folder
 not listed yet ends a chain, so hosts list the row's folder when its head opens.
-Without `compact`, `folder` and `listed` are ignored and `heads` and `depths` are
-absent.
+A folder with `alone: true` keeps a row of its own: it shares its row with no
+folder above or inside it, so hosts set it on folders whose row shows something
+of their own, such as a module root or a marked source root, as IntelliJ IDEA
+keeps them out of compact chains. Without `compact`, `folder`, `listed` and
+`alone` are ignored and `heads` and `depths` are absent.
 
 `workspace.repositories.repositories` is ordered with the containing workspace
 repository first when present, then repositories under the opened workspace by

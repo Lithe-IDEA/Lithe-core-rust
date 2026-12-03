@@ -1,6 +1,6 @@
 //! Shared document text-encoding rules for `file.read` and `file.write`.
 //!
-//! Both native clients keep editor buffers as Unicode and only convert bytes at
+//! Hosts keep editor buffers as Unicode and only convert bytes at
 //! the file boundary. The catalog, BOM handling, automatic detection and
 //! strict/lossy decoding live here so macOS and Windows agree byte for byte.
 //! Codec tables come from `encoding_rs` (WHATWG Encoding Standard).

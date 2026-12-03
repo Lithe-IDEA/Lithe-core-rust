@@ -15,8 +15,8 @@ fn fixture() -> Value {
 
 #[test]
 fn compare_texts_matches_shared_fixture() {
-    // Both hosts render these exact rows; any drift changes what Local History
-    // and agent diffs show on macOS and Windows at once.
+    // Hosts render these exact rows; any drift changes what Local History
+    // and agent diffs show on every platform at once.
     for case in fixture()["cases"].as_array().expect("cases") {
         let response = compare_texts_command(json!({
             "oldText": case["oldText"],

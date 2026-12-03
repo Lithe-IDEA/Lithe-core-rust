@@ -14,7 +14,6 @@ lithe-lsp-transport = { path = "../lsp-transport" }
 lithe-platform = { path = "../platform" }
 lithe-plugin-agents = { path = "../plugin-agents" }
 lithe-plugin-manifest = { path = "../plugin-manifest" }
-lithe-plugin-model = { path = "../plugin-model" }
 lithe-plugin-rpc = { path = "../plugin-rpc" }
 lithe-protocol = { path = "../protocol" }
 lithe-request-context = { path = "../request-context" }
