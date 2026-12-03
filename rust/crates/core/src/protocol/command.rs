@@ -246,6 +246,8 @@ pub enum AgentsCommand {
     Close,
     /// Waits, bounded, for session events after a sequence (`agents.waitEvents`).
     WaitEvents,
+    /// Reads or releases a bounded Agent conversation view.
+    Projection,
     /// Opens the session record cache (`agentSessions.configure`).
     RecordsConfigure,
     /// Reads one agent's changed session files through its plugin (`agentSessions.sync`).
@@ -300,6 +302,7 @@ impl AgentsCommand {
             Self::SetConfigOption => "agents.setConfigOption",
             Self::Close => "agents.close",
             Self::WaitEvents => "agents.waitEvents",
+            Self::Projection => "agents.projection",
             Self::RecordsConfigure => "agentSessions.configure",
             Self::RecordsSync => "agentSessions.sync",
             Self::RecordsForget => "agentSessions.forget",
@@ -758,6 +761,11 @@ pub enum HistoryCommand {
     Usage,
     /// Deletes every snapshot of one project (`history.clear`).
     Clear,
+    /// Snapshots the files an operation may overwrite or remove, as one batch
+    /// (`history.snapshotBatch`).
+    SnapshotBatch,
+    /// Lists a directory's history as change events (`history.directoryEvents`).
+    DirectoryEvents,
 }
 
 #[derive(Debug, Clone)]
@@ -1312,6 +1320,7 @@ impl CoreCommand {
             "agents.setConfigOption" => Some(Self::Agents(AgentsCommand::SetConfigOption)),
             "agents.close" => Some(Self::Agents(AgentsCommand::Close)),
             "agents.waitEvents" => Some(Self::Agents(AgentsCommand::WaitEvents)),
+            "agents.projection" => Some(Self::Agents(AgentsCommand::Projection)),
             "agentSessions.configure" => Some(Self::Agents(AgentsCommand::RecordsConfigure)),
             "agentSessions.sync" => Some(Self::Agents(AgentsCommand::RecordsSync)),
             "agentSessions.forget" => Some(Self::Agents(AgentsCommand::RecordsForget)),
@@ -1633,6 +1642,8 @@ impl CoreCommand {
             "history.ignorePreview" => Some(Self::History(HistoryCommand::IgnorePreview)),
             "history.usage" => Some(Self::History(HistoryCommand::Usage)),
             "history.clear" => Some(Self::History(HistoryCommand::Clear)),
+            "history.snapshotBatch" => Some(Self::History(HistoryCommand::SnapshotBatch)),
+            "history.directoryEvents" => Some(Self::History(HistoryCommand::DirectoryEvents)),
             "diff.compareTexts" => Some(Self::DiffCompareTexts),
             "execution.resolveEnvironment" => Some(Self::ExecutionResolveEnvironment),
             "execution.resolveSearchPath" => Some(Self::ExecutionResolveSearchPath),

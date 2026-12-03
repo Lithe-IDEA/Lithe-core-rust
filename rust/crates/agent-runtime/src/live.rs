@@ -454,6 +454,10 @@ struct StartRequest {
     /// The agent CLI's own ID of a session to resume.
     #[serde(default)]
     resume: Option<String>,
+    #[serde(default)]
+    projection: bool,
+    /// View whose retained rows precede this resumed process.
+    previous_view: Option<String>,
     /// Whether the user trusts the workspace.
     #[serde(default)]
     workspace_trusted: bool,
@@ -647,6 +651,18 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         end: Mutex::new(None),
         stderr_tail: Mutex::new(VecDeque::new()),
     });
+    if request.projection {
+        runtime.live.queue.views.open_live(
+            &id,
+            crate::catalog::record_key(&request.plugin_id, &request.agent_id),
+            &request.cwd,
+            request
+                .resume
+                .as_ref()
+                .and(request.previous_view.as_deref()),
+            &runtime.catalog,
+        );
+    }
     runtime.live.lock().insert(id.clone(), session.clone());
 
     let mut started = lithe_plugin_agents::launch_params(
@@ -659,6 +675,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     // tool call's `command` only after Core says here that it takes one.
     started["toolCommands"] = true.into();
     if link.notify(&backend, AGENTS_DID_START, started).is_err() {
+        runtime.live.queue.views.release(&id);
         runtime.live.lock().remove(&id);
         streams.handle.terminate();
         let _ = streams.handle.dispose(DISPOSE_TIMEOUT);
@@ -1056,6 +1073,8 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         mode: String,
         #[serde(rename = "expectedTurn", default)]
         expected_turn: Option<u64>,
+        #[serde(rename = "retrySerial", default)]
+        retry_serial: Option<u64>,
     }
     fn default_input_mode() -> String {
         "send".into()
@@ -1104,6 +1123,34 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
             "agents.invalidInputMode",
             "Input mode must be send, queue or steer.",
         ));
+    }
+    if let Some(serial) = request.retry_serial {
+        if mode != "send" {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agents.invalidInputMode",
+                "Retrying a prompt requires send mode.",
+            ));
+        }
+        let paths = request
+            .attachments
+            .iter()
+            .map(|a| a.path.as_str())
+            .collect::<Vec<_>>();
+        let eligible = runtime.live.queue.views.get(&session.id).is_some_and(|v| {
+            v.lock().unwrap_or_else(PoisonError::into_inner).can_retry(
+                serial,
+                &request.text,
+                &paths,
+            )
+        });
+        if !eligible {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agents.retryUnavailable",
+                "The original prompt is no longer available.",
+            ));
+        }
     }
     if mode == "steer"
         && (!state.interaction.capabilities.steering
@@ -1188,6 +1235,10 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         } else {
             state.interaction.paused = false;
             state.start_turn();
+            runtime.live.queue.project_input(
+                &session.id,
+                || json!({"kind":"promptDispatched","turn":turn,"content":&*input}),
+            );
             runtime
                 .live
                 .queue
@@ -1383,6 +1434,10 @@ pub(crate) fn wait_events(runtime: &Arc<Runtime>, payload: Value) -> Result<Valu
         limit: Option<usize>,
         #[serde(default)]
         acknowledge: Vec<u64>,
+        #[serde(default)]
+        compact: bool,
+        #[serde(default)]
+        views: Option<BTreeMap<String, u64>>,
     }
     let request: WaitRequest = crate::decode(payload)?;
     if request.acknowledge.len() > 512 {
@@ -1392,9 +1447,35 @@ pub(crate) fn wait_events(runtime: &Arc<Runtime>, payload: Value) -> Result<Valu
         ));
     }
     runtime.live.queue.acknowledge(&request.acknowledge);
-    Ok(runtime.live.queue.wait(
+    let mut batch = runtime.live.queue.wait_mode(
         request.after,
         Duration::from_millis(request.timeout_milliseconds),
         request.limit.unwrap_or(256),
-    ))
+        request.compact,
+        request.views.as_ref(),
+    );
+    if let Some(views) = request.views.filter(|_| request.compact) {
+        let mut inline = serde_json::Map::new();
+        for (id, after) in views {
+            if let Some(view) = runtime.live.queue.views.get(&id) {
+                if let Some(change) = view
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .inline_text(after)
+                {
+                    inline.insert(id, change);
+                }
+            }
+        }
+        if !inline.is_empty() {
+            if let Some(events) = batch["events"].as_array_mut() {
+                events.retain(|e| {
+                    e["event"]["kind"] != "message"
+                        || !inline.contains_key(e["session"].as_str().unwrap_or_default())
+                });
+            }
+            batch["inline"] = Value::Object(inline);
+        }
+    }
+    Ok(batch)
 }

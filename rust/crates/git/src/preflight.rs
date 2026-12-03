@@ -663,3 +663,127 @@ pub(crate) fn resolve_operation(
 fn is_conflicted_status(code: &str) -> bool {
     matches!(code, "UU" | "AA" | "DD" | "DU" | "UD" | "AU" | "UA")
 }
+
+/// Absolute paths of the working-tree files a Git operation may overwrite or remove, so
+/// local history can snapshot them first.
+///
+/// With `target`, the files that differ between `HEAD` and the target: from their merge base
+/// (`HEAD...target`) when `merge_base` is set, as an update brings in only the upstream's
+/// changes, otherwise directly, as checkout and reset do. Renames are split into their old and
+/// new paths so the file that disappears is listed. `working_changes` adds the files with
+/// uncommitted changes against `HEAD`. Paths are not checked for existence.
+///
+/// A change that only moves, adds or removes a submodule's commit (a gitlink on both sides, or
+/// on one side and nothing on the other) is left out: these operations do not recurse into
+/// submodules, so the files of the submodule's working tree stay as they are.
+pub fn affected_paths(
+    root: &str,
+    target: Option<&str>,
+    merge_base: bool,
+    working_changes: bool,
+) -> Result<Vec<std::path::PathBuf>, CoreError> {
+    let root = validate_root(root)?;
+    let mut ranges = Vec::new();
+    if let Some(target) = target {
+        if target.is_empty() || target.starts_with('-') {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid Git revision",
+            ));
+        }
+        ranges.push(if merge_base {
+            vec![format!("HEAD...{target}")]
+        } else {
+            vec!["HEAD".to_string(), target.to_string()]
+        });
+    }
+    if working_changes {
+        ranges.push(vec!["HEAD".to_string()]);
+    }
+    // `diff --raw` names paths from the repository's top level, whichever folder of it the
+    // request names, after the modes of the two sides.
+    let Some(top) = discover_containing_repository(std::path::Path::new(&root))? else {
+        return Ok(Vec::new());
+    };
+    let base = top.canonicalize().unwrap_or(top);
+    let mut paths = std::collections::BTreeSet::new();
+    for range in ranges {
+        let mut arguments = vec![
+            "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-renames".to_string(),
+            "--raw".to_string(),
+            "-z".to_string(),
+        ];
+        arguments.extend(range);
+        arguments.push("--".to_string());
+        let output = execute_git_readonly(&root, &arguments, None)?;
+        if output.exit_code != 0 {
+            return Err(CoreError::new(ErrorCode::ProcessFailed, "Git diff failed")
+                .with_details(output.output));
+        }
+        paths.extend(
+            raw_diff_paths(&output.output)
+                .into_iter()
+                .map(|path| base.join(path)),
+        );
+    }
+    Ok(paths.into_iter().collect())
+}
+
+/// The paths of `git diff --raw -z --no-renames` output, leaving out the entries that only
+/// change a submodule's commit. Each entry is `:<old mode> <new mode> <old id> <new id>
+/// <status>` and then its path, each ended by NUL.
+fn raw_diff_paths(output: &str) -> Vec<&str> {
+    const GITLINK: &str = "160000";
+    const MISSING: &str = "000000";
+    let mut paths = Vec::new();
+    let mut fields = output.split('\0');
+    while let Some(header) = fields.next() {
+        let Some(header) = header.strip_prefix(':') else {
+            continue;
+        };
+        let Some(path) = fields.next().filter(|path| !path.is_empty()) else {
+            break;
+        };
+        let mut modes = header.split(' ');
+        let (old, new) = (modes.next().unwrap_or(""), modes.next().unwrap_or(""));
+        let only_gitlink = [old, new]
+            .iter()
+            .all(|mode| *mode == GITLINK || *mode == MISSING);
+        if !only_gitlink {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+mod raw_diff_tests {
+    use super::raw_diff_paths;
+
+    #[test]
+    fn raw_diff_paths_leave_out_submodule_commits_only() {
+        let zero = "0".repeat(40);
+        let id = "a".repeat(40);
+        let entry = |old: &str, new: &str, status: &str, path: &str| {
+            format!(":{old} {new} {id} {zero} {status}\0{path}\0")
+        };
+        let output = [
+            entry("100644", "100644", "M", "src/main.rs"),
+            entry("160000", "160000", "M", "deps/moved"),
+            entry("000000", "160000", "A", "deps/added"),
+            entry("160000", "000000", "D", "deps/removed"),
+            // A file that becomes a submodule, or the reverse, changes a file on disk.
+            entry("100644", "160000", "T", "notes"),
+            entry("160000", "100644", "T", "vendor"),
+            entry("000000", "100755", "A", "path with spaces.sh"),
+        ]
+        .concat();
+        assert_eq!(
+            raw_diff_paths(&output),
+            ["src/main.rs", "notes", "vendor", "path with spaces.sh"]
+        );
+        assert!(raw_diff_paths("").is_empty());
+    }
+}

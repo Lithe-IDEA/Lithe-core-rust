@@ -23,7 +23,11 @@
 //! - **`litheToolchains`**: [toolchain discovery providers](toolchains);
 //! - **`litheBuild`**: a build provider's typed `lithe/build/*` requests,
 //!   declared with [`Backend::build_model`] and its siblings and answered
-//!   with a [`BuildContext`] for progress, output, and cancellation.
+//!   with a [`BuildContext`] for progress, output, and cancellation;
+//! - **`litheVcs`**: a [VCS provider](VcsProvider)'s `lithe/vcs/*` requests,
+//!   declared with [`Backend::vcs`] and answered with a [`VcsContext`] that
+//!   runs the VCS client bound to the request's cancellation and reports
+//!   each command to the project console.
 //!
 //! The SDK requires `litheLogging` at initialization.
 //!
@@ -45,9 +49,11 @@ mod error;
 mod framing;
 mod host;
 mod panic_boundary;
+mod process;
 mod protocol;
 mod stdio;
 pub mod toolchains;
+mod vcs;
 pub mod view;
 
 pub use agents::{
@@ -68,5 +74,7 @@ pub use host::{
     HostPath, Network, Output, Preview, ProcessRoot, Progress, StatusBar, Subscription,
     Subscriptions, Terminal, Tests, Views, Window, Workspace, WorkspaceContext,
 };
+pub use process::{ProcessOutput, RunError, RunOptions};
 pub use protocol::{is_command_id, is_credential_key, is_function_id, is_plugin_error_code};
 pub use serde_json::Value;
+pub use vcs::{is_vcs_id, vcs_codes, VcsContext, VcsOperation, VcsProvider};

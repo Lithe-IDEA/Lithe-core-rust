@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 1,
+  "description": "history.snapshotBatch and history.directoryEvents. The repository starts on main with base; branch other is cut from it and gets otherCommit; main then gets mainCommit and the working tree gets working. Every case snapshots into a fresh storage root. actors are accepted by history.record and history.snapshotBatch and returned unchanged; rejectedActors are invalid_request.",
+  "batchReasons": [
+    "beforeDelete",
+    "beforeVcsUpdate",
+    "beforeVcsCheckout",
+    "beforeVcsReset",
+    "beforeVcsRollback"
+  ],
+  "rejectedReasons": [
+    "saved",
+    "projectBaseline",
+    "beforeRename",
+    "externalChange"
+  ],
+  "actors": [
+    {
+      "kind": "user"
+    },
+    {
+      "kind": "autoSave"
+    },
+    {
+      "kind": "externalProgram"
+    },
+    {
+      "kind": "lithe"
+    },
+    {
+      "kind": "plugin",
+      "id": "io.github.lithe-idea.codex"
+    }
+  ],
+  "rejectedActors": [
+    {
+      "kind": "plugin"
+    },
+    {
+      "kind": "plugin",
+      "id": ""
+    },
+    {
+      "kind": "plugin",
+      "id": "bad\nid"
+    },
+    {
+      "kind": "plugin",
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "kind": "user",
+      "id": "someone"
+    },
+    {
+      "kind": "robot"
+    }
+  ],
+  "repository": {
+    "base": {
+      "a.txt": "a1\n",
+      "b.txt": "b1\n",
+      "keep.txt": "keep\n",
+      "local.txt": "local1\n",
+      "dir/x.txt": "x\n",
+      "dir/sub/y.txt": "y\n"
+    },
+    "otherCommit": {
+      "write": {
+        "a.txt": "a2\n",
+        "added.txt": "added\n"
+      },
+      "remove": [
+        "keep.txt"
+      ]
+    },
+    "mainCommit": {
+      "write": {
+        "local.txt": "local2\n"
+      },
+      "remove": []
+    },
+    "working": {
+      "write": {
+        "b.txt": "b dirty\n"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "checkout compares HEAD with the target directly; added files do not exist yet",
+      "reason": "beforeVcsCheckout",
+      "vcs": {
+        "target": "other",
+        "mergeBase": false,
+        "workingChanges": false
+      },
+      "recorded": [
+        "a.txt",
+        "keep.txt",
+        "local.txt"
+      ]
+    },
+    {
+      "name": "an update compares from the merge base, leaving out the branch's own commits",
+      "reason": "beforeVcsUpdate",
+      "vcs": {
+        "target": "other",
+        "mergeBase": true,
+        "workingChanges": false
+      },
+      "recorded": [
+        "a.txt",
+        "keep.txt"
+      ]
+    },
+    {
+      "name": "a forced checkout also keeps uncommitted changes",
+      "reason": "beforeVcsCheckout",
+      "vcs": {
+        "target": "other",
+        "mergeBase": false,
+        "workingChanges": true
+      },
+      "recorded": [
+        "a.txt",
+        "b.txt",
+        "keep.txt",
+        "local.txt"
+      ]
+    },
+    {
+      "name": "a hard reset to HEAD keeps only uncommitted changes",
+      "reason": "beforeVcsReset",
+      "vcs": {
+        "target": "HEAD",
+        "mergeBase": false,
+        "workingChanges": true
+      },
+      "recorded": [
+        "b.txt"
+      ]
+    },
+    {
+      "name": "explicit paths expand directories and skip missing files",
+      "reason": "beforeDelete",
+      "paths": [
+        "dir",
+        "b.txt",
+        "missing.txt"
+      ],
+      "recorded": [
+        "b.txt",
+        "dir/sub/y.txt",
+        "dir/x.txt"
+      ]
+    }
+  ]
+}

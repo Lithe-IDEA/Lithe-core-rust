@@ -24,8 +24,10 @@ use crate::protocol::{
     bounded_text, error_codes, is_command_id, is_function_id, is_parent_operation_id, methods,
     offers, BUILD_VERSION, FUNCTIONS_VERSION, KEYMAP_IMPORT_VERSION, LOGGING_VERSION,
     MAX_BUILD_RESULT_BYTES, MAX_FUNCTIONS, MAX_MESSAGE_BYTES, MAX_RESULT_BYTES,
+    MAX_VCS_RESULT_BYTES, VCS_VERSION,
 };
 use crate::toolchains::{self, ToolchainQuery, ToolchainQueryError, ToolchainQueryResult};
+use crate::vcs::{self, VcsContext, VcsHandler, VcsProvider, VcsRegistration};
 use crate::view::{ViewEvent, ViewResult};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Map, Value};
@@ -85,6 +87,10 @@ pub(crate) struct State {
     /// The negotiated `litheBuild` version, when the backend has build
     /// handlers and the host offered one it speaks.
     build_version: Option<u64>,
+    /// The one VCS provider, declared before the session starts.
+    vcs: Option<VcsRegistration>,
+    /// Whether the host offered the `litheVcs` version the SDK speaks.
+    vcs_negotiated: bool,
     pub(crate) logging: bool,
     pub(crate) logging_ready: bool,
     pub(crate) early_diagnostics: Vec<Value>,
@@ -181,6 +187,8 @@ impl Backend {
                     toolchain_provider_version: toolchains::ToolchainProviderVersion::V0,
                     build_handlers: BTreeMap::new(),
                     build_version: None,
+                    vcs: None,
+                    vcs_negotiated: false,
                     logging: false,
                     logging_ready: false,
                     early_diagnostics: Vec::new(),
@@ -429,6 +437,29 @@ impl Backend {
         self
     }
 
+    /// Declares the backend's one VCS provider (`litheVcs`). Core sends its
+    /// `lithe/vcs/*` requests only when the manifest declares the same VCS
+    /// ID under `vcsProviders` with this process as its launch. Declare it
+    /// before [`listen`](Self::listen).
+    pub fn vcs(&mut self, provider: VcsProvider) -> Result<&mut Self, SdkError> {
+        let mut state = lock(&self.shared.state);
+        if state.phase != Phase::Idle {
+            return Err(SdkError::new(
+                "sdk.vcs.lateDeclaration",
+                "Declare the VCS provider before listen().",
+            ));
+        }
+        if state.vcs.is_some() {
+            return Err(SdkError::new(
+                "sdk.vcs.duplicate",
+                "A backend provides one VCS.",
+            ));
+        }
+        state.vcs = Some(vcs::register(provider)?);
+        drop(state);
+        Ok(self)
+    }
+
     /// Runs before the `initialize` answer. A hook may read the host's
     /// params and add functions; an error refuses `initialize`, mapped like
     /// a handler's.
@@ -644,6 +675,20 @@ impl Backend {
                 Phase::Ready if method == toolchains::METHOD => {
                     Shared::invoke_toolchain(&self.shared, id, params)
                 }
+                Phase::Ready if method.starts_with(methods::VCS_PREFIX) => {
+                    match self.shared.vcs_handler(method) {
+                        Some(handler) => {
+                            Shared::invoke_vcs(&self.shared, id, method, params, handler)
+                        }
+                        None => self.shared.respond(
+                            &id,
+                            Err(rpc_error(
+                                error_codes::METHOD_NOT_FOUND,
+                                "Unsupported method.",
+                            )),
+                        ),
+                    }
+                }
                 Phase::Ready => match self.shared.build_handler(method) {
                     Some(handler) => {
                         Shared::invoke_build(&self.shared, id, method, params, handler)
@@ -785,6 +830,12 @@ impl Backend {
                     .find(|version| offers(build_offer, *version))
             })
             .flatten();
+        let has_vcs = lock(&self.shared.state).vcs.is_some();
+        let vcs_negotiated = has_vcs
+            && offers(
+                params.pointer("/capabilities/experimental/litheVcs"),
+                VCS_VERSION,
+            );
         let mut initialize = Initialize {
             params,
             functions_version,
@@ -809,10 +860,29 @@ impl Backend {
         state.functions.extend(initialize.added);
         state.functions_version = functions_version;
         state.build_version = build_version;
+        state.vcs_negotiated = vcs_negotiated;
         let mut experimental = Map::new();
         experimental.insert("litheLogging".into(), json!({ "version": LOGGING_VERSION }));
         if let Some(version) = build_version {
             experimental.insert("litheBuild".into(), json!({ "version": version }));
+        }
+        if let Some(registration) = state.vcs.as_ref().filter(|_| vcs_negotiated) {
+            experimental.insert(
+                "litheVcs".into(),
+                json!({
+                    "version": VCS_VERSION,
+                    "vcs": registration.id,
+                    "capabilities": registration.capabilities,
+                }),
+            );
+        } else if has_vcs && state.early_diagnostics.len() < 8 {
+            // The answer is not written yet, so the fact waits like any
+            // early diagnostic.
+            state.early_diagnostics.push(json!({
+                "kind": "degraded",
+                "operation": "initialize",
+                "code": "vcs_unavailable",
+            }));
         }
         if let Some(offer) = keymap_offer {
             if offers(Some(&offer), KEYMAP_IMPORT_VERSION) {
@@ -1322,6 +1392,93 @@ impl Shared {
         (version >= build::introduced_in(method))
             .then(|| state.build_handlers.get(method).cloned())
             .flatten()
+    }
+
+    /// The handler for a VCS request, when the session negotiated `litheVcs`.
+    fn vcs_handler(&self, method: &str) -> Option<VcsHandler> {
+        let state = lock(&self.state);
+        if !state.vcs_negotiated {
+            return None;
+        }
+        state.vcs.as_ref()?.handlers.get(method).cloned()
+    }
+
+    /// One `lithe/vcs/*` request, on a thread of its own, answered like a
+    /// function call: its terminal fact names the wire method.
+    fn invoke_vcs(shared: &Arc<Self>, id: Value, method: &str, params: Value, handler: VcsHandler) {
+        if !params.is_object() {
+            return shared.respond(
+                &id,
+                Err(rpc_error(
+                    error_codes::INVALID_PARAMS,
+                    "A VCS request needs object params.",
+                )),
+            );
+        }
+        let method = method.to_string();
+        let key = request_key(&id);
+        let cancellation = Cancellation::new();
+        lock(&shared.state).incoming.insert(
+            key.clone(),
+            Running {
+                function_id: method.clone(),
+                cancellation: cancellation.clone(),
+            },
+        );
+        let worker = Arc::clone(shared);
+        let thread_key = key.clone();
+        let thread_id = id.clone();
+        let thread_method = method.clone();
+        let spawned = thread::Builder::new()
+            .name(format!(
+                "lithe-vcs-{}",
+                method.trim_start_matches(methods::VCS_PREFIX)
+            ))
+            .spawn(move || {
+                let method = thread_method;
+                let ended = Cancellation::new();
+                let diagnostic_operation_id =
+                    crate::diagnostics::request_operation_id(&Value::Null, &thread_id);
+                let context = VcsContext::new(Context {
+                    shared: Arc::clone(&worker),
+                    function_id: method.clone(),
+                    operation_id: Value::Null,
+                    diagnostic_operation_id,
+                    host: Host::new(
+                        Arc::clone(&worker),
+                        vec![cancellation.clone(), ended.clone()],
+                    ),
+                    cancellation,
+                    workspace_context: None,
+                    caller: None,
+                    reporting: AtomicBool::new(true),
+                    quiet_success: AtomicBool::new(false),
+                });
+                let started = Instant::now();
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(|| handler(params, &context))).map(|answer| {
+                        answer.and_then(|value| {
+                            vcs::result(value)
+                                .ok_or_else(|| FunctionError::internal("invalid_vcs_result"))
+                        })
+                    });
+                context.context.reporting.store(false, Ordering::SeqCst);
+                ended.cancel();
+                let answer = worker.function_answer(
+                    &context.context,
+                    &method,
+                    outcome,
+                    started,
+                    MAX_VCS_RESULT_BYTES,
+                );
+                lock(&worker.state).incoming.remove(&thread_key);
+                worker.respond(&thread_id, answer);
+            });
+        if spawned.is_err() {
+            lock(&shared.state).incoming.remove(&key);
+            shared.failed(&method, "worker_start_failed");
+            shared.respond(&id, Err(internal_response()));
+        }
     }
 
     /// One `lithe/build/*` request, on a thread of its own, answered like a

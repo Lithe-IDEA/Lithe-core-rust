@@ -786,6 +786,114 @@ fn start_refuses_before_anything_runs() {
 }
 
 #[test]
+fn compact_wait_scopes_events_to_the_requesting_window() {
+    let h = Harness::new("scoped-wait", ALL_GRANTS);
+    for id in ["shown", "other"] {
+        h.runtime
+            .live
+            .queue
+            .push(id, json!({"kind":"notice","text":id}));
+    }
+    let reply = h.run(
+        "agents.waitEvents",
+        json!({"compact":true,"views":{"shown":0}}),
+    );
+    assert_eq!(reply["next"], 2);
+    assert_eq!(reply["events"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["events"][0]["event"]["text"], "shown");
+    let q = &h.runtime.live.queue;
+    q.views
+        .open_live("shown", AGENT_KEY.into(), "", None, &h.runtime.catalog);
+    q.push("shown", json!({"kind":"notice","text":"projected"}));
+    let all = h.run("agents.waitEvents", json!({"compact":true}));
+    assert_eq!(all["events"][1]["event"]["text"], "other");
+    assert_eq!(all["events"][2]["event"], json!({"kind":"notice"}));
+    q.views.release("shown");
+    let released = h.run("agents.waitEvents", json!({"compact":true,"after":2}));
+    assert_eq!(released["events"][0]["event"]["text"], "projected");
+    assert!(
+        h.run("agents.waitEvents", json!({"compact":true,"views":{}}))["events"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn projected_session_reads_accepted_rows_before_replay_and_validates_retries() {
+    let mut h = Harness::new("projection", ALL_GRANTS);
+    let mut start = h.start_payload();
+    start["projection"] = true.into();
+    let session = h.run("agents.start", start)["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = |after| json!({"op":"read","session":session,"after":after});
+    h.run("agents.prompt", json!({"session":session,"text":"Inspect"}));
+    h.report(&session,json!([
+        {"kind":"message","role":"assistant","messageID":"r","turn":1,"text":"A"},
+        {"kind":"permissionRequested","turn":1,"permission":"p","title":"Read?","options":[{"id":"yes","label":"Yes","optionKind":"allowOnce"}]}
+    ])).unwrap();
+    for mode in ["queue", "steer", "invalid"] {
+        assert_eq!(
+            h.refused(
+                "agents.prompt",
+                json!({"session":session,"retrySerial":1,"text":"Inspect","mode":mode})
+            ),
+            "agents.invalidInputMode"
+        );
+    }
+    let initial = h.run("agents.projection", read(0));
+    let serial = &initial["rows"][0]["serial"];
+    assert_eq!(initial["rows"][0]["text"], "Inspect");
+    assert_eq!(initial["rows"][1]["text"], "A");
+    assert_eq!(initial["header"]["pending"][0]["permission"], "p");
+    h.report(
+        &session,
+        json!([
+            {"kind":"message","role":"assistant","messageID":"r","turn":1,"text":"B","delta":true},
+            {"kind":"turnEnded","turn":1,"reason":"completed"}
+        ]),
+    )
+    .unwrap();
+    let next = h.run(
+        "agents.projection",
+        read(initial["revision"].as_u64().unwrap()),
+    );
+    assert_eq!(next["edits"][0]["append"], "B");
+    assert_eq!(next["header"]["pending"], json!([]));
+    assert_eq!(next["header"]["canPrompt"], true);
+    assert_eq!(
+        h.refused(
+            "agents.prompt",
+            json!({"session":session,"retrySerial":serial,"text":"Changed"})
+        ),
+        "agents.retryUnavailable"
+    );
+    assert_eq!(
+        h.run(
+            "agents.prompt",
+            json!({"session":session,"retrySerial":serial,"text":"Inspect"})
+        )["turn"],
+        2
+    );
+    h.run("agents.close", json!({"session":session}));
+    h.next_event(&session, "exited");
+    let ended = h.run("agents.projection", read(0));
+    assert!(ended["header"]["exitSequence"].as_u64().unwrap() > 0);
+    assert_eq!(ended["header"]["canPrompt"], false);
+    assert_eq!(ended["header"]["pending"], Value::Null);
+    h.run(
+        "agents.projection",
+        json!({"op":"release","session":session}),
+    );
+    assert_eq!(
+        h.refused("agents.projection", read(0)),
+        "agents.unknownSession"
+    );
+}
+
+#[test]
 fn native_session_relays_the_cli_and_checks_reports_against_turns() {
     let mut harness = Harness::new("native", ALL_GRANTS);
     let (session, logs) = capture::run(false, || harness.start());
@@ -2631,6 +2739,187 @@ fn exiting_before_steering_acknowledgement_returns_the_original_input() {
     assert_eq!(restored["accepted"], false);
     assert_eq!(restored["content"]["text"], "keep this input");
     assert_eq!(harness.next_event(&session, "exited")["exitCode"], 1);
+}
+
+#[test]
+fn projected_pages_acknowledge_only_complete_source_lines_that_fit_the_view() {
+    let h = Harness::new("project-page-capacity", ALL_GRANTS);
+    let file = write_session_file(&h, 1_795_824_000_000);
+    h.run(
+        "agentSessions.sync",
+        json!({"pluginID":PLUGIN,"agentID":AGENT}),
+    );
+    let size = fs::metadata(&file).unwrap().len();
+    let generation = generation_of(&h);
+    let source = fs::read_to_string(&file).unwrap();
+    let page = |view: &Value, direction: &str, cursor: u64, ticket: u64| {
+        h.run("agentSessions.page", json!({"agent":AGENT_KEY,"path":path_text(&file),"size":size,
+            "generation":generation,"direction":direction,"cursor":cursor,"projection":{"session":view,"ticket":ticket}}))
+    };
+    for (direction, start, finish, edge) in
+        [("after", 0, size, "end"), ("before", size, 0, "start")]
+    {
+        let view =
+            h.run("agents.projection", json!({"op":"open","agent":AGENT_KEY}))["session"].clone();
+        h.link.set_answer(|_, params| {
+            let messages: Vec<_> = params["items"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|line| {
+                    let kind = serde_json::from_str::<Value>(line.as_str().unwrap()).unwrap()
+                        ["type"]
+                        .clone();
+                    (0..510).map(move |n| json!({"role":"assistant","text":format!("{kind} {n}")}))
+                })
+                .collect();
+            Ok(json!({"items":[{"messages":messages}]}))
+        });
+        let first = page(&view, direction, start, 1);
+        let middle = first[edge].as_u64().unwrap();
+        assert!(middle > 0 && middle < size);
+        assert_eq!(source.as_bytes()[middle as usize - 1], b'\n');
+        let second = page(&view, direction, middle, 2);
+        assert_eq!(second[edge], finish);
+        assert_eq!(
+            second[if direction == "after" { "start" } else { "end" }],
+            middle
+        );
+        assert_eq!(second["restarted"], true);
+        let rows = h.run("agents.projection", json!({"op":"read","session":view}));
+        let expected = if direction == "after" {
+            &source[middle as usize..]
+        } else {
+            &source[..middle as usize]
+        };
+        let first_line: Value = serde_json::from_str(expected.lines().next().unwrap()).unwrap();
+        assert_eq!(rows["rows"][0]["text"], format!("{} 0", first_line["type"]));
+
+        h.link.set_answer(|_, _| {
+            Ok(json!({"items":[{"messages":vec![json!({"role":"assistant","text":"x"});2048]}]}))
+        });
+        let huge = page(&view, direction, start, 3);
+        assert_eq!(
+            (
+                huge["tooLong"].as_bool(),
+                huge["start"].as_u64(),
+                huge["end"].as_u64()
+            ),
+            (Some(true), Some(start), Some(start))
+        );
+    }
+}
+
+#[test]
+fn detached_pages_measure_partial_tool_calls_after_their_edits_are_folded() {
+    let h = Harness::new("folded-page-budget", ALL_GRANTS);
+    let file = write_session_file(&h, 1_795_824_000_000);
+    h.run(
+        "agentSessions.sync",
+        json!({"pluginID":PLUGIN,"agentID":AGENT}),
+    );
+    let generation = generation_of(&h);
+    let size = fs::metadata(&file).unwrap().len();
+    let cwd = h.work.join("d".repeat(230));
+    let view = h.run(
+        "agents.projection",
+        json!({"op":"open","agent":AGENT_KEY,"cwd":path_text(&cwd)}),
+    )["session"]
+        .clone();
+    let locations: Vec<_> = (0..64)
+        .map(|n| json!({"path":format!("{}{n}", "p".repeat(250))}))
+        .collect();
+    let mut messages = Vec::new();
+    for n in 0..40 {
+        messages
+            .push(json!({"role":"tool","text":"","toolCallID":n.to_string(),"toolKind":"edit"}));
+        messages.push(
+            json!({"role":"tool","text":"done","toolCallID":n.to_string(),"locations":locations}),
+        );
+    }
+    let submit = |messages: &[Value]| json!({"op":"page","session":view,"ticket":1,"start":0,"end":size,"messages":messages,"before":false});
+    assert_eq!(
+        h.refused("agents.projection", submit(&messages)),
+        "agentSessions.invalidPage"
+    );
+    h.link
+        .set_answer(move |_, _| Ok(json!({"items":[{"messages":messages}]})));
+    let page=h.run("agentSessions.page",json!({"agent":AGENT_KEY,"path":path_text(&file),"size":size,"generation":generation,"direction":"after","cursor":0,"projection":{"session":view,"ticket":1}}));
+    assert_eq!(
+        (page["tooLong"].as_bool(), page["end"].as_u64()),
+        (Some(true), Some(0))
+    );
+    let mirrors = vec![json!({"role":"tool","text":"done","toolCallID":"same"}); 2048];
+    h.run("agents.projection", submit(&mirrors));
+    let installed = h.run("agents.projection", json!({"op":"read","session":view}));
+    assert_eq!(installed["rows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn revoking_records_discards_snapshots_and_frames_after_live_rows_evict_history() {
+    let h = Harness::new("purge-evicted-records", ALL_GRANTS);
+    let session = h.run("agents.projection", json!({"op":"open","agent":AGENT_KEY}))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let view = h.runtime.live.queue.views.get(&session).unwrap();
+    let history = vec![json!({"role":"assistant","text":"\u{1}".repeat(1024)}); 130];
+    let revision = {
+        let mut p = view.lock().unwrap();
+        p.page(1, (0, 1, false), &history, true, false);
+        let first = p.read(0, 0, None);
+        assert_eq!(first["nextOffset"], 128);
+        first["revision"].clone()
+    };
+    let frame = h.run("agents.projection", json!({"op":"read","session":session}));
+    assert!(frame["nextByte"].as_u64().unwrap() > 0);
+    {
+        let mut p = view.lock().unwrap();
+        for _ in 0..2100 {
+            p.event(&json!({"kind":"notice","text":"live"}));
+        }
+    }
+    h.grant(&[]);
+    assert_eq!(h.refused("agents.projection",json!({"op":"chunk","session":session,"frame":frame["frame"],"offset":frame["nextByte"]})),"agentSessions.invalidPage");
+    let page = view
+        .lock()
+        .unwrap()
+        .read(0, 128, Some(revision.as_u64().unwrap()));
+    assert!(page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["recorded"] != true));
+}
+
+#[test]
+fn projected_disk_pages_survive_retry_and_are_purged_when_access_is_revoked() {
+    let h = Harness::new("project-record", ALL_GRANTS);
+    let file = write_session_file(&h, 1_795_824_000_000);
+    h.run(
+        "agentSessions.sync",
+        json!({"pluginID":PLUGIN,"agentID":AGENT}),
+    );
+    let view =
+        h.run("agents.projection", json!({"op":"open","agent":AGENT_KEY}))["session"].clone();
+    let query = |ticket| json!({"agent":AGENT_KEY,"path":path_text(&file),"size":fs::metadata(&file).unwrap().len(),"generation":generation_of(&h),"direction":"after","cursor":0,"projection":{"session":view,"ticket":ticket}});
+    let read = || h.run("agents.projection", json!({"op":"read","session":view}));
+    let req = query(1);
+    assert!(h
+        .run("agentSessions.page", req.clone())
+        .get("messages")
+        .is_none());
+    let rows = read()["rows"].clone();
+    assert!(!rows.as_array().unwrap().is_empty());
+    h.run("agentSessions.page", query(2));
+    assert_eq!(read()["rows"], rows);
+    h.grant(&[]);
+    assert_eq!(read()["rows"], json!([]));
+    assert_eq!(
+        h.refused("agentSessions.page", req),
+        "agentSessions.readNotGranted"
+    );
+    h.run("agents.projection", json!({"op":"release","session":view}));
 }
 
 #[test]

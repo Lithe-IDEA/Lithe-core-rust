@@ -492,6 +492,7 @@ or removing a command fails until the table changes in the same commit.
 | `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
 | `agents.close` | End a live agent session |
 | `agents.waitEvents` | Wait, bounded, for agent session events after a sequence |
+| `agents.projection` | Read a bounded conversation view or apply a loaded history page |
 | `agentSessions.configure` | Open the agent session record cache |
 | `agentSessions.sync` | Read one agent's changed session files through its plugin |
 | `agentSessions.forget` | Drop one agent's cached session records |
@@ -693,6 +694,8 @@ or removing a command fails until the table changes in the same commit.
 | `history.ignorePreview` | Validate local history ignore rules and report which rule skips a sample path |
 | `history.usage` | Report one project's allocated history size and the storage cap |
 | `history.clear` | Delete every snapshot of one project's history |
+| `history.snapshotBatch` | Snapshot, as one batch, the files a Git update, checkout, reset, rollback or a deletion may overwrite or remove |
+| `history.directoryEvents` | List a directory's history as change events, grouping each batch, and report which files no longer exist |
 | `diff.compareTexts` | Compare two host-supplied texts line by line into paired side-by-side rows and unified lines |
 | `execution.resolveEnvironment` | Merge native `inherited` string values and `overrides` into `{ environment }`; string overrides win. Core names no tool: a tool's runtime-home variable reaches a launch through the selected toolchain installation (`toolchains.*`), which the host applies before this merge, or as a literal override from the plugin that owns the toolchain. A structured `{ toolchain, property }` value the host could not resolve to text has no defined value and contributes nothing. `caseInsensitive: true` canonicalizes Windows keys to uppercase |
 | `execution.resolveSearchPath` | Preserve existing path precedence, sort platform candidates by priority and identity, and deduplicate using the requested case policy |
@@ -2177,12 +2180,23 @@ range comparisons.
 
 `git.comparison` accepts `root` plus the same `reference` or `gitReference` /
 `targetGitReference` forms and returns the deterministically ordered changed
-files. `includeUntracked: true` adds untracked worktree files with status `A`
-and `isUntracked: true`, deduplicated by path; omitted or false keeps the
-previous response. The flag is invalid for a two-reference range. If status
+files. Optional `pathspecs` limit both sides of the comparison as literal
+repository-relative paths; naming a directory covers the paths below it, `.`
+names the repository root, and empty or `.` path components are normalized as
+in Git. Optional `exactPaths: true` restricts each pathspec to exact entries at
+that pathspec's depth (excluding descendants when the compared reference has a
+directory at the same path) while preserving Git's repository path normalization
+(`core.precomposeUnicode`, `core.ignorecase`); it requires at least one non-root
+pathspec. They remain repository-relative when `root` is a subdirectory of the
+repository, and they also limit two-reference tree comparisons in bare
+repositories. Omitting the list keeps the whole-repository response. `includeUntracked: true`
+adds untracked worktree files with status `A` and `isUntracked: true`,
+deduplicated by path and limited by the same pathspecs; omitted or false keeps
+the previous response. The flag is invalid for a two-reference range. If status
 cannot be read, the request fails rather than returning an incomplete result.
-See `rust/fixtures/git/comparison-untracked-v1.json`. Platforms must not
-construct a two-ref range themselves.
+See `rust/fixtures/git/comparison-untracked-v1.json` and
+`rust/fixtures/git/comparison-pathspecs-v1.json`. Platforms must not construct
+a two-ref range themselves.
 `git.apply` accepts `root`, `patch`, and `mode`; supported modes are `stage`,
 `unstage`, `discard`, `restoreIndex`, `worktree`, `restoreIndexCheck`, and
 `worktreeCheck`. The two `*Check` modes only test whether the reverse patch
@@ -3896,6 +3910,58 @@ It is informational; local history does not follow Git ignore rules. `history.us
 reports back as `limitBytes`; usage rescans the disk and returns `{ usedBytes, limitBytes }` in
 allocated bytes, and clear removes every snapshot directory while keeping the
 storage root, returning `{ "cleared": true }`.
+
+`history.snapshotBatch` snapshots files before an operation that may overwrite or remove
+them. It accepts `workspaceRoot`, `storageRoot`, a `reason` (`beforeDelete`,
+`beforeVcsUpdate`, `beforeVcsCheckout`, `beforeVcsReset` or `beforeVcsRollback`), relative
+`paths` (files, or directories that contribute their visible regular files without following
+links), an optional `vcs: { repositoryRoot, target?, mergeBase?, workingChanges? }`, and the
+`history.record` visibility, `ignoreRules` and `storageLimitBytes` fields. `vcs` adds the
+files `git diff --no-renames --raw` reports: with `target`, between `HEAD...target`
+when `mergeBase` is true (an update brings in only the upstream's changes) or between `HEAD`
+and `target` otherwise (checkout, reset); with `workingChanges`, those with uncommitted
+changes against `HEAD`. A `target` that is empty or starts with `-` is `invalid_request`.
+An entry that only changes a submodule's commit (a gitlink on both sides, or on one side and
+nothing on the other) is left out, because these operations do not change the files of the
+submodule's working tree; a file that becomes a submodule, or the reverse, is kept.
+Because Git removes what stands in the way of the paths it writes, a directory at a reported
+path contributes its visible regular files, and a regular file at a parent directory of a
+reported path is snapshotted too. Links are not followed: a reported path that is a link, or
+is reached through a link at one of its parent directories, contributes nothing, because Git
+replaces the link and leaves the files it points to alone. Paths outside the workspace and files that do not exist are
+skipped. Above 1,000 files the batch keeps the first 1,000 in path order, whatever order the
+request and Git name them in. Expired snapshots are pruned first; then each file is read from
+disk and recorded like `history.record`, including de-duplication, so a file whose text
+matches its latest snapshot is not stored again; one unreadable file does not fail the batch.
+The storage cap runs once afterwards. The answer is `{ operationId, entries, truncated }`:
+`entries` lists only the snapshots still stored after the cap, and `truncated` is true when
+the 1,000-file limit left files out or the cap evicted a snapshot of the batch. Every entry it
+records carries the same `operationId`, which `history.entries` and `history.record` answers
+also include when set.
+
+`history.record` and `history.snapshotBatch` accept an optional `actor: { kind, id? }`, who
+caused the snapshot as the host knows it: `user` (the user's own action, such as Save, a Git
+operation or a delete), `autoSave` (the editor's auto-save), `plugin` (a plugin; `id` is its
+identifier, 1 to 256 characters without control characters), `externalProgram` (a program
+outside Lithe changed the file on disk) or `lithe` (Lithe itself, such as the project
+baseline). `id` is given exactly when `kind` is `plugin`; any other actor is
+`invalid_request`. Core keeps the actor with each snapshot, a batch's on every file of it, and
+`history.entries`, `history.record`, `history.snapshotBatch` and `history.directoryEvents`
+entries return it unchanged. Snapshots recorded without one, including those of earlier
+releases, have no `actor`.
+
+`history.directoryEvents` accepts `workspaceRoot`, `storageRoot`, an optional relative
+`directory` (absent means the whole workspace), `deletedOnly` and the visibility fields. It
+returns `{ events, deletedPaths, truncated }`: `events`, newest first, are
+`{ id, timestamp, reason, batch, entries }`, where a batch's snapshots form one event whose
+`id` is its `operationId` and every other snapshot is its own event whose `id` is the
+snapshot ID; each entry is a `history.entries` entry plus `exists`, whether the file is
+still in the workspace, and entries are in path order. `projectBaseline` snapshots of files
+that still exist are left out. `deletedOnly` keeps only entries whose file no longer exists.
+`deletedPaths` lists, sorted, the files under the directory that have snapshots but no longer
+exist. At most 500 events are returned; `truncated` reports that older ones were left out.
+Restoring a deleted file is the host's write: it creates the parent folders and writes the
+snapshot text.
 
 `diff.compareTexts` accepts `{ oldText, newText }` (each at most 16 MiB of
 UTF-8; larger input is `invalid_request`) and never reads files: hosts pass the
@@ -7889,7 +7955,9 @@ documents under an entry, the system trash and refreshing the project tree stay 
 `history.planEvent` takes `{ event }` and returns `{ snapshots: [{ source, reason }] }`. `source` says
 whose text the host records: `beforeChange` (the text an event replaces), `afterChange` (the text it
 produced) or `editorBuffer` (unsaved editor text that is discarded). A save or auto-save records
-`beforeChange` and `afterChange`, so a snapshot of the saved state exists immediately.
+`beforeChange` and `afterChange`, so a snapshot of the saved state exists immediately. An
+external change records the text before it as `beforeExternalChange` and the text after it as
+`externalChange`; de-duplication drops the first when a save already recorded that text.
 Cases are in `rust/fixtures/history/event-plan-v1.json`.
 
 The directory-action sequence contract is `rust/fixtures/workspace/directory-actions-v1.json`.
@@ -9196,6 +9264,84 @@ may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
 
 ### Recorded conversation windows
+
+#### Agent conversation projection
+
+A desktop that requests `projection: true` in `agents.start` owns a view
+identified by the returned session ID. Core applies accepted events before
+publishing their sequence. Ordinary sends enter the projection before backend
+delivery completes. Failed delivery retracts the corresponding row. Existing
+hosts can continue to use the original event stream. Pass `compact: true` to
+`agents.waitEvents` to receive change notifications and required UI events
+without streaming message and tool bodies a second time. Sessions without an active projection,
+including released views, deliver full event bodies even in compact mode. Recovery delivery
+and acknowledgements keep their existing semantics. Hosts drain through the header's `exitSequence` before they stop waiting for final recoveries. A compact wait can include
+`views`, a map of session IDs to installed revisions. Only events and recoveries for those sessions cross the boundary. Consecutive short text
+suffixes for one row then arrive in `inline[session]` with the new revision,
+row position, appended text and budget status in the same response.
+
+`agents.projection` takes one application operation.
+
+| Operation | Request | Result |
+| --- | --- | --- |
+| `open` | `agent?, cwd?` | An independent history viewer ID in `session`. Supply its catalog `agent` key to bind cached pages to its read grant. |
+| `page` | `session, ticket, start, end, messages, before, replace?` | Applies one page from the existing record reader. An increasing ticket orders page changes. Replaying the same ticket is idempotent. `restarted` marks a full history viewer that reopened at this page. |
+| `chunk` | `session, frame, offset` | Reads the next UTF-8 fragment of an oversized response. |
+| `clearHistory` | `session, ticket` | Removes recorded rows, preserving live rows. |
+| `read` | `session, after?, offset?, snapshot?` | A bounded update with `revision`, history `ticket`, `trimmed` rows, `outputDropped` upstream lines, their display total `dropped`, and `room` for another record page. |
+| `release` | `session` | Releases rows, buffered updates and snapshot resources. Releasing twice is safe. |
+
+A detached view can supply its session directory as `cwd` on `open`. Changed
+files resolve against that directory, or against the live CLI working directory.
+A tool row retains its latest supplied `diff`, including a missing versus empty
+`oldText`. The per-text and aggregate retention limits also cover these diffs.
+When `agents.start` resumes a session with `projection: true`, it can pass
+`previousView` to keep the same agent's retained rows and their serials.
+The resumed view keeps the upstream dropped-line count. Assistant replies and thoughts
+with the same message ID remain distinct. Earlier live turns then occupy historical turn numbers. Only rows read from disk carry
+`recorded: true`. Clearing history or losing the read grant preserves earlier live turns and invalidates
+recorded data held by snapshots and response frames, even after row eviction. The old view remains
+owned by the caller until the new process starts successfully.
+
+On a first read or an expired cursor, `reset` is true. Replace rows starting
+at `start`. Request `nextOffset` with the returned revision in `snapshot`
+until the snapshot ends. In ordinary reads, apply `edits` in order. Each edit
+specifies a zero-based position `at` and a row to insert at the end or replace,
+a text suffix to append, or a row to remove. Apply any `cut` to the front
+after that edit. `more` asks the reader to continue after the delivered
+revision. A header or file list in the response replaces its previous value.
+Absent optional row fields have their empty or false value. Row kinds 0 through 4 mean user input, assistant text, thought, tool and notice.
+`serial` identifies a retained row across index changes. The original input
+identified by `opening` is eligible for retry when the row's `retryable` and the
+header's `canPrompt` are true. Pass its `retrySerial` to `agents.prompt` in
+`send` mode. Other modes return `agents.invalidInputMode`. An unavailable opening
+prompt or a mismatch in its serial, text or attachments returns `agents.retryUnavailable`.
+A prompt whose original UTF-8 text exceeds the retention limit is ineligible for retry.
+On process exit, `header.exit.stderrTail` carries the bounded CLI diagnostic tail.
+Draft text, pending paste operations and native request progress remain local.
+
+Read responses fit a 512 KiB payload budget. If a header, file list or row
+would exceed it, the response carries `frame`, `chunk` and `nextByte`. Join
+the chunks and decode the resulting page when `nextByte` is zero. A discarded
+frame returns `agentSessions.invalidPage`. Retry from the last installed
+revision. Ordinary file reads can pass `projection: {session,ticket}` to
+`agentSessions.page` to merge the authorized page directly and return its byte
+range. A detached viewer restarts at the requested page if the combined rows
+would exceed its capacity. Its cursor advances over complete source lines that
+fit after folding mirrors and partial tool updates. If one line alone normalizes beyond that capacity, it returns `tooLong`
+with both offsets at the original cursor. Use the separate `page` operation for a page captured before resuming
+a CLI that may immediately append to the source.
+
+Files preserve their first-occurrence order within the retained session, a
+turn, or a visible reply segment keyed by its first row serial. Empty paths
+and non-mutating tools contribute no files. The retained view keeps up to
+2,000 rows and a 4 MiB estimated row budget, including tool paths and their
+changed-file index entries. Each tool row retains whole locations within a
+1 MiB location budget. Reply text keeps a 256 KiB
+prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
+gap, row eviction and dropped upstream output keep their respective meanings.
+
+#### Recorded session pages
 
 `agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a
 readable agent. `size` is a listed session's nonzero `readBytes` snapshot and

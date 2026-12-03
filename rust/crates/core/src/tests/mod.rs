@@ -43,6 +43,7 @@ mod git_workspace_trust;
 mod git_worktree_creation_preview;
 mod github;
 mod group_layout;
+mod history_batches;
 mod history_events;
 mod installed_lifecycle;
 mod installed_versions;

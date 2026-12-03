@@ -24,6 +24,9 @@ next to the SDK and changes with it:
   build system whose model, dependencies, tasks, tests, or run and debug
   preparation come from the plugin's own process.
 - **`litheToolchains`**: [typed toolchain discovery providers](#toolchain-providers).
+- **`litheVcs`**: [typed `lithe/vcs/*` requests](#vcs-providers) for a
+  plugin's `vcsProviders` entry, from the
+  [VCS provider contract](../../../../rust/contracts/vcs-provider-v1.md).
 - **`litheLogging`**: typed diagnostics, required at initialization; see
   [Logging](#logging).
 
@@ -31,14 +34,11 @@ The SDK owns the wire format, negotiation, cancellation, and error mapping.
 Your code supplies only handlers. It depends on `serde`, `serde_json` and `base64`, runs
 every call on a thread of its own, and needs Rust 1.87 or newer.
 
-This SDK has no VCS provider API; write VCS providers with the
-[Node.js](../node/README.md) SDK.
-
 ## What the Lithe desktop serves
 
-The Lithe desktop declares `backend` and `pluginFunctions` (both version 0) and
-`buildProviders` (versions 0 and 1), so the function, host-service and build
-provider protocols below run there. It does not declare
+The Lithe desktop declares `backend`, `pluginFunctions` and `vcsProviders`
+(all version 0) and `buildProviders` (versions 0 and 1), so the function,
+host-service, build and VCS provider protocols below run there. It does not declare
 `keymapImportProviders`: a plugin whose manifest requires it is not offered for
 installation there, although the Core end-to-end tests still drive the protocol.
 Which host services a session may call is reported at run time; see
@@ -128,6 +128,92 @@ generic internal error, and a cancelled request answers `requestCancelled`.
 Terminal diagnostics are automatic, as for functions. The SDK has no process runner: stop the build
 tool's whole process tree when `cancellation()` fires. `host()` works only when
 the host also negotiated plugin functions with the process.
+
+## VCS providers
+
+A version control system other than Git is a `vcsProviders` entry whose
+launch is a packaged executable written with this SDK, so users need no
+Node.js runtime. A plugin ships one archive per platform; a macOS archive may
+carry a universal binary:
+
+```json
+"requires": { "vcsProviders": 0 },
+"vcsProviders": [{
+  "id": "example", "displayName": "Example",
+  "launch": { "kind": "packaged", "path": "bin/example-vcs" }
+}]
+```
+
+```rust
+use lithe_plugin_sdk::{vcs_codes, Backend, PluginError, RunOptions, VcsOperation, VcsProvider};
+use serde_json::json;
+
+fn main() {
+    let mut backend = Backend::new("example-vcs").version(env!("CARGO_PKG_VERSION"));
+    backend
+        .vcs(
+            VcsProvider::new("example")
+                .on(VcsOperation::Status, |params, context| {
+                    context.suppress_success_diagnostics();
+                    let Some(tool) = params["tool"]["executable"].as_str() else {
+                        return Err(PluginError::new(
+                            vcs_codes::TOOL_UNAVAILABLE,
+                            "The example client was not found.",
+                        )
+                        .into());
+                    };
+                    let root = params["root"]["path"].as_str().unwrap_or(".");
+                    let output = context.run(tool, ["status", "--json"], RunOptions::new().cwd(root))?;
+                    let status: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+                    Ok(json!({ "changes": status["changes"] }))
+                })
+                .on(VcsOperation::BaseContent, |_, _| Ok(json!({ "content": null, "binary": false })))
+                .on(VcsOperation::Checkin, |_, _| Ok(json!({ "revision": "2" })))
+                .on(VcsOperation::Rollback, |_, _| Ok(json!({}))),
+        )
+        .expect("a valid VCS provider");
+    std::process::exit(backend.listen());
+}
+```
+
+`backend.vcs(provider)` declares the one VCS of the manifest entry, before
+`listen()`. `Status`, `BaseContent`, `Checkin`, and `Rollback` are required;
+`History`, `FileHistory`, `Annotate`, `Update`, `FileOperation`, `Resolve`,
+and `Cleanup` are optional. Each handler you declare negotiates its
+capability (`FileOperation` is `fileOperations`, `Resolve` is `conflicts`), so
+the host offers only what you implement. `.push(true)` says a check-in is
+local and publishing is a separate step; `.staging(true)` says changes have a
+staged dimension. The SDK answers `litheVcs` only when the host offers
+version 0, and otherwise records a `degraded` `vcs_unavailable` fact and
+routes no `lithe/vcs/*` request. Declaration fails with
+`sdk.vcs.lateDeclaration`, `sdk.vcs.duplicate`, `sdk.vcs.invalidID`
+(lowercase letters, digits, and `-`, starting with a letter, at most 32
+bytes), `sdk.vcs.reserved` (`git` is Lithe's), or `sdk.vcs.missingOperation`.
+
+A handler receives the operation's arguments plus `root: { path }` and
+`tool: { executable } | null` (the client the host resolved), and returns the
+reply of the contract; `Value::Null` answers `{}`, and any other non-object
+fails the request as an internal error. Core validates every reply, sorts
+paths, and refuses one that leaves the root. Return a `PluginError` with a
+`vcs_codes` code (`CONFLICT`, `OUT_OF_DATE`, `AUTHENTICATION_FAILED`,
+`WORKING_COPY_LOCKED`, `WORKING_COPY_UNSUPPORTED`, `TOOL_UNAVAILABLE`) so the
+host can explain the failure; other codes reach it as `vcs.provider.failed`.
+
+The handler's `VcsContext` offers `method()`, `cancellation()`,
+`check_cancelled()`, `diagnostics()`, `suppress_success_diagnostics()`,
+`host()`, `backend()`, and:
+
+| Member | Meaning |
+| --- | --- |
+| `run(command, arguments, options)` | Runs the client without a shell, stdin closed, in a process group of its own on macOS and Linux and without a console window on Windows. Cancelling the request stops the whole process tree (on Windows with `taskkill /T`); members a finished leader left in its group are ended too. Returns `ProcessOutput { exit_code, stdout, stderr, truncated }`; a non-zero exit is not an error. `RunError::Cancelled` and `RunError::Start(io::Error)` convert into `FunctionError` with `?`. Unless `options.report(false)`, each finished command is reported as `lithe/vcs/execution` (command line, exit code, duration, at most 16 KiB of stderr) for the project console; a command that could not start is reported with no exit code. Arguments are reported as given, so never put a credential in them. |
+| `report_execution(command, exit_code, duration, stderr)` | Reports a command the provider ran some other way. |
+
+`RunOptions` sets `cwd(path)`, `env(key, value)` and `env_remove(key)` on top
+of the inherited environment (which keeps the host's process markers),
+`max_output_bytes(limit)` per stream (default 1 MiB, the rest is dropped and
+`truncated` set), `kill_grace(duration)` between the polite and the forced
+stop (default 2 seconds), and `report(bool)`. Lithe does not accept
+`lithe/vcs/authenticate` yet, so run the client non-interactively.
 
 ## Toolchain providers
 
@@ -320,6 +406,7 @@ fallback and no plugin-owned file writer.
 | `handle.host()`, `context.host()` | The [host services](#host-services). `handle.host()` is bound to no call. |
 | `handle.credentials()`, `context.credentials()` | Shorthand for `host().credentials()`. |
 | `backend.build_model(handler)` and the other `build_*` methods | Declare the typed build requests; see [Build providers](#build-providers). |
+| `backend.vcs(provider)` | Declares the VCS provider; see [VCS providers](#vcs-providers). |
 | `PluginError::new(code, message)` | A failure meant for your own UI. |
 
 A handler is `Fn(Value, &Context) -> Result<Value, FunctionError>`. Its

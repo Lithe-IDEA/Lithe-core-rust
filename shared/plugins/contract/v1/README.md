@@ -3843,7 +3843,9 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
 - `agents.prompt` takes at most 1 MiB of text, which may be empty only
   when the prompt carries attachments (`agents.invalidPrompt`), and refuses
   a second `send` while one runs (`agents.turnInProgress`). `mode` defaults
-  to `send`; other modes are defined below. `attachments` is
+  to `send`; other modes are defined below. A host retry may include `retrySerial` only
+  in `send` mode (`agents.invalidInputMode`). It must match the retained, retryable
+  opening prompt, including its text and attachment paths (`agents.retryUnavailable`). `attachments` is
   the files, folders and images the user picked, pasted or dropped, in the
   user's order: at most 64 `{path}` (`agents.tooManyAttachments`), each an
   absolute path to an existing file or directory
@@ -5929,8 +5931,8 @@ at most 64 bytes; `tag` is at most 24 bytes; `icon` is one of `folder`,
 A mark has a unique workspace-relative `path`: nonempty, at most 1024 bytes,
 `/`-separated, without a leading or trailing `/`, an empty, `.` or `..`
 segment, `\`, `:` or a control character. Its `role` is `plain`, `sources`,
-`tests`, `resources`, `testResources`, `generated`, `excluded` or a `plugin.*`
-ID, which may name a type another plugin registers; a mark whose type no live
+`tests`, `resources`, `testResources`, `generated`, `excluded`, `package` or a
+`plugin.*` ID, which may name a type another plugin registers; a mark whose type no live
 session registered displays as a plain folder. `color` is optional `#rrggbb`.
 
 The host merges every live registration below the user's own marks, colors and

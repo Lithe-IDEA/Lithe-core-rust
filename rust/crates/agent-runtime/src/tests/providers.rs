@@ -52,7 +52,8 @@ fn providers_read(params: &Value) -> Result<Value, AgentCallFailure> {
         .as_array()
         .and_then(|files| files.iter().find(|file| file["id"] == "main"))
         .ok_or_else(|| failure("plugin.params.invalid"))?;
-    let config = read_json(Path::new(file["path"].as_str().unwrap()));
+    let config_path = Path::new(file["path"].as_str().unwrap());
+    let config = read_json(config_path);
     let user = json!({ "layer": "user", "file": "main" });
     let mut providers = vec![json!({
         "id": "local", "name": "Local", "protocol": "chat", "builtIn": true
@@ -92,7 +93,8 @@ fn providers_read(params: &Value) -> Result<Value, AgentCallFailure> {
                 .map(|(name, profile)| {
                     let mut row = profile.clone();
                     row["name"] = json!(name);
-                    row["source"] = json!({ "layer": "user", "path": "/etc/sample/profiles.json" });
+                    row["source"] =
+                        json!({ "layer": "user", "path": config_path.with_file_name("profiles.json") });
                     row
                 })
                 .collect()
@@ -314,7 +316,8 @@ fn providers_are_read_with_their_sources_and_names_only() {
     );
     assert_eq!(providers[2]["source"]["variable"], "BETA_BASE_URL");
     assert_eq!(
-        agent["profiles"][0]["source"]["path"], "/etc/sample/profiles.json",
+        agent["profiles"][0]["source"]["path"],
+        path_text(&test.config_file().with_file_name("profiles.json")),
         "a path the plugin found is shown as written"
     );
     assert_eq!(agent["environmentNames"], json!(["BETA_TOKEN"]));

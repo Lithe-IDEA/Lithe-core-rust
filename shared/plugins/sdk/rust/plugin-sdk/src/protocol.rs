@@ -18,6 +18,8 @@ pub const KEYMAP_IMPORT_VERSION: u64 = 0;
 /// version of `buildProviders`: version 1 adds `lithe/build/runEntrypoints`
 /// and changes nothing of version 0.
 pub const BUILD_VERSION: u64 = 1;
+/// The `litheVcs` version this SDK answers: the version of `vcsProviders`.
+pub const VCS_VERSION: u64 = 0;
 
 /// Whether an `initialize` offer, `{ "versions": [...] }`, lists `version`.
 pub(crate) fn offers(offer: Option<&Value>, version: u64) -> bool {
@@ -128,6 +130,8 @@ pub(crate) mod methods {
     pub const BUILD_PREPARE_RUN: &str = "lithe/build/prepareRun";
     pub const BUILD_PREPARE_DEBUG: &str = "lithe/build/prepareDebug";
     pub const BUILD_PROGRESS: &str = "lithe/build/progress";
+    pub const VCS_PREFIX: &str = "lithe/vcs/";
+    pub const VCS_EXECUTION: &str = "lithe/vcs/execution";
 }
 
 /// JSON-RPC and LSP error codes the SDK answers with.
@@ -153,6 +157,13 @@ pub(crate) const MAX_BUILD_RESULT_BYTES: usize = 32 << 20;
 pub(crate) const MAX_BUILD_MESSAGE_BYTES: usize = 4 * 1024;
 /// The `output` of one `lithe/build/progress` report.
 pub(crate) const MAX_BUILD_OUTPUT_BYTES: usize = 64 * 1024;
+/// Longest VCS ID, in bytes.
+pub(crate) const MAX_VCS_ID_BYTES: usize = 32;
+/// Longest `stderr` of one `lithe/vcs/execution` report, in UTF-8 bytes.
+pub(crate) const MAX_EXECUTION_ERROR_OUTPUT_BYTES: usize = 16 * 1024;
+/// Largest VCS reply: Core reads frames of up to 64 MiB, and a base content
+/// of up to 32 MiB grows when escaped as JSON. The margin is the envelope.
+pub(crate) const MAX_VCS_RESULT_BYTES: usize = crate::framing::MAX_FRAME_BYTES - 4096;
 const MAX_CREDENTIAL_KEY_BYTES: usize = 128;
 pub(crate) const MAX_CREDENTIAL_SECRET_BYTES: usize = 16 * 1024;
 /// Host requests a backend may have unanswered at once; later ones wait.

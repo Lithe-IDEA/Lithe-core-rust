@@ -655,6 +655,12 @@ impl Records {
     /// The plugin still receives the existing, format-neutral `read` request.
     pub fn page(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PageTarget {
+            session: String,
+            ticket: u64,
+        }
+        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct PageRequest {
             agent: String,
@@ -664,6 +670,7 @@ impl Records {
             generation: i64,
             cursor: u64,
             direction: String,
+            projection: Option<PageTarget>,
         }
         let request: PageRequest = crate::decode(payload)?;
         let invalid = || {
@@ -828,50 +835,126 @@ impl Records {
         if group_start < bytes.len() {
             groups.push((group_start, bytes.len()));
         }
-        if before {
+        // Work from the cursor outwards. Splitting a group below keeps the cursor at
+        // a real source-line boundary so the adjacent page can be read in either direction.
+        if !before {
             groups.reverse();
         }
-        let mut collected = VecDeque::new();
-        let mut total = 0;
-        let mut count = 0;
-        let (mut from, mut to) = if before {
-            (bytes.len(), bytes.len())
+        let viewer = request
+            .projection
+            .as_ref()
+            .filter(|t| t.session.starts_with("history-"));
+        let cwd = if let Some(target) = viewer {
+            let view = runtime
+                .live
+                .queue
+                .views
+                .get(&target.session)
+                .ok_or_else(invalid)?;
+            let view = view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if view.owner.as_deref() != Some(&request.agent) {
+                return Err(invalid());
+            }
+            Some(view.cwd.clone())
         } else {
-            (0, 0)
+            None
         };
-        for (low, high) in groups {
-            let answer = call_read(
-                &*runtime.link,
-                &agent,
-                &sources[source].source,
-                "messages",
-                vec![json!({ "path": request.path, "lines": text_lines(&bytes[low..high]) })],
-                true,
-            )?;
-            let messages =
-                decode_messages(answer.into_iter().next().unwrap_or_else(|| json!({})), true)?;
-            let size =
-                serde_json::to_vec(&messages).map_or(RECORD_RESULT_BYTES + 1, |data| data.len());
-            if count > 0
-                && (total + size > RECORD_RESULT_BYTES
-                    || count + messages.len() > MAX_MESSAGES_PER_ITEM)
-            {
-                break;
-            }
-            total += size;
-            count += messages.len();
-            if before {
-                from = low;
-                collected.push_front(messages);
+        let mut range = 0..bytes.len();
+        let (messages, from, to) = loop {
+            let mut collected = VecDeque::new();
+            let mut total = 0;
+            let mut count = 0;
+            let (mut from, mut to) = if before {
+                (range.end, range.end)
             } else {
-                to = high;
-                collected.push_back(messages);
+                (range.start, range.start)
+            };
+            for &(low, high) in groups.iter().rev() {
+                let (low, high) = (low.max(range.start), high.min(range.end));
+                if low >= high {
+                    continue;
+                }
+                let answer = call_read(
+                    &*runtime.link,
+                    &agent,
+                    &sources[source].source,
+                    "messages",
+                    vec![json!({ "path": request.path, "lines": text_lines(&bytes[low..high]) })],
+                    true,
+                )?;
+                let messages =
+                    decode_messages(answer.into_iter().next().unwrap_or_else(|| json!({})), true)?;
+                let size = serde_json::to_vec(&messages)
+                    .map_or(RECORD_RESULT_BYTES + 1, |data| data.len());
+                let messages: Vec<Value> = messages.into_iter().map(|m| json!(m)).collect();
+                if count > 0
+                    && (total + size > RECORD_RESULT_BYTES
+                        || count + messages.len() > MAX_MESSAGES_PER_ITEM)
+                {
+                    break;
+                }
+                total += size;
+                count += messages.len();
+                if before {
+                    from = low;
+                    collected.push_front(messages);
+                } else {
+                    to = high;
+                    collected.push_back(messages);
+                }
             }
+            let messages: Vec<Value> = collected.into_iter().flatten().collect();
+            if cwd
+                .as_deref()
+                .is_none_or(|dir| crate::projection::Projection::record_page_fits(dir, &messages))
+            {
+                break (messages, from, to);
+            }
+            // Narrow the source range towards the cursor. Each retry drops at least one
+            // complete line; an indivisible over-budget line leaves the cursor unchanged.
+            let middle = from + (to - from) / 2;
+            let split = bytes[from..to - 1]
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+                .map(|(i, _)| from + i + 1)
+                .min_by_key(|at| at.abs_diff(middle));
+            let Some(split) = split else {
+                return Ok(empty(false, true));
+            };
+            range = if before { split..to } else { from..split };
+        };
+        let low = start + from as u64;
+        let high = start + to as u64;
+        if let Some(target) = request.projection {
+            let view = runtime
+                .live
+                .queue
+                .views
+                .get(&target.session)
+                .ok_or_else(invalid)?;
+            let mut view = view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if view.owner.as_deref() != Some(request.agent.as_str()) {
+                return Err(invalid());
+            }
+            // The catalog may have changed while the backend read the file.
+            readable_agent(runtime, plugin_id, agent_id)?;
+            let restart = view.page(
+                target.ticket,
+                (low, high, before),
+                &messages,
+                target.session.starts_with("history-"),
+                false,
+            );
+            return Ok(
+                json!({"changed":false,"tooLong":false,"start":low,"end":high,"restarted":restart}),
+            );
         }
-        let messages: Vec<ReadMessage> = collected.into_iter().flatten().collect();
-        Ok(
-            json!({ "changed": false, "tooLong": false, "start": start + from as u64, "end": start + to as u64, "messages": messages }),
-        )
+        Ok(json!({"changed":false,"tooLong":false,"start":low,"end":high,"messages":messages}))
     }
 
     /// `agentSessions.stats`: usage of the readable agents for the host.
@@ -1794,6 +1877,12 @@ fn decode_messages(item: Value, tool_details: bool) -> Result<Vec<ReadMessage>, 
     } else {
         Err(invalid())
     }
+}
+
+/// Pages submitted by a host use the same normalized record shape and per-item
+/// limits as pages returned by the authorized record reader.
+pub(crate) fn validate_projection_page(messages: &[Value]) -> Result<(), CoreError> {
+    decode_messages(json!({"messages":messages}), true).map(|_| ())
 }
 
 /// Where the files of one source go to be scanned.
