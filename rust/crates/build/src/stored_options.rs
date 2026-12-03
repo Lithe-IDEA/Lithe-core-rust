@@ -65,6 +65,33 @@ struct EditIgnoredPathsRequest {
     patterns: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum LinkedRootAction {
+    Link,
+    Unlink,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EditLinkedRootsRequest {
+    document: Value,
+    local: Value,
+    #[serde(rename = "buildSystemID")]
+    build_system_id: String,
+    root: String,
+    action: LinkedRootAction,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RelocateLinkedRootsRequest {
+    document: Value,
+    local: Value,
+    from: String,
+    to: String,
+}
+
 fn required<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Vec<String>>, D::Error> {
     Option::deserialize(input)
 }
@@ -108,6 +135,53 @@ fn validate_local(value: Value) -> Validation<Local> {
     Ok(local)
 }
 
+fn linked_roots_map(document: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let Some(entries) = document.get("linkedRoots").and_then(Value::as_object) else {
+        return map;
+    };
+    for (system, roots) in entries {
+        let Some(items) = roots.as_array() else {
+            continue;
+        };
+        let set = map.entry(system.clone()).or_default();
+        for item in items {
+            if let Some(root) = item.as_str() {
+                set.insert(root.to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn linked_roots_json(document: &Value) -> BTreeMap<String, Vec<String>> {
+    linked_roots_map(document)
+        .into_iter()
+        .filter(|(_, roots)| !roots.is_empty())
+        .map(|(system, roots)| (system, roots.into_iter().collect()))
+        .collect()
+}
+
+fn local_linked_roots(local: &Local) -> BTreeMap<String, Vec<String>> {
+    linked_roots_json(&local.document)
+}
+
+fn team_linked_roots(team: &Value) -> BTreeMap<String, Vec<String>> {
+    linked_roots_json(team)
+}
+
+fn effective_linked_roots(team: &Value, local: &Local) -> BTreeMap<String, Vec<String>> {
+    let mut merged = linked_roots_map(team);
+    for (system, roots) in linked_roots_map(&local.document) {
+        merged.entry(system).or_default().extend(roots);
+    }
+    merged
+        .into_iter()
+        .filter(|(_, roots)| !roots.is_empty())
+        .map(|(system, roots)| (system, roots.into_iter().collect()))
+        .collect()
+}
+
 fn merge(team: &Value, local: &Local) -> Value {
     let mut document = team.clone();
     let systems = document["systems"]
@@ -142,6 +216,10 @@ fn merge(team: &Value, local: &Local) -> Value {
     }
     if let Some(patterns) = local.document.get("ignoredPaths") {
         document["ignoredPaths"] = patterns.clone();
+    }
+    let linked = effective_linked_roots(team, local);
+    if !linked.is_empty() {
+        document["linkedRoots"] = json!(linked);
     }
     document
 }
@@ -216,6 +294,9 @@ pub fn resolve_stored_options_command(payload: Value) -> Result<Value, CoreError
                 "local":local,
                 "emptySelections":local.empty_selections,
                 "ignoredPaths":effective_ignored_paths(&team,&local),
+                "linkedRoots":effective_linked_roots(&team,&local),
+                "localLinkedRoots":local_linked_roots(&local),
+                "teamLinkedRoots":team_linked_roots(&team),
             }),
         ))
     })()))
@@ -537,5 +618,145 @@ pub fn edit_ignored_paths_command(payload: Value) -> Result<Value, CoreError> {
         let local = validate_local(serde_json::to_value(local).map_err(|_| invalid())?)?;
         let ignored = effective_ignored_paths(&team, &local);
         Ok(("edit", json!({"local":local,"ignoredPaths":ignored})))
+    })()))
+}
+
+fn write_linked_roots(local: &mut Local, linked: BTreeMap<String, BTreeSet<String>>) {
+    let document = local
+        .document
+        .as_object_mut()
+        .expect("validated local document");
+    if linked.is_empty() {
+        document.remove("linkedRoots");
+        return;
+    }
+    let normalized: BTreeMap<String, Vec<String>> = linked
+        .into_iter()
+        .map(|(system, roots)| (system, roots.into_iter().collect()))
+        .collect();
+    document.insert("linkedRoots".to_owned(), json!(normalized));
+}
+
+/// `build.editLinkedRoots`: adds or removes one workspace-relative build root in the
+/// machine-local document. The team document is only read, to report the merged roots.
+pub fn edit_linked_roots_command(payload: Value) -> Result<Value, CoreError> {
+    let request: EditLinkedRootsRequest = decode_payload(payload, "build.editLinkedRoots")?;
+    Ok(outcome((|| {
+        let team = project_options::validate(request.document)?;
+        let mut local = validate_local(request.local)?;
+        if !project_options::system_id_valid(&request.build_system_id) {
+            return Err(PluginRejection::new(
+                "plugin.build.invalidSelection",
+                "Invalid build-system identifier.",
+            ));
+        }
+        if !project_options::root_valid(&request.root) {
+            return Err(PluginRejection::new(
+                "plugin.build.invalidRoot",
+                "The root must be a normalized workspace-relative path.",
+            ));
+        }
+        let mut linked = linked_roots_map(&local.document);
+        match request.action {
+            LinkedRootAction::Link => {
+                let roots = linked.entry(request.build_system_id).or_default();
+                roots.insert(request.root);
+                let roots_len = roots.len();
+                if linked.len() > project_options::MAX_STORED_SYSTEMS
+                    || roots_len > project_options::MAX_STORED_ROOTS
+                {
+                    return Err(invalid());
+                }
+            }
+            LinkedRootAction::Unlink => {
+                if let Some(roots) = linked.get_mut(&request.build_system_id) {
+                    roots.remove(&request.root);
+                    if roots.is_empty() {
+                        linked.remove(&request.build_system_id);
+                    }
+                }
+            }
+        }
+        write_linked_roots(&mut local, linked);
+        let local = validate_local(serde_json::to_value(local).map_err(|_| invalid())?)?;
+        let merged = effective_linked_roots(&team, &local);
+        let local_roots = local_linked_roots(&local);
+        let team_roots = team_linked_roots(&team);
+        Ok((
+            "edit",
+            json!({
+                "local": local,
+                "linkedRoots": merged,
+                "localLinkedRoots": local_roots,
+                "teamLinkedRoots": team_roots,
+            }),
+        ))
+    })()))
+}
+
+/// `build.relocateLinkedRoots`: rewrites any machine-local linked root at or beneath `from`
+/// to `to` after a directory rename or move. The team document is only read.
+pub fn relocate_linked_roots_command(payload: Value) -> Result<Value, CoreError> {
+    let request: RelocateLinkedRootsRequest = decode_payload(payload, "build.relocateLinkedRoots")?;
+    Ok(outcome((|| {
+        let team = project_options::validate(request.document)?;
+        let mut local = validate_local(request.local)?;
+        if !project_options::root_valid(&request.from)
+            || request.from == "."
+            || !project_options::root_valid(&request.to)
+            || request.to == "."
+        {
+            return Err(PluginRejection::new(
+                "plugin.build.invalidRoot",
+                "Source and destination roots must be normalized workspace-relative paths.",
+            ));
+        }
+        let linked = linked_roots_map(&local.document);
+        let prefix = format!("{}/", request.from);
+        let mut changed = false;
+        let mut updated = BTreeMap::new();
+        for (system, roots) in linked {
+            let mut next_roots = BTreeSet::new();
+            for root in roots {
+                let next = if root == request.from {
+                    request.to.clone()
+                } else if let Some(suffix) = root.strip_prefix(&prefix) {
+                    let relocated = format!("{}/{suffix}", request.to);
+                    if !project_options::root_valid(&relocated) {
+                        return Err(PluginRejection::new(
+                            "plugin.build.invalidRoot",
+                            "Relocated root exceeds workspace-relative path bounds.",
+                        ));
+                    }
+                    relocated
+                } else {
+                    root.clone()
+                };
+                if next != root {
+                    changed = true;
+                }
+                next_roots.insert(next);
+            }
+            if !next_roots.is_empty() {
+                updated.insert(system, next_roots);
+            }
+        }
+        if changed {
+            write_linked_roots(&mut local, updated);
+        }
+        let local = validate_local(serde_json::to_value(local).map_err(|_| invalid())?)?;
+        let merged = effective_linked_roots(&team, &local);
+        let local_roots = local_linked_roots(&local);
+        let team_roots = team_linked_roots(&team);
+        Ok((
+            "relocation",
+            json!({
+                "changed": changed,
+                "local": local,
+                "linkedRoots": merged,
+                "localLinkedRoots": local_roots,
+                "teamLinkedRoots": team_roots,
+            }),
+        ))
     })()))
 }

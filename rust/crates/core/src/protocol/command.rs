@@ -582,6 +582,10 @@ pub enum BuildCommand {
     EditStoredOption,
     /// Replaces or removes the machine-local ignored paths for build detection (`build.editIgnoredPaths`).
     EditIgnoredPaths,
+    /// Adds or removes a manually linked build root in the machine-local preferences (`build.editLinkedRoots`).
+    EditLinkedRoots,
+    /// Rewrites machine-local linked build roots after a directory rename or move (`build.relocateLinkedRoots`).
+    RelocateLinkedRoots,
     /// Lists a build system's executable candidates and version probes (`build.invocationPlan`).
     InvocationPlan,
     /// Compares a build tool's or runtime's version output with its minimum (`build.checkToolVersion`).
@@ -1496,6 +1500,8 @@ impl CoreCommand {
             }
             "build.editStoredOption" => Some(Self::Build(BuildCommand::EditStoredOption)),
             "build.editIgnoredPaths" => Some(Self::Build(BuildCommand::EditIgnoredPaths)),
+            "build.editLinkedRoots" => Some(Self::Build(BuildCommand::EditLinkedRoots)),
+            "build.relocateLinkedRoots" => Some(Self::Build(BuildCommand::RelocateLinkedRoots)),
             "build.invocationPlan" => Some(Self::Build(BuildCommand::InvocationPlan)),
             "build.checkToolVersion" => Some(Self::Build(BuildCommand::CheckToolVersion)),
             "build.resolveOptions" => Some(Self::Build(BuildCommand::ResolveOptions)),

@@ -36,6 +36,12 @@ pub(super) fn dispatch(command: BuildCommand, id: Option<String>, payload: Value
         BuildCommand::EditIgnoredPaths => {
             plugin_response(id, payload, crate::build::edit_ignored_paths_command)
         }
+        BuildCommand::EditLinkedRoots => {
+            plugin_response(id, payload, crate::build::edit_linked_roots_command)
+        }
+        BuildCommand::RelocateLinkedRoots => {
+            plugin_response(id, payload, crate::build::relocate_linked_roots_command)
+        }
         BuildCommand::InvocationPlan => plugin_response(
             id,
             payload,

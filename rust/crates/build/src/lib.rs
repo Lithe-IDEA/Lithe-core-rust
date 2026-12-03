@@ -51,7 +51,10 @@ pub use option_text::build_localize_options_command;
 pub use project_options::project_options_command;
 pub use run_start::run_decode_start_command;
 pub use run_types::{declared_run_types, RunTypePlugin, RunTypePlugins};
-pub use stored_options::{edit_ignored_paths_command, resolve_stored_options_command};
+pub use stored_options::{
+    edit_ignored_paths_command, edit_linked_roots_command, relocate_linked_roots_command,
+    resolve_stored_options_command,
+};
 pub use test_outcome::resolve_test_run_outcome;
 pub use test_outcome_merge::merge_test_outcomes;
 
