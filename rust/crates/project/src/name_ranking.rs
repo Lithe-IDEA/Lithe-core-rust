@@ -6,7 +6,7 @@
 //! order retain contiguous and word-boundary matching. Search Everywhere additionally
 //! allows ordered fragments and arbitrary letter gaps for its workspace names.
 
-use super::name_matching::match_ranked_name as match_name;
+use super::name_matching::{match_ranked_name as match_name, split_qualified_symbol};
 use crate::contracts::SearchNameRange;
 use lithe_core_rules::file_names::FileNameKey;
 use lithe_protocol::{CoreError, ErrorCode};
@@ -32,6 +32,9 @@ struct RankNamesRequest {
     /// Keeps the best N hits of each tier; the host shows tiers as separate sections.
     #[serde(default)]
     limit_per_tier: Option<usize>,
+    /// Enables qualified symbol splitting (`Class.member`, `Class#member`, `ns::member`).
+    #[serde(default)]
+    qualified_symbols: bool,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +44,9 @@ struct RankCandidate {
     /// Full path; identifies the candidate in the context lists and is a weaker match target.
     #[serde(default)]
     path: Option<String>,
+    /// Enclosing symbol or type name (such as LSP `containerName`) for qualified queries.
+    #[serde(default)]
+    container: Option<String>,
 }
 
 /// Open and recently visited paths that break ties between equally good name matches.
@@ -143,6 +149,10 @@ pub fn rank_names_command(payload: Value) -> Result<Value, CoreError> {
                 .path
                 .as_ref()
                 .is_some_and(|path| path.len() > MAX_TEXT_BYTES)
+            || candidate
+                .container
+                .as_ref()
+                .is_some_and(|container| container.len() > MAX_TEXT_BYTES)
     }) {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -155,6 +165,11 @@ pub fn rank_names_command(payload: Value) -> Result<Value, CoreError> {
     }
     let context = ContextIndex::new(&request.context);
 
+    let qualified = request
+        .qualified_symbols
+        .then(|| split_qualified_symbol(query))
+        .flatten();
+
     struct Hit {
         ranked: RankedName,
         recent_rank: usize,
@@ -164,6 +179,18 @@ pub fn rank_names_command(payload: Value) -> Result<Value, CoreError> {
     for (index, candidate) in request.candidates.iter().enumerate() {
         let (degree, ranges) = if let Some(hit) = match_name(query, &candidate.name) {
             (hit.degree, hit.ranges)
+        } else if let Some((qualifier, member)) = qualified {
+            if let Some(hit) = match_qualified(qualifier, member, candidate) {
+                hit
+            } else if let Some(hit) = candidate
+                .path
+                .as_deref()
+                .and_then(|path| match_name(query, path))
+            {
+                ((hit.degree / PATH_DEGREE_DIVISOR).max(1), Vec::new())
+            } else {
+                continue;
+            }
         } else if let Some(hit) = candidate
             .path
             .as_deref()
@@ -208,4 +235,67 @@ pub fn rank_names_command(payload: Value) -> Result<Value, CoreError> {
         })
         .collect();
     Ok(serde_json::json!({ "matches": matches }))
+}
+
+/// Matches a `(qualifier, member)` query against a candidate's name, container, and path.
+fn match_qualified(
+    qualifier: &str,
+    member: &str,
+    candidate: &RankCandidate,
+) -> Option<(i32, Vec<SearchNameRange>)> {
+    let member_hit = match_name(member, &candidate.name)?;
+    let container_bonus = candidate
+        .container
+        .as_deref()
+        .filter(|container| !container.is_empty())
+        .and_then(|container| match_container(qualifier, container, candidate.path.as_deref()));
+    if let Some(bonus) = container_bonus {
+        return Some((member_hit.degree + bonus, member_hit.ranges));
+    }
+    let path = candidate.path.as_deref()?;
+    let normalized = qualifier.replace("::", "/").replace('.', "/");
+    let path_hit = match_name(&normalized, path).or_else(|| match_name(qualifier, path))?;
+    Some((
+        member_hit.degree + (path_hit.degree / (PATH_DEGREE_DIVISOR * 2)).max(1),
+        member_hit.ranges,
+    ))
+}
+
+fn match_container(qualifier: &str, container: &str, path: Option<&str>) -> Option<i32> {
+    if let Some(hit) = match_name(qualifier, container) {
+        return Some((hit.degree / PATH_DEGREE_DIVISOR).max(1));
+    }
+    let (prefix, tail) = split_qualified_symbol(qualifier)?;
+    let tail_hit = match_name(tail, container)?;
+    if let Some(path) = path {
+        let normalized_prefix = prefix.replace("::", "/").replace('.', "/");
+        if match_name(&normalized_prefix, path).is_none() {
+            return None;
+        }
+    }
+    Some((tail_hit.degree / (PATH_DEGREE_DIVISOR * 2)).max(1))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SymbolQueryRequest {
+    query: String,
+}
+
+/// Splits a symbol search query into its optional qualifier and member name (`workspace.symbolQuery`).
+pub fn symbol_query_command(payload: Value) -> Result<Value, CoreError> {
+    let request: SymbolQueryRequest = serde_json::from_value(payload).map_err(|error| {
+        CoreError::new(ErrorCode::InvalidRequest, "Invalid symbol query request")
+            .with_details(error.to_string())
+    })?;
+    let trimmed = request.query.trim();
+    let (qualifier, member) = match split_qualified_symbol(trimmed) {
+        Some((qualifier, member)) => (Some(qualifier.to_string()), member.to_string()),
+        None => (None, trimmed.to_string()),
+    };
+    Ok(serde_json::json!({
+        "query": trimmed,
+        "qualifier": qualifier,
+        "member": member,
+    }))
 }
