@@ -3356,6 +3356,38 @@ fn overview_matches_the_shared_calendar_and_legacy_totals() {
         assert_eq!(result["series"][0]["speed"], total["summaries"][0]["speed"]);
         assert_eq!(result["rateLimits"], total["rateLimits"]);
     }
+    for (field, value, expected) in [
+        ("splitBy", Value::Null, "agentSessions.invalidSplit"),
+        (
+            "detail",
+            json!(false),
+            "agentSessions.invalidOverviewDetail",
+        ),
+        (
+            "groupBy",
+            json!("all"),
+            "agentSessions.invalidOverviewGroup",
+        ),
+        (
+            "overview",
+            json!({"todayMs":0,"initialOffset":-86400}),
+            "agentSessions.invalidCalendar",
+        ),
+        (
+            "overview",
+            json!({"todayMs":0,"initialOffset":0,"offsets":vec![json!({"atMs":0,"seconds":0});4097]}),
+            "agentSessions.invalidCalendar",
+        ),
+        (
+            "overview",
+            json!({"todayMs":0,"initialOffset":0,"offsets":[{"atMs":1,"seconds":1},{"atMs":1,"seconds":2}]}),
+            "agentSessions.invalidCalendar",
+        ),
+    ] {
+        let mut invalid = query.clone();
+        invalid[field] = value;
+        assert_eq!(harness.refused("agentSessions.stats", invalid), expected);
+    }
     let mut denied = query.clone();
     denied["agents"] = json!([]);
     let result = harness.run("agentSessions.stats", denied);

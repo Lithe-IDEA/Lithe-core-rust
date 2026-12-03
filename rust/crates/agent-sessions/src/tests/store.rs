@@ -1151,8 +1151,18 @@ fn daily_overview_tracks_replaced_and_forgotten_copies() {
                 Ok(())
             })
             .expect("scan");
-        assert_eq!(overview.summaries, total.finish());
-        assert_eq!(overview.series, series.finish());
+        let compare = |mut actual: Vec<crate::stats::Summary>,
+                       expected: Vec<crate::stats::Summary>| {
+            for (row, reference) in actual.iter_mut().zip(&expected) {
+                if let (Some(cost), Some(want)) = (&mut row.cost, reference.cost) {
+                    assert!((cost.usd - want.usd).abs() <= 1e-12 * want.usd.abs().max(1.0));
+                    cost.usd = want.usd;
+                }
+            }
+            assert_eq!(actual, expected);
+        };
+        compare(overview.summaries, total.finish());
+        compare(overview.series, series.finish());
     };
     check(&f.store, None, CallSelector::default());
     f.store = SessionStore::open(&f.dir.path().join("cache")).expect("reopen");
@@ -1253,6 +1263,53 @@ fn warm_overview_answers_from_saved_days_and_busy_writer_keeps_precise_results()
     };
     assert_eq!(read(&partial), expected(&partial));
 
+    let saved_day = || {
+        f.store
+            .connection
+            .query_row(
+                "SELECT hex(counts) || ':' || hex(samples) FROM usage_days WHERE start_ms=0",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    let valid_day = saved_day();
+    for damage in [
+        "counts=x'ff'",
+        "counts=CAST(json_set(CAST(counts AS TEXT),'$[0].blocks[0].count',0) AS BLOB)",
+        "counts=CAST(json_set(CAST(counts AS TEXT),'$[0].blocks[0].low',1e12) AS BLOB)",
+        "samples=zeroblob(0)",
+        "samples=zeroblob(length(samples))",
+    ] {
+        f.store
+            .connection
+            .execute(
+                &format!("UPDATE usage_days SET {damage} WHERE start_ms=0"),
+                [],
+            )
+            .unwrap();
+        assert_eq!(read(&filter), total, "{damage}");
+        assert_eq!(saved_day(), valid_day, "repair after {damage}");
+    }
+    f.store
+        .connection
+        .execute_batch("UPDATE usage_days SET prices=x'ff'; PRAGMA query_only=ON;")
+        .unwrap();
+    assert_eq!(read(&filter), total);
+    f.store
+        .connection
+        .execute_batch(
+            "PRAGMA query_only=OFF; DELETE FROM usage_days;
+         CREATE TEMP TRIGGER refuse_publication BEFORE INSERT ON usage_days
+         BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+    assert_eq!(read(&filter), total);
+    f.store
+        .connection
+        .execute_batch("DROP TRIGGER refuse_publication")
+        .unwrap();
+
     let priced = |rates: &[u8]| {
         let table = crate::pricing::PriceTable::from_models_dev(rates).unwrap();
         f.store
@@ -1270,6 +1327,14 @@ fn warm_overview_answers_from_saved_days_and_busy_writer_keeps_precise_results()
             .summaries
     };
     let price_before = priced(br#"{"p":{"models":{"a":{"cost":{"input":1,"output":2}}}}}"#);
+    f.store
+        .connection
+        .execute_batch("UPDATE usage_days SET prices=x'ff'")
+        .unwrap();
+    assert_eq!(
+        priced(br#"{"p":{"models":{"a":{"cost":{"input":1,"output":2}}}}}"#),
+        price_before
+    );
     // Shadow the detail table on the reader only. Changing a price for a model
     // absent from this day must still allow the warm read to complete.
     f.store
@@ -1291,10 +1356,14 @@ fn overview_reuses_only_days_with_identical_calendar_bounds() {
         &(session_line("s", "/work", 0) + &call_line("boundary", time, "m", 100, 20)),
     );
     f.sync(&[file]);
-    let filter = CallFilter {
-        agents: vec![AGENT.into()],
-        ..CallFilter::default()
-    };
+    // The store-level empty filter includes every agent, just like for_each_call.
+    let second = f.file("other");
+    append(
+        &second,
+        &(session_line("second", "/work", 0) + &call_line("other", time, "m", 1, 2)),
+    );
+    sync_as(&mut f.store, OTHER_AGENT, &[second]);
+    let filter = CallFilter::default();
     for (offset, expected) in [
         (0, "1970-01-01"),
         (20_700, "1970-01-02"),
@@ -1318,13 +1387,13 @@ fn overview_reuses_only_days_with_identical_calendar_bounds() {
                 &query,
             )
             .unwrap();
-        assert_eq!(answer.series.len(), 1);
+        assert_eq!(answer.series.len(), 2);
         assert_eq!(
             answer.series[0].key,
             GroupKey::Day {
                 date: expected.into()
             }
         );
-        assert_eq!(answer.summaries[0].calls, 1);
+        assert_eq!(answer.summaries[0].calls, 2);
     }
 }

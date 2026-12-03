@@ -182,6 +182,21 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.records.usage_cache_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "The usage overview fell back to exact records",
+      "fields": {
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Invalid cached data or SQLite result category when publishing daily usage"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.records.removed",
       "channel": "agent",
       "level": "info",

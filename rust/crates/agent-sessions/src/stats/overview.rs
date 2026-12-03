@@ -34,7 +34,7 @@ pub struct OverviewQuery {
 impl OverviewQuery {
     /// Checks bounds before using the supplied calendar in date arithmetic.
     pub fn valid(&self) -> bool {
-        let valid_offset = |v: i32| (-86400..86400).contains(&v);
+        let valid_offset = |v: i32| (-86399..=86399).contains(&v);
         self.offsets.len() <= 4096
             && valid_offset(self.initial_offset)
             && self.offsets.iter().all(|o| valid_offset(o.seconds))
@@ -94,6 +94,9 @@ pub struct Overview {
     pub groups: Vec<Summary>,
     /// Sparse hour or local day buckets, split by that dimension.
     pub series: Vec<Summary>,
+    /// Cache fallback reason for the runtime log; never included in the command response.
+    #[serde(skip)]
+    pub cache_warning: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -143,6 +146,8 @@ impl CellKey {
     }
 }
 
+const SPEEDS_PER_BLOCK: usize = 32;
+
 /// Bounds let the median read just blocks that can contain a middle value.
 #[derive(Clone, Serialize, Deserialize)]
 struct Block {
@@ -165,8 +170,27 @@ enum Samples {
     Fresh(Rc<[u8]>),
 }
 
+// Only invalid cached bytes trigger an exact retry. SQLite read and cancellation errors propagate.
+enum ReadFailure {
+    Query(CoreError),
+    Damaged(i64),
+}
+
+impl From<CoreError> for ReadFailure {
+    fn from(error: CoreError) -> Self {
+        Self::Query(error)
+    }
+}
+
 impl Samples {
-    fn read(&self, store: &SessionStore, block: &Block) -> Result<Vec<u8>, CoreError> {
+    fn invalid(&self) -> ReadFailure {
+        match self {
+            Self::Stored(id) => ReadFailure::Damaged(*id),
+            Self::Fresh(_) => ReadFailure::Query(cache_error()),
+        }
+    }
+
+    fn read(&self, store: &SessionStore, block: &Block) -> Result<Vec<u8>, ReadFailure> {
         let size = block.count * 8;
         match self {
             Self::Stored(id) => {
@@ -223,12 +247,14 @@ impl Projection {
         blocks.extend(cell.blocks.iter().map(|b| (b.clone(), samples.clone())));
     }
 
-    fn finish(self, store: &SessionStore) -> Result<Vec<Summary>, CoreError> {
+    fn finish(self, store: &SessionStore) -> Result<Vec<Summary>, ReadFailure> {
         self.groups
             .into_values()
             .map(|Group { mut counts, blocks }| {
                 if !blocks.is_empty() {
-                    let n: usize = blocks.iter().map(|(b, _)| b.count).sum();
+                    let n = blocks.iter().try_fold(0usize, |n, (block, source)| {
+                        n.checked_add(block.count).ok_or_else(|| source.invalid())
+                    })?;
                     counts.summary.speed = Some(SpeedSummary {
                         calls: n as u64,
                         median_tokens_per_second: block_median(store, &blocks, n)?,
@@ -245,7 +271,16 @@ fn block_median(
     store: &SessionStore,
     blocks: &[(Block, Samples)],
     n: usize,
-) -> Result<f64, CoreError> {
+) -> Result<f64, ReadFailure> {
+    let invalid = || {
+        blocks
+            .iter()
+            .find_map(|(_, source)| match source {
+                Samples::Stored(id) => Some(ReadFailure::Damaged(*id)),
+                Samples::Fresh(_) => None,
+            })
+            .unwrap_or_else(|| ReadFailure::Query(cache_error()))
+    };
     let bound = |upper: bool, rank: usize| {
         let mut ends: Vec<_> = blocks
             .iter()
@@ -255,14 +290,15 @@ fn block_median(
         let mut remaining = rank;
         for (value, count) in ends {
             if remaining < count {
-                return value;
+                return Ok(value);
             }
             remaining -= count;
         }
-        unreachable!("bounds cover every sample")
+        Err(invalid())
     };
-    let low = bound(false, (n - 1) / 2);
-    let high = bound(true, n / 2);
+    let last = n.checked_sub(1).ok_or_else(invalid)?;
+    let low = bound(false, last / 2)?;
+    let high = bound(true, n / 2)?;
     if low == high {
         return Ok(low);
     }
@@ -274,11 +310,19 @@ fn block_median(
             below += block.count;
         } else if block.low <= high {
             let bytes = source.read(store, block)?;
-            if bytes.len() != block.count * 8 {
-                return Err(cache_error());
+            // Metadata for a stored block was checked against the blob length before use.
+            // Verify the values we actually read before trusting their ranks.
+            let values = bytes.as_chunks::<8>().0;
+            if values.first().map(|v| f64::from_le_bytes(*v)) != Some(block.low)
+                || values.last().map(|v| f64::from_le_bytes(*v)) != Some(block.high)
+            {
+                return Err(source.invalid());
             }
-            for value in bytes.as_chunks::<8>().0 {
+            for value in values {
                 let speed = f64::from_le_bytes(*value);
+                if !(block.low..=block.high).contains(&speed) {
+                    return Err(source.invalid());
+                }
                 if speed < low {
                     below += 1;
                 } else if speed <= high {
@@ -288,7 +332,12 @@ fn block_median(
         }
     }
     middle.sort_unstable_by(f64::total_cmp);
-    Ok((middle[(n - 1) / 2 - below] + middle[n / 2 - below]) / 2.0)
+    let at = |rank: usize| {
+        rank.checked_sub(below)
+            .and_then(|i| middle.get(i))
+            .ok_or_else(invalid)
+    };
+    Ok((at(last / 2)? + at(n / 2)?) / 2.0)
 }
 
 fn db_error(e: rusqlite::Error) -> CoreError {
@@ -307,7 +356,7 @@ fn pack(groups: BTreeMap<CellKey, Accumulator>) -> (Vec<Cell>, Vec<u8>) {
             let mut speeds = std::mem::take(&mut counts.speeds);
             speeds.sort_unstable_by(f64::total_cmp);
             let mut blocks = Vec::new();
-            for part in speeds.chunks(32) {
+            for part in speeds.chunks(SPEEDS_PER_BLOCK) {
                 blocks.push(Block {
                     low: part[0],
                     high: part[part.len() - 1],
@@ -350,34 +399,44 @@ impl Period<'_> {
         serde_json::to_vec(&used).map_err(|_| cache_error())
     }
 
-    fn prices_match(&self, saved: &[u8]) -> Result<bool, CoreError> {
+    fn prices_match(&self, saved: &[u8]) -> bool {
         let Some(table) = self.prices else {
-            return Ok(saved == b"null");
+            return saved == b"null";
         };
         type ModelPrice = (String, Option<String>, Option<crate::pricing::Price>);
-        let used: Option<Vec<ModelPrice>> =
-            serde_json::from_slice(saved).map_err(|_| cache_error())?;
-        Ok(used.is_some_and(|rows| {
-            rows.iter().all(|(model, provider, price)| {
-                table.lookup(provider.as_deref(), model) == price.as_ref()
-            })
-        }))
+        let Ok(Some(rows)) = serde_json::from_slice::<Option<Vec<ModelPrice>>>(saved) else {
+            return false;
+        };
+
+        rows.iter().all(|(model, provider, price)| {
+            table.lookup(provider.as_deref(), model) == price.as_ref()
+        })
     }
 
-    fn visit_days(
+    fn visit_days<E: From<CoreError>>(
         &self,
         store: &SessionStore,
-        mut visit: impl FnMut(&str, i64, i64, String, bool) -> Result<(), CoreError>,
-    ) -> Result<(), CoreError> {
+        mut visit: impl FnMut(&str, i64, i64, String, bool) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut next = store.connection.prepare_cached(
             "SELECT started_at_ms FROM selected_calls WHERE agent = ?1 AND started_at_ms >= ?2 AND started_at_ms <= ?3 ORDER BY started_at_ms LIMIT 1"
         ).map_err(db_error)?;
-        for agent in self
-            .filter
-            .agents
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-        {
+        let all_agents;
+        let agents = if self.filter.agents.is_empty() {
+            let mut query = store
+                .connection
+                .prepare_cached("SELECT DISTINCT agent FROM selected_calls")
+                .map_err(db_error)?;
+            all_agents = query
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(db_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(db_error)?;
+            &all_agents
+        } else {
+            &self.filter.agents
+        };
+        for agent in agents.iter().collect::<std::collections::BTreeSet<_>>() {
             let mut from = self.filter.since_ms.unwrap_or(i64::MIN);
             let last = match self.filter.until_ms {
                 Some(ms) => match ms.checked_sub(1) {
@@ -410,13 +469,15 @@ impl Period<'_> {
         Ok(())
     }
 
-    fn warm(&self, store: &SessionStore) -> Result<(), CoreError> {
-        self.visit_days(store, |agent, start, end, _, complete| {
-            if complete {
-                self.warm_day(store, agent, start, end)?;
+    fn warm(&self, store: &SessionStore) -> Result<Option<String>, CoreError> {
+        let mut warning = None;
+        self.visit_days::<CoreError>(store, |agent, start, end, _, complete| {
+            if complete && warning.is_none() {
+                warning = self.warm_day(store, agent, start, end, false)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(warning)
     }
 
     fn warm_day(
@@ -425,20 +486,19 @@ impl Period<'_> {
         agent: &str,
         start: i64,
         end: i64,
-    ) -> Result<(), CoreError> {
+        repair: bool,
+    ) -> Result<Option<String>, CoreError> {
         let tx = store.connection.unchecked_transaction().map_err(db_error)?;
         let saved: Option<Vec<u8>> = tx
             .query_row(
-                "SELECT prices FROM usage_days WHERE agent=?1 AND start_ms=?2 AND end_ms=?3",
+                "SELECT CAST(prices AS BLOB) FROM usage_days WHERE agent=?1 AND start_ms=?2 AND end_ms=?3",
                 params![agent, start, end],
                 |row| row.get(0),
             )
             .optional()
             .map_err(db_error)?;
-        if let Some(saved) = saved {
-            if self.prices_match(&saved)? {
-                return Ok(());
-            }
+        if !repair && saved.is_some_and(|saved| self.prices_match(&saved)) {
+            return Ok(None);
         }
         let filter = CallFilter {
             agents: vec![agent.to_owned()],
@@ -457,31 +517,39 @@ impl Period<'_> {
         // A sync can remove the last copy between discovering a day and opening
         // its snapshot. In particular, never recreate a forgotten agent's cache row.
         if cells.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let (cells, bytes) = pack(cells);
         let data = serde_json::to_vec(&cells).map_err(|_| cache_error())?;
 
         // Build under a read snapshot. If a sync has taken the writer or changed
         // that snapshot, skip publishing. The final read still has its exact path.
-        let publish = tx.execute(
-            "DELETE FROM usage_days WHERE agent=?1 AND start_ms < ?3 AND end_ms > ?2",
-            params![agent, start, end],
-        );
-        if publish
-            .as_ref()
-            .is_err_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
-        {
-            return Ok(());
+        let prices = self.day_prices(&cells)?;
+        let publish = || -> rusqlite::Result<()> {
+            tx.execute(
+                "DELETE FROM usage_days WHERE agent=?1 AND start_ms < ?3 AND end_ms > ?2",
+                params![agent, start, end],
+            )?;
+            tx.execute(
+                "INSERT INTO usage_days(agent,start_ms,end_ms,prices,counts,samples)
+                VALUES(?1,?2,?3,?4,?5,?6)",
+                params![agent, start, end, prices, data, bytes],
+            )?;
+            tx.commit()
+        };
+        if let Err(error) = publish() {
+            cancellation::check()?;
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+                return Err(db_error(error));
+            }
+            // Aggregate publication diagnostics at the request boundary without logging SQL or paths.
+            return Ok(Some(
+                error
+                    .sqlite_error_code()
+                    .map_or_else(|| "writeFailed".into(), |code| format!("{code:?}")),
+            ));
         }
-        publish.map_err(db_error)?;
-        tx.execute(
-            "INSERT INTO usage_days(agent,start_ms,end_ms,prices,counts,samples)
-             VALUES(?1,?2,?3,?4,?5,?6)",
-            params![agent, start, end, self.day_prices(&cells)?, data, bytes],
-        )
-        .map_err(db_error)?;
-        tx.commit().map_err(db_error)
+        Ok(None)
     }
 }
 
@@ -517,10 +585,97 @@ impl SessionStore {
         let reusable = matches!(series, GroupBy::Day { .. })
             && selector.words.is_empty()
             && filter.session_id.is_none();
-        if reusable {
-            period.warm(self)?;
-        }
+        let mut warning = if reusable { period.warm(self)? } else { None };
         let snapshot = self.connection.unchecked_transaction().map_err(db_error)?;
+        let mut repair: Option<(String, i64, i64)> = None;
+        let mut answer = match period.read(self, selector, series, split, reusable) {
+            Ok(answer) => answer,
+            Err(ReadFailure::Query(error)) => return Err(error),
+            Err(ReadFailure::Damaged(id)) => {
+                repair = Some(
+                    snapshot
+                        .query_row(
+                            "SELECT agent,start_ms,end_ms FROM usage_days WHERE id=?1",
+                            [id],
+                            |row| row.try_into(),
+                        )
+                        .map_err(db_error)?,
+                );
+                // Reuse the same snapshot so indexing cannot change an answer halfway through.
+                match period.read(self, selector, series, split, false) {
+                    Ok(answer) => answer,
+                    Err(ReadFailure::Query(error)) => return Err(error),
+                    Err(ReadFailure::Damaged(_)) => return Err(cache_error()),
+                }
+            }
+        };
+        snapshot.commit().map_err(db_error)?;
+        if let Some((agent, start, end)) = repair {
+            warning = period
+                .warm_day(self, &agent, start, end, true)?
+                .or_else(|| Some("invalidData".into()));
+        }
+        answer.cache_warning = warning;
+        Ok(answer)
+    }
+}
+
+impl Period<'_> {
+    fn cached_day(
+        &self,
+        store: &SessionStore,
+        agent: &str,
+        start: i64,
+        end: i64,
+    ) -> Result<Option<(Vec<Cell>, Samples)>, ReadFailure> {
+        let cached: Option<(i64, Vec<u8>, Vec<u8>, usize)> = store
+            .connection
+            .query_row(
+                "SELECT id, CAST(counts AS BLOB), CAST(prices AS BLOB), length(samples)
+               FROM usage_days WHERE agent=?1 AND start_ms=?2 AND end_ms=?3",
+                params![agent, start, end],
+                |row| row.try_into(),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some((id, bytes, rates, length)) = cached else {
+            return Ok(None);
+        };
+        if !self.prices_match(&rates) {
+            return Ok(None);
+        }
+        let cells: Vec<Cell> =
+            serde_json::from_slice(&bytes).map_err(|_| ReadFailure::Damaged(id))?;
+        // Blocks are packed consecutively across cells, with at most one chunk of speeds each.
+        // Check their layout without reading the blob; warm queries fetch only median candidates.
+        let mut offset = 0usize;
+        for block in cells.iter().flat_map(|cell| &cell.blocks) {
+            if !(1..=SPEEDS_PER_BLOCK).contains(&block.count)
+                || block.low > block.high
+                || block.offset != offset
+            {
+                return Err(ReadFailure::Damaged(id));
+            }
+            offset = offset
+                .checked_add(block.count * 8)
+                .ok_or(ReadFailure::Damaged(id))?;
+        }
+        if cells.is_empty() || offset != length {
+            return Err(ReadFailure::Damaged(id));
+        }
+        Ok(Some((cells, Samples::Stored(id))))
+    }
+
+    fn read(
+        &self,
+        store: &SessionStore,
+        selector: &CallSelector,
+        series: GroupBy,
+        split: GroupBy,
+        reusable: bool,
+    ) -> Result<Overview, ReadFailure> {
+        let filter = self.filter;
+        let prices = self.prices;
         let (mut totals, mut groups, mut chart) = (
             Projection::default(),
             Projection::default(),
@@ -532,22 +687,14 @@ impl SessionStore {
             groups.add(group.clone(), None, cell, samples);
             chart.add(time.clone(), Some(group), cell, samples);
         };
-        period.visit_days(self, |agent, start, end, date, complete| {
+        self.visit_days::<ReadFailure>(store, |agent, start, end, date, complete| {
             let day = GroupKey::Day { date };
             if reusable && complete {
-                let cached = snapshot.query_row(
-                    "SELECT id, counts, prices FROM usage_days WHERE agent=?1 AND start_ms=?2 AND end_ms=?3",
-                    params![agent, start, end],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_,Vec<u8>>(2)?)),
-                ).optional().map_err(db_error)?;
-                if let Some((id, bytes, rates)) = cached {
-                    if period.prices_match(&rates)? {
-                    let cells: Vec<Cell> = serde_json::from_slice(&bytes).map_err(|_| cache_error())?;
+                if let Some((cells, source)) = self.cached_day(store, agent, start, end)? {
                     for cell in cells.iter().filter(|cell| cell.key.keeps(selector)) {
-                        consume(cell, &day, &Samples::Stored(id));
+                        consume(cell, &day, &source);
                     }
                     return Ok(());
-                    }
                 }
             }
 
@@ -558,13 +705,16 @@ impl SessionStore {
                 part.until_ms = Some(end.min(filter.until_ms.unwrap_or(i64::MAX)));
             }
             let mut buckets = BTreeMap::<GroupKey, BTreeMap<CellKey, Accumulator>>::new();
-            self.for_each_call(&part, |entry| {
+            store.for_each_call(&part, |entry| {
                 if selector.keeps(&entry) {
                     let time = match series {
                         GroupBy::Hour { .. } => group_key(series, &entry),
                         _ => day.clone(),
                     };
-                    buckets.entry(time).or_default().entry(CellKey::of(&entry))
+                    buckets
+                        .entry(time)
+                        .or_default()
+                        .entry(CellKey::of(&entry))
                         .or_insert_with(|| Accumulator::new(GroupKey::All, None, prices))
                         .add(&entry.call, prices, true);
                 }
@@ -579,12 +729,11 @@ impl SessionStore {
             }
             Ok(())
         })?;
-        let answer = Overview {
-            summaries: totals.finish(self)?,
-            groups: groups.finish(self)?,
-            series: chart.finish(self)?,
-        };
-        snapshot.commit().map_err(db_error)?;
-        Ok(answer)
+        Ok(Overview {
+            summaries: totals.finish(store)?,
+            groups: groups.finish(store)?,
+            series: chart.finish(store)?,
+            cache_warning: None,
+        })
     }
 }

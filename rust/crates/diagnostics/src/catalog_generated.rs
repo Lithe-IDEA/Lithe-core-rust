@@ -270,6 +270,18 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "agent.records.usage_cache_failed",
+        channel: "agent",
+        level: LogLevel::Warn,
+        message: "The usage overview fell back to exact records",
+        fields: &[
+            FieldMetadata { name: "reason", field_type: FieldType::Token, required: true, description: "Invalid cached data or SQLite result category when publishing daily usage", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
         id: "agent.report.rejected",
         channel: "agent",
         level: LogLevel::Warn,

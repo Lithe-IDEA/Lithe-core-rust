@@ -1025,16 +1025,34 @@ impl Records {
         )?;
         let readable = allowed_agents(runtime, request.agents);
         if let Some(calendar) = request.overview {
-            let split = split_by
-                .filter(|_| {
-                    request.detail
-                        && calendar.valid()
-                        && matches!(group_by, GroupBy::Day { .. } | GroupBy::Hour { .. })
-                })
-                .ok_or_else(|| {
-                    refusal(ErrorCode::InvalidRequest, "agentSessions.invalidGroup",
-                    "An overview needs a day or hour series, a split, detail and a valid calendar.")
-                })?;
+            let split = split_by.ok_or_else(|| {
+                refusal(
+                    ErrorCode::InvalidRequest,
+                    "agentSessions.invalidSplit",
+                    "An overview requires splitBy.",
+                )
+            })?;
+            if !matches!(group_by, GroupBy::Day { .. } | GroupBy::Hour { .. }) {
+                return Err(refusal(
+                    ErrorCode::InvalidRequest,
+                    "agentSessions.invalidOverviewGroup",
+                    "An overview requires day or hour grouping.",
+                ));
+            }
+            if !request.detail {
+                return Err(refusal(
+                    ErrorCode::InvalidRequest,
+                    "agentSessions.invalidOverviewDetail",
+                    "An overview requires detail.",
+                ));
+            }
+            if !calendar.valid() {
+                return Err(refusal(
+                    ErrorCode::InvalidRequest,
+                    "agentSessions.invalidCalendar",
+                    "Supply valid offsets and chronologically ordered changes for the overview.",
+                ));
+            }
             let result = if let Some(agents) = readable {
                 let reader = self.lock_reader();
                 let store = reader.as_ref().ok_or_else(not_configured)?;
@@ -1055,6 +1073,12 @@ impl Records {
             } else {
                 Overview::default()
             };
+            if let Some(reason) = result.cache_warning {
+                log(
+                    "agent.records.usage_cache_failed",
+                    [("reason", json!(reason))],
+                );
+            }
             return Ok(
                 json!({"summaries": result.summaries, "groups": result.groups,
                 "series": result.series, "rateLimits": self.rate_limit_entries(runtime)}),

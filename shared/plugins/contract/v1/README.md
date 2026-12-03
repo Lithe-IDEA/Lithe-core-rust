@@ -4240,8 +4240,16 @@ Lithe list, search and sum them without the CLI running:
     All three arrays respect the same readable agents, filters and database
     snapshot. Empty arrays denote no matches. Hour alignment and exact
     median rules are unchanged. This mode omits the separate speed ranking.
-    Invalid overview grouping or calendar values refuse with
-    `agentSessions.invalidGroup`. Earlier Core versions reject `overview`.
+    Day buckets follow the overview calendar, including offset transitions.
+    For hour buckets, `utcOffsetSeconds` supplies the alignment unless an explicit
+    `hourAnchorMs` is given. Equivalent cost totals may differ in their last
+    floating-point digits when daily subtotals are added together.
+    A missing or unknown split refuses with `agentSessions.invalidSplit`.
+    An otherwise valid grouping other than day or hour refuses with
+    `agentSessions.invalidOverviewGroup`, and missing or false detail with
+    `agentSessions.invalidOverviewDetail`. Invalid calendar offsets, ordering or
+    too many changes refuse with `agentSessions.invalidCalendar`.
+    Earlier Core versions reject `overview`.
     This host command is separate from the plugin SDK method `agents/usage`.
   - All of this was added within `agents` 0. An older Core refuses `splitBy`,
     the filters and `detail` as unknown fields and the new group names as
@@ -4382,7 +4390,9 @@ in `rate-limits.json` in the cache directory.
 under the agent's roots), `agentSessions.discoveryFailed`,
 `agentSessions.backendUnavailable`, `agentSessions.scanFailed`,
 `agentSessions.invalidScan`, `agentSessions.readFailed`,
-`agentSessions.invalidRead` and `agentSessions.invalidGroup`.
+`agentSessions.invalidRead`, `agentSessions.invalidGroup`, `agentSessions.invalidSplit`,
+`agentSessions.invalidOverviewGroup`, `agentSessions.invalidOverviewDetail` and
+`agentSessions.invalidCalendar`.
 
 ### Agent configuration
 

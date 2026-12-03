@@ -195,7 +195,8 @@ pub struct FirstTokenSummary {
     pub average_ms: f64,
 }
 
-/// Statistics of one group of calls.
+/// Statistics of one group of calls. Its serialized form is also used by the daily cache;
+/// incompatible field changes require bumping [`crate::SCHEMA_VERSION`].
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
@@ -245,6 +246,7 @@ pub struct Summarizer<'a> {
     groups: BTreeMap<(GroupKey, Option<GroupKey>), Accumulator>,
 }
 
+/// Persisted daily counts. Bump [`crate::SCHEMA_VERSION`] for incompatible field changes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Accumulator {
     summary: Summary,
