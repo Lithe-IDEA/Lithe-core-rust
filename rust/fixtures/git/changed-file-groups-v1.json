@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "git.changedFileGroups groups repository-relative paths by the folder before their last '/', \"\" being the top of the repository; files are indices into paths. Folder paths compare segment by segment and file names by name, both in the project tree's natural order (workspace/file-name-order-v1.json); raw text, then request order, breaks the remaining ties. Views own expansion, rows and drawing.",
+  "description": "git.changedFileGroups groups repository-relative paths by the folder before their last '/', \"\" being the top of the repository; files are indices into paths. Folder paths compare segment by segment and file names by name, both in the project tree's natural order (workspace/file-name-order-v1.json); raw text, then request order, breaks the remaining ties. Views own expansion, rows and drawing. With nest, every folder above a file is listed too, in the same order, with the depth of its row and its label; with nest.compact a folder other than the top that holds no file and exactly one folder shares the row of that folder, whose label joins the chain's names with '/'.",
   "cases": [
     {
       "name": "rootFilesAndNestedFolders",
@@ -250,6 +250,158 @@
         "paths": []
       },
       "folders": []
+    },
+    {
+      "name": "nestedListsFoldersWithoutFilesWithDepthAndLabel",
+      "request": {
+        "paths": [
+          "src/main/java/com/A.java",
+          "src/main/java/com/B.java",
+          "src/test/T.java",
+          "README.md",
+          "docs/x.md"
+        ],
+        "nest": {}
+      },
+      "folders": [
+        {
+          "path": "",
+          "files": [
+            3
+          ],
+          "depth": 0,
+          "label": ""
+        },
+        {
+          "path": "docs",
+          "files": [
+            4
+          ],
+          "depth": 0,
+          "label": "docs"
+        },
+        {
+          "path": "src",
+          "files": [],
+          "depth": 0,
+          "label": "src"
+        },
+        {
+          "path": "src/main",
+          "files": [],
+          "depth": 1,
+          "label": "main"
+        },
+        {
+          "path": "src/main/java",
+          "files": [],
+          "depth": 2,
+          "label": "java"
+        },
+        {
+          "path": "src/main/java/com",
+          "files": [
+            0,
+            1
+          ],
+          "depth": 3,
+          "label": "com"
+        },
+        {
+          "path": "src/test",
+          "files": [
+            2
+          ],
+          "depth": 1,
+          "label": "test"
+        }
+      ]
+    },
+    {
+      "name": "nestedCompactJoinsFoldersThatHoldOneFolderAndNoFile",
+      "request": {
+        "paths": [
+          "src/main/java/com/A.java",
+          "src/main/java/com/B.java",
+          "src/test/T.java",
+          "README.md",
+          "docs/x.md"
+        ],
+        "nest": {
+          "compact": true
+        }
+      },
+      "folders": [
+        {
+          "path": "",
+          "files": [
+            3
+          ],
+          "depth": 0,
+          "label": ""
+        },
+        {
+          "path": "docs",
+          "files": [
+            4
+          ],
+          "depth": 0,
+          "label": "docs"
+        },
+        {
+          "path": "src",
+          "files": [],
+          "depth": 0,
+          "label": "src"
+        },
+        {
+          "path": "src/main/java/com",
+          "files": [
+            0,
+            1
+          ],
+          "depth": 1,
+          "label": "main/java/com"
+        },
+        {
+          "path": "src/test",
+          "files": [
+            2
+          ],
+          "depth": 1,
+          "label": "test"
+        }
+      ]
+    },
+    {
+      "name": "nestedCompactChainFromTheTop",
+      "request": {
+        "paths": [
+          "a/b/c/x",
+          "a/b/c/d/y"
+        ],
+        "nest": {
+          "compact": true
+        }
+      },
+      "folders": [
+        {
+          "path": "a/b/c",
+          "files": [
+            0
+          ],
+          "depth": 0,
+          "label": "a/b/c"
+        },
+        {
+          "path": "a/b/c/d",
+          "files": [
+            1
+          ],
+          "depth": 1,
+          "label": "d"
+        }
+      ]
     }
   ]
 }

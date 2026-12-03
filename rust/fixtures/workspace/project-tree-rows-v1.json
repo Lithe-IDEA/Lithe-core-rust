@@ -1,5 +1,5 @@
 {
-  "description": "workspace.projectTree.rows: the rows of the project tree from the nodes the host loaded, in preorder with their depth and whether each folder is open, and the selection kept on a row that shows. rows are positions in nodes; topRow is the row of the node named by top while it shows. Hosts list folders, keep focus, scrolling and painting, and ask once per change of shape, never per paint.",
+  "description": "workspace.projectTree.rows: the rows of the project tree from the nodes the host loaded, in preorder with their depth and whether each folder is open, and the selection kept on a row that shows. rows are positions in nodes; topRow is the row of the node named by top while it shows. Hosts list folders, keep focus, scrolling and painting, and ask once per change of shape, never per paint. With compact, a listed folder other than the root that holds nothing but one folder shares the row of that folder; heads gives each row's first folder, which decides whether the row is open, depths how deep each row is indented, and a selection or top on a folder of a chain goes to the chain's row.",
   "cases": [
     {
       "name": "a row shows when every folder above it is open",
@@ -378,6 +378,418 @@
         ],
         "selection": {
           "selected": null,
+          "marked": []
+        },
+        "selectionMoved": false,
+        "topRow": null,
+        "targets": []
+      }
+    },
+    {
+      "name": "compact folders share a row down to the first folder that holds anything else, and a selection or top on a folder of the chain goes to its row",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main",
+            "depth": 2,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java",
+            "depth": 3,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java/A.java",
+            "depth": 4
+          },
+          {
+            "path": "src/main/java/B.java",
+            "depth": 4
+          },
+          {
+            "path": "README.md",
+            "depth": 1
+          }
+        ],
+        "selection": {
+          "selected": "src/main"
+        },
+        "top": "src",
+        "compact": true
+      },
+      "response": {
+        "rows": [
+          0,
+          3,
+          4,
+          5,
+          6
+        ],
+        "selection": {
+          "selected": "src/main/java",
+          "marked": []
+        },
+        "selectionMoved": true,
+        "topRow": 1,
+        "targets": [],
+        "heads": [
+          0,
+          1,
+          4,
+          5,
+          6
+        ],
+        "depths": [
+          0,
+          1,
+          2,
+          2,
+          1
+        ]
+      }
+    },
+    {
+      "name": "the head of a compact chain closes its row whatever the folders inside say",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src",
+            "depth": 1,
+            "open": false,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main",
+            "depth": 2,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java",
+            "depth": 3,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java/A.java",
+            "depth": 4
+          },
+          {
+            "path": "src/main/java/B.java",
+            "depth": 4
+          },
+          {
+            "path": "README.md",
+            "depth": 1
+          }
+        ],
+        "selection": {
+          "selected": "src/main/java/A.java"
+        },
+        "compact": true
+      },
+      "response": {
+        "rows": [
+          0,
+          3,
+          6
+        ],
+        "selection": {
+          "selected": "src/main/java",
+          "marked": []
+        },
+        "selectionMoved": true,
+        "topRow": null,
+        "targets": [],
+        "heads": [
+          0,
+          1,
+          6
+        ],
+        "depths": [
+          0,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "a folder not listed yet ends a compact chain",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a/b",
+            "depth": 2,
+            "folder": true
+          }
+        ],
+        "compact": true
+      },
+      "response": {
+        "rows": [
+          0,
+          2
+        ],
+        "selection": {
+          "selected": null,
+          "marked": []
+        },
+        "selectionMoved": false,
+        "topRow": null,
+        "targets": [],
+        "heads": [
+          0,
+          1
+        ],
+        "depths": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "a chain in the row of another chain is indented one level more, whatever the length of either",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a/b",
+            "depth": 2,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a/b/c",
+            "depth": 3,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a/b/c/d",
+            "depth": 4,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "a/b/c/d/y.txt",
+            "depth": 5
+          },
+          {
+            "path": "a/b/x.txt",
+            "depth": 3
+          }
+        ],
+        "compact": true
+      },
+      "response": {
+        "rows": [
+          0,
+          2,
+          4,
+          5,
+          6
+        ],
+        "selection": {
+          "selected": null,
+          "marked": []
+        },
+        "selectionMoved": false,
+        "topRow": null,
+        "targets": [],
+        "heads": [
+          0,
+          1,
+          3,
+          5,
+          6
+        ],
+        "depths": [
+          0,
+          1,
+          2,
+          3,
+          2
+        ]
+      }
+    },
+    {
+      "name": "the root and a folder that holds a file never share a row",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "only",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "only/x.txt",
+            "depth": 2
+          },
+          {
+            "path": "only/y",
+            "depth": 2,
+            "folder": true
+          }
+        ],
+        "compact": true
+      },
+      "response": {
+        "rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "selection": {
+          "selected": null,
+          "marked": []
+        },
+        "selectionMoved": false,
+        "topRow": null,
+        "targets": [],
+        "heads": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "depths": [
+          0,
+          1,
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "name": "without compact a folder that holds one folder keeps its own row",
+      "request": {
+        "nodes": [
+          {
+            "path": "",
+            "depth": 0,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main",
+            "depth": 2,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java",
+            "depth": 3,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java/A.java",
+            "depth": 4
+          },
+          {
+            "path": "src/main/java/B.java",
+            "depth": 4
+          },
+          {
+            "path": "README.md",
+            "depth": 1
+          }
+        ],
+        "selection": {
+          "selected": "src/main"
+        }
+      },
+      "response": {
+        "rows": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "selection": {
+          "selected": "src/main",
           "marked": []
         },
         "selectionMoved": false,

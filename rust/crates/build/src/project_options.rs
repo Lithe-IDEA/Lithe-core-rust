@@ -9,7 +9,16 @@ use lithe_plugin_model::{decode_payload, outcome, PluginRejection, Validation};
 use lithe_protocol::CoreError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Maximum number of systems tracked in stored Build preferences.
+pub(super) const MAX_STORED_SYSTEMS: usize = 32;
+/// Maximum number of per-system instances or linked roots in stored Build preferences.
+pub(super) const MAX_STORED_ROOTS: usize = 256;
+/// Maximum number of systems across merged team and machine-local preferences.
+pub(super) const MAX_EFFECTIVE_SYSTEMS: usize = MAX_STORED_SYSTEMS * 2;
+/// Maximum number of per-system linked roots across merged team and machine-local preferences.
+pub(super) const MAX_EFFECTIVE_ROOTS: usize = MAX_STORED_ROOTS * 2;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +41,13 @@ struct Document {
         skip_serializing_if = "Option::is_none"
     )]
     ignored_paths: Option<Vec<String>>,
+    /// Workspace-relative build roots manually linked per build-system ID.
+    #[serde(
+        default,
+        rename = "linkedRoots",
+        skip_serializing_if = "Option::is_none"
+    )]
+    linked_roots: Option<BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -74,6 +90,15 @@ fn values_valid(values: &BTreeMap<String, StoredValue>) -> bool {
         })
 }
 
+/// Reports whether a build-system ID meets the stored preference identifier rules.
+pub(super) fn system_id_valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 pub(super) fn root_valid(root: &str) -> bool {
     root == "."
         || !root.is_empty()
@@ -85,23 +110,45 @@ pub(super) fn root_valid(root: &str) -> bool {
                 .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Validates and normalizes `linkedRoots` entries into sorted unique workspace-relative roots.
+pub(super) fn normalize_linked_roots(
+    linked_roots: BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, Vec<String>>, PluginRejection> {
+    if linked_roots.len() > MAX_STORED_SYSTEMS {
+        return Err(invalid());
+    }
+    let mut normalized = BTreeMap::new();
+    for (id, roots) in linked_roots {
+        if !system_id_valid(&id) || roots.len() > MAX_STORED_ROOTS {
+            return Err(invalid());
+        }
+        let mut unique = BTreeSet::new();
+        for root in roots {
+            if !root_valid(&root) {
+                return Err(invalid());
+            }
+            unique.insert(root);
+        }
+        if !unique.is_empty() {
+            normalized.insert(id, unique.into_iter().collect());
+        }
+    }
+    Ok(normalized)
+}
+
 pub(super) fn validate(value: Value) -> Validation<Value> {
     if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > 2 * 1024 * 1024) {
         return Err(invalid());
     }
     let document: Document = serde_json::from_value(value).map_err(|_| invalid())?;
-    if document.version != 1.0 || document.systems.len() > 32 {
+    if document.version != 1.0 || document.systems.len() > MAX_STORED_SYSTEMS {
         return Err(invalid());
     }
     for (id, system) in &document.systems {
-        if id.is_empty()
-            || id.len() > 64
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        if !system_id_valid(id)
             || !values_valid(&system.options)
             || !values_valid(&system.instance_defaults)
-            || system.instances.len() > 256
+            || system.instances.len() > MAX_STORED_ROOTS
             || system
                 .instances
                 .iter()
@@ -113,9 +160,16 @@ pub(super) fn validate(value: Value) -> Validation<Value> {
     if let Some(patterns) = &document.ignored_paths {
         ignored_paths::check(patterns).map_err(|_| invalid())?;
     }
+    let linked_roots = match document.linked_roots {
+        Some(roots) => normalize_linked_roots(roots)?,
+        None => BTreeMap::new(),
+    };
     let mut normalized = json!({"version":1,"systems":document.systems});
     if let Some(patterns) = document.ignored_paths {
         normalized["ignoredPaths"] = json!(patterns);
+    }
+    if !linked_roots.is_empty() {
+        normalized["linkedRoots"] = json!(linked_roots);
     }
     Ok(normalized)
 }

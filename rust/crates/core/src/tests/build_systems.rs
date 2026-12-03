@@ -1031,10 +1031,21 @@ fn detection_returns_empty_for_non_directory_and_missing_workspace_roots() {
         assert_eq!(outcome["status"], "ok", "{}: {outcome}", root.display());
         assert_eq!(
             outcome["detection"],
-            json!({"instances": [], "rejected": [], "shadowed": [], "pluginIgnoredPaths": [{
-                "pluginID": "dev.lithe.fixture.build-static-file", "buildSystemID": "cargo",
-                "displayName": "Cargo", "patterns": ["snapshots/"]
-            }]}),
+            json!({
+                "instances": [],
+                "systems": [{
+                    "pluginID": "dev.lithe.fixture.build-static-file",
+                    "buildSystemID": "cargo",
+                    "displayName": "Cargo",
+                    "markers": ["Cargo.toml"],
+                }],
+                "rejected": [],
+                "shadowed": [],
+                "pluginIgnoredPaths": [{
+                    "pluginID": "dev.lithe.fixture.build-static-file", "buildSystemID": "cargo",
+                    "displayName": "Cargo", "patterns": ["snapshots/"]
+                }]
+            }),
             "{}",
             root.display(),
         );
@@ -4197,4 +4208,120 @@ fn observed_edits_preserve_manifest_arguments_and_explicit_clears() {
     let cleared = edit(json!({"profiles":["prod"]}), json!(["prod"]), json!([]));
     assert_eq!(cleared["source"], "user");
     assert_eq!(cleared["value"], json!([]));
+}
+
+#[test]
+fn detection_merges_linked_roots_across_outermost_depth_and_ignored_paths() {
+    let workspace = TemporaryWorkspace::new("build-detect-linked-roots");
+    workspace
+        .write("settings.gradle.kts", "rootProject.name = \"outer\"\n")
+        .write(
+            "nested/sub/settings.gradle.kts",
+            "rootProject.name = \"sub\"\n",
+        )
+        .write(
+            "a/b/c/d/e/f/g/h/settings.gradle.kts",
+            "rootProject.name = \"deep\"\n",
+        )
+        .write(
+            ".hidden/sub/settings.gradle.kts",
+            "rootProject.name = \"hidden\"\n",
+        )
+        .write("no-marker/readme.txt", "nothing here\n");
+
+    let manifest = fixture("build-command-output-file.plugin.json");
+    let baseline = detect(&workspace, vec![manifest.clone()], json!({}));
+    assert_eq!(instance_ids(&baseline), ["gradle:."]);
+    assert_eq!(instance(&baseline, "gradle:.")["linked"], json!(false));
+    assert_eq!(
+        baseline["systems"],
+        json!([{
+            "pluginID": "dev.lithe.fixture.build-command-output-file",
+            "buildSystemID": "gradle",
+            "displayName": "Gradle",
+            "markers": ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
+        }])
+    );
+
+    let detect_linked = |roots: Value| {
+        let outcome = build_detect_command::<Manifest>(json!({
+            "workspaceRoot": workspace.root(),
+            "plugins": [{"manifest": manifest.clone()}],
+            "linkedRoots": roots,
+        }))
+        .expect("payload is well formed");
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+        outcome["detection"].clone()
+    };
+
+    let linked = detect_linked(json!({
+        "gradle": [
+            "nested/sub",
+            "a/b/c/d/e/f/g/h",
+            ".hidden/sub",
+            "missing/dir",
+            "no-marker"
+        ]
+    }));
+    assert_eq!(
+        instance_ids(&linked),
+        [
+            "gradle:.",
+            "gradle:.hidden/sub",
+            "gradle:a/b/c/d/e/f/g/h",
+            "gradle:nested/sub",
+        ]
+    );
+    assert_eq!(instance(&linked, "gradle:.")["linked"], json!(false));
+    assert_eq!(
+        instance(&linked, "gradle:nested/sub")["linked"],
+        json!(true)
+    );
+    assert_eq!(
+        instance(&linked, "gradle:nested/sub")["markers"],
+        json!(["nested/sub/settings.gradle.kts"])
+    );
+    assert_eq!(
+        instance(&linked, "gradle:a/b/c/d/e/f/g/h")["linked"],
+        json!(true)
+    );
+    assert_eq!(
+        instance(&linked, "gradle:.hidden/sub")["linked"],
+        json!(true)
+    );
+
+    // Linking an already auto-detected root keeps it marked as linked without duplicating it.
+    let relinked = detect_linked(json!({ "gradle": ["."] }));
+    assert_eq!(instance_ids(&relinked), ["gradle:."]);
+    assert_eq!(instance(&relinked, "gradle:.")["linked"], json!(true));
+
+    // Invalid linkedRoots entries reject cleanly.
+    let invalid = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": [{"manifest": manifest}],
+        "linkedRoots": {"gradle": ["../outside"]},
+    }))
+    .unwrap();
+    assert_eq!(invalid["status"], "rejected");
+    assert_eq!(invalid["error"]["code"], "plugin.build.invalidRoot");
+}
+
+#[cfg(unix)]
+#[test]
+fn detection_drops_linked_roots_that_escape_workspace_through_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = TemporaryWorkspace::new("build-detect-linked-symlink");
+    let outside = TemporaryWorkspace::new("build-detect-linked-outside");
+    outside.write("settings.gradle.kts", "rootProject.name = \"outside\"\n");
+    symlink(&outside.0, workspace.0.join("escaped")).unwrap();
+
+    let outcome = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": [{"manifest": fixture("build-command-output-file.plugin.json")}],
+        "linkedRoots": { "gradle": ["escaped"] },
+    }))
+    .expect("payload is well formed");
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    assert_eq!(instance_ids(&outcome["detection"]), Vec::<String>::new());
 }

@@ -88,3 +88,34 @@ fn search_everywhere_context_matches_the_shared_fixture() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[test]
+fn symbol_query_splits_qualified_names() {
+    for (input, want_qualifier, want_member) in [
+        ("UserService#getUser", Some("UserService"), "getUser"),
+        (
+            "com.example.UserService.getUser",
+            Some("com.example.UserService"),
+            "getUser",
+        ),
+        ("crate::user::get_user", Some("crate::user"), "get_user"),
+        ("getUser", None, "getUser"),
+        ("UserService.", None, "UserService."),
+    ] {
+        let response = execute_command(
+            "workspace.symbolQuery",
+            serde_json::json!({ "query": input }),
+        );
+        assert_eq!(response["ok"], true, "{input}: {response}");
+        assert_eq!(
+            response["data"]["qualifier"].as_str(),
+            want_qualifier,
+            "{input}"
+        );
+        assert_eq!(
+            response["data"]["member"].as_str(),
+            Some(want_member),
+            "{input}"
+        );
+    }
+}
