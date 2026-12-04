@@ -16,9 +16,11 @@
 //! covers Lithe's library of MCP servers, hooks, skills and instructions and
 //! applies them to the agents' own configuration (the `library` module);
 //! `agentProviders.*` reads and changes an agent's model, model providers
-//! and profiles through the same staged copy. `agents.cliVersions` compares
-//! each CLI the host found installed with the newest version its plugin
-//! reports (the `versions` module). Backends reach it with
+//! and profiles through the same staged copy; `agentPlans.*` keeps each
+//! agent's model and library switches as named plans and applies one in a
+//! single step. `agents.cliVersions` compares each CLI the host found
+//! installed with the newest version its plugin reports (the `versions`
+//! module). Backends reach it with
 //! `lithe/host/agents/*` requests, which the engine hands to the installed
 //! [`AgentHost`] and which never reach the host application.
 //!
@@ -150,6 +152,13 @@ impl Runtime {
             "agentProviders.showModels" => self.library.show_models(self, payload),
             "agentProviders.readModelSettings" => self.library.read_model_settings(self, payload),
             "agentProviders.applyModelSettings" => self.library.apply_model_settings(self, payload),
+            "agentPlans.list" => self.library.list_plans(payload),
+            "agentPlans.capture" => self.library.capture_plan(self, payload),
+            "agentPlans.update" => self.library.update_plan(payload),
+            "agentPlans.delete" => self.library.delete_plan(payload),
+            "agentPlans.preview" => self.library.preview_plan(self, payload),
+            "agentPlans.apply" => self.library.apply_plan(self, payload),
+            "agentPlans.current" => self.library.current_plans(self, payload),
             _ => Err(CoreError::new(
                 ErrorCode::NotSupported,
                 format!("Unknown agent command {command}."),
@@ -195,7 +204,8 @@ fn runtime() -> &'static Arc<Runtime> {
     })
 }
 
-/// Runs one `agents.*`, `agentSessions.*` or `agentLibrary.*` command.
+/// Runs one `agents.*`, `agentSessions.*`, `agentLibrary.*`,
+/// `agentProviders.*` or `agentPlans.*` command.
 pub fn execute(command: &str, payload: Value) -> Result<Value, CoreError> {
     runtime().execute(command, payload)
 }

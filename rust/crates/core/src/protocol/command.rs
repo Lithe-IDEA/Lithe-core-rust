@@ -307,6 +307,21 @@ pub enum AgentsCommand {
     /// Applies an agent's model switches and selection as one group
     /// (`agentProviders.applyModelSettings`).
     ProvidersApplyModelSettings,
+    /// Lists the saved plans (`agentPlans.list`).
+    PlansList,
+    /// Keeps every agent's model and library switches as a plan
+    /// (`agentPlans.capture`).
+    PlansCapture,
+    /// Renames a plan and replaces its icon (`agentPlans.update`).
+    PlansUpdate,
+    /// Deletes a plan (`agentPlans.delete`).
+    PlansDelete,
+    /// Answers what applying a plan would change (`agentPlans.preview`).
+    PlansPreview,
+    /// Applies a plan as it was previewed (`agentPlans.apply`).
+    PlansApply,
+    /// Answers which plans the agents are as now (`agentPlans.current`).
+    PlansCurrent,
 }
 
 impl AgentsCommand {
@@ -352,6 +367,13 @@ impl AgentsCommand {
             Self::ProvidersShowModels => "agentProviders.showModels",
             Self::ProvidersReadModelSettings => "agentProviders.readModelSettings",
             Self::ProvidersApplyModelSettings => "agentProviders.applyModelSettings",
+            Self::PlansList => "agentPlans.list",
+            Self::PlansCapture => "agentPlans.capture",
+            Self::PlansUpdate => "agentPlans.update",
+            Self::PlansDelete => "agentPlans.delete",
+            Self::PlansPreview => "agentPlans.preview",
+            Self::PlansApply => "agentPlans.apply",
+            Self::PlansCurrent => "agentPlans.current",
         }
     }
 }
@@ -1387,6 +1409,13 @@ impl CoreCommand {
             "agentProviders.applyModelSettings" => {
                 Some(Self::Agents(AgentsCommand::ProvidersApplyModelSettings))
             }
+            "agentPlans.list" => Some(Self::Agents(AgentsCommand::PlansList)),
+            "agentPlans.capture" => Some(Self::Agents(AgentsCommand::PlansCapture)),
+            "agentPlans.update" => Some(Self::Agents(AgentsCommand::PlansUpdate)),
+            "agentPlans.delete" => Some(Self::Agents(AgentsCommand::PlansDelete)),
+            "agentPlans.preview" => Some(Self::Agents(AgentsCommand::PlansPreview)),
+            "agentPlans.apply" => Some(Self::Agents(AgentsCommand::PlansApply)),
+            "agentPlans.current" => Some(Self::Agents(AgentsCommand::PlansCurrent)),
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }

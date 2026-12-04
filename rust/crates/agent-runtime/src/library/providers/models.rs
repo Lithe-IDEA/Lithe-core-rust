@@ -42,7 +42,7 @@ use std::time::Instant;
 
 const MODELS_FILE: &str = "models.json";
 /// Most hidden models Core keeps for one agent.
-const MAX_HIDDEN: usize = 1024;
+pub(in crate::library) const MAX_HIDDEN: usize = 1024;
 
 // ---------------------------------------------------------------------------
 // The switches Core keeps.
@@ -180,8 +180,9 @@ fn listed_ids(snapshot: &ProvidersSnapshot) -> Vec<String> {
 // The settings as one group.
 
 /// An agent's model settings as one group: the models Lithe's pickers hide,
-/// and the model, reasoning effort and speed the CLI uses. A model plan
-/// keeps one of these and applies it whole.
+/// and the model, reasoning effort and speed the CLI uses, as
+/// `agentProviders.readModelSettings` answers it and
+/// `agentProviders.applyModelSettings` takes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ModelSettings {
@@ -195,9 +196,36 @@ struct ModelSettings {
     speed: Option<String>,
 }
 
-impl ModelSettings {
+/// Model settings to apply as one group. A value left out stays as it is:
+/// `agentProviders.applyModelSettings` always gives `hidden`, and a plan
+/// gives only what it keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::library) struct ModelGroup {
+    /// Every record the agent keeps; empty hides no model.
+    pub hidden: Option<Vec<String>>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<String>,
+}
+
+impl From<ModelSettings> for ModelGroup {
+    fn from(settings: ModelSettings) -> Self {
+        Self {
+            hidden: Some(settings.hidden),
+            model: settings.model,
+            effort: settings.effort,
+            speed: settings.speed,
+        }
+    }
+}
+
+impl ModelGroup {
     fn check(&self) -> Result<(), CoreError> {
-        check_model_ids(&self.hidden, "hidden", MAX_HIDDEN)
+        self.hidden
+            .as_deref()
+            .map_or(Ok(()), |hidden| {
+                check_model_ids(hidden, "hidden", MAX_HIDDEN)
+            })
             .and_then(|()| match &self.model {
                 Some(model) => check_name(model, "model"),
                 None => Ok(()),
@@ -207,10 +235,10 @@ impl ModelSettings {
             .map_err(|field| invalid_change(&format!("The settings' {field} is invalid.")))
     }
 
-    /// The changes that make the CLI use the settings' model, effort and
+    /// The changes that make the CLI use the group's model, effort and
     /// speed, in order: one `setModel` that carries the effort and speed
     /// that change with it, or a `setEffort` and a `setSpeed`. A value the
-    /// settings leave out, or that is already in use, changes nothing.
+    /// group leaves out, or that is already in use, changes nothing.
     fn selection_changes(&self, snapshot: &ProvidersSnapshot) -> Vec<(&'static str, Value)> {
         let differs = |wanted: &Option<String>, now: Option<&str>| {
             wanted.clone().filter(|wanted| Some(wanted.as_str()) != now)
@@ -424,18 +452,22 @@ impl Library {
         let request: ApplySettingsRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;
-        let outcome = self.apply_model_settings_checked(runtime, &agent, request.settings);
+        let outcome = self.apply_model_group(runtime, &agent, request.settings.into());
         log_change(&agent, "applyModelSettings", started, &outcome);
         outcome.map(|applied| applied.answer())
     }
 
-    fn apply_model_settings_checked(
+    /// Applies `group`: every model, effort and speed change is checked
+    /// before the first is made, so a refused one leaves the configuration
+    /// as it was; then the changes are made, and the hidden models replaced
+    /// when the group gives them.
+    pub(in crate::library) fn apply_model_group(
         &self,
         runtime: &Runtime,
         agent: &CatalogAgent,
-        settings: ModelSettings,
+        group: ModelGroup,
     ) -> Result<Applied, CoreError> {
-        settings.check()?;
+        group.check()?;
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         let config = self.config()?;
         let paths = agent_paths(&config, configuration);
@@ -444,12 +476,12 @@ impl Library {
         // is the one in use and so no change carries it: Core never
         // replaces it with the new model's default.
         let named = Named {
-            effort: settings.effort.is_some(),
-            speed: settings.speed.is_some(),
+            effort: group.effort.is_some(),
+            speed: group.speed.is_some(),
         };
         // Every change is checked before the first is made, so a refused
         // one leaves the configuration as it was.
-        let changes = settings.selection_changes(&snapshot);
+        let changes = group.selection_changes(&snapshot);
         for (op, change) in &changes {
             let mut prepared = prepared_change(declared, op, change.clone())?;
             // Checked as it will be made; the change below carries the
@@ -461,8 +493,9 @@ impl Library {
         for (op, change) in changes {
             applied.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
         }
-        let hidden = settings.hidden;
-        applied.changed |= self.change_hidden(runtime, agent, |_, _| Ok(hidden))?;
+        if let Some(hidden) = group.hidden {
+            applied.changed |= self.change_hidden(runtime, agent, |_, _| Ok(hidden))?;
+        }
         Ok(applied)
     }
 }

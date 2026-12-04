@@ -35,7 +35,7 @@
 
 mod models;
 
-pub(super) use models::Catalogs;
+pub(super) use models::{Catalogs, ModelGroup, MAX_HIDDEN};
 
 use super::backups;
 use super::saved::{self, SavedProvider};
@@ -943,7 +943,7 @@ enum Target {
 /// it in the settings, also when it is the one in use and so is left out
 /// of the change.
 #[derive(Debug, Clone, Copy, Default)]
-struct Named {
+pub(super) struct Named {
     effort: bool,
     speed: bool,
 }
@@ -976,9 +976,9 @@ impl Replaced {
 
 /// What a command that changes an agent's models or providers made.
 #[derive(Debug, Default)]
-struct Applied {
+pub(super) struct Applied {
     /// Whether anything changed; false when it already was as asked.
-    changed: bool,
+    pub changed: bool,
     /// What Core replaced along with a model; empty for any other change.
     replaced: Replaced,
 }
@@ -996,7 +996,7 @@ impl Applied {
     }
 
     /// `{changed}`, with `replaced` when Core replaced an effort or speed.
-    fn answer(&self) -> Value {
+    pub(super) fn answer(&self) -> Value {
         let mut answer = json!({ "changed": self.changed });
         if !self.replaced.is_empty() {
             answer["replaced"] = json!(self.replaced);
@@ -1425,7 +1425,7 @@ fn check_level_value(value: Option<&str>, field: &str) -> Check {
 }
 
 /// At most `max` distinct model IDs.
-fn check_model_ids(ids: &[String], field: &str, max: usize) -> Check {
+pub(super) fn check_model_ids(ids: &[String], field: &str, max: usize) -> Check {
     if ids.len() > max {
         return Err(field.to_string());
     }
@@ -1736,7 +1736,7 @@ fn prepared_change(
 /// providers; `change` is the operation or the command's own name. An
 /// effort or speed Core replaced along with a model is marked by kind,
 /// never by value.
-fn log_change(
+pub(super) fn log_change(
     agent: &CatalogAgent,
     change: &str,
     started: Instant,
@@ -1947,7 +1947,7 @@ impl Library {
     /// defaults in place of an effort or speed it keeps that the new model
     /// does not take, except the kinds `named` (see
     /// [`ProviderChange::carry_defaults`]); the answer lists them.
-    fn apply_providers_checked(
+    pub(super) fn apply_providers_checked(
         &self,
         runtime: &Runtime,
         agent: &CatalogAgent,
@@ -2143,6 +2143,125 @@ impl Library {
             edit_file,
             shows_change,
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a plan sees (`plans` module).
+
+/// Where the value of a setting a plan may keep comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlanOrigin {
+    /// The user's configuration sets it, or the plugin does not say: a plan
+    /// keeps it and sets it again.
+    Own,
+    /// An environment variable sets it, so a value written to a file would
+    /// not take effect.
+    Environment,
+    /// The CLI's default or a profile sets it, so it follows the model or the
+    /// profile; no plugin operation removes a setting, so a plan neither
+    /// keeps nor compares it.
+    Follows,
+}
+
+/// One setting of an agent's model, provider or profile as a plan sees it.
+#[derive(Debug, Clone)]
+pub(super) struct PlanSetting {
+    /// The value in use as the change that sets it takes it; none when
+    /// nothing is in use.
+    pub current: Option<String>,
+    pub origin: PlanOrigin,
+}
+
+/// An agent's model, provider and profile as a plan sees them. Each setting
+/// is none when the plugin does not declare the change that sets it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PlanProviders {
+    pub profile: Option<PlanSetting>,
+    pub provider: Option<PlanSetting>,
+    pub model: Option<PlanSetting>,
+    pub effort: Option<PlanSetting>,
+    pub speed: Option<PlanSetting>,
+    /// Whether the plugin lists models, so Lithe's pickers have models to
+    /// show and hide.
+    pub lists_models: bool,
+    /// The models Lithe's pickers hide, every record kept.
+    pub hidden: Vec<String>,
+}
+
+fn plan_origin(source: Option<&Source>) -> PlanOrigin {
+    match source.map(|source| source.layer) {
+        None | Some(Layer::User) => PlanOrigin::Own,
+        Some(Layer::Environment) => PlanOrigin::Environment,
+        Some(Layer::Default | Layer::Profile) => PlanOrigin::Follows,
+    }
+}
+
+impl Library {
+    /// The agent's model, provider and profile as a plan sees them, read
+    /// through its plugin; none when the plugin does not report them. Where
+    /// Lithe keeps the list of providers, the provider in use is named by
+    /// the saved provider whose endpoint it has, as `setProvider` takes it.
+    pub(super) fn plan_providers(
+        &self,
+        runtime: &Runtime,
+        config: &Config,
+        agent: &CatalogAgent,
+        paths: &AgentPaths,
+    ) -> Result<Option<PlanProviders>, CoreError> {
+        let Some((_, declared)) = declaration(agent) else {
+            return Ok(None);
+        };
+        let snapshot = self.read_and_remember(runtime, agent, paths)?;
+        let key = agent.record_key();
+        let declares = |op: &str| {
+            declared.edit.is_some() && declared.operations.iter().any(|declared| declared == op)
+        };
+        let setting = |op: &str, current: Option<(String, Option<&Source>)>| {
+            declares(op).then(|| PlanSetting {
+                origin: plan_origin(current.as_ref().and_then(|(_, source)| *source)),
+                current: current.map(|(value, _)| value),
+            })
+        };
+        fn level(current: &Option<CurrentLevel>) -> Option<(String, Option<&Source>)> {
+            current
+                .as_ref()
+                .map(|level| (level.id.clone(), level.source.as_ref()))
+        }
+        let provider_id = match declared.list_kept_by {
+            ListKeptBy::Lithe => {
+                let saved = saved::load(config, &key)?;
+                active_saved(&snapshot, &saved).map(|active| active.id.clone())
+            }
+            ListKeptBy::Cli => None,
+        };
+        let provider = snapshot.provider.as_ref().map(|current| {
+            (
+                provider_id.unwrap_or_else(|| current.id.clone()),
+                current.source.as_ref(),
+            )
+        });
+        Ok(Some(PlanProviders {
+            profile: setting(
+                "setProfile",
+                snapshot
+                    .profile
+                    .as_ref()
+                    .map(|profile| (profile.name.clone(), profile.source.as_ref())),
+            ),
+            provider: setting("setProvider", provider),
+            model: setting(
+                "setModel",
+                snapshot
+                    .model
+                    .as_ref()
+                    .map(|model| (model.id.clone(), model.source.as_ref())),
+            ),
+            effort: setting("setEffort", level(&snapshot.effort)),
+            speed: setting("setSpeed", level(&snapshot.speed)),
+            lists_models: !snapshot.models.is_empty(),
+            hidden: models::hidden(config, &key)?,
+        }))
     }
 }
 

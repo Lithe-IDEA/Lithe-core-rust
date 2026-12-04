@@ -5882,6 +5882,7 @@ command makes it:
 
 - a declared file `agentProviders.apply` changes;
 - a declared file `agentLibrary.apply` changes for an MCP server or hook;
+- a declared file `agentPlans.apply` changes, through the same changes;
 - the instruction file an `agentLibrary.apply` write or import, or the
   writes after an `agentLibrary.save`, change, the write over an `edited`
   block that `replace: true` allows included.
@@ -5947,11 +5948,200 @@ only what `agentProviders.apply` replaces, gives `agentLibrary.read` no
 `providers` with `agentProviders.notDeclared`; a host that sees no `backup`
 in `agentLibrary.read` offers no restore there.
 
+#### Plans
+
+A plan keeps, under a name, each agent's model and its library switches,
+and applies them back in one step. Plans are Lithe's own data: no plugin
+declares, reads or changes them, and an agent is in a plan through its
+`configuration` alone. There is no plan until the user captures one.
+
+| Command | Payload | Result |
+| --- | --- | --- |
+| `agentPlans.list` | `{}` | `{revision, plans}` |
+| `agentPlans.capture` | `{revision, name, icon?}` or `{revision, plan}` | `{revision, plan, skipped}` |
+| `agentPlans.update` | `{revision, plan, name, icon?}` | `{revision, plans}` |
+| `agentPlans.delete` | `{revision, plan}` | `{revision, plans}` |
+| `agentPlans.preview` | `{plan}` | `{plan, token, inUse, agents, library}` |
+| `agentPlans.apply` | `{plan, token}` | `{plan, agents, library, instructions}` |
+| `agentPlans.current` | `{}` | `{revision, inUse, unread}` |
+
+- Plans are kept in `plans.json` in the library directory, owner-only, for
+  as long as the directory. `revision` is the SHA-256 of the file in
+  lowercase hex, or `empty` before the first capture. `capture`, `update`
+  and `delete` change the plans only while the file is still at `revision`
+  (`agentPlans.revisionChanged`). A `plans.json` Core cannot read as plans
+  is `agentPlans.invalidPlansFile`; Core never rewrites it on its own.
+  Plans that would make the file larger than the 8 MiB Core reads are
+  refused unwritten (`agentLibrary.fileTooLarge`).
+- `capture`, `update`, `delete` and `apply` run only for a request whose
+  origin is the user (`agentLibrary.userActionRequired`).
+- `plan` is a plan's `id`, `plan-` and 16 lowercase hex digits Core chose
+  (`agentPlans.unknownPlan`). `name` is 1–128 characters without leading or
+  trailing spaces or control characters (`agentPlans.invalidName`), unique
+  among the plans (`agentPlans.nameExists`); `icon` is 1–64 such characters
+  the host chose to draw the plan with, opaque to Core
+  (`agentPlans.invalidIcon`). A `name` or `icon` that follows these rules
+  but looks like a key is refused with a code of its own
+  (`agentPlans.secretLikeName`, `agentPlans.secretLikeIcon`). Core keeps at
+  most 64 plans (`agentPlans.tooManyPlans`).
+
+A plan is `{id, name, icon?, createdAtMs, capturedAtMs, agents,
+instructionSets?, withheld?}`. `agents` maps each agent key to what the plan keeps of
+that agent; `instructionSets` maps an instruction set's `id` to `{on,
+agents?}`, its switch as `library.instructions.sets` holds it. **A field the
+plan leaves out, or an empty map, is something applying the plan leaves as
+it is.** `hiddenModels: []` is a value: Lithe's pickers hide no model.
+
+| Field | Kept when |
+| --- | --- |
+| `profile`, `provider`, `model`, `effort`, `speed` | The plugin declares `setProfile`, `setProvider`, `setModel`, `setEffort` or `setSpeed`, and the value in use has no `source` or comes from the `user` layer. A value of the `default` or `profile` layer follows the CLI's default or the profile and is not kept: no change removes a setting, so applying could not put it back. One of the `environment` layer is not kept, and is reported (`agentProviders.overridden`). `provider` is the ID `setProvider` takes: with `listKeptBy: "lithe"`, the saved provider in use. |
+| `hiddenModels` | The plugin lists models: every record of the agent's hidden models, as `readModelSettings` gives `hidden`. |
+| `mcpServers`, `hooks` | The plugin declares `read` and `edit` and names a file for servers or hooks: each library server by name and each library hook by `id`, `true` when it is `on` and `false` when it is `off`. A hook for an event the agent does not run is left out; a server in `conflict` is left out and reported (`agentPlans.ownItem`). |
+| `skills` | The agent declares `skills`: each library skill by name, `true` when `on` and `false` when `off`; one in `conflict` is left out and reported (`agentPlans.ownItem`). |
+| `instructions` | The agent declares `instructions`: whether it follows the library. |
+
+`instructionSets` is kept when an agent of the plan has `instructions`. A
+plan keeps no text: no set's text, agent's extra text, server command or
+hook command. Before it keeps a value, Core runs it through the shared
+redaction rules; a value they would change, such as `sk-…`, is left out and
+reported by its kind alone (`agentPlans.secretLike`).
+
+A `plans.json` that follows the rules above but holds such a value, put
+there outside Lithe or kept before the redaction rules changed, is still
+read. Core sets each such value aside in memory, as if the plan did not keep
+it; the rest of the plan and the other plans stay usable:
+
+- What was set aside is never previewed, applied or compared by `current`.
+- The plan answers it in `withheld`: `{agent?, item, key?, reason}` for each,
+  `reason` being `agentPlans.secretLike`. `item` is `name`, `icon`, `agent`
+  (an agent key that looks like a key), or one of the items `preview`
+  names other than `instructions`. `agent` and `key` are left out where
+  they would look like a key themselves. The host asks the user to capture
+  the plan again.
+- `hiddenModels` with one such ID is set aside whole, since without that ID
+  the list would show the model; so is an instruction set's switch with one
+  such agent, since without it the set could reach every agent. A name set
+  aside becomes the plan's `id`, unique among the names, since a plan
+  always has one.
+- `list`, `preview`, `apply` and `current` never write `plans.json`, so
+  setting values aside changes no file. The next `capture`, `update` or
+  `delete` writes the
+  file without what was set aside, and keeps the `withheld` records: a
+  `capture` into the plan drops all but those of `name` and `icon`, and an
+  `update` drops those two.
+
+`capture` reads every agent that declares `configuration`, as
+`agentLibrary.read` and `agentProviders.read` do, and keeps each agent it
+has something of. `{revision, name, icon?}` makes a new plan;
+`{revision, plan}` captures into an existing one, keeping its `name`,
+`icon` and `createdAtMs`; any other payload is `agents.invalidPayload`.
+`skipped` lists what was left out: `{agent, reason}` for an agent whose
+plugin is not granted (`agentLibrary.notGranted`) or whose read failed (the
+read's refusal code), and `{agent?, item, key?, reason}` for an item. A
+capture with nothing to keep is `agentPlans.nothingToCapture`. A plan
+covers at most 256 agents and, for each, no more servers, hooks, skills
+or hidden models than the library and the model settings keep; a capture
+past one of these limits is `agentPlans.planTooLarge`, its message naming
+the field, and writes nothing. `update` replaces `name` and `icon`, no
+`icon` removing it, and keeps what the plan holds.
+
+`preview` reads each agent of the plan once and compares. `agents` has one
+entry per agent of the plan, in key order: `{agent, displayName?, icon?,
+state, reason?, changes?, skipped?}`.
+
+- `state` is `changes` or `unchanged`; `skipped`, with `reason`, for an
+  agent that is not installed (`agentLibrary.unknownAgent`) or whose plugin
+  is not granted (`agentLibrary.notGranted`); `unreadable`, with the read's
+  refusal code, when reading it failed.
+- `changes`: `{item, key?, from, to}` for each item applying would change.
+  `item` is `profile`, `provider`, `model`, `effort`, `speed`, `modelShown`
+  (`key` a model ID; `from` and `to` whether pickers show it), `mcpServer`,
+  `hook`, `skill` (`key` the name or `id`; `from` and `to` on or off) or
+  `instructions` (whether the agent follows the library). `from` is `null`
+  when nothing is in use.
+- `skipped`: `{item, key?, reason}` for what the plan keeps but applying
+  leaves alone: an item the library no longer has
+  (`agentLibrary.unknownItem`), one in `conflict` (`agentPlans.ownItem`), a
+  value an environment variable sets (`agentProviders.overridden`), a
+  change the plugin no longer declares (`agentProviders.unsupportedOperation`,
+  `agentProviders.notDeclared`), or a kind of item the agent no longer
+  keeps (`agentLibrary.notEditable`, `agentLibrary.noTarget`,
+  `agentLibrary.unsupportedEvent`, `agentLibrary.noSkills`,
+  `agentLibrary.noInstructions`).
+
+`library` is `{changes, skipped}` for `instructionSets`, with `item`
+`instructionSet`, `key` the set's `id`, and `from` and `to` its `{on,
+agents?}`. A library item added after the capture is in no plan and is
+never touched. `inUse` is what `current` says of the plan. `token` is the
+SHA-256 of the plan's `id`, `capturedAtMs`, `agents` and `library`.
+
+`apply` reads and compares again and refuses, changing nothing, when the
+`token` differs (`agentPlans.stateChanged`); the host then previews again.
+Otherwise it makes the changes through the commands that already make
+them, one agent after another, one failure never stopping the others:
+
+1. `setProfile`, then `setProvider`, as `agentProviders.apply` makes them;
+2. `model`, `effort` and `speed` as one `applyModelSettings` group without
+   `hidden`: every change is checked before the first is made, and a value
+   the plan gives is never replaced with the new model's default;
+3. `hiddenModels` as an `applyModelSettings` group of `hidden` alone;
+4. MCP servers, hooks and skills as `agentLibrary.apply` `put`, `remove`,
+   `link` and `unlink` make them: through the plugin's staged copy, backed
+   up first (see [Backups and restore](#backups-and-restore)), never over an
+   item of the agent's own;
+5. last, in one library save, whether each agent follows the library and
+   each set's switch; the rest of the library stays as it is now. Core then
+   brings the instruction block of every agent that follows the library up
+   to date, as after a `save`.
+
+`agents` has one entry per agent of the plan: `{agent, result, reason?,
+items?}`. `result` is `applied` (something changed and nothing failed),
+`partial` (something changed and something failed), `failed` (nothing
+changed and something failed, or the agent could not be read, with
+`reason`), `unchanged`, or `skipped` with `reason` as in `preview`. `items`
+has `{item, key?, result, reason?, replaced?}` for each change and each
+skipped item: `result` is `changed`, `unchanged`, `failed` with the refusal
+code, or `skipped` with the reason `preview` gave; `replaced`, on `model`,
+is what `applyModelSettings` replaced. `library` has the same for each
+`instructionSet`, and `instructions` is the sync's `{agent, result,
+reason?}` as `save` answers it.
+
+`current` compares every plan, reading each agent once. `inUse` has the
+`id` of each plan in use: at least one item of an agent compared, nothing
+to change, and every agent of the plan read, an agent that is not
+installed or not granted aside. Skipped items are not compared. `unread` lists `{agent,
+reason}` for each agent whose read failed; no plan that covers it is in
+use.
+
+```json
+{
+  "id": "plan-3f1c0a9e5b7d2c4a",
+  "name": "Focus",
+  "icon": "bolt",
+  "createdAtMs": 1764806400000,
+  "capturedAtMs": 1764810000000,
+  "agents": {
+    "dev.example.agents/alpha": {
+      "profile": "work", "model": "model-a", "effort": "low",
+      "hiddenModels": ["model-b"],
+      "mcpServers": {"docs": true}, "hooks": {"check-on-stop": false},
+      "skills": {"review": true}, "instructions": true
+    }
+  },
+  "instructionSets": {"default": {"on": true}}
+}
+```
+
+Plans were added within `agents` 0. No manifest field, backend function,
+host method or notification is new, and a plugin changes nothing for its
+agents to be in a plan.
+
 #### Limits, refusals and logging
 
-- Core reads at most 8 MiB of `library.json`, 16 MiB of a configuration
-  file, 1 MiB of an instruction file (`agentLibrary.fileTooLarge`) and 64
-  KiB of a `SKILL.md`; a larger `SKILL.md` is a skill without a description.
+- Core reads at most 8 MiB of `library.json` or `plans.json`, 16 MiB of a
+  configuration file and 1 MiB of an instruction file
+  (`agentLibrary.fileTooLarge`), and 64 KiB of a `SKILL.md`; a larger
+  `SKILL.md` is a skill without a description.
   A file Core cannot read is `agentLibrary.unreadable`, one it cannot write
   `agentLibrary.writeFailed`.
 - A request before `agentLibrary.configure` is `agentLibrary.notConfigured`.
@@ -5978,8 +6168,14 @@ in `agentLibrary.read` offers no restore there.
   agent, logs `agent.providers.restore_applied` (file count, whether
   later changes were discarded and whether the agent stopped following the
   library) or `agent.providers.restore_failed`
-  (refusal code). None of them carries a model, provider, URL, variable
-  name, label, key or backup content, nor the value of a server's
+  (refusal code). Plans log `agent.plans.updated` (`capture`, `update` or
+  `delete`, with the number of plans and of agents the plan covers),
+  `agent.plans.change_failed` (the command and refusal code),
+  `agent.plans.inspected` (plans compared, agents read and reads failed)
+  and `agent.plans.applied` (agents changed, failed and skipped); each
+  change `apply` makes logs as the command it reuses, `applyModelSettings`
+  for a group. None of them carries a model, provider, plan name, URL,
+  variable name, label, key or backup content, nor the value of a server's
   environment variable or header.
 
 ### Privacy and logging

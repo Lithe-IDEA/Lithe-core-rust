@@ -757,4 +757,5 @@ fn malformed_requests_and_a_damaged_library_file_are_refused_each_with_its_own_c
 
 mod backups;
 mod instructions;
+mod plans;
 mod servers;

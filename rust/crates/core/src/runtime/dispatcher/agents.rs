@@ -1,5 +1,5 @@
-//! `agents.*`, `agentSessions.*`, `agentLibrary.*` and `agentProviders.*` commands, run by
-//! `lithe-agent-runtime` (plan API-45).
+//! `agents.*`, `agentSessions.*`, `agentLibrary.*`, `agentProviders.*` and `agentPlans.*`
+//! commands, run by `lithe-agent-runtime` (plan API-45).
 
 use crate::protocol::{AgentsCommand, CoreResponse};
 use serde_json::Value;

@@ -10,9 +10,11 @@
 //! Core last wrote to each agent's instruction file, `staging/` holds the
 //! copies plugins edit, `backups/` the agents' files as they were before
 //! Lithe changed them (`backups` module), `saved-providers.json` the
-//! providers Lithe keeps for an agent whose CLI holds one endpoint, and
+//! providers Lithe keeps for an agent whose CLI holds one endpoint,
 //! `models.json` the models the user hid from Lithe's pickers
-//! (`providers` module).
+//! (`providers` module), and `plans.json` the plans the user saved: each
+//! agent's model and library switches, applied in one step (`plans`
+//! module).
 //!
 //! What an agent has is read from the agent's own files every time and never
 //! kept. An agent plugin declares where they are (`configuration` in the
@@ -57,6 +59,7 @@ mod backups;
 mod found;
 mod instructions;
 mod paste;
+mod plans;
 mod providers;
 mod saved;
 mod servers;
@@ -2112,41 +2115,8 @@ impl Library {
         let request: ApplyRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;
-        let category = request.change.category;
-        let op = request.change.op;
         let outcome = self.apply_checked(runtime, &agent, &request.change);
-        match &outcome {
-            Ok(answer) => log(
-                "agent.library.change_applied",
-                [
-                    ("plugin", json!(agent.plugin_id)),
-                    ("agent", json!(agent.agent.id)),
-                    ("category", json!(category.token())),
-                    ("change", json!(op.token())),
-                    ("changed", answer["changed"].clone()),
-                    (
-                        "duration_ms",
-                        json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-                    ),
-                ],
-            ),
-            Err(error) => log(
-                "agent.library.change_failed",
-                [
-                    ("plugin", json!(agent.plugin_id)),
-                    ("agent", json!(agent.agent.id)),
-                    ("category", json!(category.token())),
-                    ("change", json!(op.token())),
-                    (
-                        "reason",
-                        json!(error
-                            .details
-                            .as_deref()
-                            .unwrap_or("agentLibrary.applyFailed")),
-                    ),
-                ],
-            ),
-        }
+        log_change(&agent, &request.change, started, &outcome);
         outcome
     }
 
@@ -2776,6 +2746,48 @@ impl Library {
     }
 }
 
+/// Logs the outcome of one change to an agent's configuration, as
+/// `agentLibrary.apply` and a plan make it.
+fn log_change(
+    agent: &CatalogAgent,
+    change: &Change,
+    started: Instant,
+    outcome: &Result<Value, CoreError>,
+) {
+    match outcome {
+        Ok(answer) => log(
+            "agent.library.change_applied",
+            [
+                ("plugin", json!(agent.plugin_id)),
+                ("agent", json!(agent.agent.id)),
+                ("category", json!(change.category.token())),
+                ("change", json!(change.op.token())),
+                ("changed", answer["changed"].clone()),
+                (
+                    "duration_ms",
+                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                ),
+            ],
+        ),
+        Err(error) => log(
+            "agent.library.change_failed",
+            [
+                ("plugin", json!(agent.plugin_id)),
+                ("agent", json!(agent.agent.id)),
+                ("category", json!(change.category.token())),
+                ("change", json!(change.op.token())),
+                (
+                    "reason",
+                    json!(error
+                        .details
+                        .as_deref()
+                        .unwrap_or("agentLibrary.applyFailed")),
+                ),
+            ],
+        ),
+    }
+}
+
 fn unknown_item() -> CoreError {
     refusal(
         ErrorCode::EntryNotFound,
@@ -2865,6 +2877,8 @@ pub(crate) fn compose_for_test(library: Value, key: &str) -> String {
 
 #[cfg(test)]
 pub(crate) use instructions::{rewrite_for_test, state_tokens, sync_result_tokens};
+#[cfg(test)]
+pub(crate) use plans::{item_tokens, withheld_tokens};
 
 /// Removes a backup file the way the library removes what it no longer
 /// needs, logging a failure.

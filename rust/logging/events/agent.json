@@ -812,6 +812,116 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.plans.updated",
+      "channel": "agent",
+      "level": "info",
+      "message": "The user's agent plans changed",
+      "fields": {
+        "change": {
+          "type": "token",
+          "required": true,
+          "description": "What changed the plans: capture, update or delete"
+        },
+        "plans": {
+          "type": "int",
+          "required": true,
+          "description": "Plans kept after the change"
+        },
+        "agents": {
+          "type": "int",
+          "required": true,
+          "description": "Agents the captured or updated plan covers; zero for a delete"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.plans.change_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "Changing or applying an agent plan was refused or failed",
+      "fields": {
+        "change": {
+          "type": "token",
+          "required": true,
+          "description": "The refused command: capture, update, delete or apply"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentPlans.revisionChanged; never plan names or values"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.plans.applied",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent plan was applied",
+      "fields": {
+        "agents": {
+          "type": "int",
+          "required": true,
+          "description": "Agents the plan covers"
+        },
+        "changed": {
+          "type": "int",
+          "required": true,
+          "description": "Agents with at least one item changed"
+        },
+        "failed": {
+          "type": "int",
+          "required": true,
+          "description": "Agents with at least one item, or the agent itself, failed"
+        },
+        "skipped": {
+          "type": "int",
+          "required": true,
+          "description": "Agents left alone because they are not installed or not granted"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took, including plugin calls"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.plans.inspected",
+      "channel": "agent",
+      "level": "info",
+      "message": "Agent plans were compared with what the agents have now",
+      "fields": {
+        "plans": {
+          "type": "int",
+          "required": true,
+          "description": "Plans compared: one for a preview, every plan for current"
+        },
+        "agents": {
+          "type": "int",
+          "required": true,
+          "description": "Agents the comparison reached, each read once"
+        },
+        "failed": {
+          "type": "int",
+          "required": true,
+          "description": "Agents whose configuration could not be read"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took, including plugin calls"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.library.skill_removed",
       "channel": "agent",
       "level": "info",
