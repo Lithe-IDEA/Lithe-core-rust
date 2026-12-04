@@ -6,9 +6,11 @@
 //! command with its arguments, by the rule of [`lithe_mcp_probe::command`]:
 //! command lines compare as words, the program by its name. Of the
 //! processes of one server's tree only the topmost is listed
-//! ([`lithe_mcp_probe::running`]). Core's own process and the processes of
-//! a running check are never listed or ended. No server, agent or CLI is
-//! known by name.
+//! ([`lithe_mcp_probe::running`]). The processes of a running check are
+//! never listed or ended, nor is Core's own process. The processes Core's
+//! own process started are listed like any other: a host that runs Core in
+//! its own process, as the desktop client does, starts the agents' CLIs, and
+//! they start their servers. No server, agent or CLI is known by name.
 //!
 //! A listed process names, when it can be told, the agent that started it:
 //!
@@ -100,7 +102,10 @@ impl Library {
         let (names, launches) = self.launches()?;
         let table = snapshot(&*runtime.link.processes())?;
         let excluded = self.excluded(&table);
-        let found = find(&table, &launches, &excluded, Platform::HOST);
+        let found: Vec<Running<'_>> = find(&table, &launches, &excluded, Platform::HOST)
+            .into_iter()
+            .filter(|running| !is_core(running.process))
+            .collect();
         let sessions = runtime.live.processes();
         let tools: Vec<(&AgentTool, Vec<String>)> = request
             .agent_tools
@@ -169,6 +174,9 @@ impl Library {
                 "The process is no longer running.",
             ));
         };
+        if is_core(record) {
+            return Err(not_server_process());
+        }
         let excluded = self.excluded(&table);
         // Any process of a server's tree may be ended, not only the topmost.
         let running = find(&table, &launches, &excluded, Platform::HOST)
@@ -186,11 +194,7 @@ impl Library {
                 process.process_id == record.process_id && process.start == record.start
             });
         let Some((_, servers)) = running else {
-            return Err(refusal(
-                ErrorCode::PermissionDenied,
-                "agentLibrary.notServerProcess",
-                "The process is not one the list of server processes shows.",
-            ));
+            return Err(not_server_process());
         };
         let tree: Vec<&ProcessRecord> = std::iter::once(record)
             .chain(lithe_platform::processes::descendants(&table, record))
@@ -230,15 +234,30 @@ impl Library {
             .unzip())
     }
 
-    /// Core's own process and those of the running checks.
+    /// The processes of the running checks, whose trees are never listed or
+    /// ended. Core's own process is not one: the processes it started are
+    /// listed, and [`is_core`] leaves out only itself.
     fn excluded<'a>(&self, table: &'a [ProcessRecord]) -> Vec<&'a ProcessRecord> {
-        let mut ids = self.checks.processes();
-        ids.push(std::process::id());
+        let ids = self.checks.processes();
         table
             .iter()
             .filter(|record| ids.contains(&record.process_id))
             .collect()
     }
+}
+
+/// Whether `record` is Core's own process, which is never listed or ended.
+fn is_core(record: &ProcessRecord) -> bool {
+    record.process_id == std::process::id()
+}
+
+/// The refusal of a process the list of server processes does not show.
+fn not_server_process() -> CoreError {
+    refusal(
+        ErrorCode::PermissionDenied,
+        "agentLibrary.notServerProcess",
+        "The process is not one the list of server processes shows.",
+    )
 }
 
 /// One listed process.

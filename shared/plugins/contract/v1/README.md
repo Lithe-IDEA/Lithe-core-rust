@@ -5864,8 +5864,11 @@ whitespace, double quotes dropped, so `cmd /c "npx -y pkg"` and
 Windows ignoring case and a `PATHEXT` extension). A server without `args`
 matches only a command line whose last word names its program. Of the
 processes of one tree that start the same server only the topmost is
-listed. Core's own process and the processes of a running check are never
-listed. At most 256 processes; `truncated` says there were more.
+listed. The processes of a running check are never listed, nor is Core's
+own process; the processes Core's own process started are listed like any
+other, since a host that runs Core in its own process starts the agents'
+CLIs, which start their servers. At most 256 processes; `truncated` says
+there were more.
 
 Each of `processes` is `{processID, startKey, startedAtMs?, servers,
 descendants, parent?, agent?}`: `startKey` is the process's start as the
@@ -5884,7 +5887,7 @@ command-line words is or has the tool's file name.
 `agentLibrary.endServerProcess {processID, startKey}` reads the table again
 and ends the process with every process it started, after the host asked
 the user. The process must still run (`agentLibrary.processGone`) and be one
-`serverProcesses` lists or a descendant of one
+`serverProcesses` lists or a descendant of one, and not Core's own process
 (`agentLibrary.notServerProcess`); a `startKey` that is not a decimal
 number is `agents.invalidPayload`. On macOS and Linux each is asked to end
 (`SIGTERM`) and those still running after two seconds are killed

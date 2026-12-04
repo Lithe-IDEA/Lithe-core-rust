@@ -170,6 +170,49 @@ fn ending_a_server_process_ends_its_tree_and_only_a_listed_one() {
     assert_eq!(details(end(300, "300")), "agentLibrary.processEndTimedOut");
 }
 
+/// A host that runs Core in its own process, as the desktop client does,
+/// starts the agents' CLIs: the servers they start are listed and may be
+/// ended, Core's own process never is.
+#[test]
+fn servers_an_agent_started_under_cores_own_process_are_listed() {
+    let test = LibraryTest::new("library server processes under core", CONFIGURATION_GRANTS);
+    test.save(library());
+    let core = std::process::id();
+    let mut rows = table(&tool(&test));
+    rows[0].parent_process_id = Some(core);
+    rows.push(with_line(
+        record(core, Some(1), 50, "/opt/host/bin/host", &[]),
+        &["/opt/host/bin/host"],
+    ));
+    let processes = test.harness.link.processes.clone();
+    *processes.table.lock().unwrap() = rows;
+    let answer = test.harness.run(
+        "agentLibrary.serverProcesses",
+        json!({ "agentTools": [{ "pluginID": PLUGIN, "agentID": AGENT, "path": tool(&test) }] }),
+    );
+    let listed: Vec<&Value> = answer["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|process| &process["processID"])
+        .collect();
+    assert_eq!(listed, [&json!(101), &json!(300)]);
+    assert_eq!(answer["processes"][0]["agent"]["agentID"], AGENT);
+
+    let end = |process: u32, start: &str| {
+        test.harness.runtime.execute(
+            "agentLibrary.endServerProcess",
+            json!({ "processID": process, "startKey": start }),
+        )
+    };
+    assert_eq!(
+        end(core, "50").unwrap_err().details.unwrap(),
+        "agentLibrary.notServerProcess"
+    );
+    assert_eq!(end(101, "101").unwrap(), json!({ "ended": 2 }));
+    assert_eq!(*processes.ended.lock().unwrap(), vec![vec![101, 102]]);
+}
+
 #[test]
 fn process_commands_run_only_for_the_user_and_a_readable_table() {
     let test = LibraryTest::new("library server process refusals", CONFIGURATION_GRANTS);
