@@ -4967,6 +4967,7 @@ and keeps no name or icon of its own for any agent.
   "read": "configuration.read",
   "edit": "configuration.edit",
   "mcpServers": {"transports": ["stdio", "http"], "fields": ["environment", "headers", "enabled", "disabledTools"]},
+  "hooks": {"events": {"turn-end": {"event": "TurnEnded"}, "before-tool": {"event": "ToolStarting", "matchers": {"shell": "shell_exec"}}}},
   "providers": {
     "read": "providers.read",
     "edit": "providers.edit",
@@ -4983,6 +4984,7 @@ and keeps no name or icon of its own for any agent.
 | `read` | Backend function that reports the MCP servers and hooks `files` hold. Required with `files`, unless `providers` is declared, and refused without them. |
 | `edit` | Backend function that applies one change to a staged copy of one of `files`. Needs `read`. Without it the agent's MCP servers and hooks are shown, never changed. |
 | `mcpServers` | `{transports?, fields?}`: what the CLI's MCP servers can hold, as `read` reports them and `edit` writes them (see [MCP servers](#mcp-servers)). Needs `read`. `transports` lists the transports the CLI connects with, each of `stdio`, `http` and `sse` at most once and at least one; absent is all three. `fields` lists the server fields the CLI keeps beyond name, transport, command, arguments and URL, each at most once: `environment`, `headers`, `enabled`, `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Added within `agents` 0. |
+| `hooks` | `{events}`: what the CLI calls each portable hook event it runs and each matcher that narrows it (see [Hooks](#hooks)). Needs `read`. `events` maps at least one portable event to `{event, matchers?}`. `event` is the CLI's name for it, 1–64 ASCII letters, digits and `_`, a different one for each portable event. `matchers` maps matchers the portable event takes to the CLI's matcher for each, 1–256 characters without leading or trailing whitespace or control characters, a different one for each. A portable event or matcher left out is one the CLI does not run or cannot narrow to. Added within `agents` 0. |
 | `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProvider` and `setProfile`. `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
 
 - A configuration declares at least one of `instructions`, `skills` and
@@ -5038,10 +5040,13 @@ The library is `{mcpServers, hooks, instructions}`:
   `environment`; an `http` or `sse` server has an `http://` or `https://`
   `url`, neither `command` nor `args`, and may have `headers`.
   [MCP servers](#mcp-servers) describes the other fields.
-- `hooks`: at most 256 `{id, event, matcher?, command, timeoutSeconds?}`.
-  The host chooses `id` (1–64 bytes of lowercase ASCII letters, digits and
-  `-`, unique); `event` is 1–64 ASCII letters, digits and `_`, as the CLIs
-  name their hook events; `command` is nonblank; `timeoutSeconds` is
+- `hooks`: at most 256 `{id, name?, description?, event, matcher?, command,
+  timeoutSeconds?}`. The host chooses `id` (1–64 bytes of lowercase ASCII
+  letters, digits and `-`, unique); `name` is a name as below and
+  `description` at most 1024 characters without NUL, both the library's own;
+  `event` is a portable event, whose `matcher` is one the event takes, or an
+  event as a CLI names it, 1–64 ASCII letters, digits and `_`, with any
+  matcher (see [Hooks](#hooks)); `command` is nonblank; `timeoutSeconds` is
   1–86400.
 - `instructions`: `{sets, agents}`. `sets` holds at most 64 `{id, name,
   text, on?, agents?}`, `id` like a hook's and `text` at most 256 KiB
@@ -5077,7 +5082,7 @@ and its `agents` when not empty.
 | Command | Payload | Result |
 | --- | --- | --- |
 | `agentLibrary.configure` | `{directory, userHome, environment?}` | `{}` |
-| `agentLibrary.read` | `{query?, agent?, presence?, sort?}` | `{directory, revision, library, skills, states, stateDetails, found, agents, matches?}` |
+| `agentLibrary.read` | `{query?, agent?, presence?, sort?}` | `{directory, revision, library, portableHookEvents, skills, states, stateDetails, found, agents, matches?}` |
 | `agentLibrary.save` | `{revision, library}` | `{revision, instructions}` |
 | `agentLibrary.parseServers` | `{text}` | `{servers, problems}` |
 | `agentLibrary.apply` | `{agent, change}` | `{changed}`; `{changed, revision, instructions}` for an instructions `import`, `{changed, revision}` for a server `import` |
@@ -5111,8 +5116,12 @@ and its `agents` when not empty.
 `read` answers `directory`, the library directory as configured, so the
 host can show where the library is; the library, as `save` takes it back,
 with each variable of a server given as `{name, valueSet}` in place of its
-value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
+value; and `portableHookEvents`, `skills`, `states`, `stateDetails`, `found`
+and `agents`:
 
+- `portableHookEvents`: the portable hook events, each `{event, matchers}`,
+  in the order and with the matchers of [Hooks](#hooks), for the host to
+  offer.
 - `skills`: the library's skills, `{name, description?, agents, source?}`,
   sorted by name; of more than 512, the first 512 by name. `agents` maps each agent key to `on` (the agent's skills
   directory has a link of that name into the library), `conflict` (an entry
@@ -5121,9 +5130,9 @@ value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
 - `states.mcpServers` maps each library server's name, and
   `states.hooks` each library hook's `id`, to the same kind of map. A
   server's state is as [MCP servers](#mcp-servers) describes. A hook is `on`
-  when the agent has a hook with the same `event`, `matcher` and `command`
-  (an empty matcher is no matcher), `unsupported` when the plugin names no
-  file for hooks or the agent runs no hooks for the event, otherwise `off`.
+  when the agent has a hook with the `event`, `matcher` and `command` a
+  `put` writes (an empty matcher is no matcher), `unsupported` when a `put`
+  would be refused as [Hooks](#hooks) describes, otherwise `off`.
   An agent whose plugin is not granted, whose `read` failed or that declares
   no `files` is in neither map; one whose skills directory Lithe could not
   read, or that declares no `skills`, is in no skill's `agents`.
@@ -5131,7 +5140,8 @@ value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
   entry only where there is something to say: `{reason?,
   unsupportedFields?}`. `reason` is why the item cannot be put into the
   agent, as the refusal of that `put` would say it: for a hook
-  `agentLibrary.noTarget` or `agentLibrary.unsupportedEvent`, for a server
+  `agentLibrary.noTarget`, `agentLibrary.hooksNotDeclared`,
+  `agentLibrary.unsupportedEvent` or `agentLibrary.unsupportedMatcher`, for a server
   those of [MCP servers](#mcp-servers), also for a `conflict` the library's
   server cannot replace. `unsupportedFields` lists the fields the server uses
   that the agent does not keep, as `configuration.mcpServers.fields` names
@@ -5140,13 +5150,15 @@ value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
   [Found items](#found-items)).
 - `agents`: one entry per agent that declares `configuration`, in catalog
   order: `{agent, pluginID, agentID, displayName, icon?, mayConfigure,
-  editable, mcpServerSupport?, backup?, instructions?, skills?,
+  editable, mcpServerSupport?, hookSupport?, backup?, instructions?, skills?,
   mcpServers?, hooks?, hookEvents?, providedSkills?, targets?, readError?}`.
   An agent whose plugin is not granted gives only the fields up to
   `editable`.
   - `mcpServerSupport`: `{transports, fields}`, the agent's
     `configuration.mcpServers` with the defaults applied, for an agent that
     declares `read`.
+  - `hookSupport`: the agent's `configuration.hooks`, for an agent that
+    declares it.
   - `backup`: `{savedAtMs, modifiedSince}` while Core keeps a backup of the
     agent's files, whichever command changed them, as
     [Backups and restore](#backups-and-restore) describes; the same that
@@ -5166,9 +5178,12 @@ value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
   - `mcpServers` and `hooks` are what `read` reported, each with
     `inLibrary`, whether the library holds the same item (for a server,
     whether the library's server of its name writes exactly it into this
-    agent); a server's variables are `{name, valueSet}`, whether the plugin
-    reported a value, never the value, and names reported alone are
-    variables without one. `hookEvents` and `providedSkills` are as `read`
+    agent; for a hook, whether a library hook's `put` writes it). A hook
+    that is a portable event under the names `hookSupport` gives also has
+    `portable: {event, matcher?}`, the portable event and matcher it is
+    (see [Hooks](#hooks)). A server's variables are `{name, valueSet}`,
+    whether the plugin reported a value, never the value, and names
+    reported alone are variables without one. `hookEvents` and `providedSkills` are as `read`
     reported them; `targets` is `{mcpServers, hooks}`, whether the plugin
     names a file for each.
   - `readError` is the code of a failed `read` (`agentLibrary.backendUnavailable`,
@@ -5184,9 +5199,9 @@ above and has no `matches`. With any, `library`, `skills`, `states`,
 
 | Filter | Keeps |
 | --- | --- |
-| `query` | Items whose text contains it, ignoring case: a server's name and note; a hook's `id`, `event`, `matcher` and `command`; a skill's name and description. At most 256 characters without NUL. |
+| `query` | Items whose text contains it, ignoring case: a server's name and note; a hook's `id`, `name`, `description`, `event`, `matcher` and `command`; a skill's name and description. At most 256 characters without NUL. |
 | `agent` with `presence` | Items whose state for the agent key `agent` is `on` (`presence: "present"`) or anything else (`"missing"`: `off`, `conflict` or `unsupported`). An agent with no state for the item, such as one whose `read` failed, keeps nothing. The two come together. |
-| `sort` | `name` orders by name ignoring case; `agentCount` orders by how many agents have the item `on`, most first, then by name. |
+| `sort` | `name` orders by name ignoring case, a hook by its `name`, or its `id` when it has none, and hooks of the same name by `id`; `agentCount` orders by how many agents have the item `on`, most first, then by name. |
 
 A query that is too long or holds NUL, or an `agent` without `presence` or
 the other way round, is `agentLibrary.invalidFilter`. An `agent` that is not
@@ -5203,14 +5218,16 @@ already had what it asks for:
 | `{category: "mcpServers", op: "remove", name}` | removes the agent's own server `name` |
 | `{category: "mcpServers", op: "import", name, revision}` | copies the agent's server `name`, values included, into the library at `revision` (see [MCP servers](#mcp-servers)); the agent's files stay as they are |
 | `{category: "hooks", op: "put", id}` | puts the library hook `id` into the agent |
-| `{category: "hooks", op: "remove", hook: {event, matcher?, command, timeoutSeconds?}}` | removes the agent's own hook that is this hook |
+| `{category: "hooks", op: "remove", id}` | removes from the agent the hook a `put` of the library hook `id` writes |
+| `{category: "hooks", op: "remove", hook: {event, matcher?, command, timeoutSeconds?}}` | removes the agent's own hook that is this hook, as the agent's entry lists it |
 | `{category: "skills", op: "link", name}` | links the library skill `name` into the agent's skills directory |
 | `{category: "skills", op: "unlink", name}` | removes the agent's link of that name into the library |
 | `{category: "instructions", op: "write", replace?}` | brings Lithe's block in the agent's instruction file up to date |
 | `{category: "instructions", op: "import", id, name?, revision, replace?}` | moves the user's own text in the agent's instruction file into the set `id` of the library |
 
-Any other combination is `agentLibrary.invalidChange`; a library item that
-does not exist is `agentLibrary.unknownItem`.
+Any other combination, such as a hook `remove` with both `id` and `hook` or
+neither, is `agentLibrary.invalidChange`; a library item that does not exist
+is `agentLibrary.unknownItem`.
 
 A server or hook changes through the plugin, on a copy:
 
@@ -5218,10 +5235,9 @@ A server or hook changes through the plugin, on a copy:
    `targets` names for the category (`agentLibrary.noTarget`; an agent
    without `edit` is `agentLibrary.notEditable`). Removing an item the
    user's own configuration does not hold, including one the CLI installed
-   itself, is `agentLibrary.notInAgent`; putting a hook for an event the
-   agent does not run is `agentLibrary.unsupportedEvent`; putting a server
-   the agent cannot take is refused as [MCP servers](#mcp-servers)
-   describes.
+   itself, is `agentLibrary.notInAgent`; putting a hook or a server the
+   agent cannot take is refused as [Hooks](#hooks) and
+   [MCP servers](#mcp-servers) describe.
 2. Core follows links in the file's path to the file itself (a link to
    nothing is `agentLibrary.brokenLink`), copies the file, or nothing when it
    does not exist, into an owner-only file in `staging/`, and calls `edit`
@@ -5477,6 +5493,53 @@ such as a timeout of 0). A variable whose value the plugin did not report is
 imported without one; the user gives it before a `put`. A missing `name` or
 `revision` is `agentLibrary.invalidChange`.
 
+#### Hooks
+
+A library hook names its event in one of two ways:
+
+- A portable event, the same moment in every CLI under a name of its own.
+  Core knows the portable events and the matchers that narrow each; an
+  agent's plugin declares in `configuration.hooks` what its CLI calls those
+  it runs (`hookSupport` in `read`).
+- An event as one CLI names it, such as `PreToolUse`, with that CLI's own
+  matcher. Core writes it as it is into any agent whose `read` lists the
+  event in `hookEvents`, or lists none.
+
+A portable event holds a `-` and a CLI's event name never does, so the two
+never mix up.
+
+| Event | When it runs | Matchers |
+| --- | --- | --- |
+| `turn-end` | The agent has finished its answer to a turn. | none |
+| `after-tool` | A tool call has finished. | `shell` (the agent's tool that runs commands), `edit` (its tools that change files) |
+| `before-tool` | A tool call is about to run. | `shell`, `edit` |
+| `prompt-submit` | The user has sent a prompt, before the agent reads it. | none |
+| `session-start` | A session starts. | `startup` (a new session), `resume` (one resumed), `clear` (one after the conversation was cleared), `compact` (one after its context was compacted), `fork` (one forked from another) |
+
+A portable hook without a matcher runs for every tool or start. A `put`
+writes a portable hook with the CLI's event and, for its matcher, the CLI's
+matcher, both as `configuration.hooks` declares them; its command and
+timeout go as they are. `name` and `description` stay in `library.json`: no
+plugin and no agent is given them.
+
+Each agent's hooks read back the same way. An agent's hook whose event is
+one a portable event is declared as, and whose matcher is none or one
+declared for that event, is that portable event and matcher: `read` gives it
+as `portable` in the agent's entry, and [Found items](#found-items) groups
+it under them. Any other hook stays in its CLI's terms.
+
+A `put` of a hook, and its state, are refused or `unsupported` for the first
+of these that applies:
+
+| Reason | When |
+| --- | --- |
+| `agentLibrary.noTarget` | The agent's `read` names no file for hooks. |
+| `agentLibrary.hooksNotDeclared` | The hook names a portable event and the agent's plugin declares no `configuration.hooks`. |
+| `agentLibrary.unsupportedEvent` | The plugin's `configuration.hooks` does not declare the portable event, or the event the hook is written under is not in the `hookEvents` the agent's `read` lists (an empty list allows every event). |
+| `agentLibrary.unsupportedMatcher` | The hook narrows a portable event by a matcher the plugin does not declare for it. Written without one, the hook would run where the user said it must not. |
+
+A hook already `on` has no reason.
+
 #### Found items
 
 `found` in `read` is what agents hold outside the library, so the host shows
@@ -5487,14 +5550,16 @@ and each agent's items in the order its entry lists them.
 | Category | A copy is found when | Grouped by | Two copies are the same when |
 | --- | --- | --- | --- |
 | `mcpServers` | the library has no server of its name that a `put` writes exactly as the copy is into its agent (`inLibrary: false`) | name | their transport, `command`, `args`, `url`, variables with their values (header names ignoring ASCII case), switch, `disabledTools` in any order and timeouts are |
-| `hooks` | no library hook has its `event`, `matcher` and `command` (`inLibrary: false`) | `event`, `matcher` (an empty one is none), `command` and `timeoutSeconds` | always: a group is one hook |
+| `hooks` | no library hook's `put` writes its `event`, `matcher` and `command` into its agent (`inLibrary: false`) | `event`, `matcher` (an empty one is none), `command` and `timeoutSeconds`, the event and matcher in the library's terms: the portable event and matcher a copy is (its `portable`), else its own | always: a group is one hook |
 | `skills` | it is an entry of the agent's skills directory that is not a link into the library (`own` or `link`), or a skill the CLI installed itself (`providedSkills`) | name | their `SKILL.md` bytes are; a skill the CLI installed is compared by its description, and is never the same as a directory |
 
 - A server group is `{name, copies, variants, inLibrary, importable,
   importFrom?, valuesMissing?, reason?}`, each copy `{agent, index, variant,
   differsFromLibrary?}`.
 - A hook group is `{event, matcher?, command, timeoutSeconds?, copies,
-  importable, reason?}`, each copy `{agent, index}`.
+  importable, reason?}`, each copy `{agent, index}`. The same hook in two
+  CLIs that name its event differently is one group under the portable
+  event, which the host saves into the library as it is.
 - A skill group is `{name, copies, variants, inLibrary, importable,
   importFrom?, reason?}`, each copy `{agent, source, index, variant,
   differsFromLibrary?}`. The directory entries come before the skills CLIs
@@ -5716,7 +5781,8 @@ for the file, with the same extension; `exists` says whether anything is at
   CLI plugin, which `provider` (1–128 characters) names and Lithe only
   shows;
 - `hooks`: at most 256 `{event, matcher?, command, timeoutSeconds?, origin,
-  provider?}`;
+  provider?}`, events and matchers in the CLI's own terms, never the
+  portable ones;
 - `hookEvents`: at most 64 distinct events the CLI runs hooks for; empty
   when the plugin does not say, and then every event is allowed;
 - `skills`: at most 512 `{name, description?, provider?}`, skills the CLI
@@ -5734,7 +5800,9 @@ transport, command?, args?, url?, environment?, headers?, enabled?,
 disabledTools?, startupTimeoutSeconds?, callTimeoutSeconds?}}`,
 `{category: "mcpServers", op: "remove", name}`, `{category: "hooks", op:
 "put", hook: {event, matcher?, command, timeoutSeconds?}}` and `{category:
-"hooks", op: "remove", hook}`. A server carries only the fields its plugin
+"hooks", op: "remove", hook}`. A hook's event and matcher are the CLI's
+own, as `configuration.hooks` declares them for a portable hook; a hook
+never carries its library name or description. A server carries only the fields its plugin
 declares in `configuration.mcpServers.fields`, `environment` and `headers`
 as `{name, value}` with every value, and `enabled` whenever the plugin
 declares it. `put` makes the user's configuration hold exactly that server,

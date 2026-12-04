@@ -91,6 +91,7 @@ Agent 的 `usage` 声明插件实现了哪些用量功能：`rateLimits`（用�
 - `instructions`、`skills`：CLI 读取的用户指令文件和用户技能目录。Core 自己读写它们：指令文件里 Core 只写自己的一块（见下面的“指令文件”），块外的文字都是用户的、逐字节保留；技能以符号链接放进技能目录，资源库外的技能只显示、不改。
 - `files` 和 `read`、`edit`：保存 MCP 服务器和 Hooks 的 CLI 配置文件。只有后端认识它们的格式：`read` 报告文件里有哪些服务器和 Hooks，`edit` 只改 Core 给的暂存副本，并保留文件里其他内容；Core 校验后用原子替换写回，文件在此期间被改动就拒绝。`edit` 回答没有改动（或副本和文件一样）时不写文件，但 Core 会用文件的新副本再读一遍，确认文件里确实已经是要求的状态，否则是 `agentLibrary.editNotApplied`，插件忽略改动不能当成“已经是这样”。
 - `mcpServers`：CLI 的 MCP 服务器能保存什么。`transports` 是 CLI 支持的连接方式（`stdio`、`http`、`sse`，不写就是全部）；`fields` 是 CLI 能保存的额外字段：`environment`（环境变量）、`headers`（请求头）、`enabled`（开关）、`disabledTools`（禁用的工具）、`startupTimeout`、`callTimeout`（启动和单次调用超时），不写就是一个都不保存。Core 只往 Agent 里写它声明的字段，见下面的“MCP 服务器”。
+- `hooks`（`agents` 0 内的补充）：CLI 对通用 Hook 事件和匹配器的叫法。`events` 把 CLI 支持的每个通用事件映射成 `{event, matchers?}`：`event` 是 CLI 自己的事件名，`matchers` 把该事件能收窄到的匹配器映射成 CLI 自己的匹配器。没声明的事件或匹配器就是 CLI 不跑或收窄不了。不同的通用事件不能用同一个 CLI 事件名，同一事件里的不同匹配器也不能用同一个 CLI 匹配器，这样读回来才能唯一对上。需要 `read`。见下面的“Hooks”。
 - CLI 自己装的内容（比如 CLI 插件带来的 MCP 服务器、Hooks 和技能）标为 `origin: "agent"`，宿主只显示、不改。
 - 宿主按插件声明的 `displayName` 和 `icon` 显示每个 Agent，不按名字特殊处理。
 
@@ -107,6 +108,35 @@ Agent 的 `usage` 声明插件实现了哪些用量功能：`rateLimits`（用�
 - **状态**：`on` 是 Agent 里同名服务器就是 `put` 会写的那一份（只比较 Agent 能保存的字段）；`conflict` 是同名但不同；`unsupported` 是 Agent 没有、也放不进去（`reason` 给出原因）；其余是 `off`。
 - **从 Agent 导入**：`apply` 的 `{category: "mcpServers", op: "import", name, revision}` 把 Agent 的服务器连同值一起放进资源库，不改 Agent 的文件；资源库已有同名是 `agentLibrary.serverExists`，满了是 `agentLibrary.libraryFull`。
 - **粘贴解析**：`agentLibrary.parseServers {text}` 把用户粘贴的 JSON（可带注释和末尾逗号，也可以只是一个 `"名称": {…}` 成员）解析成 `save` 用的服务器，不保存。支持 `mcpServers`、`servers`、`context_servers`、`mcp` 下的服务器表、单个服务器对象、服务器数组和名称到服务器的对象；语法错误给出行和列（按字符计），条目问题给出 JSON 指针和原因。
+
+### Hooks
+
+资源库的 Hook 是 `{id, name?, description?, event, matcher?, command, timeoutSeconds?}`。名称 `name` 和描述 `description`（最多 1024 个字符）只留在资源库里，不交给插件，也不写进 Agent。`event` 有两种写法：
+
+- **通用事件**：各 CLI 都有、只是叫法不同的时机。Core 只认下面五个，以及各自能收窄到的匹配器；插件在 `configuration.hooks` 里声明自己 CLI 的叫法（`read` 里 Agent 条目的 `hookSupport`），Core 写入时换成 CLI 的事件名和匹配器，读回时再换回来。
+
+  | 事件 | 时机 | 匹配器 |
+  | --- | --- | --- |
+  | `turn-end` | Agent 答完一轮 | 无 |
+  | `after-tool` | 工具调用结束后 | `shell`（执行命令的工具）、`edit`（改文件的工具） |
+  | `before-tool` | 工具调用开始前 | `shell`、`edit` |
+  | `prompt-submit` | 用户发出提示、Agent 读到之前 | 无 |
+  | `session-start` | 会话开始 | `startup`（新会话）、`resume`（恢复的会话）、`clear`（清空对话后）、`compact`（压缩上下文后）、`fork`（分叉出的会话） |
+
+- **CLI 自己的事件**：比如 `PreToolUse`，配 CLI 自己的匹配器，原样写进 `read` 的 `hookEvents` 列出了该事件（或什么都没列）的 Agent。
+
+通用事件名都带 `-`，CLI 的事件名只有字母、数字和 `_`，两种写法不会混淆。通用 Hook 不带匹配器时对所有工具或所有启动方式都运行。`read` 另外回答 `portableHookEvents`（通用事件和各自的匹配器，供宿主列出选项）；Agent 条目里的 Hook 能按插件声明对上某个通用事件和匹配器时带 `portable: {event, matcher?}`，`found` 也按通用事件归组，同一个 Hook 在两个叫法不同的 CLI 里只算一组。
+
+Hook 放不进某个 Agent 时，`put` 被拒绝，`stateDetails` 的 `reason` 给出下表里第一个成立的原因；已经是 `on` 的没有原因：
+
+| 原因 | 什么时候 |
+| --- | --- |
+| `agentLibrary.noTarget` | 插件的 `read` 没给 Hooks 指定文件 |
+| `agentLibrary.hooksNotDeclared` | Hook 用的是通用事件，插件没有声明 `configuration.hooks` |
+| `agentLibrary.unsupportedEvent` | 插件没声明这个通用事件，或要写入的事件不在 `read` 列出的 `hookEvents` 里（列表为空表示都支持） |
+| `agentLibrary.unsupportedMatcher` | Hook 用了插件没为该事件声明的匹配器；不收窄就写进去会在用户不想要的地方运行，所以不写 |
+
+`apply` 的 `{category: "hooks", op: "remove", id}` 按资源库 Hook 写入这个 Agent 时的样子移除；`{category: "hooks", op: "remove", hook}` 按 Agent 条目里的样子移除；两者只能给一个，否则是 `agentLibrary.invalidChange`。插件的 `read` 和 `edit` 始终只用 CLI 自己的事件名和匹配器。详见[契约的 Hooks](../../contract/v1/README.md#hooks)。
 
 ### 资源库里的技能
 
@@ -125,7 +155,7 @@ Agent 的 `usage` 声明插件实现了哪些用量功能：`rateLimits`（用�
 
 ### 只在 Agent 里的条目
 
-`read` 的 `found` 把 Agent 里有、资源库里没有的条目按项归组，宿主不用自己再比：MCP 服务器按名称，Hooks 按事件、匹配器、命令和超时，技能按名称（先是技能目录里的，再是 CLI 自己装的）。每组列出各 Agent 的副本和它是第几种写法（`variant`），资源库有同名项时标出副本和资源库那份是否不同（`differsFromLibrary`），并说明能否导入、从哪个 Agent 导入（`importFrom`）或为什么不能（`reason`）。两个副本只差在值上也算两种写法，但组里不带值。
+`read` 的 `found` 把 Agent 里有、资源库里没有的条目按项归组，宿主不用自己再比：MCP 服务器按名称，Hooks 按事件、匹配器、命令和超时（能对上通用事件的按通用事件和匹配器），技能按名称（先是技能目录里的，再是 CLI 自己装的）。每组列出各 Agent 的副本和它是第几种写法（`variant`），资源库有同名项时标出副本和资源库那份是否不同（`differsFromLibrary`），并说明能否导入、从哪个 Agent 导入（`importFrom`）或为什么不能（`reason`）。两个副本只差在值上也算两种写法，但组里不带值。
 
 ### 指令文件
 
@@ -334,6 +364,7 @@ The host's agent library keeps one copy of instructions, skills, MCP servers and
 - `instructions` and `skills`: the user instruction file and the user skills directory the CLI reads. Core reads and writes them itself: in the instruction file it writes only its own block (see "Instruction files" below), and every line outside it is the user's and kept byte for byte; it puts skills into the skills directory as symbolic links. Skills outside the library are shown and never changed.
 - `files` with `read` and `edit`: the CLI configuration files that hold MCP servers and hooks. Only the backend knows their format. `read` reports the servers and hooks a file holds, and `edit` changes only the staged copy Core gives it and keeps everything else in the file. Core checks the copy and replaces the file atomically, refusing when the file changed meanwhile. When `edit` reports no change (or leaves the copy as the file was), nothing is written, but Core reads a fresh copy of the file and the change must already be there (`agentLibrary.editNotApplied` otherwise), so a plugin that ignores a change cannot pass it off as already made.
 - `mcpServers`: what the CLI's MCP servers can hold. `transports` lists the transports the CLI connects with (`stdio`, `http`, `sse`; absent is all), and `fields` the further fields it keeps: `environment` (environment variables), `headers`, `enabled` (the switch), `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Core writes into the agent only the fields it declares; see "MCP servers" below.
+- `hooks` (added within `agents` 0): what the CLI calls the portable hook events and matchers. `events` maps each portable event the CLI runs to `{event, matchers?}`: `event` is the CLI's own event name, and `matchers` maps the matchers that narrow the event to the CLI's own matcher for each. An event or matcher left out is one the CLI does not run or cannot narrow to. No two portable events take the same CLI event name, and no two matchers of an event the same CLI matcher, so each reads back as exactly one. Needs `read`. See "Hooks" below.
 - What the CLI installed itself, such as the MCP servers, hooks and skills a CLI plugin brings, has `origin: "agent"`; the host shows it and never changes it.
 - The host shows each agent by the `displayName` and `icon` its plugin declares and never special-cases agents by name.
 
@@ -350,6 +381,35 @@ Beyond its name, transport, command, arguments and URL, a library server may hav
 - **States**: `on` when the agent's server of that name is what a `put` writes (comparing only the fields the agent keeps); `conflict` when it differs; `unsupported` when the agent has none and cannot take it (`reason` says why); otherwise `off`.
 - **Importing from an agent**: `apply` with `{category: "mcpServers", op: "import", name, revision}` takes the agent's server with its values into the library without changing the agent's files; a server of that name already in the library is `agentLibrary.serverExists`, a full library `agentLibrary.libraryFull`.
 - **Pasted text**: `agentLibrary.parseServers {text}` reads the JSON the user pasted (comments and trailing commas allowed, or just one `"name": {…}` member) into servers in the shape `save` takes, and saves nothing. It reads the server maps under `mcpServers`, `servers`, `context_servers` and `mcp`, one server object, an array of servers, and an object of servers by name; a syntax error gives its line and column (in characters), and a problem with an entry its JSON pointer and reason.
+
+### Hooks
+
+A library hook is `{id, name?, description?, event, matcher?, command, timeoutSeconds?}`. Its `name` and `description` (at most 1024 characters) stay in the library: no plugin is given them and no agent gets them. `event` is one of two kinds:
+
+- **A portable event**: a moment every CLI has under a name of its own. Core knows only the five below and the matchers that narrow each; a plugin declares its CLI's names for them in `configuration.hooks` (`hookSupport` in the agent's entry of `read`). Core writes a hook under the CLI's event and matcher and reads the agent's hooks back the same way.
+
+  | Event | When | Matchers |
+  | --- | --- | --- |
+  | `turn-end` | The agent has finished a turn | none |
+  | `after-tool` | A tool call has finished | `shell` (the tool that runs commands), `edit` (the tools that change files) |
+  | `before-tool` | A tool call is about to run | `shell`, `edit` |
+  | `prompt-submit` | The user has sent a prompt, before the agent reads it | none |
+  | `session-start` | A session starts | `startup` (a new session), `resume` (a resumed one), `clear` (after the conversation was cleared), `compact` (after its context was compacted), `fork` (a forked one) |
+
+- **A CLI's own event**: such as `PreToolUse`, with the CLI's own matcher, written as it is into any agent whose `read` lists the event in `hookEvents`, or lists none.
+
+A portable event holds a `-` and a CLI's event name only letters, digits and `_`, so the two never mix up. A portable hook without a matcher runs for every tool or every start. `read` also answers `portableHookEvents`, the portable events with their matchers for the host to offer; an agent's hook that is a declared portable event and matcher carries `portable: {event, matcher?}` in the agent's entry, and `found` groups it under them, so the same hook in two CLIs that name its event differently is one group.
+
+When a hook cannot go into an agent, its `put` is refused and `reason` in `stateDetails` gives the first of these that applies; a hook already `on` has none:
+
+| Reason | When |
+| --- | --- |
+| `agentLibrary.noTarget` | The plugin's `read` names no file for hooks |
+| `agentLibrary.hooksNotDeclared` | The hook names a portable event and the plugin declares no `configuration.hooks` |
+| `agentLibrary.unsupportedEvent` | The plugin does not declare the portable event, or the event the hook goes under is not in the `hookEvents` its `read` lists (an empty list allows every event) |
+| `agentLibrary.unsupportedMatcher` | The hook narrows its event by a matcher the plugin does not declare for it; written without one it would run where the user said it must not, so it is not written |
+
+`apply` with `{category: "hooks", op: "remove", id}` removes the hook a `put` of the library hook writes into the agent; with `{category: "hooks", op: "remove", hook}` it removes the hook as the agent's entry lists it; a change names one of the two, else it is `agentLibrary.invalidChange`. The plugin's `read` and `edit` only ever use the CLI's own event names and matchers. See [Hooks](../../contract/v1/README.md#hooks) in the contract.
 
 ### Library skills
 
@@ -368,7 +428,7 @@ See [Library skills](../../contract/v1/README.md#library-skills) in the contract
 
 ### Items only in agents
 
-`found` in `read` groups what agents hold outside the library, so the host compares nothing itself: MCP servers by name, hooks by event, matcher, command and timeout, skills by name (the skills directories first, then what the CLIs installed). Each group lists each agent's copy and which distinct copy it is (`variant`), marks, when the library has an item of the name, whether the copy differs from it (`differsFromLibrary`), and says whether the library can import it and from which agent (`importFrom`) or why not (`reason`). Two copies that differ only in a value are two variants, and no group carries a value.
+`found` in `read` groups what agents hold outside the library, so the host compares nothing itself: MCP servers by name, hooks by event, matcher, command and timeout (under the portable event and matcher where a hook is one), skills by name (the skills directories first, then what the CLIs installed). Each group lists each agent's copy and which distinct copy it is (`variant`), marks, when the library has an item of the name, whether the copy differs from it (`differsFromLibrary`), and says whether the library can import it and from which agent (`importFrom`) or why not (`reason`). Two copies that differ only in a value are two variants, and no group carries a value.
 
 ### Instruction files
 

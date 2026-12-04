@@ -7,9 +7,12 @@
 //!   variables with their values, the switch, the tools left out and the
 //!   timeouts. A copy is found when no library server of its name writes
 //!   exactly it into its agent.
-//! - Hooks are grouped by event, matcher, command and timeout, so every
+//! - Hooks are grouped by event, matcher, command and timeout in the
+//!   library's terms (`hooks::terms`): a portable event and matcher where
+//!   the agent's plugin declares the CLI's names for them, so the same hook
+//!   in two CLIs that name its event differently is one group, and every
 //!   copy of a group is the same hook. A hook is found when no library hook
-//!   has its event, matcher and command.
+//!   is it once written into its agent.
 //! - Skills are grouped by name: the agents' own skill directories and
 //!   links elsewhere, then the skills their CLIs installed themselves. Two
 //!   copies are the same when their `SKILL.md` bytes are; a skill a CLI
@@ -24,6 +27,7 @@
 //! (`valuesMissing`). Answers never carry a variable's value: two copies
 //! that differ only in a value are two variants.
 
+use super::hooks;
 use super::servers::{import_rank, in_library, AgentServer};
 use super::skills::{is_new_skill_name, no_room, NoRoom};
 use super::{AgentView, LibraryData, LibrarySkill, SkillKind, MAX_HOOKS, MAX_SERVERS};
@@ -153,8 +157,8 @@ fn servers(library: &LibraryData, views: &[AgentView]) -> Vec<Value> {
         .collect()
 }
 
-/// A hook as its group knows it: event, matcher (none when empty),
-/// command and timeout.
+/// A hook as its group knows it, in the library's terms: event, matcher
+/// (none when empty), command and timeout.
 type HookKey = (String, Option<String>, String, Option<u32>);
 
 fn hooks(library: &LibraryData, views: &[AgentView]) -> Vec<Value> {
@@ -163,45 +167,41 @@ fn hooks(library: &LibraryData, views: &[AgentView]) -> Vec<Value> {
         let Some(snapshot) = &view.snapshot else {
             continue;
         };
+        let declared = view.hooks.as_ref();
         for (index, hook) in snapshot.hooks.iter().enumerate() {
-            if !library.hooks.iter().any(|kept| hook.is(&kept.hook())) {
-                found.push((view.key.as_str(), index, hook));
+            if !hooks::in_library(hook, &library.hooks, declared) {
+                let (event, matcher) = hooks::terms(hook, declared);
+                let key: HookKey = (event, matcher, hook.command.clone(), hook.timeout_seconds);
+                found.push((view.key.as_str(), index, key));
             }
         }
     }
-    grouped(found, |(_, _, hook)| -> HookKey {
-        (
-            hook.event.clone(),
-            hook.matcher.clone().filter(|matcher| !matcher.is_empty()),
-            hook.command.clone(),
-            hook.timeout_seconds,
-        )
-    })
-    .into_iter()
-    .map(|((event, matcher, command, timeout), copies)| {
-        let mut group = json!({
-            "event": event,
-            "command": command,
-            "copies": copies
-                .iter()
-                .map(|(agent, index, _)| json!({ "agent": agent, "index": index }))
-                .collect::<Vec<_>>(),
-        });
-        if let Some(matcher) = matcher {
-            group["matcher"] = json!(matcher);
-        }
-        if let Some(timeout) = timeout {
-            group["timeoutSeconds"] = json!(timeout);
-        }
-        let from = if library.hooks.len() >= MAX_HOOKS {
-            Err("agentLibrary.libraryFull")
-        } else {
-            Ok(None)
-        };
-        import(&mut group, from);
-        group
-    })
-    .collect()
+    grouped(found, |(_, _, key)| key.clone())
+        .into_iter()
+        .map(|((event, matcher, command, timeout), copies)| {
+            let mut group = json!({
+                "event": event,
+                "command": command,
+                "copies": copies
+                    .iter()
+                    .map(|(agent, index, _)| json!({ "agent": agent, "index": index }))
+                    .collect::<Vec<_>>(),
+            });
+            if let Some(matcher) = matcher {
+                group["matcher"] = json!(matcher);
+            }
+            if let Some(timeout) = timeout {
+                group["timeoutSeconds"] = json!(timeout);
+            }
+            let from = if library.hooks.len() >= MAX_HOOKS {
+                Err("agentLibrary.libraryFull")
+            } else {
+                Ok(None)
+            };
+            import(&mut group, from);
+            group
+        })
+        .collect()
 }
 
 /// What a found skill is compared by.

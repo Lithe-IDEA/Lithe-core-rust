@@ -331,7 +331,13 @@ fn agents_are_reviewed_programs() {
                     "probes": ["fetchModels", "testConnection"],
                     "editsHeaders": true
                 },
-                "mcpServers": {"transports": ["stdio", "http"], "fields": ["environment", "headers", "enabled", "disabledTools"]}
+                "mcpServers": {"transports": ["stdio", "http"], "fields": ["environment", "headers", "enabled", "disabledTools"]},
+                "hooks": {"events": {
+                    "turn-end": {"event": "TurnEnded"},
+                    "before-tool": {"event": "ToolStarting", "matchers": {"shell": "shell_exec", "edit": "file_write|file_patch"}},
+                    "after-tool": {"event": "ToolFinished", "matchers": {"shell": "shell_exec", "edit": "file_write|file_patch"}},
+                    "session-start": {"event": "SessionOpened", "matchers": {"startup": "new", "resume": "resumed"}}
+                }}
             }),
             json!({"kind": "agentLatestVersion", "agentID": "example", "tool": "example-agent", "function": "example.latestVersion"}),
             json!({

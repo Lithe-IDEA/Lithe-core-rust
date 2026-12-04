@@ -4,8 +4,9 @@
 //! The library is Lithe's own data, in a directory of the platform's
 //! application data that the host names with `agentLibrary.configure`:
 //! `library.json`, owner-only, holds the servers with the values of their
-//! environment variables and headers (`servers` module), the hooks and the
-//! instruction sets, `skills/<name>/` holds one directory per skill,
+//! environment variables and headers (`servers` module), the hooks with
+//! their names and descriptions, which no agent is given (`hooks` module),
+//! and the instruction sets, `skills/<name>/` holds one directory per skill,
 //! `sources.json`, owner-only, the folder each skill copied in from this
 //! machine came from, when, and the digest of what was copied (`skills`
 //! module), written when such a skill is installed or reinstalled and
@@ -65,6 +66,7 @@
 
 mod backups;
 mod found;
+mod hooks;
 mod instructions;
 mod paste;
 mod plans;
@@ -82,7 +84,9 @@ use crate::files::{
     read_bounded, replace_file, replace_file_owner_only, sibling_temporary, ReadFailure,
 };
 use crate::{log, refusal, require_user, Runtime};
-use lithe_plugin_agents::{resolve_root, ConfigurationDeclaration, McpServerSupport};
+use lithe_plugin_agents::{
+    is_cli_hook_event, resolve_root, ConfigurationDeclaration, HooksDeclaration, McpServerSupport,
+};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -115,7 +119,6 @@ const FUNCTION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SERVERS: usize = 256;
 const MAX_HOOKS: usize = 256;
 const MAX_HOOK_EVENTS: usize = 64;
-const MAX_EVENT_BYTES: usize = 64;
 const MAX_SKILLS: usize = 512;
 const MAX_NAME_CHARS: usize = 128;
 const MAX_TEXT_BYTES: usize = 4096;
@@ -156,7 +159,8 @@ pub(crate) struct Library {
 // ---------------------------------------------------------------------------
 // The library's data.
 
-/// A hook command as the agents run it.
+/// A hook command as an agent's files hold it: the CLI's own event and
+/// matcher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Hook {
@@ -179,28 +183,27 @@ impl Hook {
     }
 }
 
-/// A hook of the library, with an ID the host chose.
+/// A hook of the library, with an ID the host chose; the `hooks` module
+/// checks it and writes it into agents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LibraryHook {
     id: String,
+    /// What the user calls the hook; only the library keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// What the hook is for; only the library keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    /// A portable event of `HOOK_EVENTS`, or an event as the CLIs name it.
     event: String,
+    /// For a portable event, one of the matchers it takes; for a CLI's
+    /// event, the CLI's own matcher. Empty is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     matcher: Option<String>,
     command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout_seconds: Option<u32>,
-}
-
-impl LibraryHook {
-    fn hook(&self) -> Hook {
-        Hook {
-            event: self.event.clone(),
-            matcher: self.matcher.clone().filter(|m| !m.is_empty()),
-            command: self.command.clone(),
-            timeout_seconds: self.timeout_seconds,
-        }
-    }
 }
 
 /// A named instruction text, and which agents get it.
@@ -454,13 +457,6 @@ fn is_item_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// A hook event as the CLIs name them: ASCII letters, digits and `_`.
-fn is_event(event: &str) -> bool {
-    !event.is_empty()
-        && event.len() <= MAX_EVENT_BYTES
-        && event.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// An environment variable or header name: ASCII letters, digits, `_` and
 /// `-`, 1 to 128 bytes.
 fn is_variable_name(name: &str) -> bool {
@@ -482,16 +478,14 @@ fn is_skill_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
 }
 
-fn check_hook_fields(
-    event: &str,
+/// Checks the matcher, command and timeout of a hook at `field`; its event
+/// is checked by the caller, since a library hook may name a portable one.
+fn check_hook_body(
     matcher: Option<&str>,
     command: &str,
     timeout: Option<u32>,
     field: &str,
 ) -> Check {
-    if !is_event(event) {
-        return Err(format!("{field}.event"));
-    }
     check_optional_text(matcher, &format!("{field}.matcher"))?;
     check_text(command, &format!("{field}.command"), true)?;
     if timeout.is_some_and(|seconds| seconds == 0 || seconds > MAX_HOOK_TIMEOUT_SECONDS) {
@@ -533,13 +527,7 @@ impl LibraryData {
             if !is_item_id(&hook.id) || !ids.insert(hook.id.as_str()) {
                 return Err(format!("{field}.id"));
             }
-            check_hook_fields(
-                &hook.event,
-                hook.matcher.as_deref(),
-                &hook.command,
-                hook.timeout_seconds,
-                &field,
-            )?;
+            hooks::check(hook, &field)?;
         }
         let instructions = &self.instructions;
         if instructions.sets.len() > MAX_SETS {
@@ -636,8 +624,10 @@ impl Snapshot {
         }
         for (index, hook) in self.hooks.iter().enumerate() {
             let field = format!("hooks[{index}]");
-            check_hook_fields(
-                &hook.event,
+            if !is_cli_hook_event(&hook.event) {
+                return Err(format!("{field}.event"));
+            }
+            check_hook_body(
                 hook.matcher.as_deref(),
                 &hook.command,
                 hook.timeout_seconds,
@@ -646,7 +636,10 @@ impl Snapshot {
             check_optional_name(hook.provider.as_deref(), &format!("{field}.provider"))?;
         }
         if self.hook_events.len() > MAX_HOOK_EVENTS
-            || !self.hook_events.iter().all(|event| is_event(event))
+            || !self
+                .hook_events
+                .iter()
+                .all(|event| is_cli_hook_event(event))
             || self.hook_events.iter().collect::<BTreeSet<_>>().len() != self.hook_events.len()
         {
             return Err("hookEvents".into());
@@ -1385,6 +1378,9 @@ struct AgentView {
     skills: Option<Vec<AgentSkill>>,
     /// What the agent's MCP servers take, as its plugin declares.
     support: McpServerSupport,
+    /// What the agent's CLI calls the portable hook events, as its plugin
+    /// declares; `None` when it declares none.
+    hooks: Option<HooksDeclaration>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1461,6 +1457,9 @@ impl ReadRequest {
 /// One library item as the filters see it.
 struct Candidate<'a> {
     key: &'a str,
+    /// What `sort: name` orders by: the item's name, or a hook's `id` when
+    /// it has none.
+    name: &'a str,
     /// The texts `query` looks in.
     texts: Vec<&'a str>,
     /// The item's state for each readable agent.
@@ -1475,7 +1474,7 @@ fn matching(request: &ReadRequest, candidates: Vec<Candidate<'_>>) -> Vec<String
             states.values().filter(|state| *state == "on").count()
         })
     };
-    let mut kept: Vec<(&str, usize)> = candidates
+    let mut kept: Vec<(&str, &str, usize)> = candidates
         .into_iter()
         .filter(|candidate| {
             query.as_deref().is_none_or(|query| {
@@ -1493,21 +1492,28 @@ fn matching(request: &ReadRequest, candidates: Vec<Candidate<'_>>) -> Vec<String
             },
             _ => true,
         })
-        .map(|candidate| (candidate.key, on(candidate.states)))
+        .map(|candidate| (candidate.key, candidate.name, on(candidate.states)))
         .collect();
     let by_name = |left: &str, right: &str| {
         left.to_lowercase()
             .cmp(&right.to_lowercase())
             .then_with(|| left.cmp(right))
     };
+    // The key breaks a tie of names, so the order never depends on how the
+    // items came.
+    let by_label = |left: &(&str, &str, usize), right: &(&str, &str, usize)| {
+        by_name(left.1, right.1).then_with(|| left.0.cmp(right.0))
+    };
     match request.sort {
-        Some(Sort::Name) => kept.sort_by(|left, right| by_name(left.0, right.0)),
+        Some(Sort::Name) => kept.sort_by(by_label),
         Some(Sort::AgentCount) => {
-            kept.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| by_name(left.0, right.0)))
+            kept.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| by_label(left, right)))
         }
         None => {}
     }
-    kept.into_iter().map(|(key, _)| key.to_string()).collect()
+    kept.into_iter()
+        .map(|(key, _, _)| key.to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1566,10 +1572,12 @@ struct Change {
     /// new set.
     #[serde(default)]
     name: Option<String>,
-    /// The library hook to put; for an instructions import, the set.
+    /// The library hook to put or remove; for an instructions import, the
+    /// set.
     #[serde(default)]
     id: Option<String>,
-    /// The agent's hook to remove.
+    /// The agent's hook to remove, in the CLI's own terms; a removal names
+    /// this or `id`, not both.
     #[serde(default)]
     hook: Option<Hook>,
     /// Write over a block of the instruction file that holds text Lithe did
@@ -1787,22 +1795,13 @@ impl Library {
         let mut hook_states = serde_json::Map::new();
         let mut hook_details = serde_json::Map::new();
         for hook in &library.hooks {
-            let wanted = hook.hook();
             let mut states = serde_json::Map::new();
             let mut details = serde_json::Map::new();
             for view in &views {
                 let Some(snapshot) = &view.snapshot else {
                     continue;
                 };
-                let (state, reason) = if snapshot.hooks.iter().any(|h| h.is(&wanted)) {
-                    ("on", None)
-                } else if snapshot.targets.hooks.is_none() {
-                    ("unsupported", Some("agentLibrary.noTarget"))
-                } else if !snapshot.supports_event(&hook.event) {
-                    ("unsupported", Some("agentLibrary.unsupportedEvent"))
-                } else {
-                    ("off", None)
-                };
+                let (state, reason) = hooks::state(hook, view.hooks.as_ref(), snapshot);
                 states.insert(view.key.clone(), json!(state));
                 if let Some(reason) = reason {
                     details.insert(view.key.clone(), json!({ "reason": reason }));
@@ -1857,6 +1856,7 @@ impl Library {
                     texts.extend(server.note.as_deref());
                     Candidate {
                         key: &server.name,
+                        name: &server.name,
                         texts,
                         states: &server_states[&server.name],
                     }
@@ -1868,8 +1868,11 @@ impl Library {
                 .map(|hook| {
                     let mut texts = vec![hook.id.as_str(), &hook.event, &hook.command];
                     texts.extend(hook.matcher.as_deref());
+                    texts.extend(hook.name.as_deref());
+                    texts.extend(hook.description.as_deref());
                     Candidate {
                         key: &hook.id,
+                        name: hook.name.as_deref().unwrap_or(&hook.id),
                         texts,
                         states: &hook_states[&hook.id],
                     }
@@ -1882,6 +1885,7 @@ impl Library {
                     texts.extend(row["description"].as_str());
                     Candidate {
                         key: row["name"].as_str().unwrap_or_default(),
+                        name: row["name"].as_str().unwrap_or_default(),
                         texts,
                         states: &row["agents"],
                     }
@@ -1903,6 +1907,7 @@ impl Library {
             "directory": path_text(&config.directory),
             "revision": revision,
             "library": library.answer(),
+            "portableHookEvents": hooks::portable_events(),
             "skills": skill_rows,
             "states": { "mcpServers": server_states, "hooks": hook_states },
             "stateDetails": { "mcpServers": server_details, "hooks": hook_details },
@@ -1946,12 +1951,16 @@ impl Library {
             snapshot: None,
             skills: None,
             support: configuration.mcp_server_support(),
+            hooks: configuration.hooks.clone(),
         };
         if !agent.may_configure {
             return view;
         }
         if configuration.read.is_some() {
             view.entry["mcpServerSupport"] = json!(view.support);
+        }
+        if let Some(hooks) = &view.hooks {
+            view.entry["hookSupport"] = json!(hooks);
         }
         let paths = agent_paths(config, &configuration);
         // The same backup `agentProviders.read` reports: an agent without
@@ -2006,12 +2015,7 @@ impl Library {
                     let hooks: Vec<Value> = snapshot
                         .hooks
                         .iter()
-                        .map(|hook| {
-                            let mut row = json!(hook);
-                            row["inLibrary"] =
-                                json!(library.hooks.iter().any(|kept| hook.is(&kept.hook())));
-                            row
-                        })
+                        .map(|hook| hooks::agent_row(hook, &library.hooks, view.hooks.as_ref()))
                         .collect();
                     view.entry["mcpServers"] = json!(servers);
                     view.entry["hooks"] = json!(hooks);
@@ -2317,19 +2321,11 @@ impl Library {
                 )
             }
             (_, Operation::Put) => {
-                let id = change.id.as_deref().unwrap_or_default();
-                let hook = library
-                    .hooks
-                    .iter()
-                    .find(|hook| hook.id == id)
-                    .map(LibraryHook::hook)
-                    .ok_or_else(unknown_item)?;
+                let hook = library_hook(&library, change.id.as_deref())?;
+                let hook = hooks::written(hook, configuration.hooks.as_ref())
+                    .map_err(hooks::Blocked::refusal)?;
                 if !snapshot.supports_event(&hook.event) {
-                    return Err(refusal(
-                        ErrorCode::NotSupported,
-                        "agentLibrary.unsupportedEvent",
-                        "The agent does not run hooks for this event.",
-                    ));
+                    return Err(hooks::Blocked::Event.refusal());
                 }
                 let wanted = hook.clone();
                 (
@@ -2340,10 +2336,19 @@ impl Library {
                 )
             }
             (_, _) => {
-                let hook = change
-                    .hook
-                    .clone()
-                    .ok_or_else(|| invalid_change("Removing a hook names the hook."))?;
+                // The library hook is removed as its agent holds it.
+                let hook =
+                    match (change.id.as_deref(), &change.hook) {
+                        (Some(id), None) => hooks::written(
+                            library_hook(&library, Some(id))?,
+                            configuration.hooks.as_ref(),
+                        )
+                        .map_err(hooks::Blocked::refusal)?,
+                        (None, Some(hook)) => hook.clone(),
+                        _ => return Err(invalid_change(
+                            "Removing a hook names the library hook or the agent's hook, not both.",
+                        )),
+                    };
                 if !snapshot
                     .hooks
                     .iter()
@@ -2635,6 +2640,19 @@ fn log_change(
     }
 }
 
+/// The library hook `id`, `agentLibrary.unknownItem` when there is none.
+fn library_hook<'a>(
+    library: &'a LibraryData,
+    id: Option<&str>,
+) -> Result<&'a LibraryHook, CoreError> {
+    let id = id.unwrap_or_default();
+    library
+        .hooks
+        .iter()
+        .find(|hook| hook.id == id)
+        .ok_or_else(unknown_item)
+}
+
 fn unknown_item() -> CoreError {
     refusal(
         ErrorCode::EntryNotFound,
@@ -2702,6 +2720,14 @@ fn configurable_agent(runtime: &Runtime, key: &str) -> Result<CatalogAgent, Core
         return Err(not_granted());
     }
     Ok(agent)
+}
+
+/// The field a library breaks a rule at, as `save` would refuse it.
+#[cfg(test)]
+pub(crate) fn check_library_for_test(library: Value) -> Result<(), String> {
+    let library: LibraryData =
+        serde_json::from_value(library).map_err(|error| error.to_string())?;
+    library.check()
 }
 
 #[cfg(test)]

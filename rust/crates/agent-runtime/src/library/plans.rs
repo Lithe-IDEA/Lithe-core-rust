@@ -40,7 +40,6 @@ use super::providers::{
     check_model_ids, log_change as log_provider_change, ModelGroup, Named, PlanOrigin,
     PlanProviders, PlanSetting, MAX_HIDDEN,
 };
-use super::servers;
 use super::{
     agent_paths, agent_skills, check_name, configurable_agent, digest, ensure_private_directory,
     invalid_library, is_agent_key, is_item_id, is_skill_name, library_skills,
@@ -50,10 +49,11 @@ use super::{
     EMPTY_REVISION, MAX_AGENT_ENTRIES, MAX_HOOKS, MAX_LIBRARY_FILE_BYTES, MAX_SERVERS, MAX_SETS,
     MAX_SKILLS,
 };
+use super::{hooks, servers};
 use crate::catalog::CatalogAgent;
 use crate::{log, Runtime};
 use lithe_diagnostics::redaction::{redact_text, RedactTextRequest};
-use lithe_plugin_agents::McpServerSupport;
+use lithe_plugin_agents::{HooksDeclaration, McpServerSupport};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -614,6 +614,9 @@ struct Observed {
     snapshot: Option<Snapshot>,
     /// What the agent's MCP servers take, as its plugin declares.
     support: McpServerSupport,
+    /// What the agent's CLI calls the portable hook events, as its plugin
+    /// declares; `None` when it declares none.
+    hooks: Option<HooksDeclaration>,
     /// None when the agent keeps no skills directory.
     skills: Option<Vec<AgentSkill>>,
     /// Whether the instruction file follows the library; none when the
@@ -709,6 +712,7 @@ impl Library {
             providers,
             snapshot,
             support: configuration.mcp_server_support(),
+            hooks: configuration.hooks.clone(),
             skills,
             follows,
         })
@@ -969,13 +973,12 @@ fn capture_agent(observed: &Observed, library: &LibraryView, left: &mut Left) ->
         }
         if snapshot.targets.hooks.is_some() {
             for hook in &library.data.hooks {
-                if !snapshot.supports_event(&hook.event) {
+                let (state, _) = hooks::state(hook, observed.hooks.as_ref(), snapshot);
+                if state == "unsupported" {
                     continue;
                 }
                 if left.keeps(Item::Hook, &hook.id) {
-                    let wanted = hook.hook();
-                    let on = snapshot.hooks.iter().any(|h| h.is(&wanted));
-                    plan.hooks.insert(hook.id.clone(), on);
+                    plan.hooks.insert(hook.id.clone(), state == "on");
                 }
             }
         }
@@ -1102,13 +1105,14 @@ fn diff_agent(plan: &AgentPlan, observed: &Observed, library: &LibraryView) -> D
             diff.skip(Item::Hook, key, "agentLibrary.noTarget");
             continue;
         }
-        if !snapshot.supports_event(&hook.event) {
-            diff.skip(Item::Hook, key, "agentLibrary.unsupportedEvent");
-            continue;
+        match hooks::state(hook, observed.hooks.as_ref(), snapshot) {
+            ("unsupported", reason) => diff.skip(
+                Item::Hook,
+                key,
+                reason.unwrap_or("agentLibrary.unsupportedEvent"),
+            ),
+            (state, _) => diff.compare(Item::Hook, key, json!(state == "on"), json!(on)),
         }
-        let wanted = hook.hook();
-        let now = snapshot.hooks.iter().any(|h| h.is(&wanted));
-        diff.compare(Item::Hook, key, json!(now), json!(on));
     }
     for (name, &on) in &plan.skills {
         let key = Some(name.as_str());
@@ -1337,7 +1341,6 @@ impl Library {
         agent: &CatalogAgent,
         plan: &AgentPlan,
         diff: &Diff,
-        library: &LibraryData,
     ) -> Vec<Value> {
         let mut results = Vec::new();
         let changes_of = |items: &[Item]| -> Vec<&ItemChange> {
@@ -1415,10 +1418,6 @@ impl Library {
         for change in changes_of(&[Item::McpServer, Item::Hook, Item::Skill]) {
             let on = change.to.as_bool().unwrap_or(false);
             let key = change.key.clone().unwrap_or_default();
-            let hook = (change.item == Item::Hook && !on)
-                .then(|| library.hooks.iter().find(|hook| hook.id == key))
-                .flatten()
-                .map(|hook| hook.hook());
             let (category, op) = match (change.item, on) {
                 (Item::McpServer, true) => (Category::McpServers, Operation::Put),
                 (Item::McpServer, false) => (Category::McpServers, Operation::Remove),
@@ -1431,8 +1430,10 @@ impl Library {
                 category,
                 op,
                 name: (change.item != Item::Hook).then(|| key.clone()),
-                id: (change.item == Item::Hook && on).then(|| key.clone()),
-                hook,
+                // A library hook is put and removed by its ID: Core writes and
+                // finds it in the agent's own terms.
+                id: (change.item == Item::Hook).then(|| key.clone()),
+                hook: None,
                 replace: false,
                 revision: None,
             };
@@ -1881,13 +1882,8 @@ impl Library {
         for (key, agent_diff) in &diff.agents {
             let entry = match (agent_diff, reached.get(key)) {
                 (AgentDiff::Ready(agent_diff), Some(Reach::Observed(observed))) => {
-                    let mut items = self.apply_agent(
-                        runtime,
-                        &observed.agent,
-                        &plan.agents[key],
-                        agent_diff,
-                        &library.data,
-                    );
+                    let mut items =
+                        self.apply_agent(runtime, &observed.agent, &plan.agents[key], agent_diff);
                     if let Some(change) = agent_diff
                         .changes
                         .iter()

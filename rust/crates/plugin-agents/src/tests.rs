@@ -946,3 +946,138 @@ fn usage_is_not_empty_and_names_functions_correctly() {
         serde_json::from_value::<AgentDeclaration>(with_usage(json!({ "clear": true }))).is_err()
     );
 }
+
+fn with_hooks(hooks: Value) -> Value {
+    let mut value = configured();
+    value["configuration"]["hooks"] = hooks;
+    value
+}
+
+fn sample_hooks() -> Value {
+    json!({
+        "events": {
+            "turn-end": { "event": "Stop" },
+            "before-tool": { "event": "PreToolUse", "matchers": { "shell": "Bash", "edit": "Edit|Write" } },
+            "session-start": { "event": "SessionStart", "matchers": { "startup": "startup", "resume": "resume" } }
+        }
+    })
+}
+
+/// A hooks declaration reaches the catalog entry and the install review as
+/// declared, and translates both ways: each portable event and matcher has
+/// one CLI name, and each CLI name reads back as one portable event.
+#[test]
+fn hook_events_are_declared_per_portable_event_and_translate_both_ways() {
+    let mut agents = [agent(with_hooks(sample_hooks()))];
+    check(&mut agents, true).expect("hook events validate");
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0], &[]);
+    assert_eq!(entry["configuration"]["hooks"], sample_hooks());
+    let programs = programs(&agents[0]);
+    let program = programs
+        .iter()
+        .find(|program| program["kind"] == "agentConfiguration")
+        .expect("configuration is in the install review");
+    assert_eq!(program["hooks"], sample_hooks());
+
+    let hooks = agents[0]
+        .configuration
+        .as_ref()
+        .unwrap()
+        .hooks
+        .as_ref()
+        .unwrap();
+    let tool = hooks.event("before-tool").expect("before-tool is declared");
+    assert_eq!(tool.event, "PreToolUse");
+    assert_eq!(tool.matchers["edit"], "Edit|Write");
+    assert!(hooks.event("after-tool").is_none());
+    let (portable, declared) = hooks.portable("PreToolUse").expect("reads back");
+    assert_eq!(portable, "before-tool");
+    assert_eq!(declared.portable_matcher("Bash"), Some("shell"));
+    assert_eq!(declared.portable_matcher("Read"), None);
+    assert!(hooks.portable("PostToolUse").is_none());
+
+    // Without the declaration the catalog says nothing of hook events.
+    let plain = [agent(configured())];
+    assert!(
+        catalog_entry("dev.lithe.test.agents", &plain[0], &[])["configuration"]
+            .get("hooks")
+            .is_none()
+    );
+    assert_eq!(
+        hook_event_matchers("after-tool"),
+        Some(&["shell", "edit"][..])
+    );
+    assert_eq!(hook_event_matchers("Stop"), None);
+    assert!(HOOK_EVENTS
+        .iter()
+        .all(|(event, _)| !is_cli_hook_event(event)));
+}
+
+#[test]
+fn hook_events_are_known_distinct_and_read() {
+    let cases: [(&str, Value, &str); 9] = [
+        (
+            "no event",
+            json!({ "events": {} }),
+            "agents[0].configuration.hooks.events",
+        ),
+        (
+            "an unknown portable event",
+            json!({ "events": { "turn-start": { "event": "Start" } } }),
+            "agents[0].configuration.hooks.events",
+        ),
+        (
+            "a CLI event with a space",
+            json!({ "events": { "turn-end": { "event": "On Stop" } } }),
+            "agents[0].configuration.hooks.events.turn-end.event",
+        ),
+        (
+            "a CLI event too long",
+            json!({ "events": { "turn-end": { "event": "S".repeat(65) } } }),
+            "agents[0].configuration.hooks.events.turn-end.event",
+        ),
+        (
+            "two portable events under one CLI event",
+            json!({ "events": {
+                "after-tool": { "event": "Tool" },
+                "before-tool": { "event": "Tool" }
+            } }),
+            "agents[0].configuration.hooks.events.before-tool.event",
+        ),
+        (
+            "a matcher of an event that takes none",
+            json!({ "events": { "turn-end": { "event": "Stop", "matchers": { "shell": "Bash" } } } }),
+            "agents[0].configuration.hooks.events.turn-end.matchers",
+        ),
+        (
+            "a matcher of another event",
+            json!({ "events": { "before-tool": { "event": "PreToolUse", "matchers": { "resume": "resume" } } } }),
+            "agents[0].configuration.hooks.events.before-tool.matchers",
+        ),
+        (
+            "two matchers under one CLI matcher",
+            json!({ "events": { "before-tool": { "event": "PreToolUse", "matchers": { "edit": "Bash", "shell": "Bash" } } } }),
+            "agents[0].configuration.hooks.events.before-tool.matchers.shell",
+        ),
+        (
+            "a blank CLI matcher",
+            json!({ "events": { "before-tool": { "event": "PreToolUse", "matchers": { "shell": " " } } } }),
+            "agents[0].configuration.hooks.events.before-tool.matchers.shell",
+        ),
+    ];
+    for (name, hooks, field) in cases {
+        assert_eq!(rejected_field(with_hooks(hooks), true), field, "{name}");
+    }
+
+    let unknown =
+        with_hooks(json!({ "events": { "turn-end": { "event": "Stop" } }, "timeouts": true }));
+    assert!(serde_json::from_value::<AgentDeclaration>(unknown).is_err());
+
+    // Without a read function no hook is ever reported or written.
+    let mut value = with_hooks(json!({ "events": { "turn-end": { "event": "Stop" } } }));
+    let configuration = value["configuration"].as_object_mut().unwrap();
+    configuration.remove("files");
+    configuration.remove("read");
+    configuration.remove("edit");
+    assert_eq!(rejected_field(value, true), "agents[0].configuration.hooks");
+}

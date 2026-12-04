@@ -44,7 +44,8 @@ fn configuration_manifest() -> Value {
 }
 
 /// The synthetic plugin's configuration file: the snapshot's servers keyed
-/// by name and its hooks, as JSON.
+/// by name and its hooks, as JSON. `hookEvents` replaces the events `read`
+/// lists, and `hooksTarget: false` leaves hooks without a target.
 fn read_file(path: &Path) -> Value {
     match fs::read(path) {
         Ok(bytes) if !bytes.is_empty() => {
@@ -98,14 +99,22 @@ fn configuration_read(params: &Value) -> Result<Value, AgentCallFailure> {
             hook
         })
         .collect();
+    let hook_events = config
+        .get("hookEvents")
+        .cloned()
+        .unwrap_or_else(|| json!(["PreToolUse", "Stop"]));
+    let mut targets = json!({ "mcpServers": "main", "hooks": "main" });
+    if config["hooksTarget"] == false {
+        targets.as_object_mut().unwrap().remove("hooks");
+    }
     Ok(json!({
         "format": "litheAgentConfiguration",
         "version": 0,
         "mcpServers": servers,
         "hooks": hooks,
-        "hookEvents": ["PreToolUse", "Stop"],
+        "hookEvents": hook_events,
         "skills": [{ "name": "provided-skill", "provider": "sample-plugin" }],
-        "targets": { "mcpServers": "main", "hooks": "main" }
+        "targets": targets
     }))
 }
 
@@ -781,6 +790,7 @@ fn malformed_requests_and_a_damaged_library_file_are_refused_each_with_its_own_c
 }
 
 mod backups;
+mod hooks;
 mod instructions;
 mod plans;
 mod servers;

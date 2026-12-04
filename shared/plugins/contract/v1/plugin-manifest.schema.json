@@ -577,7 +577,8 @@
         "read": ["files"],
         "edit": ["read"],
         "providers": ["files"],
-        "mcpServers": ["read"]
+        "mcpServers": ["read"],
+        "hooks": ["read"]
       },
       "if": {"required": ["files"], "properties": {"files": {"minItems": 1}}},
       "then": {"anyOf": [{"required": ["read"]}, {"required": ["providers"]}]},
@@ -688,6 +689,85 @@
               "uniqueItems": true,
               "items": {"enum": ["environment", "headers", "enabled", "disabledTools", "startupTimeout", "callTimeout"]}
             }
+          }
+        },
+        "hooks": {
+          "description": "Added within agents 0. What the CLI calls each portable hook event it runs, and each matcher of it, as read reports its hooks and edit writes them; needs read. Core writes a library hook of a portable event only into an agent that declares the event, under the CLI's names, and never narrowed by a matcher the agent leaves out; it reads the CLI's hooks back into portable events by the same names. Each portable event names a distinct CLI event, and each matcher of one event a distinct CLI matcher.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["events"],
+          "properties": {
+            "events": {
+              "description": "By portable event, at least one: turn-end (the agent finished its turn), after-tool and before-tool (a tool ran or is about to), prompt-submit (the user sent a prompt) and session-start (a session started).",
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "turn-end": {"$ref": "#/$defs/agentHookEvent"},
+                "after-tool": {"$ref": "#/$defs/agentHookToolEvent"},
+                "before-tool": {"$ref": "#/$defs/agentHookToolEvent"},
+                "prompt-submit": {"$ref": "#/$defs/agentHookEvent"},
+                "session-start": {"$ref": "#/$defs/agentHookStartEvent"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "agentHookEventName": {
+      "description": "A hook event as the CLI names it: 1 to 64 ASCII letters, digits and _.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]{1,64}(?![\\s\\S])"
+    },
+    "agentHookMatcher": {
+      "description": "The CLI's own matcher, 1 to 256 characters without surrounding spaces or control characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f-\\u009f]*\\S)?(?![\\s\\S])"
+    },
+    "agentHookEvent": {
+      "description": "A portable event that takes no matcher, under the CLI's own name.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {"$ref": "#/$defs/agentHookEventName"}
+      }
+    },
+    "agentHookToolEvent": {
+      "description": "A tool event under the CLI's own name, and the CLI's matcher for shell commands and for file edits; one left out is a narrowing the CLI cannot make.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {"$ref": "#/$defs/agentHookEventName"},
+        "matchers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shell": {"$ref": "#/$defs/agentHookMatcher"},
+            "edit": {"$ref": "#/$defs/agentHookMatcher"}
+          }
+        }
+      }
+    },
+    "agentHookStartEvent": {
+      "description": "The session start under the CLI's own name, and the CLI's matcher for each way a session starts: new (startup), resumed (resume), after /clear (clear), after its context was compacted (compact) and forked (fork); one left out is a start the CLI cannot single out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {"$ref": "#/$defs/agentHookEventName"},
+        "matchers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "startup": {"$ref": "#/$defs/agentHookMatcher"},
+            "resume": {"$ref": "#/$defs/agentHookMatcher"},
+            "clear": {"$ref": "#/$defs/agentHookMatcher"},
+            "compact": {"$ref": "#/$defs/agentHookMatcher"},
+            "fork": {"$ref": "#/$defs/agentHookMatcher"}
           }
         }
       }

@@ -104,6 +104,34 @@
             "disabledTools"
           ]
         },
+        "hooks": {
+          "events": {
+            "turn-end": {
+              "event": "TurnEnded"
+            },
+            "before-tool": {
+              "event": "ToolStarting",
+              "matchers": {
+                "shell": "shell_exec",
+                "edit": "file_write|file_patch"
+              }
+            },
+            "after-tool": {
+              "event": "ToolFinished",
+              "matchers": {
+                "shell": "shell_exec",
+                "edit": "file_write|file_patch"
+              }
+            },
+            "session-start": {
+              "event": "SessionOpened",
+              "matchers": {
+                "startup": "new",
+                "resume": "resumed"
+              }
+            }
+          }
+        },
         "providers": {
           "read": "example.providers.read",
           "edit": "example.providers.edit",

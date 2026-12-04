@@ -36,7 +36,10 @@
 //!   asks for its models or a connection test.
 //!   `configuration.mcpServers` says which transports the CLI's MCP servers
 //!   connect with and which further fields it keeps, so Core writes no
-//!   field the CLI does not read.
+//!   field the CLI does not read. `configuration.hooks` says what the CLI
+//!   calls each portable hook event of [`HOOK_EVENTS`] it runs, and each
+//!   matcher of it, so Core writes a library hook under the CLI's own names
+//!   and reads the CLI's hooks back into the library's.
 //! - `usage` says which usage features the plugin implements for the agent:
 //!   backend functions that read its current rate limits or exchange rates
 //!   when the user asks, and whether the user may set prices for its models
@@ -145,6 +148,45 @@ pub const MCP_SERVER_FIELDS: [&str; 6] = [
 /// smallest request its protocol takes. Each reaches the network, and Core
 /// asks for one only for a request the user started.
 pub const PROVIDER_PROBES: [&str; 2] = ["fetchModels", "testConnection"];
+
+/// The portable hook events, in the order the contract lists them, each
+/// with the matchers that narrow it: a tool event to shell commands or file
+/// edits, a session start to how the session started. A library hook names
+/// one of them, or an event as one CLI names it. Each holds a `-`, which no
+/// CLI's event name does ([`is_cli_hook_event`]), so the two never meet.
+pub const HOOK_EVENTS: [(&str, &[&str]); 5] = [
+    ("turn-end", &[]),
+    ("after-tool", &["shell", "edit"]),
+    ("before-tool", &["shell", "edit"]),
+    ("prompt-submit", &[]),
+    (
+        "session-start",
+        &["startup", "resume", "clear", "compact", "fork"],
+    ),
+];
+
+/// The matchers that narrow the portable hook event `event`, in the order
+/// the contract lists them; `None` when `event` is no portable event.
+pub fn hook_event_matchers(event: &str) -> Option<&'static [&'static str]> {
+    HOOK_EVENTS
+        .iter()
+        .find(|(portable, _)| *portable == event)
+        .map(|(_, matchers)| *matchers)
+}
+
+/// Longest hook event name a CLI gives, in bytes.
+pub const MAX_HOOK_EVENT_BYTES: usize = 64;
+
+/// Whether `event` is a hook event as the CLIs name them: 1 to
+/// [`MAX_HOOK_EVENT_BYTES`] ASCII letters, digits and `_`.
+pub fn is_cli_hook_event(event: &str) -> bool {
+    !event.is_empty()
+        && event.len() <= MAX_HOOK_EVENT_BYTES
+        && event.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Longest matcher a hooks declaration gives the CLI, in characters.
+const MAX_HOOK_MATCHER_CHARS: usize = 256;
 
 /// Template variable of the user's home directory in a session root.
 const USER_HOME_VARIABLE: &str = "${userHome}";
@@ -259,6 +301,61 @@ pub struct ConfigurationDeclaration {
     /// `edit` writes them; see [`ConfigurationDeclaration::mcp_server_support`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<McpServersDeclaration>,
+    /// What the CLI calls the portable hook events it runs, as `read`
+    /// reports its hooks and `edit` writes them. Without it the library
+    /// gives the agent only hooks named by a CLI's own event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<HooksDeclaration>,
+}
+
+/// The portable hook events of [`HOOK_EVENTS`] a CLI runs, each under the
+/// CLI's own name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HooksDeclaration {
+    /// By portable event; at least one. Two portable events never share a
+    /// CLI event, so a CLI's hook reads back as one portable event.
+    pub events: BTreeMap<String, HookEventDeclaration>,
+}
+
+impl HooksDeclaration {
+    /// What the CLI calls the portable event `event`; `None` when it runs no
+    /// such event.
+    pub fn event(&self, event: &str) -> Option<&HookEventDeclaration> {
+        self.events.get(event)
+    }
+
+    /// The portable event the CLI's event `event` is, with its declaration.
+    pub fn portable(&self, event: &str) -> Option<(&str, &HookEventDeclaration)> {
+        self.events
+            .iter()
+            .find(|(_, declared)| declared.event == event)
+            .map(|(portable, declared)| (portable.as_str(), declared))
+    }
+}
+
+/// One portable hook event as a CLI runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HookEventDeclaration {
+    /// The CLI's own name for the event, as [`is_cli_hook_event`] allows.
+    pub event: String,
+    /// By matcher of the portable event ([`hook_event_matchers`]), the
+    /// CLI's own matcher for it; each distinct. A matcher left out is one
+    /// the CLI cannot narrow the event to.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub matchers: BTreeMap<String, String>,
+}
+
+impl HookEventDeclaration {
+    /// The matcher of the portable event that the CLI's matcher `matcher`
+    /// is.
+    pub fn portable_matcher(&self, matcher: &str) -> Option<&str> {
+        self.matchers
+            .iter()
+            .find(|(_, declared)| declared.as_str() == matcher)
+            .map(|(portable, _)| portable.as_str())
+    }
 }
 
 impl ConfigurationDeclaration {
@@ -974,7 +1071,75 @@ fn check_configuration(configuration: &ConfigurationDeclaration, field: &str) ->
     if let Some(servers) = &configuration.mcp_servers {
         check_mcp_servers(servers, configuration, &format!("{field}.mcpServers"))?;
     }
+    if let Some(hooks) = &configuration.hooks {
+        check_hooks(hooks, configuration, &format!("{field}.hooks"))?;
+    }
     Ok(())
+}
+
+/// Checks `configuration.hooks`: only the events of [`HOOK_EVENTS`], each
+/// under a distinct event of the CLI, and only the matchers each takes, each
+/// under a distinct matcher of the CLI. Distinct names are what lets a
+/// CLI's hook read back as exactly one portable hook.
+fn check_hooks(
+    hooks: &HooksDeclaration,
+    configuration: &ConfigurationDeclaration,
+    field: &str,
+) -> Validation<()> {
+    if configuration.read.is_none() {
+        return Err(invalid(
+            field,
+            "Hook events describe the hooks the read function reports.",
+        ));
+    }
+    if hooks.events.is_empty() {
+        return Err(invalid(
+            format!("{field}.events"),
+            "Hooks declare at least one portable event.",
+        ));
+    }
+    let mut events = BTreeSet::new();
+    for (portable, declared) in &hooks.events {
+        // An unknown key is the manifest's own text: the field stops before
+        // it.
+        let Some(kinds) = hook_event_matchers(portable) else {
+            return Err(invalid(
+                format!("{field}.events"),
+                "A portable hook event is turn-end, after-tool, before-tool, prompt-submit or session-start.",
+            ));
+        };
+        let event_field = format!("{field}.events.{portable}");
+        if !is_cli_hook_event(&declared.event) || !events.insert(declared.event.as_str()) {
+            return Err(invalid(
+                format!("{event_field}.event"),
+                "A portable event is a distinct event of the CLI: 1 to 64 ASCII letters, digits and _.",
+            ));
+        }
+        let mut matchers = BTreeSet::new();
+        for (kind, matcher) in &declared.matchers {
+            if !kinds.contains(&kind.as_str()) {
+                return Err(invalid(
+                    format!("{event_field}.matchers"),
+                    "A tool event is narrowed to shell or edit, a session start to startup, resume, clear, compact or fork; other events take no matcher.",
+                ));
+            }
+            if !is_cli_matcher(matcher) || !matchers.insert(matcher.as_str()) {
+                return Err(invalid(
+                    format!("{event_field}.matchers.{kind}"),
+                    "A matcher is a distinct CLI matcher of 1 to 256 characters without surrounding spaces or control characters.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `matcher` is a CLI's matcher a hooks declaration may give.
+fn is_cli_matcher(matcher: &str) -> bool {
+    !matcher.is_empty()
+        && matcher.trim() == matcher
+        && matcher.chars().count() <= MAX_HOOK_MATCHER_CHARS
+        && !matcher.chars().any(char::is_control)
 }
 
 fn check_mcp_servers(
@@ -1340,6 +1505,9 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration, installers: &[St
         if configuration.read.is_some() {
             entry["configuration"]["mcpServers"] = json!(configuration.mcp_server_support());
         }
+        if let Some(hooks) = &configuration.hooks {
+            entry["configuration"]["hooks"] = json!(hooks);
+        }
     }
     if let Some(icon) = &agent.icon {
         entry["icon"] = json!(icon);
@@ -1454,6 +1622,9 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         }
         if let Some(servers) = &configuration.mcp_servers {
             program["mcpServers"] = json!(servers);
+        }
+        if let Some(hooks) = &configuration.hooks {
+            program["hooks"] = json!(hooks);
         }
         programs.push(program);
     }

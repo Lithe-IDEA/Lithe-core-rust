@@ -694,6 +694,12 @@ and gives each call 10 seconds.
   the staged copy and moves it into place; the backend never writes the real
   file. With `changed: false`, Core reads the file as it is and the change
   must already be there.
+- Hooks stay in the CLI's own terms: `read` reports each hook under the
+  CLI's event and matcher, and a hook `put` or `remove` arrives under them,
+  never with the hook's library name or description. The manifest's
+  [`configuration.hooks`](../../contract/v1/README.md#hooks) maps the
+  portable events the library offers to those names; the backend translates
+  nothing.
 - Both need `agents.configuration`. `read` reads the declared files at the
   paths Core passes, which may be staged copies, and may also read what the
   CLI installed itself, such as its plugins, to report it with

@@ -1,0 +1,106 @@
+{
+  "description": "How the agent library writes a hook into an agent and reads an agent's hooks back (agentLibrary, plan API-45). `portableEvents` are the portable events, in the order `agentLibrary.read` answers them as `portableHookEvents`, each with the matchers that narrow it. `declaration` is an agent's `configuration.hooks` and `hookEvents` the events its `read` lists. Each of `writes` is a library hook's `event` and `matcher` with the hook Core writes into that agent (`written`, without the command and timeout, which go as they are), or the `reason` its `put` is refused with and `stateDetails` gives. `withoutDeclaration` is the reason for a portable hook when the agent's plugin declares no `configuration.hooks`, and `withoutTarget` the reason for any hook when its `read` names no file for hooks. Each of `readsBack` is a hook the agent holds and what `agentLibrary.read` gives it as `portable`, the portable event and matcher it is; `null` gives none, and the hook stays in its CLI's terms. `reasons` is every `reason` a hook has in `stateDetails`. A hook's `name` and `description` stay in the library and are never written.",
+  "portableEvents": [
+    { "event": "turn-end", "matchers": [] },
+    { "event": "after-tool", "matchers": ["shell", "edit"] },
+    { "event": "before-tool", "matchers": ["shell", "edit"] },
+    { "event": "prompt-submit", "matchers": [] },
+    { "event": "session-start", "matchers": ["startup", "resume", "clear", "compact", "fork"] }
+  ],
+  "reasons": [
+    "agentLibrary.noTarget",
+    "agentLibrary.hooksNotDeclared",
+    "agentLibrary.unsupportedEvent",
+    "agentLibrary.unsupportedMatcher"
+  ],
+  "declaration": {
+    "events": {
+      "turn-end": { "event": "TurnEnded" },
+      "before-tool": {
+        "event": "ToolStarting",
+        "matchers": { "shell": "shell_exec", "edit": "file_write|file_patch" }
+      },
+      "after-tool": {
+        "event": "ToolFinished",
+        "matchers": { "shell": "shell_exec", "edit": "file_write|file_patch" }
+      },
+      "session-start": {
+        "event": "SessionOpened",
+        "matchers": { "startup": "new", "resume": "resumed" }
+      }
+    }
+  },
+  "hookEvents": ["TurnEnded", "ToolStarting", "ToolFinished", "SessionOpened", "Notified"],
+  "writes": [
+    {
+      "name": "aPortableEventUnderTheCliName",
+      "hook": { "event": "turn-end" },
+      "written": { "event": "TurnEnded" }
+    },
+    {
+      "name": "aToolEventNarrowedToFileEdits",
+      "hook": { "event": "before-tool", "matcher": "edit" },
+      "written": { "event": "ToolStarting", "matcher": "file_write|file_patch" }
+    },
+    {
+      "name": "aToolEventForEveryTool",
+      "hook": { "event": "after-tool" },
+      "written": { "event": "ToolFinished" }
+    },
+    {
+      "name": "aSessionStartNarrowedToResumes",
+      "hook": { "event": "session-start", "matcher": "resume" },
+      "written": { "event": "SessionOpened", "matcher": "resumed" }
+    },
+    {
+      "name": "aCliEventAsItIs",
+      "hook": { "event": "Notified", "matcher": "idle" },
+      "written": { "event": "Notified", "matcher": "idle" }
+    },
+    {
+      "name": "aPortableEventTheAgentDoesNotRun",
+      "hook": { "event": "prompt-submit" },
+      "reason": "agentLibrary.unsupportedEvent"
+    },
+    {
+      "name": "aStartTheAgentCannotSingleOut",
+      "hook": { "event": "session-start", "matcher": "compact" },
+      "reason": "agentLibrary.unsupportedMatcher"
+    },
+    {
+      "name": "aCliEventTheAgentDoesNotRun",
+      "hook": { "event": "PreCompact" },
+      "reason": "agentLibrary.unsupportedEvent"
+    }
+  ],
+  "withoutDeclaration": {
+    "hook": { "event": "turn-end" },
+    "reason": "agentLibrary.hooksNotDeclared"
+  },
+  "withoutTarget": {
+    "hook": { "event": "turn-end" },
+    "reason": "agentLibrary.noTarget"
+  },
+  "readsBack": [
+    {
+      "hook": { "event": "ToolFinished", "matcher": "shell_exec" },
+      "portable": { "event": "after-tool", "matcher": "shell" }
+    },
+    {
+      "hook": { "event": "TurnEnded" },
+      "portable": { "event": "turn-end" }
+    },
+    {
+      "hook": { "event": "SessionOpened", "matcher": "new" },
+      "portable": { "event": "session-start", "matcher": "startup" }
+    },
+    {
+      "hook": { "event": "ToolFinished", "matcher": "file_read" },
+      "portable": null
+    },
+    {
+      "hook": { "event": "Notified" },
+      "portable": null
+    }
+  ]
+}
