@@ -18,7 +18,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
-| 待合入 | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agentLibrary.serverProcesses` 不再隐藏 Core 自己进程启动的进程：以前 Core 把自己的进程连同它的整棵子树排除在外，而桌面端把 Core 运行在自己的进程里，Agent CLI 由它启动、MCP 服务器又由 CLI 启动，于是 Lithe 启动的 Agent 的服务器全都列不出来。现在只排除正在运行的检查的进程树和 Core 自己的进程本身；`agentLibrary.endServerProcess` 对 Core 自己的进程回答 `agentLibrary.notServerProcess`。宿主命令的参数、回答和错误码不变；没有插件可调用的宿主方法、通知或能力版本变化，四语 SDK 不变。 |
+| [#281](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/281) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agentLibrary.serverProcesses` 不再隐藏 Core 自己进程启动的进程：以前 Core 把自己的进程连同它的整棵子树排除在外，而桌面端把 Core 运行在自己的进程里，Agent CLI 由它启动、MCP 服务器又由 CLI 启动，于是 Lithe 启动的 Agent 的服务器全都列不出来。现在只排除正在运行的检查的进程树和 Core 自己的进程本身；`agentLibrary.endServerProcess` 对 Core 自己的进程回答 `agentLibrary.notServerProcess`。宿主命令的参数、回答和错误码不变；没有插件可调用的宿主方法、通知或能力版本变化，四语 SDK 不变。 |
 
 ## 按协议查首次出现
 
