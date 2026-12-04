@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 /// Everything needed to start a language server, after provider adaptation has
 /// already rewritten the arguments.
+#[derive(Clone, Debug)]
 pub struct LspProcessSpec {
     /// Program to start.
     pub executable: PathBuf,
@@ -95,7 +96,9 @@ pub trait LspProcessLauncher: Send + Sync {
     fn launch(&self, spec: LspProcessSpec) -> Result<LspProcessStreams, CoreError>;
 }
 
-/// Starts language servers as real child processes with piped stdio.
+/// Starts language servers as real child processes with piped stdio: on the
+/// remote workspace host of the current request, if there is one, otherwise
+/// on this machine as [`LocalProcessLauncher`] does.
 pub struct SystemProcessLauncher;
 
 impl LspProcessLauncher for SystemProcessLauncher {
@@ -103,6 +106,20 @@ impl LspProcessLauncher for SystemProcessLauncher {
         if let Some(host) = lithe_workspace::current() {
             return crate::remote_process::launch(host, spec);
         }
+        LocalProcessLauncher.launch(spec)
+    }
+}
+
+/// Starts a child process with piped stdio on this machine, whatever
+/// workspace host the current request names: for a process that belongs to
+/// the user's machine rather than to a workspace, such as an MCP server of
+/// the agent library that a check starts. The child and everything it
+/// starts form one [`ProcessTree`], and the console window stays hidden on
+/// Windows.
+pub struct LocalProcessLauncher;
+
+impl LspProcessLauncher for LocalProcessLauncher {
+    fn launch(&self, spec: LspProcessSpec) -> Result<LspProcessStreams, CoreError> {
         let mut command = language_server_command(&spec);
         command
             .current_dir(&spec.working_directory)

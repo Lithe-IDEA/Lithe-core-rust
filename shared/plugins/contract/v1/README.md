@@ -5146,13 +5146,19 @@ and its `agents` when not empty.
 | `agentLibrary.checkSkillSources` | `{names?}` | `{skills}` |
 | `agentLibrary.reinstallSkill` | `{name, discardEdits?}` | `{name, files, skipped, changed}` |
 | `agentLibrary.removeSkill` | `{name}` | `{unlinked}` |
+| `agentLibrary.checkServer` | `{server, environment?, stderr?}` | `{server, transport, result, durationMs, toolCount, tools, toolsTruncated, …}` |
+| `agentLibrary.serverProcesses` | `{agentTools?}` | `{processes, truncated}` |
+| `agentLibrary.endServerProcess` | `{processID, startKey}` | `{ended}` |
 
 - `save`, `apply`, `createSkill`, `writeSkill`, `importSkill`,
-  `reinstallSkill` and `removeSkill` run only for a request whose origin is
-  the user (`agentLibrary.userActionRequired`): a plugin never changes the
-  library or an agent's configuration. `parseServers` only reads the text
-  it is given (see [Pasted servers](#pasted-servers)); `readSkill` and
-  `checkSkillSources` only read.
+  `reinstallSkill`, `removeSkill`, `checkServer`, `serverProcesses` and
+  `endServerProcess` run only for a request whose origin is the user
+  (`agentLibrary.userActionRequired`): a plugin never changes the library
+  or an agent's configuration, starts or reaches a server, or reads or ends
+  a process. `parseServers` only reads the text it is given (see
+  [Pasted servers](#pasted-servers)); `readSkill` and `checkSkillSources`
+  only read. [Server checks and processes](#server-checks-and-processes)
+  describes the last three of the first list.
 - `revision` is the SHA-256 of `library.json` in lowercase hex, or `empty`
   before the first save. `save` replaces the library only while the file is
   still at `revision` (`agentLibrary.revisionChanged`) and never replaces a
@@ -5767,6 +5773,134 @@ plugin did not report is imported as none, which the user gives before a
 `put`. It is refused as a document's import is: `agentLibrary.notInAgent`,
 `agentLibrary.revisionChanged`, `agentLibrary.itemExists`,
 `agentLibrary.libraryFull` or `agentLibrary.invalidLibrary`.
+
+#### Server checks and processes
+
+The host checks a library server, lists the processes that run library
+servers and ends one, each only when the user asks; Core never checks or
+lists on its own. Core knows no server, agent or CLI by name.
+
+`agentLibrary.checkServer {server, environment?, stderr?}` checks the
+library server named `server` (`agentLibrary.unknownItem`) the way an agent
+connects to it: MCP `initialize`, `notifications/initialized`, then the
+pages of `tools/list`; nothing else is called. It uses the server as the
+library keeps it, every environment variable and header with its value
+(`agentLibrary.valueMissing`). `startupTimeoutSeconds` bounds everything up
+to the `initialize` answer, starting the process or connecting included, and
+`callTimeoutSeconds` all pages of `tools/list` together; each is 30 seconds
+when the server has none and at most 120 seconds. One check of a server
+runs at a time, and at most four checks together
+(`agentLibrary.checkBusy`).
+
+- A `stdio` server is started on this machine, never on a remote workspace
+  host, in the user's home (`userHome` of `agentLibrary.configure`; `PWD`
+  is set to it on macOS and Linux). Its environment is the one Core
+  inherited, then the host's `environment` (such as the login shell's
+  `PATH`; at most 256 variables, names 1–256 bytes without `=` or NUL,
+  values at most 32 KiB without NUL, `agentLibrary.invalidServerEnvironment`),
+  then the server's own variables. Its `command` is looked up as a process
+  start looks it up: a command with a path separator is a path from the home,
+  any other is looked for in each directory of `PATH`, on Windows with each
+  `PATHEXT` extension. The server and every process it starts form one
+  process tree (a process group on macOS and Linux, a Job Object on
+  Windows, without a console window), which Core always ends when the check
+  ends, also when it failed or timed out: it closes the server's input,
+  gives it one second to exit, then ends the tree and waits at most five
+  seconds. Lines of its output that are not JSON are passed over.
+- An `http` (Streamable HTTP) or `sse` server is reached only at a loopback
+  address: `localhost`, `127.0.0.0/8` or `::1`; `localhost` is not looked
+  up, Core tries `127.0.0.1`, then `::1`. Any other host answers
+  `unsupported` with `reason: "remoteAddress"` and an `https` URL at a
+  loopback address `reason: "secureConnection"`, both without a byte sent.
+  Requests carry the server's headers, except those Core sets itself
+  (`Host`, `Accept`, `Content-Type`, `Content-Length`, `Connection`,
+  `Transfer-Encoding`, `Mcp-Session-Id`, `MCP-Protocol-Version`). An `http`
+  server's session is ended with `DELETE` when the check ends; an `sse`
+  server's stream must name its endpoint on the same scheme, host and port.
+
+The answer:
+
+| Field | Meaning |
+| --- | --- |
+| `server`, `transport` | The server checked. |
+| `result` | `ok`, `startFailed`, `exited`, `unreachable`, `timedOut`, `handshakeFailed`, `protocolError` or `unsupported`. |
+| `step` | Where a failure stopped: `start`, `connect`, `endpoint` (an `sse` server's endpoint), `initialize` or `toolsList`. |
+| `reason` | For `startFailed`, `notFound` (no such program) or `refused` (the system did not start it); for `unsupported`, `remoteAddress` or `secureConnection`. |
+| `exitCode` | For `exited`, the process's exit code when it had one. |
+| `httpStatus`, `rpcCode` | For `handshakeFailed` and `protocolError`, the HTTP status or JSON-RPC error code the server answered. |
+| `durationMs` | How long the check took, cleanup included. |
+| `protocolVersion`, `serverInfo` | What the server answered `initialize` with: `{name?, version?}`, each at most 128 characters without control characters. |
+| `toolCount` | Every tool the pages read held. |
+| `tools` | At most 500 `{name, description?, disabled?}` in the server's order, each `name` a valid `disabledTools` name; `description` is the first paragraph of the tool's description, or its title, on one line and at most 500 characters; `disabled: true` when the library's `disabledTools` holds the name. |
+| `toolsTruncated` | Tools were left out of `tools`: more than 500, a name `disabledTools` cannot hold, more than ten pages, or a later page refused. |
+| `unlistedDisabledTools` | Only for `ok` with every tool listed: the names `disabledTools` holds that the server did not list. |
+| `cleanupFailed` | `true` when the server's process tree could not all be ended; processes of it may still run. |
+| `stderr` | Only for `stderr: true` and a `stdio` server that wrote something: `{text, truncated}`, see below. |
+
+`handshakeFailed` is a JSON-RPC error or HTTP error status for
+`initialize`, or an HTTP error status for an `sse` server's stream (step
+`connect`); `protocolError` is an answer that is not MCP: no JSON-RPC
+message, an `initialize` result without `protocolVersion`, a refused first
+page of `tools/list`, an HTTP error status after the handshake, or an `sse`
+endpoint elsewhere. A server without `tools/list` (JSON-RPC `-32601`) is
+`ok` with no tools. The host edits `disabledTools` from `tools` and saves it
+with `agentLibrary.save`; the check changes nothing.
+
+What a server writes to its standard error is its own text and may quote any
+value it was given, so the answer carries it only on request, and never a
+log. `stderr.text` is the end of it, at most the last 8 KiB the server
+wrote, starting at a full line, without terminal escape sequences or other
+control characters, with each value of the server's variables and of the
+host's `environment` replaced by `[redacted]` (a value shorter than 4 bytes
+only where it stands as a whole word), then at most the last 8 lines that
+are not blank, each at most 256 characters, 2 KiB in all; `truncated` says
+something was left out. Values are replaced before anything is cut, so no
+cut leaves part of one; a value the server read from anywhere else, such as
+a file, is not known and not replaced.
+
+`agentLibrary.serverProcesses {agentTools?}` lists the processes of this
+machine whose command line starts a library `stdio` server, read through
+the system's own interfaces (libproc and `sysctl` on macOS, `/proc` on
+Linux, Tool Help and `NtQueryInformationProcess` on Windows; no other
+program runs); another system is `agentLibrary.processesUnsupported`, and a
+table that cannot be read `agentLibrary.processTableUnreadable`. A command
+line starts a server when, compared word by word (each argument split at
+whitespace, double quotes dropped, so `cmd /c "npx -y pkg"` and
+`sh -c "npx -y pkg"` read like `npx -y pkg`), it ends with the server's
+`args` and, before them, names the server's program by its file name (on
+Windows ignoring case and a `PATHEXT` extension). A server without `args`
+matches only a command line whose last word names its program. Of the
+processes of one tree that start the same server only the topmost is
+listed. Core's own process and the processes of a running check are never
+listed. At most 256 processes; `truncated` says there were more.
+
+Each of `processes` is `{processID, startKey, startedAtMs?, servers,
+descendants, parent?, agent?}`: `startKey` is the process's start as the
+system keeps it, a decimal string that with `processID` names this process
+alone; `servers` the names of the library servers it starts; `descendants`
+how many processes it started, and they started; `parent` `{processID,
+name?}`, `name` the file name of its program. `agent` `{pluginID, agentID,
+session?}` names, when it can be told, the agent whose CLI started it: a
+running session's CLI among the processes that started it gives that
+agent and `session`; otherwise the nearest of them that runs a tool in
+`agentTools` (at most 256 `{pluginID, agentID, path}`, the tool paths the
+host resolved, each 1–4096 bytes, else `agents.invalidPayload`): its
+program is the tool or the file the tool links to, or one of its first two
+command-line words is or has the tool's file name.
+
+`agentLibrary.endServerProcess {processID, startKey}` reads the table again
+and ends the process with every process it started, after the host asked
+the user. The process must still run (`agentLibrary.processGone`) and be one
+`serverProcesses` lists or a descendant of one
+(`agentLibrary.notServerProcess`); a `startKey` that is not a decimal
+number is `agents.invalidPayload`. On macOS and Linux each is asked to end
+(`SIGTERM`) and those still running after two seconds are killed
+(`SIGKILL`); on Windows each is terminated. Core waits at most five seconds
+until none runs (`agentLibrary.processEndTimedOut`); a process the system
+does not let Core end, such as another account's, is
+`agentLibrary.processEndRefused`. A process is signalled only while it is
+still the process the ID and start name, so a later process that got the ID
+is never ended. `ended` is how many were running when ending began.
 
 #### Found items
 
@@ -7134,6 +7268,16 @@ agents to be in a plan.
   for a group. None of them carries a model, provider, plan name, URL,
   variable name, label, key or backup content, nor the value of a server's
   environment variable or header.
+- A server check logs `agent.library.server_check_finished` (`ok` or
+  `unsupported`, with the tool count) or `agent.library.server_check_failed`
+  (result and step), and `agent.library.server_check_cleanup_failed` when
+  its process tree could not all be ended; the list of server processes logs
+  `agent.library.server_process_scan_finished` (count), and ending one
+  `agent.library.server_process_end_finished` (servers and processes) or
+  `agent.library.server_process_end_failed` (refusal code). They name the
+  server by its index in the library's `mcpServers` and carry the
+  transport, result, step, counts and durations, never a name, command,
+  argument, URL, header, process ID, path or value, nor what a server wrote.
 
 ### Privacy and logging
 

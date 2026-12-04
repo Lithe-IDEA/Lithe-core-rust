@@ -1,0 +1,18 @@
+[package]
+name = "lithe-mcp-probe"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Checks an MCP server the way an agent connects to it, on this machine only, and tells which running processes start one"
+publish = false
+
+[features]
+# Exposes the scripted MCP server that lithe-agent-runtime's tests drive.
+test-support = []
+
+[dependencies]
+lithe-lsp-transport = { path = "../lsp-transport" }
+lithe-platform = { path = "../platform" }
+lithe-protocol = { path = "../protocol" }
+serde_json = "1.0"
+url = "2.5"

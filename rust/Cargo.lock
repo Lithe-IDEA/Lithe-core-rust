@@ -944,6 +944,7 @@ dependencies = [
  "lithe-diagnostics",
  "lithe-lsp-engine",
  "lithe-lsp-transport",
+ "lithe-mcp-probe",
  "lithe-platform",
  "lithe-plugin-agents",
  "lithe-plugin-manifest",
@@ -1295,6 +1296,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lithe-mcp-probe"
+version = "0.1.0"
+dependencies = [
+ "lithe-lsp-transport",
+ "lithe-platform",
+ "lithe-protocol",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "lithe-network"
 version = "0.1.0"
 dependencies = [
@@ -1317,7 +1329,9 @@ dependencies = [
  "libc",
  "lithe-git-host",
  "lithe-lsp-transport",
+ "lithe-mcp-probe",
  "lithe-platform",
+ "serde_json",
  "windows-sys",
 ]
 

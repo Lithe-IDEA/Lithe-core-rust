@@ -326,6 +326,15 @@ pub enum AgentsCommand {
     LibraryReinstallSkill,
     /// Removes a library skill and its links (`agentLibrary.removeSkill`).
     LibraryRemoveSkill,
+    /// Starts or reaches a library MCP server and lists its tools
+    /// (`agentLibrary.checkServer`).
+    LibraryCheckServer,
+    /// Lists the processes that run library MCP servers
+    /// (`agentLibrary.serverProcesses`).
+    LibraryServerProcesses,
+    /// Ends a process that runs a library MCP server, with its descendants
+    /// (`agentLibrary.endServerProcess`).
+    LibraryEndServerProcess,
     /// Reads each agent's model, providers and profiles (`agentProviders.read`).
     ProvidersRead,
     /// Applies one declared model or provider change (`agentProviders.apply`).
@@ -412,6 +421,9 @@ impl AgentsCommand {
             Self::LibraryCheckSkillSources => "agentLibrary.checkSkillSources",
             Self::LibraryReinstallSkill => "agentLibrary.reinstallSkill",
             Self::LibraryRemoveSkill => "agentLibrary.removeSkill",
+            Self::LibraryCheckServer => "agentLibrary.checkServer",
+            Self::LibraryServerProcesses => "agentLibrary.serverProcesses",
+            Self::LibraryEndServerProcess => "agentLibrary.endServerProcess",
             Self::ProvidersRead => "agentProviders.read",
             Self::ProvidersApply => "agentProviders.apply",
             Self::ProvidersRestore => "agentProviders.restore",
@@ -1474,6 +1486,13 @@ impl CoreCommand {
                 Some(Self::Agents(AgentsCommand::LibraryReinstallSkill))
             }
             "agentLibrary.removeSkill" => Some(Self::Agents(AgentsCommand::LibraryRemoveSkill)),
+            "agentLibrary.checkServer" => Some(Self::Agents(AgentsCommand::LibraryCheckServer)),
+            "agentLibrary.serverProcesses" => {
+                Some(Self::Agents(AgentsCommand::LibraryServerProcesses))
+            }
+            "agentLibrary.endServerProcess" => {
+                Some(Self::Agents(AgentsCommand::LibraryEndServerProcess))
+            }
             "agentProviders.read" => Some(Self::Agents(AgentsCommand::ProvidersRead)),
             "agentProviders.apply" => Some(Self::Agents(AgentsCommand::ProvidersApply)),
             "agentProviders.restore" => Some(Self::Agents(AgentsCommand::ProvidersRestore)),

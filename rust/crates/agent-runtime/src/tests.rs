@@ -6,7 +6,7 @@
 //! process starts. Every wait has its own deadline, and a harness that is
 //! dropped ends its sessions and waits, bounded, for them to finish.
 
-use crate::backend::BackendLink;
+use crate::backend::{BackendLink, ProcessTable};
 use crate::{Host, Runtime};
 use lithe_diagnostics::core_events::capture;
 use lithe_lsp_engine::agent_host::{AgentBackend, AgentCallFailure, AgentHost, AgentHostFailure};
@@ -284,6 +284,55 @@ struct FakeLink {
     /// A notification method the backend refuses, as a backend that stopped.
     refused: Mutex<Option<&'static str>>,
     launcher: Arc<RecordingLauncher>,
+    /// What starts the servers library checks run.
+    check_launcher: Mutex<Arc<dyn LspProcessLauncher>>,
+    processes: Arc<FakeProcesses>,
+}
+
+/// A process table a test writes, and the processes it was asked to end.
+#[derive(Default)]
+struct FakeProcesses {
+    table: Mutex<Vec<lithe_platform::processes::ProcessRecord>>,
+    /// The process IDs of each `end`, in the order given.
+    ended: Mutex<Vec<Vec<u32>>>,
+    /// How `snapshot` fails, when it does.
+    unreadable: Mutex<Option<std::io::ErrorKind>>,
+    /// How `end` fails, when it does: refused, or timed out.
+    end_failure: Mutex<Option<bool>>,
+}
+
+impl ProcessTable for FakeProcesses {
+    fn snapshot(&self) -> std::io::Result<Vec<lithe_platform::processes::ProcessRecord>> {
+        if let Some(kind) = *self.unreadable.lock().unwrap() {
+            return Err(kind.into());
+        }
+        Ok(self.table.lock().unwrap().clone())
+    }
+
+    fn end(
+        &self,
+        processes: &[&lithe_platform::processes::ProcessRecord],
+        _grace: Duration,
+        _timeout: Duration,
+    ) -> Result<usize, lithe_platform::processes::EndFailure> {
+        use lithe_platform::processes::EndFailure;
+        match *self.end_failure.lock().unwrap() {
+            Some(true) => {
+                return Err(EndFailure::Refused(
+                    std::io::ErrorKind::PermissionDenied.into(),
+                ))
+            }
+            Some(false) => return Err(EndFailure::TimedOut),
+            None => {}
+        }
+        let ids: Vec<u32> = processes.iter().map(|record| record.process_id).collect();
+        self.table
+            .lock()
+            .unwrap()
+            .retain(|record| !ids.contains(&record.process_id));
+        self.ended.lock().unwrap().push(ids);
+        Ok(processes.len())
+    }
 }
 
 impl FakeLink {
@@ -296,6 +345,10 @@ impl FakeLink {
             notices_changed: Condvar::new(),
             refused: Mutex::new(None),
             launcher: Arc::new(RecordingLauncher::default()),
+            check_launcher: Mutex::new(Arc::new(lithe_mcp_probe::scripted::ScriptedLauncher::new(
+                lithe_mcp_probe::scripted::Script::serving(Vec::new()),
+            ))),
+            processes: Arc::new(FakeProcesses::default()),
         })
     }
 
@@ -457,6 +510,14 @@ impl BackendLink for FakeLink {
 
     fn launcher(&self) -> Arc<dyn LspProcessLauncher> {
         self.launcher.clone()
+    }
+
+    fn local_launcher(&self) -> Arc<dyn LspProcessLauncher> {
+        self.check_launcher.lock().unwrap().clone()
+    }
+
+    fn processes(&self) -> Arc<dyn ProcessTable> {
+        self.processes.clone()
     }
 }
 

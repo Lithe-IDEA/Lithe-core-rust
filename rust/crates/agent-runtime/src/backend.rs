@@ -5,14 +5,19 @@
 //! lock held, so a runtime lock held across an engine call could deadlock.
 
 use lithe_lsp_engine::agent_host::{self, AgentCallFailure};
-use lithe_lsp_transport::process::{LspProcessLauncher, SystemProcessLauncher};
+use lithe_lsp_transport::process::{
+    LocalProcessLauncher, LspProcessLauncher, SystemProcessLauncher,
+};
+use lithe_platform::processes::{self, EndFailure, ProcessRecord};
 use lithe_protocol::CoreError;
 use serde_json::Value;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The plugin backends and process launcher the runtime uses. The engine
-/// implements it in production; tests replace it.
+/// The plugin backends, process launchers and process table the runtime
+/// uses. The engine and the system implement it in production; tests
+/// replace it.
 pub(crate) trait BackendLink: Send + Sync {
     /// The ready backend session of `plugin_id` that serves `function_id`.
     fn session_for(
@@ -37,6 +42,46 @@ pub(crate) trait BackendLink: Send + Sync {
 
     /// Starts agent CLI processes.
     fn launcher(&self) -> Arc<dyn LspProcessLauncher>;
+
+    /// Starts the MCP servers a library check runs: always on this machine,
+    /// whatever workspace host the calling thread works for.
+    fn local_launcher(&self) -> Arc<dyn LspProcessLauncher>;
+
+    /// The processes of this machine.
+    fn processes(&self) -> Arc<dyn ProcessTable>;
+}
+
+/// The processes of this machine, as [`lithe_platform::processes`] reads
+/// and ends them.
+pub(crate) trait ProcessTable: Send + Sync {
+    /// Every process the system shows this account.
+    fn snapshot(&self) -> io::Result<Vec<ProcessRecord>>;
+
+    /// Ends `processes` and waits until none runs; how many were running.
+    fn end(
+        &self,
+        processes: &[&ProcessRecord],
+        grace: Duration,
+        timeout: Duration,
+    ) -> Result<usize, EndFailure>;
+}
+
+/// The system's own process table.
+pub(crate) struct SystemProcesses;
+
+impl ProcessTable for SystemProcesses {
+    fn snapshot(&self) -> io::Result<Vec<ProcessRecord>> {
+        processes::snapshot()
+    }
+
+    fn end(
+        &self,
+        processes: &[&ProcessRecord],
+        grace: Duration,
+        timeout: Duration,
+    ) -> Result<usize, EndFailure> {
+        processes::end(processes, grace, timeout)
+    }
 }
 
 /// The engine's plugin backends and real child processes.
@@ -69,5 +114,13 @@ impl BackendLink for EngineLink {
 
     fn launcher(&self) -> Arc<dyn LspProcessLauncher> {
         Arc::new(SystemProcessLauncher)
+    }
+
+    fn local_launcher(&self) -> Arc<dyn LspProcessLauncher> {
+        Arc::new(LocalProcessLauncher)
+    }
+
+    fn processes(&self) -> Arc<dyn ProcessTable> {
+        Arc::new(SystemProcesses)
     }
 }

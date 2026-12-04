@@ -14,10 +14,13 @@ hosts = ["macos", "windows"]
 [dependencies]
 # The fixture program runs the real AskPass helper.
 lithe-git-host = { path = "../git-host" }
+# The MCP fixture reads its own start and speaks JSON.
+lithe-platform = { path = "../platform" }
+serde_json = "1.0"
 
 [dev-dependencies]
 lithe-lsp-transport = { path = "../lsp-transport" }
-lithe-platform = { path = "../platform" }
+lithe-mcp-probe = { path = "../mcp-probe" }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

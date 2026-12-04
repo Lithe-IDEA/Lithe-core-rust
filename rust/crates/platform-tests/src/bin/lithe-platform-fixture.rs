@@ -5,12 +5,14 @@
 //! end a fixture does not leave it running.
 
 use lithe_platform_tests::{
-    Mode, ECHO_FILE_ENV, FAILURE_ERROR, FAILURE_EXIT_CODE, FAILURE_OUTPUT, LIFETIME_EXIT_CODE,
-    LIFETIME_LIMIT, READY_PREFIX, STREAM_DURATION, STREAM_LINE,
+    process_mark, ready_process_id, McpBehavior, Mode, ECHO_FILE_ENV, FAILURE_ERROR,
+    FAILURE_EXIT_CODE, FAILURE_OUTPUT, LIFETIME_EXIT_CODE, LIFETIME_LIMIT, MCP_EXIT_CODE,
+    MCP_SECRET_ENV, MCP_TOOL, READY_PREFIX, STREAM_DURATION, STREAM_LINE,
 };
+use serde_json::{json, Value};
 use std::ffi::OsString;
-use std::io::{self, Write};
-use std::process::{Command, ExitCode};
+use std::io::{self, BufRead, BufReader, Write};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Instant;
 
 fn main() -> ExitCode {
@@ -37,6 +39,8 @@ fn main() -> ExitCode {
         }
         Mode::EchoArguments => echo(arguments),
         Mode::AskPass => askpass(arguments),
+        Mode::McpServer => mcp_server(arguments),
+        Mode::Linger => linger(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -100,4 +104,106 @@ fn askpass(mut arguments: impl Iterator<Item = OsString>) -> ! {
         .map(|prompt| prompt.to_string_lossy().into_owned())
         .unwrap_or_default();
     std::process::exit(lithe_git_host::authentication::helper_main(&prompt));
+}
+
+fn linger() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    writeln!(output, "{READY_PREFIX}{}", std::process::id())?;
+    output.flush()?;
+    drop(output);
+    // Ends at the lifetime limit unless something ends it first.
+    std::thread::sleep(LIFETIME_LIMIT);
+    Ok(())
+}
+
+/// The [`process_mark`] of the running process `process_id`, read from the
+/// system's process table.
+fn mark(process_id: u32) -> io::Result<String> {
+    let table = lithe_platform::processes::snapshot()?;
+    let record = table
+        .iter()
+        .find(|record| record.process_id == process_id)
+        .ok_or_else(|| io::Error::other("the process is not in the table"))?;
+    Ok(process_mark(process_id, record.start.key))
+}
+
+/// Starts a [`Mode::Linger`] child and waits until it runs. Its standard
+/// streams are its own, so it outlives this process unless it is ended.
+fn start_lingering_child() -> io::Result<Child> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg(Mode::Linger.name())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let output = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("no output"))?;
+    let mut line = String::new();
+    BufReader::new(output).read_line(&mut line)?;
+    if ready_process_id(&line) != Some(child.id()) {
+        return Err(io::Error::other("the child did not report that it runs"));
+    }
+    Ok(child)
+}
+
+fn mcp_server(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let behavior = arguments
+        .next()
+        .and_then(|name| name.into_string().ok())
+        .and_then(|name| McpBehavior::from_name(&name))
+        .ok_or_else(|| io::Error::other("unknown MCP behavior"))?;
+    let tree = matches!(behavior, McpBehavior::Tree | McpBehavior::TreeSilent);
+    let mut server_info = json!({ "name": "fixture", "version": "1" });
+    // Kept, never waited for: the child is ended with this process's tree.
+    let _child = if tree {
+        let child = start_lingering_child()?;
+        server_info = json!({
+            "name": mark(std::process::id())?,
+            "version": mark(child.id())?,
+        });
+        Some(child)
+    } else {
+        None
+    };
+    let answer = |id: &Value, result: Value| -> io::Result<()> {
+        let mut output = io::stdout().lock();
+        // A log line first, as servers write: a client passes it over.
+        writeln!(output, "fixture log line")?;
+        writeln!(
+            output,
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": id, "result": result })
+        )?;
+        output.flush()
+    };
+    for line in io::stdin().lock().lines() {
+        let Ok(message) = serde_json::from_str::<Value>(&line?) else {
+            continue;
+        };
+        match message["method"].as_str() {
+            Some("initialize") => {
+                if behavior == McpBehavior::Exit {
+                    std::process::exit(MCP_EXIT_CODE);
+                }
+                let secret = std::env::var(MCP_SECRET_ENV).unwrap_or_default();
+                eprintln!("starting with secret {secret}");
+                answer(
+                    &message["id"],
+                    json!({
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": server_info,
+                    }),
+                )?;
+            }
+            Some("tools/list") if behavior != McpBehavior::TreeSilent => answer(
+                &message["id"],
+                json!({ "tools": [{ "name": MCP_TOOL, "description": "Echoes its input." }] }),
+            )?,
+            _ => {}
+        }
+    }
+    Ok(())
 }

@@ -12,6 +12,7 @@ lithe-agent-sessions = { path = "../agent-sessions" }
 lithe-diagnostics = { path = "../diagnostics" }
 lithe-lsp-engine = { path = "../lsp-engine" }
 lithe-lsp-transport = { path = "../lsp-transport" }
+lithe-mcp-probe = { path = "../mcp-probe" }
 lithe-platform = { path = "../platform" }
 lithe-plugin-agents = { path = "../plugin-agents" }
 lithe-plugin-manifest = { path = "../plugin-manifest" }
@@ -27,3 +28,4 @@ url = "2.5"
 [dev-dependencies]
 lithe-diagnostics = { path = "../diagnostics", features = ["test-support"] }
 lithe-lsp-transport = { path = "../lsp-transport", features = ["test-support"] }
+lithe-mcp-probe = { path = "../mcp-probe", features = ["test-support"] }

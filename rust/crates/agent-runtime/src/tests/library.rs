@@ -2,7 +2,8 @@
 //! staged copy the synthetic plugin edits, instructions, skills and grants;
 //! the `servers` tests cover server fields, values, imports, found groups
 //! and pasted text; the `documents` tests subagents, commands and rules,
-//! and the `environment` tests environment variables.
+//! and the `environment` tests environment variables, the `health` tests server checks and the `processes`
+//! tests the processes that run library servers.
 
 use super::*;
 
@@ -905,8 +906,10 @@ fn malformed_requests_and_a_damaged_library_file_are_refused_each_with_its_own_c
 mod backups;
 mod documents;
 mod environment;
+mod health;
 mod hooks;
 mod instructions;
 mod plans;
+mod processes;
 mod servers;
 mod skills;

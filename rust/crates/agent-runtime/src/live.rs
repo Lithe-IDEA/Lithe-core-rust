@@ -174,6 +174,15 @@ impl LiveSession {
     }
 }
 
+/// The CLI process of a running session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionProcess {
+    pub process_id: u32,
+    pub plugin_id: String,
+    pub agent_id: String,
+    pub session: String,
+}
+
 /// Every running session and the events the host reads.
 #[derive(Default)]
 pub(crate) struct Live {
@@ -206,6 +215,22 @@ impl Live {
             .values()
             .filter(|session| session.plugin_id == plugin_id && session.agent_id == agent_id)
             .count()
+    }
+
+    /// The CLI process of each running session whose system gives its ID,
+    /// for the library's process list to tell which agent started a server.
+    pub(crate) fn processes(&self) -> Vec<SessionProcess> {
+        self.lock()
+            .values()
+            .filter_map(|session| {
+                Some(SessionProcess {
+                    process_id: session.handle.process_id()?,
+                    plugin_id: session.plugin_id.clone(),
+                    agent_id: session.agent_id.clone(),
+                    session: session.id.clone(),
+                })
+            })
+            .collect()
     }
 
     /// The running sessions, for a host that opens its agent view again.
@@ -752,23 +777,28 @@ fn launch_failure_code(code: &str) -> &'static str {
 }
 
 fn check_environment(environment: &BTreeMap<String, String>) -> Result<(), CoreError> {
-    let valid = environment.len() <= MAX_ENVIRONMENT_VARIABLES
+    if is_valid_environment(environment) {
+        return Ok(());
+    }
+    Err(refusal(
+        ErrorCode::InvalidRequest,
+        "agents.invalidEnvironment",
+        "The environment for the agent CLI is invalid.",
+    ))
+}
+
+/// Whether `environment`, variables the host adds to a process Core starts,
+/// is within the bounds Core takes: at most 256 variables, each name 1–256
+/// bytes without `=` or NUL and each value at most 32 KiB without NUL.
+pub(crate) fn is_valid_environment(environment: &BTreeMap<String, String>) -> bool {
+    environment.len() <= MAX_ENVIRONMENT_VARIABLES
         && environment.iter().all(|(name, value)| {
             !name.is_empty()
                 && name.len() <= 256
                 && !name.contains(['=', '\0'])
                 && value.len() <= MAX_ENVIRONMENT_VALUE_BYTES
                 && !value.contains('\0')
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(refusal(
-            ErrorCode::InvalidRequest,
-            "agents.invalidEnvironment",
-            "The environment for the agent CLI is invalid.",
-        ))
-    }
+        })
 }
 
 #[cfg(test)]

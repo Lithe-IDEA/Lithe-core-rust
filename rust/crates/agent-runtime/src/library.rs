@@ -68,6 +68,12 @@
 //! library does not, grouped (`found` module). `agentLibrary.parseServers`
 //! reads servers out of JSON the user pasted (`paste` module).
 //!
+//! `agentLibrary.checkServer` starts or reaches a library server the way an
+//! agent does and lists its tools (`health` module);
+//! `agentLibrary.serverProcesses` and `agentLibrary.endServerProcess` list
+//! the processes of this machine that run a library server and end one the
+//! user chose (`processes` module).
+//!
 //! Logs carry plugin and agent IDs, categories, counts and codes, never
 //! names, commands, paths, text or a variable's value.
 
@@ -75,10 +81,12 @@ mod backups;
 mod documents;
 mod environment;
 mod found;
+mod health;
 mod hooks;
 mod instructions;
 mod paste;
 mod plans;
+mod processes;
 mod providers;
 mod saved;
 mod servers;
@@ -165,6 +173,8 @@ pub(crate) struct Library {
     writing: Mutex<()>,
     /// The models each agent's plugin last listed.
     catalogs: providers::Catalogs,
+    /// The server checks running now.
+    checks: health::Checks,
 }
 
 // ---------------------------------------------------------------------------

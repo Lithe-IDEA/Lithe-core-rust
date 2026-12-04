@@ -1340,6 +1340,151 @@
       },
       "rate": 60,
       "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.server_check_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "A library MCP server check finished: the server answered, or Lithe does not check it",
+      "fields": {
+        "server": {
+          "type": "int",
+          "required": true,
+          "description": "Index of the server in the library's mcpServers; never its name, command, arguments, URL or values"
+        },
+        "transport": {
+          "type": "token",
+          "required": true,
+          "description": "Transport of the server: stdio, http or sse"
+        },
+        "result": {
+          "type": "token",
+          "required": true,
+          "description": "ok, or unsupported for an http or sse server that is not at a loopback address or uses https"
+        },
+        "tools": {
+          "type": "int",
+          "required": true,
+          "description": "Tools the server listed"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the check took, cleanup included"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.server_check_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A library MCP server check failed",
+      "fields": {
+        "server": {
+          "type": "int",
+          "required": true,
+          "description": "Index of the server in the library's mcpServers; never its name, command, arguments, URL or values"
+        },
+        "transport": {
+          "type": "token",
+          "required": true,
+          "description": "Transport of the server: stdio, http or sse"
+        },
+        "result": {
+          "type": "token",
+          "required": true,
+          "description": "startFailed, exited, unreachable, timedOut, handshakeFailed or protocolError"
+        },
+        "step": {
+          "type": "token",
+          "required": true,
+          "description": "Step the check stopped at: start, connect, endpoint, initialize or toolsList"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the check took, cleanup included"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.server_check_cleanup_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A checked MCP server's processes could not all be ended, and some may still run",
+      "fields": {
+        "server": {
+          "type": "int",
+          "required": true,
+          "description": "Index of the server in the library's mcpServers; never its name, command, arguments, URL or values"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.server_process_scan_finished",
+      "channel": "agent",
+      "level": "debug",
+      "message": "Processes running library MCP servers were listed",
+      "fields": {
+        "processes": {
+          "type": "int",
+          "required": true,
+          "description": "Processes found running a library server, topmost of each tree"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.server_process_end_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "A process running a library MCP server was ended with its descendants at the user's request",
+      "fields": {
+        "servers": {
+          "type": "int",
+          "required": true,
+          "description": "Library servers the process ran"
+        },
+        "processes": {
+          "type": "int",
+          "required": true,
+          "description": "Processes of the tree that were running when ending began"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.server_process_end_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "Ending a process that runs a library MCP server was refused or failed",
+      "fields": {
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentLibrary.processEndRefused; never a command line, path or process ID"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
     }
   ]
 }

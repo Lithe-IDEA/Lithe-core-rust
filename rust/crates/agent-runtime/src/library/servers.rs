@@ -63,7 +63,7 @@ pub(super) enum Transport {
 
 impl Transport {
     /// The transport as the manifest's `mcpServers.transports` names it.
-    fn token(self) -> &'static str {
+    pub(super) fn token(self) -> &'static str {
         match self {
             Transport::Stdio => "stdio",
             Transport::Http => "http",
@@ -97,6 +97,12 @@ impl SecretValue {
     /// [`MAX_VALUE_BYTES`] without NUL.
     pub(super) fn is_valid_environment(&self) -> bool {
         self.is_valid(Place::Environment)
+    }
+
+    /// The value itself, for a check that starts or reaches the server with
+    /// it and for the summary of its standard error that leaves it out.
+    pub(super) fn reveal(&self) -> &str {
+        &self.0
     }
 
     /// At most [`MAX_VALUE_BYTES`] without NUL; a header value also has no
