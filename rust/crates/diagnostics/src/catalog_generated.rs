@@ -393,6 +393,22 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "agent.records.excerpts_failed",
+        channel: "agent",
+        level: LogLevel::Warn,
+        message: "Agent session excerpts could not be read through the plugin; the answer has none for them",
+        fields: &[
+            FieldMetadata { name: "agent", field_type: FieldType::Id, required: true, description: "Agent ID the plugin declares, whose session files hold the ranges", reason: None },
+            FieldMetadata { name: "plugin", field_type: FieldType::Id, required: true, description: "Validated plugin identity whose session read function failed", reason: None },
+            FieldMetadata { name: "purpose", field_type: FieldType::Token, required: true, description: "What the excerpts were for: snippets (agentSessions.search) or previews (agentSessions.calls)", reason: None },
+            FieldMetadata { name: "ranges", field_type: FieldType::Int, required: true, description: "Recorded ranges left without text for this plugin, agent and reason in one command", reason: None },
+            FieldMetadata { name: "reason", field_type: FieldType::Token, required: true, description: "Stable refusal code, such as agentSessions.readFailed or agentSessions.invalidRead; never a path or session text", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
         id: "agent.records.inspected",
         channel: "agent",
         level: LogLevel::Info,

@@ -92,8 +92,10 @@ const RATE_FILE: &str = "rate-limits.json";
 
 const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 
+mod excerpts;
 mod export;
 pub(crate) mod history;
+mod previews;
 mod resume;
 mod snippets;
 mod subagents;
@@ -1280,8 +1282,9 @@ impl Records {
 
     /// `agentSessions.calls`: one page of the readable agents' calls for the
     /// host's request table, most recent first, each with what it would cost
-    /// at API prices, its cache hit rate and its output speed. `total` counts
-    /// every call the filter keeps.
+    /// at API prices, its cache hit rate and its output speed, and with
+    /// `previews` the start of its prompt. `total` counts every call the
+    /// filter keeps.
     pub fn calls(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1315,6 +1318,9 @@ impl Records {
             #[serde(default)]
             offset: usize,
             limit: usize,
+            /// Read the start of each call's prompt through its plugin.
+            #[serde(default)]
+            previews: bool,
         }
         let request: CallsRequest = crate::decode(payload)?;
         if request.limit == 0 || request.limit > MAX_CALLS_PAGE || request.offset > MAX_CALLS_OFFSET
@@ -1375,12 +1381,25 @@ impl Records {
             })?;
         }
         let windows = ContextWindows::of(runtime, &filter.agents);
+        let page: Vec<CallEntry> = newest.into_iter().rev().skip(request.offset).collect();
+        // The plugin reads the prompts after the cache is let go.
+        let mut previews = if request.previews {
+            self.previews(runtime, &page)
+        } else {
+            Vec::new()
+        };
+        previews.resize(page.len(), None);
         let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
-        let calls: Vec<Value> = newest
+        let calls: Vec<Value> = page
             .into_iter()
-            .rev()
-            .skip(request.offset)
-            .map(|entry| call_row(entry, prices.as_ref(), &windows))
+            .zip(previews)
+            .map(|(entry, preview)| {
+                let mut row = call_row(entry, prices.as_ref(), &windows);
+                if let Some(preview) = preview {
+                    row["promptPreview"] = json!(preview);
+                }
+                row
+            })
             .collect();
         Ok(json!({ "calls": calls, "total": total }))
     }
@@ -1743,9 +1762,11 @@ fn call_context(entry: &CallEntry, windows: &ContextWindows) -> Option<Value> {
 }
 
 /// One row of `agentSessions.calls`: the call as the cache holds it, the agent
-/// split into plugin and agent IDs, and what Core derives from it. `cost` is
-/// absent without a price for the model or without the input and output
-/// counts; `cacheHitRate` is absent when the call reports no cache count.
+/// split into plugin and agent IDs, the cache's reading of the call's file
+/// (`readBytes`, `generation`) that `agentSessions.page` takes to show the
+/// call, and what Core derives from it. `cost` is absent without a price for
+/// the model or without the input and output counts; `cacheHitRate` is absent
+/// when the call reports no cache count.
 /// `generation` and `size` are those `agentSessions.page` takes to open the
 /// file round `call.range`.
 fn call_row(entry: CallEntry, prices: Option<&PriceTable>, windows: &ContextWindows) -> Value {
@@ -1776,6 +1797,8 @@ fn call_row(entry: CallEntry, prices: Option<&PriceTable>, windows: &ContextWind
     let mut row = json!({
         "agent": entry.agent,
         "path": entry.path,
+        "readBytes": entry.read_bytes,
+        "generation": entry.generation,
         "call": call,
         "generation": entry.generation,
         "size": entry.read_bytes,
@@ -2333,15 +2356,16 @@ impl SessionParser for PluginParser<'_> {
                 "The file is not in a session directory of the agent.",
             ));
         };
-        // `threads` asks for the subagent threads the lines describe; older
-        // Cores reject them in the answer, so a backend sends them only when
-        // asked.
+        // `threads` asks for the subagent threads the lines describe, and
+        // `promptRanges` for the prompt of each call's turn; a backend sends
+        // them only when asked.
         let mut params = json!({
             "agentID": self.agent_id,
             "sourceID": route.source.id,
             "path": chunk.path.to_string_lossy(),
             "lines": chunk_lines(chunk.offset, chunk.bytes),
             "threads": true,
+            "promptRanges": true,
         });
         if let Some(state) = chunk.state {
             params["state"] = state.clone();

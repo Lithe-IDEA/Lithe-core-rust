@@ -1,6 +1,7 @@
 //! Actions on recorded sessions: the resume command, the Markdown export, the
-//! subagents with their usage, and the folder categories of the list. None of
-//! them may change the agent's session files.
+//! subagents with their usage, the folder categories of the list, and the
+//! prompt previews of the request table with where to page to each call. None
+//! of them may change the agent's session files.
 
 use super::*;
 
@@ -20,8 +21,10 @@ fn configure(harness: &Harness, manifest: Value, grants: &[&str]) {
 }
 
 /// A backend for a richer synthetic format than the shared one: messages of
-/// every role, tool calls with their details, calls in threads, and thread
-/// descriptions, which it reports only when Core asks for `threads`.
+/// every role, tool calls with their details, calls in threads, thread
+/// descriptions, which it reports only when Core asks for `threads`, and each
+/// call's prompt (the last `user` line before it), only when Core asks for
+/// `promptRanges`.
 fn session_backend(function: &str, params: &Value) -> Result<Value, AgentCallFailure> {
     match function {
         "sessions.scan" => Ok(scan_sessions(params)),
@@ -45,7 +48,11 @@ fn scan_sessions(params: &Value) -> Value {
     let mut calls = Vec::new();
     let mut threads = Vec::new();
     let mut spans = Vec::new();
+    let mut prompt = None;
     for (record, range) in records(lines) {
+        if record["type"] == "user" {
+            prompt = Some(range.clone());
+        }
         if record["span"] == true {
             spans.push(json!({
                 "sessionID": record["session"],
@@ -75,6 +82,9 @@ fn scan_sessions(params: &Value) -> Value {
                 });
                 if let Some(thread) = record.get("thread") {
                     call["threadID"] = thread.clone();
+                }
+                if let Some(prompt) = prompt.as_ref().filter(|_| params["promptRanges"] == true) {
+                    call["promptRange"] = prompt.clone();
                 }
                 calls.push(call);
             }
@@ -792,4 +802,183 @@ fn session_commands_refuse_an_agent_no_plugin_declares_with_one_code() {
             );
         }
     }
+}
+
+/// The shared scan example: Core asks for prompt ranges, a backend that
+/// ignores the flag keeps working, and a reported range comes back as the
+/// call's preview.
+#[test]
+fn scan_prompt_ranges_follow_the_contract_example() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../../shared/plugins/contract/v1/fixtures/agents/record-scan.json"
+    ))
+    .unwrap();
+    let request = &fixture["request"];
+    let text: String = request["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| format!("{}\n", line["text"].as_str().unwrap()))
+        .collect();
+    for mode in ["withoutPromptRanges", "withPromptRanges"] {
+        let harness = Harness::new(mode, ALL_GRANTS);
+        let result = fixture[mode]["result"].clone();
+        harness
+            .link
+            .set_answer(move |function, params| match function {
+                "sessions.scan" => Ok(result.clone()),
+                _ => sample_backend(function, params),
+            });
+        let directory = harness.dir.path().join("home/.sample/sessions/project");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("s1.jsonl"), &text).unwrap();
+        sync(&harness);
+        let mut sent = harness.link.calls_of("sessions.scan")[0].clone();
+        sent["path"] = request["path"].clone();
+        assert_eq!(&sent, request, "{mode}");
+
+        let calls = harness.run(
+            "agentSessions.calls",
+            json!({ "limit": 10, "previews": true }),
+        );
+        let row = &calls["calls"][0];
+        let reported = &fixture[mode]["result"]["calls"][0];
+        assert_eq!(
+            row["call"].get("promptRange"),
+            reported.get("promptRange"),
+            "{mode}"
+        );
+        assert_eq!(
+            row.get("promptPreview"),
+            fixture[mode].get("promptPreview"),
+            "{mode}"
+        );
+        // Without a prompt range nothing is read.
+        let reads = harness.link.calls_of("sessions.read").len();
+        assert_eq!(reads, usize::from(mode == "withPromptRanges"), "{mode}");
+    }
+}
+
+/// A row says where its call is, so the host pages to it, and with
+/// `previews` the start of its prompt: read once for the calls of a turn,
+/// never for a prompt over the read bound, and never without `previews`.
+#[test]
+fn calls_carry_prompt_previews_and_where_to_page_to_them() {
+    let harness = Harness::new("call-previews", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let huge = "z ".repeat(150 * 1024);
+    let path = write_records(
+        &harness,
+        "s1.jsonl",
+        &[
+            json!({ "type": "session", "id": "s1", "cwd": "/work/project", "at": 1_000 }),
+            json!({ "type": "user", "session": "s1", "text": "  Fix the\n build  please ", "at": 1_010 }),
+            json!({ "type": "assistant", "session": "s1", "text": "On it.", "at": 1_020 }),
+            json!({ "type": "call", "session": "s1", "key": "c1", "at": 1_100, "input": 1 }),
+            json!({ "type": "call", "session": "s1", "key": "c2", "at": 1_200, "input": 2 }),
+            json!({ "type": "user", "session": "s1", "text": huge, "at": 1_300 }),
+            json!({ "type": "call", "session": "s1", "key": "c3", "at": 1_400, "input": 3 }),
+        ],
+    );
+    sync(&harness);
+    assert!(harness
+        .link
+        .calls_of("sessions.scan")
+        .iter()
+        .all(|scan| scan["promptRanges"] == true));
+    let size = fs::metadata(&path).unwrap().len();
+    let listed = session_row(&harness, "s1");
+
+    let plain = harness.run("agentSessions.calls", json!({ "limit": 10 }));
+    let rows = plain["calls"].as_array().expect("rows");
+    let keys: Vec<&str> = rows
+        .iter()
+        .map(|row| row["call"]["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["c3", "c2", "c1"]);
+    for row in rows {
+        assert_eq!(row["readBytes"], size, "{row}");
+        assert_eq!(row["generation"], listed["generation"], "{row}");
+        assert!(row.get("promptPreview").is_none(), "{row}");
+    }
+    assert_eq!(
+        rows[1]["call"]["promptRange"],
+        rows[2]["call"]["promptRange"]
+    );
+    assert_ne!(
+        rows[0]["call"]["promptRange"],
+        rows[1]["call"]["promptRange"]
+    );
+    assert!(harness.link.calls_of("sessions.read").is_empty());
+
+    let previewed = harness.run(
+        "agentSessions.calls",
+        json!({ "limit": 10, "previews": true }),
+    );
+    let rows = previewed["calls"].as_array().expect("rows");
+    // Over the read bound: the row stays, without a preview.
+    assert!(rows[0].get("promptPreview").is_none(), "{previewed}");
+    assert_eq!(rows[1]["promptPreview"], "Fix the build please");
+    assert_eq!(rows[2]["promptPreview"], "Fix the build please");
+    // The two calls of one turn read their prompt once.
+    let reads = harness.link.calls_of("sessions.read");
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0]["items"].as_array().map(Vec::len), Some(1));
+
+    // The page before the call's end ends with the call's own lines, and
+    // the page from its prompt starts with the prompt.
+    let c1 = &rows[2];
+    let page = |cursor: &Value, direction: &str| {
+        harness.run(
+            "agentSessions.page",
+            json!({
+                "agent": c1["agent"], "path": c1["path"], "size": c1["readBytes"],
+                "generation": c1["generation"], "cursor": cursor, "direction": direction
+            }),
+        )
+    };
+    let before = page(&c1["call"]["range"]["end"], "before");
+    assert_eq!(before["end"], c1["call"]["range"]["end"], "{before}");
+    let last = before["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .cloned();
+    assert_eq!(last.map(|m| m["text"].clone()), Some(json!("On it.")));
+    let after = page(&c1["call"]["promptRange"]["start"], "after");
+    assert_eq!(
+        after["start"], c1["call"]["promptRange"]["start"],
+        "{after}"
+    );
+    assert_eq!(after["messages"][0]["role"], "user", "{after}");
+
+    // A plugin that cannot read leaves the previews out and is logged once
+    // for the prompt it could not read; the page still answers.
+    harness.link.set_answer(|function, params| match function {
+        "sessions.read" => Err(failure("plugin.function.failed")),
+        _ => session_backend(function, params),
+    });
+    let (failed, logs) = capture::run(false, || {
+        harness.run(
+            "agentSessions.calls",
+            json!({ "limit": 10, "previews": true }),
+        )
+    });
+    assert_eq!(failed["total"], 3);
+    assert!(failed["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("promptPreview").is_none()));
+    let logged: Vec<_> = logs
+        .iter()
+        .filter(|log| log.event == "agent.records.excerpts_failed")
+        .collect();
+    assert_eq!(logged.len(), 1, "{logs:?}");
+    let fields = &logged[0].fields;
+    assert_eq!(fields["plugin"], PLUGIN);
+    assert_eq!(fields["agent"], AGENT);
+    assert_eq!(fields["purpose"], "previews");
+    assert_eq!(fields["reason"], "agentSessions.readFailed");
+    assert_eq!(fields["ranges"], 1);
+    assert!(!format!("{logs:?}").contains("Fix the"));
 }

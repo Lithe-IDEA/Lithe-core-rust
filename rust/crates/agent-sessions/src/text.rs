@@ -34,6 +34,8 @@ pub const SNIPPET_BEFORE_CHARS: usize = 36;
 /// How many characters a [`snippet`] keeps after its first match, or from the
 /// start of a text without one.
 pub const SNIPPET_AFTER_CHARS: usize = 120;
+/// How many characters a [`preview`] keeps.
+pub const PREVIEW_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TermKind {
@@ -139,6 +141,34 @@ pub fn snippet<'a>(texts: impl IntoIterator<Item = &'a str>, query: &str) -> Opt
     let characters = first?;
     let end = SNIPPET_AFTER_CHARS.min(characters.len());
     Some(cut_snippet(&characters, 0, end, &[]))
+}
+
+/// The start of `texts` on one line, as a request table shows the prompt of a
+/// call: the texts that have any, in order, joined by one space, with line
+/// breaks and runs of spaces as one space and control characters dropped, cut
+/// after [`PREVIEW_CHARS`] characters with `…`. `None` when every text is
+/// empty.
+pub fn preview<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut characters: Vec<char> = Vec::new();
+    for text in texts {
+        // One more character than kept tells whether the preview is cut.
+        if characters.len() > PREVIEW_CHARS {
+            break;
+        }
+        let line = one_line(text);
+        if line.is_empty() {
+            continue;
+        }
+        if !characters.is_empty() {
+            characters.push(' ');
+        }
+        characters.extend(line);
+    }
+    if characters.is_empty() {
+        return None;
+    }
+    let end = PREVIEW_CHARS.min(characters.len());
+    Some(cut_snippet(&characters, 0, end, &[]).text)
 }
 
 /// `text` as characters on one line: whitespace runs become one space, the

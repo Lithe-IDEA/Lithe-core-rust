@@ -1,0 +1,93 @@
+{
+  "description": "Prompt ranges are opt-in. Core's scan request carries promptRanges: true; only then may a call carry promptRange, the bytes of the user prompt that started its turn: in the same file, ending at or before the call's range end, possibly in an earlier chunk. A backend that ignores the flag keeps working. agentSessions.calls with previews: true reads the range back through the read function and answers promptPreview, the start of the user messages on one line. Ordinary function handlers in every SDK pass the JSON request and result unchanged.",
+  "request": {
+    "agentID": "sample",
+    "sourceID": "projects",
+    "path": "/work/project/s1.jsonl",
+    "lines": [
+      {
+        "offset": 0,
+        "length": 70,
+        "text": "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/work/project\",\"at\":1795824000000}"
+      },
+      {
+        "offset": 70,
+        "length": 75,
+        "text": "{\"type\":\"user\",\"session\":\"s1\",\"text\":\"Fix the build,\\nthen run the tests\"}"
+      },
+      {
+        "offset": 145,
+        "length": 64,
+        "text": "{\"type\":\"assistant\",\"session\":\"s1\",\"text\":\"Running the build.\"}"
+      },
+      {
+        "offset": 209,
+        "length": 61,
+        "text": "{\"type\":\"call\",\"session\":\"s1\",\"key\":\"c1\",\"at\":1795824001000}"
+      }
+    ],
+    "threads": true,
+    "promptRanges": true
+  },
+  "withoutPromptRanges": {
+    "result": {
+      "sessions": [
+        {
+          "sessionID": "s1",
+          "cwd": "/work/project",
+          "startedAtMs": 1795824000000
+        }
+      ],
+      "calls": [
+        {
+          "key": "c1",
+          "sessionID": "s1",
+          "startedAtMs": 1795824001000,
+          "model": "sample-model",
+          "tokens": {
+            "input": 10,
+            "output": 20
+          },
+          "range": {
+            "start": 209,
+            "end": 270
+          }
+        }
+      ],
+      "spans": []
+    }
+  },
+  "withPromptRanges": {
+    "result": {
+      "sessions": [
+        {
+          "sessionID": "s1",
+          "cwd": "/work/project",
+          "startedAtMs": 1795824000000
+        }
+      ],
+      "calls": [
+        {
+          "key": "c1",
+          "sessionID": "s1",
+          "startedAtMs": 1795824001000,
+          "model": "sample-model",
+          "tokens": {
+            "input": 10,
+            "output": 20
+          },
+          "range": {
+            "start": 209,
+            "end": 270
+          },
+          "promptRange": {
+            "start": 70,
+            "end": 145
+          }
+        }
+      ],
+      "spans": []
+    },
+    "promptPreview": "Fix the build, then run the tests"
+  }
+}

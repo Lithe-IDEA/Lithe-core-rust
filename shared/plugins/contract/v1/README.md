@@ -4476,8 +4476,8 @@ Lithe list, search and sum them without the CLI running:
     `agentSessions.invalidGroup`.
 - `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
   models?, providers?, accounts?, purposes?, cwds?, failed?, cancelled?,
-  search?, offset?, limit}` serves the host's
-  request table: the calls the
+  search?, offset?, limit, previews?}` serves
+  the host's request table: the calls the
   filter keeps, most recent first, `limit` 1–500 at an `offset` of at most
   50000, with `total`, how many the filter keeps. `model` matches the model
   that answered, or the one asked for when the answer did not name it;
@@ -4503,6 +4503,32 @@ Lithe list, search and sum them without the CLI running:
   model applies before the table's. Another page or
   limit refuses with `agentSessions.invalidPage`. It was added within
   `agents` 0; an older Core refuses it as an unknown command.
+  - Each row also gives `readBytes` and `generation`, those of `path` (which
+    may be a subagent file of the session), as a search hit does. With them
+    the host shows the call in its session through `agentSessions.page
+    {agent, path, size: readBytes, generation, cursor, direction}`:
+    `cursor: call.range.end` with `before` answers the page that ends with
+    the call's own lines, and `cursor: call.promptRange.start` with `after`
+    the page that starts with the prompt of its turn. Both are whole-line
+    boundaries when the backend reports whole lines, as it should; otherwise
+    the page refuses with `agentSessions.invalidPage`. Rows of
+    `agentSessions.subagents` carry the same two fields.
+  - With `previews: true` a row whose call carries `promptRange` also gives
+    `promptPreview`: the `user` messages `read` makes of that range in
+    `messages` mode, joined on one line (whitespace runs become one space,
+    control characters are dropped) and cut after 120 characters with `…`.
+    The calls of one turn share a prompt, which is read once. Core reads at
+    most 256 KiB of one prompt and 4 MiB for one page, newest row first, in
+    batches like those of [search snippets](#search-snippets). A row past
+    either bound, one whose file changed, one whose range holds no `user`
+    text and one the backend cannot read give no `promptPreview`, and the
+    command does not fail; a failed read is logged as
+    `agent.records.excerpts_failed` with the plugin, agent, purpose
+    (`previews`) and stable reason, never the path or text. Core keeps no
+    copy of the preview. Without `previews` Core reads nothing and answers
+    as before.
+  - `readBytes`, `generation`, `previews` and `promptPreview` were added
+    within `agents` 0.
 - A listed session gives `readBytes`, how many bytes of `path` the cache has
   read; a read range ends at most there and spans at most 16 MiB. `read`
   answers `{changed, messages, end}`. `end` is where the next page starts: the
@@ -4575,7 +4601,7 @@ Lithe list, search and sum them without the CLI running:
   unknown field.
 
 `scan` receives `{agentID, sourceID, path, lines: [{offset, length, text}],
-state?, threads?}` and has 30 seconds. It answers:
+state?, threads?, promptRanges?}` and has 30 seconds. It answers:
 
 - `sessions`: `{sessionID, parentSessionID?, cwd?, startedAtMs?,
   updatedAtMs?, agentVersion?, titleRange?}`;
@@ -4583,7 +4609,7 @@ state?, threads?}` and has 30 seconds. It answers:
   requestedModel?, model?, contextWindow?, effort?, provider?, tokens:
   {input?, output?, cacheRead?, cacheWrite5m?, cacheWrite1h?, reasoning?},
   firstTokenMs?, durationMs?, compaction, requestID?, errorCategory?,
-  account?, purpose?, cancelled?, toolUses?, range: {start, end}}`, `key`
+  account?, purpose?, cancelled?, toolUses?, range: {start, end}, promptRange?}`, `key`
   unique in the file. `account` (the login or organization that made the
   call) and `purpose` (what it was for, such as the main conversation, a
   subagent or a title) are labels as the agent names them, 1–256 visible
@@ -4591,10 +4617,22 @@ state?, threads?}` and has 30 seconds. It answers:
   interprets.
   `cancelled: true` marks a call stopped before it finished; it carries no
   `errorCategory`. `toolUses`, at most 1000000, counts the tool calls the
-  response asked for. A later scan of the file may
-  report a call again under its key, with a range in its own chunk, and the
-  later report replaces the earlier one: a backend that learns a call's
-  timing only when the turn ends reports the call again then;
+  response asked for. A later scan of
+  the file may report a call again under its key, with a range in its own
+  chunk, and the later report replaces the earlier one: a backend that
+  learns a call's timing only when the turn ends reports the call again
+  then. `promptRange`, only when the request has `promptRanges: true`, holds
+  the prompt the user sent to start the call's turn: what the user typed,
+  never a tool result or context the agent added. Every call of a turn may
+  carry the same range. It lies in the same file, possibly in an earlier
+  chunk (a backend keeps the last prompt's range in `state`, which is not
+  conversation text), and holds `start < end <= range.end`; another range
+  makes the chunk's answer invalid. Core keeps the range, never the text,
+  and reads it back through `read` for the previews of
+  `agentSessions.calls`. A backend returns `promptRange` only when asked,
+  and leaves it out when it cannot tell which prompt started the turn.
+  Example:
+  [`fixtures/agents/record-scan.json`](fixtures/agents/record-scan.json);
 - `spans`: `{sessionID, atMs?, range, text}`, the searchable text, of which
   Core indexes at most 256 KiB per span;
 - `state`: at most 64 KiB the next scan of the file receives, never
@@ -4820,7 +4858,7 @@ first:
       "startedAtMs": 1764720000000,
       "usage": {"calls": 2, "failedCalls": 0, "compactionCalls": 0, "tokens": {"input": 150, "output": 20, "cacheRead": 0, "cacheWrite5m": 0, "cacheWrite1h": 0, "reasoning": 0}, "firstStartedAtMs": 1764720001000, "lastStartedAtMs": 1764720002000},
       "callsTruncated": false,
-      "calls": [{"agent": "org.example.agents/example", "pluginID": "org.example.agents", "agentID": "example", "path": "/Users/me/.example/sessions/a.jsonl", "call": {"key": "c1", "sessionID": "s1", "threadID": "t1", "startedAtMs": 1764720001000, "model": "example-model", "tokens": {"input": 100, "output": 10}, "compaction": false, "range": {"start": 120, "end": 380}}}]
+      "calls": [{"agent": "org.example.agents/example", "pluginID": "org.example.agents", "agentID": "example", "path": "/Users/me/.example/sessions/a.jsonl", "readBytes": 4096, "generation": 7, "call": {"key": "c1", "sessionID": "s1", "threadID": "t1", "startedAtMs": 1764720001000, "model": "example-model", "tokens": {"input": 100, "output": 10}, "compaction": false, "range": {"start": 120, "end": 380}}}]
     }
   ],
   "subagentsTruncated": false

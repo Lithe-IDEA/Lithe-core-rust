@@ -22,7 +22,9 @@
 //! The cost, cache hit rate and speed of calls are computed once, here, in
 //! [`stats`], with prices from a models.dev table and the prices the user
 //! set ([`pricing`]), and so are the figures per session and the messages
-//! per hour or day.
+//! per hour or day. Text read
+//! back for a view is shaped here too: a search hit's [`snippet`] and a
+//! call's prompt [`preview`].
 //!
 //! [`folder_category`] tells which working directories of sessions are not
 //! project folders (a disk's root, a temporary directory, a hidden folder in
@@ -54,4 +56,6 @@ pub use store::{
     MAX_RECORDS_PER_CHUNK, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE, MAX_SESSION_GROUPS, MAX_STATE_BYTES,
     MAX_TOOL_USES, SCHEMA_VERSION,
 };
-pub use text::{snippet, Snippet, SNIPPET_AFTER_CHARS, SNIPPET_BEFORE_CHARS};
+pub use text::{
+    preview, snippet, Snippet, PREVIEW_CHARS, SNIPPET_AFTER_CHARS, SNIPPET_BEFORE_CHARS,
+};

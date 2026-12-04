@@ -1,8 +1,8 @@
 //! Index terms and search queries.
 
 use crate::text::{
-    index_terms, match_expression, snippet, Snippet, MAX_QUERY_TERMS, SNIPPET_AFTER_CHARS,
-    SNIPPET_BEFORE_CHARS,
+    index_terms, match_expression, preview, snippet, Snippet, MAX_QUERY_TERMS, PREVIEW_CHARS,
+    SNIPPET_AFTER_CHARS, SNIPPET_BEFORE_CHARS,
 };
 
 #[test]
@@ -166,4 +166,27 @@ fn snippets_merge_overlapping_and_touching_matches() {
     let found = snippet([text.as_str()], "needle").unwrap();
     assert_eq!(marked(&found), ["needle", "need"]);
     assert!(found.text.ends_with("need…"));
+}
+
+#[test]
+fn previews_join_the_texts_on_one_line_and_cut_their_start() {
+    // Empty texts are skipped; the rest join with one space, whitespace runs
+    // collapse and control characters go.
+    assert_eq!(
+        preview(["", "  Fix the\n\nbuild\u{7}  ", "[Image #1]"]).as_deref(),
+        Some("Fix the build [Image #1]")
+    );
+    assert_eq!(preview(["", " \n "]), None);
+    // A long prompt keeps its first characters, with an ellipsis only where
+    // it was cut; a prompt of exactly the limit is whole.
+    let long = "修".repeat(PREVIEW_CHARS + 30);
+    let cut = preview([long.as_str()]).unwrap();
+    assert_eq!(cut.chars().count(), PREVIEW_CHARS + 1);
+    assert!(cut.ends_with('…') && !cut.starts_with('…'));
+    let exact = "x".repeat(PREVIEW_CHARS);
+    assert_eq!(preview([exact.as_str()]).unwrap(), exact);
+    // Texts after the limit are never read into the preview.
+    let first = "y".repeat(PREVIEW_CHARS);
+    let joined = preview([first.as_str(), "z"]).unwrap();
+    assert_eq!(joined, format!("{first}…"));
 }

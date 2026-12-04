@@ -500,7 +500,7 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
 | `agentSessions.page` | Read a bounded whole-line window before or after a recorded byte cursor, growing only for a long source line |
 | `agentSessions.stats` | Sum recorded agent usage with the latest rate limits. Optional `overview` returns totals, breakdown and time series in one snapshot, and with `overview.speeds: true` also the speed ranking; `groupBy: "hour"` returns sparse `{kind: "hour", startMs}` keys aligned to the fixed UTC offset or optional `hourAnchorMs`; groups and splits by the plugin's `account` and `purpose` labels and filters by them, by `cancelled` and by whole working directories (`cwds`); `sessions: {top?}` adds figures per session (nearest-rank p50, p90, p99, mean and max of calls, tokens, cost and duration, and the costliest sessions), `messages: true` the messages per hour or day, and a chosen currency `currency {code, perUSD, atMs}` |
-| `agentSessions.calls` | List a page of recorded agent calls, most recent first, filtered like `agentSessions.stats` (`cwds` included), with their cost, cache hit rate and speed, the `generation` and `size` that open the call with `agentSessions.page`, and `context {tokens, window?, share?}`, how full the call's context was against the model's listed window |
+| `agentSessions.calls` | List a page of recorded agent calls, most recent first, filtered like `agentSessions.stats` (`cwds` included), with their cost, cache hit rate and speed, the `generation` and `size` that open the call with `agentSessions.page`, and `context {tokens, window?, share?}`, how full the call's context was against the model's listed window, where to page to each in its session and, when asked, the start of the prompt of its turn |
 | `agentSessions.resume` | Build the arguments, directory and copyable command line that continue a recorded session in the agent's terminal form, from the plugin's `terminal.resumeArguments`; needs `agents.run` |
 | `agentSessions.export` | Export a recorded session as Markdown of at most `maxBytes`: messages, replies, one line per tool call and their times, keeping the start or the end, in words the host passes in `labels` |
 | `agentSessions.subagents` | List a recorded session's subagents, as the plugin's scan reports them, with their calls and each one's usage; empty when the plugin reports none |
@@ -9553,7 +9553,22 @@ requests (`agentUsage.userActionRequired`). Other refusals:
 running nor reading the agent), `agentUsage.backendUnavailable`,
 `agentUsage.pluginFailed` and `agentUsage.saveFailed`.
 
-The session cache's layout version is 5, which added the `account`,
+`agentSessions.calls` rows, and the calls of `agentSessions.subagents`, carry
+`readBytes` and `generation` of their file, so the host pages to a call with
+`agentSessions.page`: before `call.range.end` for the page ending with the
+call, after `call.promptRange.start` for the page starting with its prompt.
+The backend's `scan` is asked for `promptRanges: true` and may give each call
+`promptRange`, the prompt that started its turn, in the same file, ending at or
+before the call's range; another range makes the chunk's answer invalid. The
+cache keeps the range, never the text. With `previews: true`, `calls` reads
+each distinct prompt range through `read` under the snippets' bounds (256 KiB
+per range, 4 MiB per page, newest first) and gives `promptPreview`, the `user`
+messages on one line cut after 120 characters with `…`; a range left unread
+or that the backend cannot read gives none and the command does not fail. A
+failed read is logged as `agent.records.excerpts_failed` (plugin, agent,
+purpose, stable reason, number of ranges), as is one of search snippets.
+
+The session cache's layout version is 6. Version 5 added the `account`,
 `purpose`, `cancelled` and `toolUses` of calls and the daily rows that count
-them: a cache of another version is deleted and rebuilt from the session
-files on the first sync.
+them, and version 6 the calls' prompt ranges: a cache of another version is
+deleted and rebuilt from the session files on the first sync.

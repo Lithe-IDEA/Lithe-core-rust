@@ -32,8 +32,9 @@ use crate::text;
 /// the `threads` table; an older Core on the same machine keeps its own file,
 /// so it never leaves thread rows behind for file IDs it reuses. Version 5
 /// added each call's account, purpose, cancellation and tool uses, and the
-/// daily usage rows that count them.
-pub const SCHEMA_VERSION: u32 = 5;
+/// daily usage rows that count them; version 6 the calls' prompt ranges, so
+/// the rebuild asks every parser for them.
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Longest identifier, in bytes: agent, session, call, thread and request IDs.
 pub const MAX_ID_BYTES: usize = 256;
@@ -152,6 +153,8 @@ CREATE TABLE calls (
     tool_uses INTEGER,
     range_start INTEGER NOT NULL,
     range_end INTEGER NOT NULL,
+    prompt_start INTEGER,
+    prompt_end INTEGER,
     PRIMARY KEY (file_id, call_key)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX calls_by_key ON calls (call_key);
@@ -326,17 +329,17 @@ pub struct CallEntry {
     pub agent: String,
     /// The session file the call was read from.
     pub path: String,
+    /// How many bytes of `path` the cache has read, as a listed session's
+    /// `readBytes`: the size a page of `path` is read within.
+    pub read_bytes: u64,
+    /// The cache's reading of `path`, which `agentSessions.page` takes back
+    /// with `read_bytes`; the call's ranges are offsets of this reading.
+    pub generation: i64,
     /// The working directory of the call's session, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// The call.
     pub call: CallRecord,
-    /// The cache's reading of `path` the call's range belongs to, as
-    /// [`SessionEntry::generation`] describes it.
-    pub generation: i64,
-    /// How many bytes of `path` the cache has read, as
-    /// [`SessionEntry::read_bytes`] describes it.
-    pub read_bytes: u64,
 }
 
 /// Which sessions [`SessionStore::sessions`] lists.
@@ -704,7 +707,7 @@ impl SessionStore {
         mut visit: impl FnMut(CallEntry) -> Result<(), CoreError>,
     ) -> Result<u64, CoreError> {
         const SQL: &str = "
-            SELECT w.agent, f.path,
+            SELECT w.agent, f.path, f.cursor_offset, f.generation,
                    COALESCE(
                        (SELECT s.cwd FROM sessions s
                         WHERE s.file_id = r.file_id AND s.session_id = r.session_id),
@@ -717,9 +720,8 @@ impl SessionStore {
                    r.input_tokens, r.output_tokens, r.cache_read_tokens,
                    r.cache_write_5m_tokens, r.cache_write_1h_tokens, r.reasoning_tokens,
                    r.first_token_ms, r.duration_ms, r.compaction, r.request_id,
-                   r.error_category, r.range_start, r.range_end,
-                   r.account, r.purpose, r.cancelled, r.tool_uses,
-                   f.generation, f.cursor_offset
+                   r.error_category, r.range_start, r.range_end, r.prompt_start, r.prompt_end,
+                   r.account, r.purpose, r.cancelled, r.tool_uses
             FROM selected_calls w
             JOIN calls r ON r.file_id = w.file_id AND r.call_key = w.call_key
             JOIN files f ON f.id = w.file_id
@@ -1580,9 +1582,9 @@ fn write_chunk<'a>(
                      input_tokens, output_tokens, cache_read_tokens,
                      cache_write_5m_tokens, cache_write_1h_tokens, reasoning_tokens,
                      first_token_ms, duration_ms, compaction, request_id, error_category,
-                     range_start, range_end, account, purpose, cancelled, tool_uses)
+                     range_start, range_end, account, purpose, cancelled, tool_uses, prompt_start, prompt_end)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?24, ?25)",
             )
             .map_err(write)?;
         for record in &output.calls {
@@ -1614,6 +1616,8 @@ fn write_chunk<'a>(
                 record.error_category,
                 record.range.start,
                 record.range.end,
+                record.prompt_range.map(|range| range.start),
+                record.prompt_range.map(|range| range.end),
                 record.account,
                 record.purpose,
                 record.cancelled,
@@ -1772,6 +1776,14 @@ fn validate(output: ScanOutput, start: u64, end: u64) -> Result<ScanOutput, Core
         if !in_chunk(call.range) {
             return Err(invalid_output("calls[].range is outside the chunk"));
         }
+        // A prompt may lie in an earlier chunk of the file, never after the
+        // call it started.
+        if call
+            .prompt_range
+            .is_some_and(|prompt| prompt.start >= prompt.end || prompt.end > call.range.end)
+        {
+            return Err(invalid_output("calls[].promptRange is not before the call"));
+        }
     }
     for span in &output.spans {
         check_id(&span.session_id, "spans[].sessionID")?;
@@ -1916,41 +1928,42 @@ fn call_entry(row: &Row<'_>) -> rusqlite::Result<CallEntry> {
     Ok(CallEntry {
         agent: row.get(0)?,
         path: row.get(1)?,
-        cwd: row.get(2)?,
+        read_bytes: row.get(2)?,
+        generation: row.get(3)?,
+        cwd: row.get(4)?,
         call: CallRecord {
-            key: row.get(3)?,
-            session_id: row.get(4)?,
-            thread_id: row.get(5)?,
-            started_at_ms: row.get(6)?,
-            requested_model: row.get(7)?,
-            model: row.get(8)?,
-            context_window: row.get(9)?,
-            effort: row.get(10)?,
-            provider: row.get(11)?,
+            key: row.get(5)?,
+            session_id: row.get(6)?,
+            thread_id: row.get(7)?,
+            started_at_ms: row.get(8)?,
+            requested_model: row.get(9)?,
+            model: row.get(10)?,
+            context_window: row.get(11)?,
+            effort: row.get(12)?,
+            provider: row.get(13)?,
             tokens: Tokens {
-                input: row.get(12)?,
-                output: row.get(13)?,
-                cache_read: row.get(14)?,
-                cache_write_5m: row.get(15)?,
-                cache_write_1h: row.get(16)?,
-                reasoning: row.get(17)?,
+                input: row.get(14)?,
+                output: row.get(15)?,
+                cache_read: row.get(16)?,
+                cache_write_5m: row.get(17)?,
+                cache_write_1h: row.get(18)?,
+                reasoning: row.get(19)?,
             },
-            first_token_ms: row.get(18)?,
-            duration_ms: row.get(19)?,
-            compaction: row.get(20)?,
-            request_id: row.get(21)?,
-            error_category: row.get(22)?,
-            account: row.get(25)?,
-            purpose: row.get(26)?,
-            cancelled: row.get(27)?,
-            tool_uses: row.get(28)?,
+            first_token_ms: row.get(20)?,
+            duration_ms: row.get(21)?,
+            compaction: row.get(22)?,
+            request_id: row.get(23)?,
+            error_category: row.get(24)?,
+            account: row.get(29)?,
+            purpose: row.get(30)?,
+            cancelled: row.get(31)?,
+            tool_uses: row.get(32)?,
             range: ByteRange {
-                start: row.get(23)?,
-                end: row.get(24)?,
+                start: row.get(25)?,
+                end: row.get(26)?,
             },
+            prompt_range: optional_range(row.get(27)?, row.get(28)?),
         },
-        generation: row.get(29)?,
-        read_bytes: row.get(30)?,
     })
 }
 

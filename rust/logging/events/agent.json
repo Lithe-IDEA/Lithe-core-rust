@@ -212,6 +212,41 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.records.excerpts_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "Agent session excerpts could not be read through the plugin; the answer has none for them",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity whose session read function failed"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares, whose session files hold the ranges"
+        },
+        "purpose": {
+          "type": "token",
+          "required": true,
+          "description": "What the excerpts were for: snippets (agentSessions.search) or previews (agentSessions.calls)"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code, such as agentSessions.readFailed or agentSessions.invalidRead; never a path or session text"
+        },
+        "ranges": {
+          "type": "int",
+          "required": true,
+          "description": "Recorded ranges left without text for this plugin, agent and reason in one command"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.records.usage_cache_failed",
       "channel": "agent",
       "level": "warn",

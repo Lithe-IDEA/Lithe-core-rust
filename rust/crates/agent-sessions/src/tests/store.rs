@@ -395,6 +395,12 @@ fn invalid_records_fail_their_file_only() {
         &valid,
         &(session_line("s5", "/w", 1_000) + &call_line("ok", 2, "m", 1, 2)),
     );
+    let prompt_after = fixture.file("f.jsonl");
+    append(
+        &prompt_after,
+        &(session_line("s6", "/w", 1_000)
+            + &line(json!({ "type": "call", "key": "c6", "at": 1, "badPrompt": true }))),
+    );
 
     let report = fixture.sync(&[
         sentence_label.clone(),
@@ -402,8 +408,9 @@ fn invalid_records_fail_their_file_only() {
         text_id.clone(),
         control_cwd.clone(),
         valid,
+        prompt_after.clone(),
     ]);
-    assert_eq!(report.files_failed, 4);
+    assert_eq!(report.files_failed, 5);
     let failed: Vec<&Path> = report
         .failures
         .iter()
@@ -411,7 +418,13 @@ fn invalid_records_fail_their_file_only() {
         .collect();
     assert_eq!(
         failed,
-        [&sentence_label, &outside_range, &text_id, &control_cwd]
+        [
+            &sentence_label,
+            &outside_range,
+            &text_id,
+            &control_cwd,
+            &prompt_after
+        ]
     );
     assert!(report
         .failures
@@ -422,6 +435,43 @@ fn invalid_records_fail_their_file_only() {
         session_ids(&sessions(&fixture.store, every_session())),
         ["s5"]
     );
+}
+
+/// A call names the prompt of its turn even when the prompt was read in an
+/// earlier sync, and carries how much of its file the cache read and under
+/// which generation, so a viewer can page to it.
+#[test]
+fn calls_keep_their_prompt_range_and_their_file_reading() {
+    let mut fixture = Fixture::new("prompt-ranges");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file("a.jsonl");
+    let session = session_line("s1", "/w", 1_000);
+    let prompt = format!("{}\n", json!({ "type": "prompt" }));
+    append(&path, &(session.clone() + &prompt));
+    fixture.sync(std::slice::from_ref(&path));
+    append(
+        &path,
+        &(call_line("c1", 1_100, "m", 1, 2) + &call_line("c2", 1_200, "m", 3, 4)),
+    );
+    let report = fixture.sync(std::slice::from_ref(&path));
+    assert_eq!(report.files_failed, 0);
+
+    let start = session.len() as u64;
+    let expected = Some(ByteRange {
+        start,
+        end: start + prompt.len() as u64,
+    });
+    let entries = fixture.calls();
+    assert_eq!(keys(&entries), ["c1", "c2"]);
+    assert!(entries
+        .iter()
+        .all(|entry| entry.call.prompt_range == expected));
+    let size = fs::metadata(&path).expect("the file").len();
+    let listed = sessions(&fixture.store, every_session());
+    for entry in &entries {
+        assert_eq!(entry.read_bytes, size);
+        assert_eq!(entry.generation, listed[0].generation);
+    }
 }
 
 #[test]

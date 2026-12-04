@@ -7,7 +7,8 @@
 //! and nothing downstream fills it in.
 //!
 //! None of these records carries conversation text except [`IndexSpan::text`],
-//! which the store splits into index terms and drops.
+//! which the store splits into index terms and drops. Titles, thread tasks and
+//! prompts are byte ranges, read again from the file when they are shown.
 
 use std::path::Path;
 
@@ -141,6 +142,15 @@ pub struct CallRecord {
     pub tool_uses: Option<u64>,
     /// The bytes of the session file that record the request.
     pub range: ByteRange,
+    /// The bytes of the same file that hold the prompt the user sent to start
+    /// the turn this request belongs to: what the user typed, never a tool
+    /// result or context the agent added. Every request of a turn may carry the
+    /// same range, which may lie in an earlier chunk, and it ends at or before
+    /// `range.end`. A prompt is conversation text, so the cache keeps where it
+    /// is, and a viewer reads it like a message. A parser reports it only when
+    /// Core asks for prompt ranges, and leaves it out when it cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_range: Option<ByteRange>,
 }
 
 fn is_false(value: &bool) -> bool {
