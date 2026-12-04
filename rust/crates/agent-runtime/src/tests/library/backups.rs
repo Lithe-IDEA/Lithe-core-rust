@@ -378,7 +378,7 @@ fn a_library_change_whose_backup_fails_is_not_written() {
     let (refused, logs) = capture::run(false, || {
         test.refused_change(json!({ "category": "mcpServers", "op": "put", "name": "docs" }))
     });
-    assert_eq!(refused, "agentProviders.backupFailed");
+    assert_eq!(refused, "agentLibrary.backupFailed");
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL_CONFIG, "untouched");
     assert_eq!(test.staged_files(), 0);
     let failed = logs
@@ -386,10 +386,7 @@ fn a_library_change_whose_backup_fails_is_not_written() {
         .find(|log| log.event == "agent.library.change_failed")
         .expect("the refusal is logged");
     assert_eq!(failed.fields["category"], json!("mcpServers"));
-    assert_eq!(
-        failed.fields["reason"],
-        json!("agentProviders.backupFailed")
-    );
+    assert_eq!(failed.fields["reason"], json!("agentLibrary.backupFailed"));
 
     // The save itself succeeds; the agent it could not bring up to date is
     // reported with the reason, and its file is untouched.
@@ -397,16 +394,16 @@ fn a_library_change_whose_backup_fails_is_not_written() {
         capture::run(false, || test.save_answer(full_library("Shared rule.")));
     assert_eq!(
         synced["instructions"],
-        json!([{ "agent": AGENT_KEY, "result": "failed", "reason": "agentProviders.backupFailed" }])
+        json!([{ "agent": AGENT_KEY, "result": "failed", "reason": "agentLibrary.backupFailed" }])
     );
     assert!(sync_logs
         .iter()
         .any(|log| log.event == "agent.library.change_failed"
             && log.fields["category"] == json!("instructions")
-            && log.fields["reason"] == json!("agentProviders.backupFailed")));
+            && log.fields["reason"] == json!("agentLibrary.backupFailed")));
     assert_eq!(
         test.refused_change(json!({ "category": "instructions", "op": "write" })),
-        "agentProviders.backupFailed"
+        "agentLibrary.backupFailed"
     );
     assert_eq!(fs::read(&instructions).unwrap(), b"My own notes\n");
     assert!(test.written_instructions().is_none());

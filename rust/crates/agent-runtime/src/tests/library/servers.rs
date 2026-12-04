@@ -621,6 +621,17 @@ fn items_outside_the_library_are_grouped_with_their_differences() {
     );
     write_skill(&sample_skills.join("review"), "---\nname: review\n---\nA\n");
     write_skill(&other_skills.join("review"), "---\nname: review\n---\nB\n");
+    // A library skill of the name in another case takes it as well.
+    let format = test.harness.dir.path().join("source").join("Format");
+    write_skill(&format, "---\nname: Format\n---\nLibrary format\n");
+    test.harness.run(
+        "agentLibrary.importSkill",
+        json!({ "directory": path_text(&format) }),
+    );
+    write_skill(
+        &sample_skills.join("format"),
+        "---\nname: format\n---\nOwn\n",
+    );
 
     // Agents come in the catalog's order, `other` before `sample`.
     let found = test.read()["found"].clone();
@@ -704,6 +715,19 @@ fn items_outside_the_library_are_grouped_with_their_differences() {
         ]
     );
     assert_eq!(provided["reason"], "agentLibrary.notOwnSkill");
+    let format = skill("format");
+    assert_eq!(
+        (
+            format["inLibrary"].clone(),
+            format["importable"].clone(),
+            format["reason"].clone()
+        ),
+        (
+            json!(false),
+            json!(false),
+            json!("agentLibrary.skillExists")
+        )
+    );
 }
 
 #[test]

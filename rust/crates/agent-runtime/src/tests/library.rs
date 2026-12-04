@@ -784,3 +784,4 @@ mod backups;
 mod instructions;
 mod plans;
 mod servers;
+mod skills;

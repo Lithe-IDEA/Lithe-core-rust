@@ -25,6 +25,7 @@
 //! that differ only in a value are two variants.
 
 use super::servers::{import_rank, in_library, AgentServer};
+use super::skills::{is_new_skill_name, no_room, NoRoom};
 use super::{AgentView, LibraryData, LibrarySkill, SkillKind, MAX_HOOKS, MAX_SERVERS};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -235,7 +236,9 @@ struct FoundSkill<'a> {
     own: bool,
 }
 
-fn skills(library: &[LibrarySkill], views: &[AgentView]) -> Vec<Value> {
+/// The skill groups; `entries` names everything in the library's
+/// `skills/`, which a skill imported must not take the name of.
+fn skills(library: &[LibrarySkill], entries: &[String], views: &[AgentView]) -> Vec<Value> {
     let mut found = Vec::new();
     for view in views {
         for (index, skill) in view.skills.iter().flatten().enumerate() {
@@ -293,10 +296,16 @@ fn skills(library: &[LibrarySkill], views: &[AgentView]) -> Vec<Value> {
                 "variants": count,
                 "inLibrary": kept.is_some(),
             });
-            let from = match copies.iter().find(|found| found.own) {
-                _ if kept.is_some() => Err("agentLibrary.skillExists"),
-                Some(own) => Ok(Some(own.agent)),
-                None => Err("agentLibrary.notOwnSkill"),
+            // The refusals `importSkill` gives, as far as the groups tell.
+            let from = match (
+                copies.iter().find(|found| found.own),
+                no_room(library, entries, &name),
+            ) {
+                (_, Some(held @ (NoRoom::SkillExists | NoRoom::NameTaken))) => Err(held.code()),
+                (None, _) => Err("agentLibrary.notOwnSkill"),
+                (Some(_), _) if !is_new_skill_name(&name) => Err("agentLibrary.invalidSkillName"),
+                (Some(_), Some(full)) => Err(full.code()),
+                (Some(own), None) => Ok(Some(own.agent)),
             };
             import(&mut group, from);
             group
@@ -309,11 +318,12 @@ fn skills(library: &[LibrarySkill], views: &[AgentView]) -> Vec<Value> {
 pub(super) fn found(
     library: &LibraryData,
     skills_kept: &[LibrarySkill],
+    skill_entries: &[String],
     views: &[AgentView],
 ) -> Value {
     json!({
         "mcpServers": servers(library, views),
         "hooks": hooks(library, views),
-        "skills": skills(skills_kept, views),
+        "skills": skills(skills_kept, skill_entries, views),
     })
 }
