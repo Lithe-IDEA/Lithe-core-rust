@@ -1584,7 +1584,7 @@ fn write_chunk<'a>(
                      first_token_ms, duration_ms, compaction, request_id, error_category,
                      range_start, range_end, account, purpose, cancelled, tool_uses, prompt_start, prompt_end)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?24, ?25)",
+                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
             )
             .map_err(write)?;
         for record in &output.calls {
@@ -1616,12 +1616,12 @@ fn write_chunk<'a>(
                 record.error_category,
                 record.range.start,
                 record.range.end,
-                record.prompt_range.map(|range| range.start),
-                record.prompt_range.map(|range| range.end),
                 record.account,
                 record.purpose,
                 record.cancelled,
-                record.tool_uses
+                record.tool_uses,
+                record.prompt_range.map(|range| range.start),
+                record.prompt_range.map(|range| range.end)
             ])
             .map_err(write)?;
             report.calls += 1;
