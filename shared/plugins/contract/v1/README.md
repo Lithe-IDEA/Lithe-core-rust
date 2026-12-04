@@ -34,7 +34,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/run/` | Run sessions and console links: `tool-reference-launch` names its runtimes by tool-definition ID and declares output link matchers; `run-start.json` holds what `run.decodeStart` returns for each case, including the rejections, and `output-link-matchers.json` the golden matches and resolutions |
 | `fixtures/vcs/` | A version control provider |
 | `fixtures/keymap-import/` | Two independent shortcut import providers sharing one packaged backend |
-| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes |
+| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses |
 | `fixtures/project-generators/` | Project generators: template files (`templates/`), a scaffolding command, and an archive download; `project-generator-tool-field.plugin.json` with `templates/tool-field/` picks tool installations with `tool` fields; `project-plans.json` holds golden `project.*` form evaluations, generation plans, and name checks, and a case's optional `manifest` names the fixture it runs against (`project-generator.plugin.json` by default) |
 | `fixtures/toolchains/` | Production-shape fixtures for tool definitions and a packaged toolchain provider; they require `toolDefinitions` and `toolchainProviders`, which a host advertises only when it implements them |
 | `fixtures/package-trust/` | `publisher-bundled.plugin.json` and `signature-vectors.json`: public cross-platform vectors for the package publisher signature: the RFC 8032 test key, a fixed package with non-ASCII file names, its canonical payload, RFC 8032 deterministic signature, and content digest. Both platforms must build the same canonical payload and digest and accept the recorded signature; signers that add randomness, such as CryptoKit, check the signature by verification instead of byte comparison |
@@ -3716,6 +3716,8 @@ rejections.
   "native": { "function": "example.launch" },
   "terminal": { "arguments": [] },
   "update": { "arguments": ["update"] },
+  "latestVersion": { "function": "example.latestVersion" },
+  "install": { "url": "https://example.com/agent/install" },
   "sessionSources": [{
     "id": "projects",
     "roots": ["${env:EXAMPLE_HOME}/sessions", "${userHome}/.example/sessions"],
@@ -3739,6 +3741,8 @@ rejections.
 | `acp` | `{arguments}`: runs `tool` with these arguments as an Agent Client Protocol server. See [Limits of version 0](#limits-of-version-0). |
 | `terminal` | `{arguments, resumeArguments?}`: runs `tool` with `arguments` in a host terminal, the CLI's own interactive interface. `resumeArguments`, 1–64 arguments, continue one recorded session instead: every `${sessionID}` in them becomes the session's ID; it occurs at least once and no other `${` appears. See [Continuing a recorded session](#continuing-a-recorded-session). |
 | `update` | `{arguments}`, nonempty: runs `tool` with these arguments to update the CLI, after the user confirms. A CLI without a self-update command declares none. |
+| `latestVersion` | `{function}`: a backend function that looks up the newest published version of the CLI. See [CLI versions and installation](#cli-versions-and-installation). |
+| `install` | `{url}`: the page that explains how to install the CLI, which the host opens in the browser when the user asks. The commands that install it are the plugin's [command installers](#command-installers). |
 | `sessionSources` | Up to four [session sources](#session-records): where the CLI keeps its session files and the backend functions that parse them. |
 | `configuration` | Where the CLI keeps the instructions, skills, MCP servers and hooks the [agent library](#agent-configuration) manages, and the backend functions that read and edit its files. |
 
@@ -3748,9 +3752,12 @@ rejections.
   each, without NUL. Arguments are fixed: they take no templates, except
   `${sessionID}` in `terminal.resumeArguments`.
 - A function ID is dot-separated lowerCamelCase segments, as in
-  [plugin functions](#plugin-functions). `native`, `sessionSources` and the
-  `read` and `edit` of `configuration` are served by the plugin backend, so
-  they need `backend`.
+  [plugin functions](#plugin-functions). `native`, `sessionSources`,
+  `latestVersion` and the `read` and `edit` of `configuration` are served by
+  the plugin backend, so they need `backend`.
+- `install.url` is an `https` URL with a host, at most 2048 bytes, without a
+  user or password, fragment, space or control character; a query is
+  allowed.
 - Every rejection is `plugin.manifest.invalid` with `field` naming the
   place, such as `agents[0].tool` or `agents[0].sessionSources[1].include[0]`.
 
@@ -3758,7 +3765,9 @@ The install review lists one program per form: `kind: "agent"` with
 `agentID`, `tool`, `form` (`native`, `acp`, `terminal` or `update`), and
 `launchFunction` for `native` or the fixed `arguments` otherwise, with
 `resumeArguments` (the template, `${sessionID}` kept) for a `terminal` that
-declares them; and one
+declares them; one `kind: "agentLatestVersion"` entry per agent that
+declares `latestVersion`, with `agentID`, `tool` and `function`, since the
+function reaches the network; and one
 `kind: "agentSessions"` entry per source with `agentID`, `tool`, `source`,
 `roots` and `include`; and one `kind: "agentConfiguration"` entry per agent
 that declares `configuration`, with `agentID`, `tool`, `instructions?`,
@@ -3780,15 +3789,15 @@ A missing permission is `plugin.permission.undeclared`; a permission no
 agent needs is `plugin.manifest.invalid` (`"<permission> is declared, but no
 agent needs it."`). `agents.usage.read` is the exception, since a plugin
 without agents of its own may read the totals. Every agent that declares
-`native`, `sessionSources` or a `configuration` with `read` needs the
-activation event `onAgent:<id>`, and
+`native`, `sessionSources`, `latestVersion` or a `configuration` with `read`
+needs the activation event `onAgent:<id>`, and
 the event is refused for an agent that needs no backend
 (`plugin.activation.invalid` either way): a terminal-only or
 ACP-only agent runs only its tool, and a plugin of such agents alone needs no
 `backend`. `onAgent:<id>` is one of the ways a
 [backend](#backend-lifecycle-and-workspace-contexts) starts: the host starts
 the backend before it starts a native session of the agent, syncs its
-records or reads its configuration files.
+records, reads its configuration files or checks its newest version.
 
 ### Host commands
 
@@ -3798,12 +3807,17 @@ is installed, updated, enabled, disabled, removed or its grants change. Core
 validates each manifest itself, keeps the grants the manifest declares, and
 answers `{agents, rejected: [{pluginID, code, message}]}`. `agents.catalog`
 answers `{agents}` again. Each entry is `{pluginID, agentID, displayName,
-tool, modes, forms, readsSessions, mayRun, mayReadSessions, icon?,
-imageTypes?, terminalArguments?, update?, sessionRootVariables?,
-configuration?, mayConfigure?}`: `modes` lists `native` and `acp`, `forms`
-lists `conversation` and `terminal`, `imageTypes` is the native
-declaration's list when it has one, and `sessionRootVariables` names the
-environment variables the session and configuration roots read. An agent
+tool, modes, forms, readsSessions, checksLatestVersion, mayRun,
+mayReadSessions, icon?, imageTypes?, terminalArguments?, update?, install?,
+sessionRootVariables?, configuration?, mayConfigure?}`: `modes` lists
+`native` and `acp`, `forms` lists `conversation` and `terminal`,
+`checksLatestVersion` says whether the agent declares `latestVersion`,
+`imageTypes` is the native declaration's list when it has one, and
+`sessionRootVariables` names the environment variables the session and
+configuration roots read. `install` is `{installers, url?}` for an agent
+that declares `install` or whose `tool` a command installer of its plugin
+provides: `installers` are those installers' IDs in declaration order, and
+`url` is the declared page. An agent
 that declares `configuration` gives `configuration: {instructions, skills,
 files, editable}`, which of them it declares and whether it declares `edit`,
 and `mayConfigure`, whether its plugin is granted `agents.configuration`.
@@ -3819,6 +3833,7 @@ and `mayConfigure`, whether its plugin is granted `agents.configuration`.
 | `agents.setConfigOption` | `{session, option, value}` | `{}` |
 | `agents.close` | `{session}` | `{}` |
 | `agents.sessions` | `{}` | `{sessions}`: the live sessions |
+| `agents.cliVersions` | `{agents: [{agent, installedVersion?, toolPath?}], check?}` | `{agents, updates}`; see [CLI versions and installation](#cli-versions-and-installation) |
 | `agents.waitEvents` | `{after?, timeoutMilliseconds?, limit?, acknowledge?: [sequence]}` | `{events: [{sequence, session, event}], next, missed, recoveries: [{sequence, session, event}]}` |
 
 - `agents.start`, `agents.prompt`, `agents.cancel`, `agents.updateQueue`,
@@ -3940,6 +3955,149 @@ The `terminal` form needs no command: the host runs `toolPath` with
 `terminalArguments` in its own terminal, in the workspace directory, with
 the same trust and remote checks. `update` runs `toolPath` with the update
 arguments in a host terminal after the user confirms the command line.
+
+### CLI versions and installation
+
+The host shows each agent's installed CLI version, whether a newer one is
+published, and how to install a CLI that is missing. Each side does what it
+knows: the host's tool resolution finds the CLI (`toolPath`) and probes its
+version, as for any tool; the plugin's `latestVersion` function looks up the
+newest version where the CLI is published; Core decides when the plugin is
+asked, checks and keeps the answer, compares the versions and lists the
+update commands. Core runs no command and reaches no network itself.
+
+`agents.cliVersions` takes:
+
+| Field | Meaning |
+| --- | --- |
+| `agents` | 1–64 `{agent, installedVersion?, toolPath?}`, each agent once. `agent` is `<pluginID>/<agentID>`. `installedVersion` is the version the host's tool resolution read: 1–64 bytes of ASCII letters, digits, `.`, `-`, `_` and `+`. `toolPath` is the absolute path of the CLI the host resolved, at most 4096 bytes, without NUL. The host leaves both out for a CLI it did not find. |
+| `check` | `cached` (the default) answers from what Core keeps and asks no plugin. `ifStale` asks for each agent whose last answer is missing or at least six hours old, unless its last check failed less than 15 minutes ago; the host sends it when the user opens its agents page, and may let the user turn that off. `now` asks for every agent named, and is accepted only from a request whose origin is the user. Core never checks on its own or on a timer. |
+
+It answers, for example:
+
+```json
+{
+  "agents": [{
+    "agent": "dev.example.agents/example",
+    "pluginID": "dev.example.agents",
+    "agentID": "example",
+    "displayName": "Example Agent",
+    "checksLatestVersion": true,
+    "mayRun": true,
+    "installedVersion": "1.4.0",
+    "latest": {
+      "version": "1.5.0",
+      "checkedAtMs": 1764806400000,
+      "stale": false,
+      "publishedAtMs": 1764633600000,
+      "releaseNotesUrl": "https://example.com/agent/releases/1.5.0"
+    },
+    "comparison": "older",
+    "updateAvailable": true,
+    "update": { "arguments": ["update"] }
+  }],
+  "updates": [{
+    "agent": "dev.example.agents/example",
+    "displayName": "Example Agent",
+    "from": "1.4.0",
+    "to": "1.5.0",
+    "arguments": ["update"]
+  }]
+}
+```
+
+- `agents` follows the request's order. `latest` is the last answer for this
+  installation: `checkedAtMs` is when the plugin answered and `stale` turns
+  true six hours later; it is absent until a check answered and for an agent
+  without `latestVersion` (`checksLatestVersion: false`), which is never
+  asked. `comparison` and `updateAvailable` are given when both versions are
+  known. `update` is the declared update command. `checkFailed: {code, atMs}`
+  reports the last failed check; `latest` keeps the answer before it.
+- `updates` lists, in request order, every agent that is `older` than the
+  newest version, declares `update` and whose plugin is granted `agents.run`:
+  what "update all" runs. The host shows the list, and after the user
+  confirms it runs each in its terminal one after another, as an agent's
+  `update` (`toolPath` with the arguments). Core runs none of them. The host
+  then probes the versions again and reads with `cached`.
+
+Core compares the installed version with the newest one as semantic
+versions: an optional leading `v` or `V`, one to four dot-separated decimal
+numbers of at most 19 digits (a missing number is 0, so `1.5` is `1.5.0`),
+an optional `-` pre-release of dot-separated identifiers of ASCII letters,
+digits and `-`, and an optional `+` build, which is ignored. Precedence
+follows Semantic Versioning 2.0.0, section 11. `comparison` is `older` (an
+update), `same` or `newer` (such as a pre-release of the next version). When
+either version does not read this way, Core compares the two as text,
+without the `v`, and answers `same` or `different`; `different` is never an
+update. `fixtures/agents/cli-versions.json` holds the cases.
+
+Core keeps the answers in memory, for the life of the Core process, one per
+agent. An answer is valid only for the plugin version, the function and the
+`toolPath` it was asked for, so another plugin build or another installation
+of the CLI is asked again; `agents.configure` drops the answers of agents
+that are gone or no longer declare `latestVersion`. Nothing is written to
+disk. One check of an agent runs at a time: a request that finds one running
+waits for it, at most 35 seconds, and uses its answer. Checks of different
+agents run in parallel.
+
+The `latestVersion` function receives `{agentID, installedVersion?,
+toolPath?, timeoutMilliseconds, maximumResponseBytes}` and Core waits 30
+seconds for it. It looks the newest version up where the CLI is published,
+within `timeoutMilliseconds` (20000) for the whole exchange and reading at
+most `maximumResponseBytes` (1 MiB), with the proxy and certificates the CLI
+itself would use. `toolPath` and `installedVersion` tell it how the CLI was
+installed and so where it updates from, such as the registry of a package
+manager or the vendor's release feed. The function only reads: it never
+runs the update, and it reaches the network for nothing else. It answers:
+
+```json
+{
+  "format": "litheAgentLatestVersion",
+  "version": 0,
+  "latest": "1.5.0",
+  "publishedAtMs": 1764633600000,
+  "releaseNotesUrl": "https://example.com/agent/releases/1.5.0"
+}
+```
+
+`latest` is a version of 1–64 bytes as `installedVersion` is;
+`publishedAtMs` is the release time in milliseconds since the Unix epoch,
+1 to 2^53 − 1; `releaseNotesUrl` is a page under the rules of `install.url`.
+An unknown field, another `format` or another `version` breaks the answer.
+
+`agents.cliVersions` refuses the whole request with:
+
+| Code | When |
+| --- | --- |
+| `agents.invalidPayload` | The payload does not have this shape, including an unknown field or `check`. |
+| `agents.userActionRequired` | `check: "now"` from a request the user did not start. |
+| `agents.invalidVersionQuery` | `agents` is empty or names more than 64, names an agent twice, or holds a malformed `installedVersion` or `toolPath`. |
+| `agents.unknownAgent` | No configured plugin declares an agent named. |
+
+A check that fails is not a refusal: the agent's `checkFailed.code` says
+why, and `ifStale` waits 15 minutes before it asks again.
+
+| Code | When |
+| --- | --- |
+| `agents.runNotGranted` | The plugin is not granted `agents.run`, so `ifStale` and `now` do not ask it. Core reports it and does not keep it. |
+| `agents.backendUnavailable` | The plugin backend is not running. |
+| `agents.latestVersionFailed` | The function failed or did not answer in time. |
+| `agents.invalidLatestVersion` | The answer breaks the rules above. |
+
+Logs carry the plugin and agent IDs, the check, the comparison, counts,
+durations and these codes, with the plugin call's own failure code; never
+a version, a path or a URL: `agent.versions.check_finished`,
+`agent.versions.check_failed`, `agent.versions.read_finished` (debug) and
+`agent.versions.read_failed`.
+
+A CLI the host's tool resolution does not find is not installed, and the
+catalog's `install` says what the host offers for it. Each of `installers`
+goes through the [installation steps](#installation-steps):
+`plugins.commandInstallers.requirements` lists the agent with them and
+`plugins.commandInstallers.plan` expands the one the user picks, which the
+host shows and runs after the user confirms, then resolves the tool again.
+`url` is opened in the browser. An agent with neither has no `install`, and
+the host shows only that the CLI is missing.
 
 ### Native sessions
 

@@ -650,6 +650,31 @@ impl DeclarativePluginManifest {
         Ok(())
     }
 
+    /// The IDs of the installers that provide a command of the tool of the
+    /// agent `agent_id`, in installer order: what the agent catalog offers
+    /// when the agent's CLI is missing. Empty when the plugin does not define
+    /// the agent's tool or no installer provides its commands. A download
+    /// installer is listed whatever the host's platform;
+    /// `plugins.commandInstallers.requirements` with the platform leaves out
+    /// one without an archive for it.
+    pub fn agent_installers(&self, agent_id: &str) -> Vec<String> {
+        let Some(consumer) = self.command_consumers().into_iter().find(|consumer| {
+            consumer.kind == AGENT_CONSUMER && consumer.id.as_deref() == Some(agent_id)
+        }) else {
+            return Vec::new();
+        };
+        self.command_installers
+            .iter()
+            .filter(|installer| {
+                installer
+                    .commands
+                    .iter()
+                    .any(|command| consumer.commands.contains(command))
+            })
+            .map(|installer| installer.id.clone())
+            .collect()
+    }
+
     /// Every `systemCommand` launch the host may start, in the order of the
     /// reviewed program list, then every agent whose tool this plugin defines,
     /// in declaration order, with the commands of that definition. The host
@@ -1196,6 +1221,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The agent catalog offers the installers of the commands of the agent's
+    /// tool, and none for an agent whose tool no installer provides.
+    #[test]
+    fn an_agent_is_offered_the_installers_of_its_tool() {
+        let manifest =
+            validate_manifest_value(serde_json::from_str(AGENT_PLUGIN).unwrap()).unwrap();
+        assert_eq!(manifest.agent_installers("example"), vec!["example-agent"]);
+        assert!(manifest.agent_installers("missing").is_empty());
+
+        let mut without: Value = serde_json::from_str(AGENT_PLUGIN).unwrap();
+        without["commandInstallers"] = json!([]);
+        without["requires"]
+            .as_object_mut()
+            .unwrap()
+            .remove("commandInstallers");
+        without["permissions"] = json!(["agents.run"]);
+        let manifest = validate_manifest_value(without).unwrap();
+        assert!(manifest.agent_installers("example").is_empty());
     }
 
     fn probe(path_list: bool, append: Option<&str>) -> DirectoryProbe {

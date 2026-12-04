@@ -8,14 +8,14 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 清单字段 | `agents[]`：`{id, displayName, icon?, tool, native?, acp?, terminal?, update?, sessionSources?, configuration?}`，每个插件最多 8 个 |
-| 能力版本 | `agents` 0；有 Agent 声明 `native`、`sessionSources` 或带 `read`、`providers` 的 `configuration` 时还需要 `backend` 0。`configuration`、`agents.configuration`、`native.imageTypes`、提示附件、`configuration.providers` 和 `agentLibrary.read` 的筛选排序参数是 `agents` 0 内的补充，不认识它们的 Core 拒绝这样的清单、带 `attachments` 的 `agents.prompt` 和带筛选参数的 `agentLibrary.read`，也不回答 `agentProviders.*`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
+| 清单字段 | `agents[]`：`{id, displayName, icon?, tool, native?, acp?, terminal?, update?, latestVersion?, install?, sessionSources?, configuration?}`，每个插件最多 8 个 |
+| 能力版本 | `agents` 0；有 Agent 声明 `native`、`sessionSources`、`latestVersion` 或带 `read`、`providers` 的 `configuration` 时还需要 `backend` 0。`latestVersion`、`install`、`agents.catalog` 的 `checksLatestVersion` 与 `install`、`agents.cliVersions` 是 `agents` 0 内的补充。`configuration`、`agents.configuration`、`native.imageTypes`、提示附件、`configuration.providers` 和 `agentLibrary.read` 的筛选排序参数是 `agents` 0 内的补充，不认识它们的 Core 拒绝这样的清单、带 `attachments` 的 `agents.prompt` 和带筛选参数的 `agentLibrary.read`，也不回答 `agentProviders.*`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | API 编号 | API-45 |
 | 权限 | `agents.run`（有 Agent 就必须声明）；`agents.native`（有 `native`）；`agents.sessions.read`（有 `sessionSources`）；`agents.configuration`（有 `configuration`）；`agents.usage.read`（读用量汇总，需要后端，没有 Agent 的插件也可以声明）。多声明或少声明都会被拒绝 |
-| 激活事件 | 声明了 `native`、`sessionSources` 或带 `read`、`providers` 的 `configuration` 的 Agent 必须有 `onAgent:<id>`，其他 Agent 不能有 |
-| 后端启动 | 只有终端形式的 Agent 不需要后端 |
-| 官方 SDK | [Rust](../../sdk/rust/README.md#native-agent-sessions)、[Go](../../sdk/go/README.md#native-agent-sessions)、[Node.js](../../sdk/node/README.md#native-agent-sessions)、[Java](../../sdk/java/README.md#native-agent-sessions) 的 `main` 源码都有原生会话接口（`onAgentSessions`，Rust 是 `on_agent_sessions`）和 `agents` 宿主服务（`write`、`report`、`usage`），随各 SDK 的下一次发布提供；已发布的 SDK 版本没有。`configuration` 的 `read`、`edit` 和 `providers` 的 `read`、`edit` 都是普通插件函数，任何 SDK 版本都能注册，见各 SDK 的 Agent configuration functions 一节 |
-| 安装审查 | 每种运行形式列成一条 `agent` 程序，每个会话来源列成一条 `agentSessions` 程序，声明了 `configuration` 的 Agent 列成一条 `agentConfiguration` 程序，用户安装前看到 CLI 会被怎样运行、哪些目录和文件会被读取或修改 |
+| 激活事件 | 声明了 `native`、`sessionSources`、`latestVersion` 或带 `read`、`providers` 的 `configuration` 的 Agent 必须有 `onAgent:<id>`，其他 Agent 不能有 |
+| 后端启动 | 只有终端形式、且不声明 `latestVersion` 的 Agent 不需要后端 |
+| 官方 SDK | [Rust](../../sdk/rust/README.md#native-agent-sessions)、[Go](../../sdk/go/README.md#native-agent-sessions)、[Node.js](../../sdk/node/README.md#native-agent-sessions)、[Java](../../sdk/java/README.md#native-agent-sessions) 的 `main` 源码都有原生会话接口（`onAgentSessions`，Rust 是 `on_agent_sessions`）和 `agents` 宿主服务（`write`、`report`、`usage`），随各 SDK 的下一次发布提供；已发布的 SDK 版本没有。`configuration` 的 `read`、`edit`，`providers` 的 `read`、`edit` 和 `latestVersion` 都是普通插件函数，任何 SDK 版本都能注册，见各 SDK 的 Agent configuration functions 一节 |
+| 安装审查 | 每种运行形式列成一条 `agent` 程序，声明了 `latestVersion` 的 Agent 列成一条 `agentLatestVersion` 程序（这个函数会联网），每个会话来源列成一条 `agentSessions` 程序，声明了 `configuration` 的 Agent 列成一条 `agentConfiguration` 程序，用户安装前看到 CLI 会被怎样运行、哪些目录和文件会被读取或修改 |
 | Lithe 桌面端 | 接入中，尚未声明 `agents` |
 
 ### 运行形式
@@ -28,6 +28,22 @@
 | `update` | 用户确认命令行后，用声明的参数运行 CLI 的自更新命令 |
 
 工具一律来自插件的 `requiresTools`：宿主发现并探测版本，会话运行的始终是用户装好的那份 CLI，插件不能指定路径。会话只在可信的本地工作区运行，远程工作区按 API-40 拒绝。
+
+### CLI 版本、全部更新与安装
+
+宿主的 Agent 页显示每个 CLI 装的版本、有没有新版本，以及没装的 CLI 怎样安装。三方各做自己知道的事：宿主的工具解析找到 CLI（`toolPath`）并探测版本；插件的 `latestVersion` 函数到 CLI 发布的地方查最新版本；Core 决定什么时候问插件，校验并保存回答，比较版本，列出更新命令。Core 自己不运行命令，也不联网。
+
+- **声明**：`latestVersion: {function}` 是后端函数，所以需要 `backend` 和 `onAgent:<id>`。`install: {url}` 是说明怎样安装的页面（`https`、有主机名、不带用户名密码和片段，最长 2048 字节）；安装命令用插件已有的 [`commandInstallers`](../../contract/v1/README.md#command-installers)，不另写命令行。
+- **目录**：`agents.catalog` 的每个条目带 `checksLatestVersion`；声明了 `install`、或插件有命令安装器提供该 Agent 的工具时，再带 `install: {installers, url?}`，`installers` 是这些安装器的 ID。宿主照[安装步骤](../../contract/v1/README.md#installation-steps)用 `plugins.commandInstallers.plan` 展开用户选的那个，给用户看过并确认后运行，然后重新解析工具；`url` 在浏览器打开。
+- **查询**：`agents.cliVersions {agents: [{agent, installedVersion?, toolPath?}], check?}`，`installedVersion` 和 `toolPath` 都来自宿主的工具解析，没找到 CLI 就不带。`check` 默认 `cached`，只读 Core 保存的回答、不问插件；`ifStale` 只问回答缺失或已满 6 小时的 Agent，上次查询失败不到 15 分钟的除外，宿主在用户打开 Agent 页时发一次，并可让用户关掉；`now` 每个都问，只接受用户发起的请求。Core 不在后台、也不定时检查。
+- **回答**：每个 Agent 带 `latest {version, checkedAtMs, stale, publishedAtMs?, releaseNotesUrl?}`、`comparison`（`older`、`same`、`newer`、`different`）、`updateAvailable`、声明的 `update` 和失败时的 `checkFailed {code, atMs}`；`updates` 列出所有比最新版本旧、声明了 `update`、插件有 `agents.run` 的 Agent 和它们的更新命令，“全部更新”就用它：宿主给用户看过整张清单、确认后在终端里逐个运行，Core 不运行。
+- **比较**：两个版本都按语义化版本读（可带 `v`，1–4 段数字，缺的段算 0，可带 `-` 预发布和 `+` 构建，构建忽略），按 Semantic Versioning 2.0.0 第 11 节比较；有一个读不出来就只比文字是否相同，回答 `same` 或 `different`，`different` 不算有更新。
+- **缓存**：回答只存在内存里，随 Core 进程结束；每个 Agent 一份，只对问到它时的插件版本、函数和 `toolPath` 有效，换了插件版本或另一处安装就重新问；`agents.configure` 时丢掉已不存在或不再声明 `latestVersion` 的 Agent 的回答。不写磁盘。同一个 Agent 同时只查一次，后来的请求等它（最多 35 秒）并用它的结果。
+- **函数**：Core 传 `{agentID, installedVersion?, toolPath?, timeoutMilliseconds: 20000, maximumResponseBytes: 1048576}`，等 30 秒。插件在时限内、按 CLI 自己会用的代理和证书查询，`toolPath` 告诉它 CLI 是怎么装的、从哪里更新。回答 `{format: "litheAgentLatestVersion", version: 0, latest, publishedAtMs?, releaseNotesUrl?}`，多一个字段也不收。
+- **拒绝码**：整个请求被拒绝时是 `agents.invalidPayload`、`agents.userActionRequired`、`agents.invalidVersionQuery` 或 `agents.unknownAgent`；单个 Agent 查询失败不算拒绝，`checkFailed.code` 是 `agents.runNotGranted`、`agents.backendUnavailable`、`agents.latestVersionFailed` 或 `agents.invalidLatestVersion`，上次成功的回答保留。
+- **日志**：`agent.versions.check_finished`、`agent.versions.check_failed`、`agent.versions.read_finished`（调试级）和 `agent.versions.read_failed`，只记插件和 Agent 的 ID、查询方式、比较结果、数量、耗时和代码，不记版本号、路径和网址。
+
+规则全文见[契约的 CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation)，比较和回答的用例见 `fixtures/agents/cli-versions.json`。
 
 ### 进行中的输入、队列和问答
 
@@ -133,6 +149,7 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 | [Agent declarations](../../contract/v1/README.md#agent-declarations) | 字段、限制、安装审查列出的程序 |
 | [Agent permissions and activation](../../contract/v1/README.md#agent-permissions-and-activation) | 五个权限、`onAgent:<id>`、拒绝码 |
 | [Host commands](../../contract/v1/README.md#host-commands) | 宿主调用的 `agents.*` 命令和事件队列 |
+| [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation) | `latestVersion` 函数、`agents.cliVersions`、版本比较、缓存、全部更新、安装区与拒绝码 |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | 启动流程、通知、宿主方法、会话事件 |
 | [Session records](../../contract/v1/README.md#session-records) | 会话来源、`scan` 与 `read` 函数、汇总和拒绝码 |
 | [Agent configuration](../../contract/v1/README.md#agent-configuration) | `configuration` 声明、资源库的存储、命令和筛选、`read` 与 `edit` 函数、限制和拒绝码 |
@@ -150,9 +167,10 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 
 | 文件 | 内容 |
 | --- | --- |
-| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | 一个带原生会话、终端形式、更新命令、一个会话来源和一份资源库配置声明的 Agent |
+| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | 一个带原生会话、终端形式、更新命令、最新版本函数、安装页、一个会话来源和一份资源库配置声明的 Agent |
 | [`agents/terminal-agent.plugin.json`](../../contract/v1/fixtures/agents/terminal-agent.plugin.json) | 只有终端形式、不需要后端的 Agent |
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | 以这两个清单为基础的拒绝用例 |
+| [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | `agents.cliVersions` 怎样比较装的版本和最新版本，以及 `latestVersion` 函数的回答哪些收、哪些拒 |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | 原生会话通知和每个会话的处理器依次收到的调用、启动或提示失败时报告的 `turnEnded`、`agents` 宿主方法的请求；四个 SDK 的测试都用它 |
 | [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json) | 会话目录分组 `category` 的用例：macOS、Linux 和 Windows 三种路径形式的根目录、临时目录和隐藏文件夹 |
 
@@ -164,14 +182,14 @@ A plugin can connect an agent command-line tool that the user installed and sign
 
 | Item | Value |
 | --- | --- |
-| Manifest field | `agents[]`: `{id, displayName, icon?, tool, native?, acp?, terminal?, update?, sessionSources?, configuration?}`, at most 8 per plugin |
-| Capability versions | `agents` 0, and also `backend` 0 when an agent declares `native`, `sessionSources` or a `configuration` with `read` or `providers`. `configuration`, `agents.configuration`, `native.imageTypes`, prompt attachments, `configuration.providers` and the filter and sort parameters of `agentLibrary.read` were added within `agents` 0; a Core that does not know them refuses such a manifest, an `agents.prompt` with `attachments` and an `agentLibrary.read` with filters, and answers no `agentProviders.*` command. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
+| Manifest field | `agents[]`: `{id, displayName, icon?, tool, native?, acp?, terminal?, update?, latestVersion?, install?, sessionSources?, configuration?}`, at most 8 per plugin |
+| Capability versions | `agents` 0, and also `backend` 0 when an agent declares `native`, `sessionSources`, `latestVersion` or a `configuration` with `read` or `providers`. `latestVersion`, `install`, `checksLatestVersion` and `install` in `agents.catalog`, and `agents.cliVersions` were added within `agents` 0. `configuration`, `agents.configuration`, `native.imageTypes`, prompt attachments, `configuration.providers` and the filter and sort parameters of `agentLibrary.read` were added within `agents` 0; a Core that does not know them refuses such a manifest, an `agents.prompt` with `attachments` and an `agentLibrary.read` with filters, and answers no `agentProviders.*` command. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | API IDs | API-45 |
 | Permissions | `agents.run` (required whenever there are agents); `agents.native` (with `native`); `agents.sessions.read` (with `sessionSources`); `agents.configuration` (with `configuration`); `agents.usage.read` (reads usage totals, needs a backend, and may be declared by a plugin without agents). Declaring one too many or one too few is refused |
-| Activation events | An agent that declares `native`, `sessionSources` or a `configuration` with `read` or `providers` needs `onAgent:<id>`; other agents may not have one |
-| Backend launch | A terminal-only agent needs no backend |
-| Official SDKs | The [Rust](../../sdk/rust/README.md#native-agent-sessions), [Go](../../sdk/go/README.md#native-agent-sessions), [Node.js](../../sdk/node/README.md#native-agent-sessions), and [Java](../../sdk/java/README.md#native-agent-sessions) SDK sources on `main` have the native session interface (`onAgentSessions`, `on_agent_sessions` in Rust) and the `agents` host service (`write`, `report`, `usage`), shipping in each SDK's next release; released SDK versions do not. The `read` and `edit` of `configuration` and of `providers` are ordinary plugin functions any SDK version registers; see each SDK's Agent configuration functions section |
-| Install review | Each form is an `agent` program, each session source an `agentSessions` program, and each agent that declares `configuration` an `agentConfiguration` program, so the user sees how the CLI will run and which directories and files will be read or changed before installing |
+| Activation events | An agent that declares `native`, `sessionSources`, `latestVersion` or a `configuration` with `read` or `providers` needs `onAgent:<id>`; other agents may not have one |
+| Backend launch | A terminal-only agent that declares no `latestVersion` needs no backend |
+| Official SDKs | The [Rust](../../sdk/rust/README.md#native-agent-sessions), [Go](../../sdk/go/README.md#native-agent-sessions), [Node.js](../../sdk/node/README.md#native-agent-sessions), and [Java](../../sdk/java/README.md#native-agent-sessions) SDK sources on `main` have the native session interface (`onAgentSessions`, `on_agent_sessions` in Rust) and the `agents` host service (`write`, `report`, `usage`), shipping in each SDK's next release; released SDK versions do not. The `read` and `edit` of `configuration` and of `providers`, and `latestVersion`, are ordinary plugin functions any SDK version registers; see each SDK's Agent configuration functions section |
+| Install review | Each form is an `agent` program, each agent that declares `latestVersion` an `agentLatestVersion` program (the function reaches the network), each session source an `agentSessions` program, and each agent that declares `configuration` an `agentConfiguration` program, so the user sees how the CLI will run and which directories and files will be read or changed before installing |
 | Lithe desktop | Integration in progress; does not declare `agents` yet |
 
 ### Forms
@@ -184,6 +202,22 @@ A plugin can connect an agent command-line tool that the user installed and sign
 | `update` | After the user confirms the command line, runs the CLI's self-update command with the declared arguments |
 
 The tool always comes from the plugin's `requiresTools`: the host discovers it and probes its version, so a session always runs the CLI the user installed and the plugin cannot name a path. Sessions run only in trusted local workspaces; remote workspaces are refused as API-40 describes.
+
+### CLI versions, update all, and installation
+
+The host's agents page shows the version of each installed CLI, whether a newer one is published, and how to install a CLI that is missing. Each side does what it knows: the host's tool resolution finds the CLI (`toolPath`) and probes its version; the plugin's `latestVersion` function looks up the newest version where the CLI is published; Core decides when the plugin is asked, checks and keeps the answer, compares the versions and lists the update commands. Core runs no command and reaches no network itself.
+
+- **Declaration**: `latestVersion: {function}` is a backend function, so it needs `backend` and `onAgent:<id>`. `install: {url}` is the page that explains the installation (`https`, with a host, without user, password or fragment, at most 2048 bytes); the commands that install the CLI are the plugin's existing [`commandInstallers`](../../contract/v1/README.md#command-installers), not a new command line.
+- **Catalog**: each `agents.catalog` entry carries `checksLatestVersion`, and `install: {installers, url?}` when the agent declares `install` or a command installer of its plugin provides its tool; `installers` are those installers' IDs. The host expands the one the user picks with `plugins.commandInstallers.plan`, as the [installation steps](../../contract/v1/README.md#installation-steps) describe, runs it after the user saw and confirmed it, and resolves the tool again; `url` opens in the browser.
+- **Query**: `agents.cliVersions {agents: [{agent, installedVersion?, toolPath?}], check?}`; `installedVersion` and `toolPath` come from the host's tool resolution and are left out for a CLI it did not find. `check` defaults to `cached`, which reads what Core keeps and asks no plugin; `ifStale` asks only for agents whose answer is missing or six hours old, not within 15 minutes of a failed check, and the host sends it when the user opens its agents page and may let the user turn it off; `now` asks for every agent and is accepted only from a request the user started. Core never checks in the background or on a timer.
+- **Answer**: each agent carries `latest {version, checkedAtMs, stale, publishedAtMs?, releaseNotesUrl?}`, `comparison` (`older`, `same`, `newer`, `different`), `updateAvailable`, the declared `update`, and `checkFailed {code, atMs}` after a failure. `updates` lists every agent that is older than the newest version, declares `update` and whose plugin holds `agents.run`, with its update command: this is "update all". The host shows the whole list and, once the user confirms, runs each in its terminal one after another; Core runs none.
+- **Comparison**: both versions are read as semantic versions (an optional `v`, 1–4 numbers with missing ones as 0, an optional `-` pre-release and `+` build, the build ignored) and compared by Semantic Versioning 2.0.0, section 11. When either does not read, only textual equality is decided: `same` or `different`, and `different` is never an update.
+- **Cache**: answers live in memory and end with the Core process; one per agent, valid only for the plugin version, the function and the `toolPath` they were asked for, so another plugin build or installation is asked again; `agents.configure` drops the answers of agents that are gone or no longer declare `latestVersion`. Nothing is written to disk. One check of an agent runs at a time, and a later request waits for it (at most 35 seconds) and uses its answer.
+- **Function**: Core passes `{agentID, installedVersion?, toolPath?, timeoutMilliseconds: 20000, maximumResponseBytes: 1048576}` and waits 30 seconds. The plugin asks within the budget, with the proxy and certificates the CLI itself would use; `toolPath` tells it how the CLI was installed and where it updates from. It answers `{format: "litheAgentLatestVersion", version: 0, latest, publishedAtMs?, releaseNotesUrl?}`; one more field breaks the answer.
+- **Codes**: a refused request is `agents.invalidPayload`, `agents.userActionRequired`, `agents.invalidVersionQuery` or `agents.unknownAgent`. A failed check of one agent is not a refusal: its `checkFailed.code` is `agents.runNotGranted`, `agents.backendUnavailable`, `agents.latestVersionFailed` or `agents.invalidLatestVersion`, and the last good answer stays.
+- **Logs**: `agent.versions.check_finished`, `agent.versions.check_failed`, `agent.versions.read_finished` (debug) and `agent.versions.read_failed` carry plugin and agent IDs, the check, the comparison, counts, durations and codes; never a version, a path or a URL.
+
+The full rules are in the contract's [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation), and the comparison and answer cases in `fixtures/agents/cli-versions.json`.
 
 ### Running input, queue and questions
 
@@ -307,6 +341,7 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 | [Agent declarations](../../contract/v1/README.md#agent-declarations) | Fields, limits, and the programs the install review lists |
 | [Agent permissions and activation](../../contract/v1/README.md#agent-permissions-and-activation) | The five permissions, `onAgent:<id>`, and refusal codes |
 | [Host commands](../../contract/v1/README.md#host-commands) | The `agents.*` commands the host calls and the event queue |
+| [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation) | The `latestVersion` function, `agents.cliVersions`, version comparison, the cache, update all, the install section, and refusal codes |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | Launch flow, notifications, host methods, session events |
 | [Session records](../../contract/v1/README.md#session-records) | Session sources, the `scan` and `read` functions, totals, and refusal codes |
 | [Agent configuration](../../contract/v1/README.md#agent-configuration) | The `configuration` declaration, the library's storage, commands and filters, the `read` and `edit` functions, limits, and refusal codes |
@@ -324,9 +359,10 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 
 | File | Content |
 | --- | --- |
-| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | An agent with a native session, a terminal form, an update command, one session source, and a library configuration declaration |
+| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | An agent with a native session, a terminal form, an update command, a latest-version function, an install page, one session source, and a library configuration declaration |
 | [`agents/terminal-agent.plugin.json`](../../contract/v1/fixtures/agents/terminal-agent.plugin.json) | A terminal-only agent without a backend |
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | Rejection cases built on these two manifests |
+| [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | How `agents.cliVersions` compares an installed version with the newest one, and which `latestVersion` answers it takes and refuses |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | Native-session notifications with the calls each session's handler receives, the `turnEnded` reports of failed starts and prompts, and the `agents` host method requests; all four SDKs test against it |
 | [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json) | Cases of the `category` of a session directory group: roots, temporary directories and hidden folders in macOS, Linux and Windows path forms |
 

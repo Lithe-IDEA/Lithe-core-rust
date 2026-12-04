@@ -1,0 +1,112 @@
+{
+  "description": "CLI versions of agents (plan API-45). `comparisons`: how agents.cliVersions compares the version the host found installed with the newest one the plugin reported, from the installed version's side: older (an update), same, newer, or different when either is not a semantic version and the two differ as text. `answers`: what a latestVersion function may answer; a valid one gives the `latest` shown (without the checkedAtMs and stale Core adds), an invalid one makes the check fail with agents.invalidLatestVersion.",
+  "comparisons": [
+    { "installed": "1.4.0", "latest": "1.5.0", "comparison": "older" },
+    { "installed": "1.5.0", "latest": "1.5.0", "comparison": "same" },
+    { "installed": "1.6.0", "latest": "1.5.0", "comparison": "newer" },
+    { "installed": "0.9.10", "latest": "0.10.0", "comparison": "older" },
+    { "installed": "v1.5.0", "latest": "1.5.0", "comparison": "same" },
+    { "installed": "1.5", "latest": "1.5.0", "comparison": "same" },
+    { "installed": "1.5.0.1", "latest": "1.5.0", "comparison": "newer" },
+    { "installed": "2025.01.03", "latest": "2025.1.10", "comparison": "older" },
+    { "installed": "1.5.0-beta.2", "latest": "1.5.0", "comparison": "older" },
+    { "installed": "1.6.0-alpha.1", "latest": "1.5.0", "comparison": "newer" },
+    { "installed": "1.0.0-alpha", "latest": "1.0.0-alpha.1", "comparison": "older" },
+    { "installed": "1.0.0-alpha.1", "latest": "1.0.0-alpha.beta", "comparison": "older" },
+    { "installed": "1.0.0-alpha.beta", "latest": "1.0.0-beta", "comparison": "older" },
+    { "installed": "1.0.0-beta.2", "latest": "1.0.0-beta.11", "comparison": "older" },
+    { "installed": "1.0.0-beta.11", "latest": "1.0.0-rc.1", "comparison": "older" },
+    { "installed": "1.0.0+build.1", "latest": "1.0.0+build.2", "comparison": "same" },
+    { "installed": "nightly-2025-11-03", "latest": "nightly-2025-11-03", "comparison": "same" },
+    { "installed": "nightly-2025-11-03", "latest": "1.5.0", "comparison": "different" },
+    { "installed": "1.5.0", "latest": "1.5.0_hotfix", "comparison": "different" },
+    { "installed": "1.2.3.4.5", "latest": "1.2.3.4.6", "comparison": "different" },
+    { "installed": "1..5", "latest": "1.5.0", "comparison": "different" },
+    { "installed": "12345678901234567890.0.0", "latest": "1.0.0", "comparison": "different" }
+  ],
+  "answers": [
+    {
+      "name": "the newest version alone",
+      "answer": { "format": "litheAgentLatestVersion", "version": 0, "latest": "1.5.0" },
+      "latest": { "version": "1.5.0" }
+    },
+    {
+      "name": "with its release date and notes",
+      "answer": {
+        "format": "litheAgentLatestVersion",
+        "version": 0,
+        "latest": "v2.0.0-rc.1",
+        "publishedAtMs": 1764633600000,
+        "releaseNotesUrl": "https://example.com/agent/releases?version=2.0.0-rc.1"
+      },
+      "latest": {
+        "version": "v2.0.0-rc.1",
+        "publishedAtMs": 1764633600000,
+        "releaseNotesUrl": "https://example.com/agent/releases?version=2.0.0-rc.1"
+      }
+    },
+    {
+      "name": "another format",
+      "answer": { "format": "litheAgentProviders", "version": 0, "latest": "1.5.0" }
+    },
+    {
+      "name": "another format version",
+      "answer": { "format": "litheAgentLatestVersion", "version": 1, "latest": "1.5.0" }
+    },
+    {
+      "name": "no version",
+      "answer": { "format": "litheAgentLatestVersion", "version": 0 }
+    },
+    {
+      "name": "a version with a space",
+      "answer": { "format": "litheAgentLatestVersion", "version": 0, "latest": "1.5.0 (stable)" }
+    },
+    {
+      "name": "a version longer than 64 bytes",
+      "answer": {
+        "format": "litheAgentLatestVersion",
+        "version": 0,
+        "latest": "1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "a release date of zero",
+      "answer": { "format": "litheAgentLatestVersion", "version": 0, "latest": "1.5.0", "publishedAtMs": 0 }
+    },
+    {
+      "name": "a release date past the largest exact JSON integer",
+      "answer": { "format": "litheAgentLatestVersion", "version": 0, "latest": "1.5.0", "publishedAtMs": 9007199254740992 }
+    },
+    {
+      "name": "release notes over http",
+      "answer": {
+        "format": "litheAgentLatestVersion",
+        "version": 0,
+        "latest": "1.5.0",
+        "releaseNotesUrl": "http://example.com/agent/releases"
+      }
+    },
+    {
+      "name": "release notes with credentials",
+      "answer": {
+        "format": "litheAgentLatestVersion",
+        "version": 0,
+        "latest": "1.5.0",
+        "releaseNotesUrl": "https://token@example.com/agent/releases"
+      }
+    },
+    {
+      "name": "release notes with a fragment",
+      "answer": {
+        "format": "litheAgentLatestVersion",
+        "version": 0,
+        "latest": "1.5.0",
+        "releaseNotesUrl": "https://example.com/agent/releases#1.5.0"
+      }
+    },
+    {
+      "name": "an unknown field",
+      "answer": { "format": "litheAgentLatestVersion", "version": 0, "latest": "1.5.0", "message": "Update now" }
+    }
+  ]
+}

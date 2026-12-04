@@ -2508,6 +2508,7 @@ fn chunk_lines_keep_byte_offsets_and_text_lines_drop_line_breaks() {
 mod library;
 mod providers;
 mod sessions;
+mod versions;
 
 #[test]
 fn turn_interaction_follows_the_shared_application_fixture() {

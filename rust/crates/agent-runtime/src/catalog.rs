@@ -21,8 +21,13 @@ const MAX_PLUGINS: usize = 1024;
 /// One plugin's agents and grants.
 #[derive(Debug, Clone)]
 pub(crate) struct PluginAgents {
+    /// The plugin's own version, which tells a cached answer of an older
+    /// build of the plugin from one of this build.
+    pub version: String,
     pub agents: Vec<AgentDeclaration>,
     pub granted: BTreeSet<String>,
+    /// The command installers that provide each agent's tool, by agent ID.
+    pub installers: BTreeMap<String, Vec<String>>,
 }
 
 impl PluginAgents {
@@ -43,6 +48,8 @@ impl PluginAgents {
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogAgent {
     pub plugin_id: String,
+    /// The version of the plugin that declares the agent.
+    pub plugin_version: String,
     pub agent: AgentDeclaration,
     pub may_run: bool,
     pub may_read_sessions: bool,
@@ -127,11 +134,18 @@ impl Catalog {
                 .into_iter()
                 .filter(|permission| declared.contains(permission.as_str()))
                 .collect();
+            let installers = manifest
+                .agents()
+                .iter()
+                .map(|agent| (agent.id.clone(), manifest.agent_installers(&agent.id)))
+                .collect();
             plugins.insert(
                 manifest.id().to_string(),
                 PluginAgents {
+                    version: manifest.version().to_string(),
                     agents: manifest.agents().to_vec(),
                     granted,
+                    installers,
                 },
             );
         }
@@ -150,7 +164,11 @@ impl Catalog {
             .iter()
             .flat_map(|(plugin_id, plugin)| {
                 plugin.agents.iter().map(move |agent| {
-                    let mut entry = catalog_entry(plugin_id, agent);
+                    let installers = plugin
+                        .installers
+                        .get(&agent.id)
+                        .map_or(&[][..], Vec::as_slice);
+                    let mut entry = catalog_entry(plugin_id, agent, installers);
                     entry["mayRun"] = json!(plugin.may_run());
                     entry["mayReadSessions"] = json!(plugin.may_read_sessions());
                     if agent.configuration.is_some() {
@@ -169,6 +187,7 @@ impl Catalog {
         let agent = plugin.agents.iter().find(|agent| agent.id == agent_id)?;
         Some(CatalogAgent {
             plugin_id: plugin_id.to_string(),
+            plugin_version: plugin.version.clone(),
             agent: agent.clone(),
             may_run: plugin.may_run(),
             may_read_sessions: plugin.may_read_sessions(),
@@ -191,6 +210,7 @@ impl Catalog {
             .flat_map(|(plugin_id, plugin)| {
                 plugin.agents.iter().map(move |agent| CatalogAgent {
                     plugin_id: plugin_id.clone(),
+                    plugin_version: plugin.version.clone(),
                     agent: agent.clone(),
                     may_run: plugin.may_run(),
                     may_read_sessions: true,
@@ -214,6 +234,7 @@ impl Catalog {
                     .filter(|agent| agent.configuration.is_some())
                     .map(move |agent| CatalogAgent {
                         plugin_id: plugin_id.clone(),
+                        plugin_version: plugin.version.clone(),
                         agent: agent.clone(),
                         may_run: plugin.may_run(),
                         may_read_sessions: plugin.may_read_sessions(),

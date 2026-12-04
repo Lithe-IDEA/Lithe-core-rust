@@ -652,6 +652,136 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.versions.check_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent plugin reported the newest version of its CLI",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "check": {
+          "type": "token",
+          "required": true,
+          "description": "Why the plugin was asked: ifStale (the host's check when its agents page opens, for an answer older than six hours) or now (the user asked)"
+        },
+        "comparison": {
+          "type": "token",
+          "required": false,
+          "description": "How the installed version compares with the newest: older, same, newer or different; absent when the host gave no installed version. Never a version itself"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the plugin function took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.versions.check_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "Checking the newest version of an agent CLI failed",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "check": {
+          "type": "token",
+          "required": true,
+          "description": "Why the plugin was asked: ifStale or now"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code: agents.backendUnavailable, agents.latestVersionFailed or agents.invalidLatestVersion; never versions, paths, URLs or text"
+        },
+        "call_code": {
+          "type": "token",
+          "required": false,
+          "description": "Failure code of the plugin function call behind agents.latestVersionFailed, such as plugin.function.timeout"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the check took, including the plugin function call when a backend was running"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.versions.read_finished",
+      "channel": "agent",
+      "level": "debug",
+      "message": "Agent CLI versions read",
+      "fields": {
+        "check": {
+          "type": "token",
+          "required": true,
+          "description": "When plugins were asked: cached, ifStale or now"
+        },
+        "agents": {
+          "type": "int",
+          "required": true,
+          "description": "Agents the host asked about"
+        },
+        "checked": {
+          "type": "int",
+          "required": true,
+          "description": "Agents whose plugin this request asked"
+        },
+        "failed": {
+          "type": "int",
+          "required": true,
+          "description": "Checks of this request that failed"
+        },
+        "updates": {
+          "type": "int",
+          "required": true,
+          "description": "Agents behind the newest version with an update command the user may run"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took, including plugin calls"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.versions.read_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A request for agent CLI versions was refused",
+      "fields": {
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agents.invalidVersionQuery, agents.unknownAgent or agents.userActionRequired; never versions, paths or text"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.library.skill_import_finished",
       "channel": "agent",
       "level": "info",

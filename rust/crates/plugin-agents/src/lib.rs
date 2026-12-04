@@ -17,6 +17,12 @@
 //!   that the ID is safe as one command-line argument.
 //! - `update.arguments` runs `tool` to update itself, after the user
 //!   confirms.
+//! - `latestVersion.function` is a backend function that answers the newest
+//!   version of the CLI, from where the CLI would update. Only the plugin
+//!   knows that place and how to ask it; Core decides when it is asked,
+//!   checks the answer and keeps it. `install.url` is the page that explains
+//!   how to install the CLI; the commands that install it are the plugin's
+//!   command installers for the commands of `tool`.
 //! - `sessionSources` names the directories of the CLI's session files and
 //!   the backend functions that parse and display them. Core reads the files
 //!   only after the user consents, per agent.
@@ -157,6 +163,12 @@ pub struct AgentDeclaration {
     /// How the user updates the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateDeclaration>,
+    /// The backend function that answers the newest version of the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<LatestVersionDeclaration>,
+    /// Where the user reads how to install the CLI when it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallDeclaration>,
     /// Where the CLI keeps its session files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_sources: Vec<SessionSourceDeclaration>,
@@ -412,6 +424,55 @@ pub struct UpdateDeclaration {
     pub arguments: Vec<String>,
 }
 
+/// How Core learns the newest version of the agent's CLI: a backend
+/// function, because only the plugin knows where the CLI is published and
+/// how its installation updates. Core calls it only when the host asks, at
+/// most once per check interval unless the user asks again.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LatestVersionDeclaration {
+    /// The backend function that answers the newest version.
+    pub function: String,
+}
+
+/// How the user installs the agent's CLI when it is missing. The commands
+/// that install it are the plugin's command installers for the commands of
+/// the agent's tool; this adds the page that explains it.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstallDeclaration {
+    /// An `https` page about installing the CLI, which the host opens only
+    /// when the user clicks it; see [`is_page_url`].
+    pub url: String,
+}
+
+/// Longest page URL an agent declaration or a latest-version answer may
+/// carry, in bytes.
+pub const MAX_PAGE_URL_BYTES: usize = 2048;
+
+/// Whether `url` is a page Lithe may open in the browser for the user: an
+/// `https` URL with a host, no user or password and no fragment, without a
+/// space or control character, at most [`MAX_PAGE_URL_BYTES`]. A query is
+/// allowed. The host opens it only on the user's click.
+pub fn is_page_url(url: &str) -> bool {
+    if url.len() > MAX_PAGE_URL_BYTES
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '#')
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    let host = authority.strip_prefix('[').map_or_else(
+        || authority.split(':').next().unwrap_or_default(),
+        |v6| v6.split(']').next().unwrap_or_default(),
+    );
+    !authority.contains('@') && !host.is_empty()
+}
+
 /// The format of a session source's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,11 +510,12 @@ pub struct DeclarationContext<'a> {
 
 impl AgentDeclaration {
     /// Whether Core starts the backend for this agent: a native session, a
-    /// session source or configuration files are served by backend functions.
-    /// A terminal or ACP agent alone runs only its tool.
+    /// session source, configuration files or the latest version are served
+    /// by backend functions. A terminal or ACP agent alone runs only its tool.
     pub fn needs_backend(&self) -> bool {
         self.native.is_some()
             || !self.session_sources.is_empty()
+            || self.latest_version.is_some()
             || self.configuration.as_ref().is_some_and(|configuration| {
                 configuration.read.is_some() || configuration.providers.is_some()
             })
@@ -569,6 +631,22 @@ pub fn validate_declarations(
                 ));
             }
         }
+        if let Some(latest) = &agent.latest_version {
+            if !is_function_id(&latest.function) {
+                return Err(invalid(
+                    format!("{field}.latestVersion.function"),
+                    "A latest-version function ID is dot-separated lowerCamelCase segments.",
+                ));
+            }
+        }
+        if let Some(install) = &agent.install {
+            if !is_page_url(&install.url) {
+                return Err(invalid(
+                    format!("{field}.install.url"),
+                    "An install page is an https URL with a host, without a user, password, fragment, space or control character, at most 2048 bytes.",
+                ));
+            }
+        }
         check_session_sources(&agent.session_sources, &field)?;
         if let Some(configuration) = &agent.configuration {
             check_configuration(configuration, &format!("{field}.configuration"))?;
@@ -576,7 +654,7 @@ pub fn validate_declarations(
         if agent.needs_backend() && !context.has_backend {
             return Err(invalid(
                 field,
-                "Native sessions, session sources and configuration files are served by the plugin backend.",
+                "Native sessions, session sources, configuration files and the latest version are served by the plugin backend.",
             ));
         }
     }
@@ -1074,9 +1152,11 @@ pub fn launch_params(agent_id: &str, cwd: &str, resume: Option<&str>) -> Value {
     params
 }
 
-/// What the host shows of one agent: its forms and how it updates. The
-/// session functions stay inside Core.
-pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration) -> Value {
+/// What the host shows of one agent: its forms, how it updates and how it is
+/// installed. The session and version functions stay inside Core.
+/// `installers` are the IDs of the plugin's command installers that provide
+/// a command of the agent's tool, which the manifest knows.
+pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration, installers: &[String]) -> Value {
     let mut entry = json!({
         "pluginID": plugin_id,
         "agentID": agent.id,
@@ -1085,7 +1165,14 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration) -> Value {
         "modes": modes(agent),
         "forms": forms(agent),
         "readsSessions": !agent.session_sources.is_empty(),
+        "checksLatestVersion": agent.latest_version.is_some(),
     });
+    if !installers.is_empty() || agent.install.is_some() {
+        entry["install"] = json!({ "installers": installers });
+        if let Some(install) = &agent.install {
+            entry["install"]["url"] = json!(install.url);
+        }
+    }
     if let Some(configuration) = &agent.configuration {
         entry["configuration"] = json!({
             "instructions": configuration.instructions.is_some(),
@@ -1120,9 +1207,10 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration) -> Value {
 }
 
 /// The programs an agent runs, for the install review: each form with its
-/// fixed arguments, the update command, and where its session records are
-/// read. A native launch's arguments come from the backend at start, so the
-/// entry names the function that decides them.
+/// fixed arguments, the update command, the function that looks up the
+/// newest version over the network, and where its session records are read.
+/// A native launch's arguments come from the backend at start, so the entry
+/// names the function that decides them.
 pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
     let entry = |form: &str| {
         json!({
@@ -1158,6 +1246,16 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
             }
             programs.push(program);
         }
+    }
+    // The backend reaches the network to look the version up, so the user
+    // sees the function before installing the plugin.
+    if let Some(latest) = &agent.latest_version {
+        programs.push(json!({
+            "kind": "agentLatestVersion",
+            "agentID": agent.id,
+            "tool": agent.tool,
+            "function": latest.function,
+        }));
     }
     for source in &agent.session_sources {
         programs.push(json!({

@@ -49,6 +49,12 @@
           "update"
         ]
       },
+      "latestVersion": {
+        "function": "example.latestVersion"
+      },
+      "install": {
+        "url": "https://example.com/agent/install"
+      },
       "sessionSources": [
         {
           "id": "projects",

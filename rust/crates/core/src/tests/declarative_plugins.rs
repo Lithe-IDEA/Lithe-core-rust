@@ -304,7 +304,10 @@ fn agents_are_reviewed_programs() {
         .filter(|program| {
             matches!(
                 program["kind"].as_str(),
-                Some("agent") | Some("agentSessions") | Some("agentConfiguration")
+                Some("agent")
+                    | Some("agentLatestVersion")
+                    | Some("agentSessions")
+                    | Some("agentConfiguration")
             )
         })
         .cloned()
@@ -326,6 +329,7 @@ fn agents_are_reviewed_programs() {
                 "providers": {"operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider"]},
                 "mcpServers": {"transports": ["stdio", "http"], "fields": ["environment", "headers", "enabled", "disabledTools"]}
             }),
+            json!({"kind": "agentLatestVersion", "agentID": "example", "tool": "example-agent", "function": "example.latestVersion"}),
             json!({
                 "kind": "agentSessions",
                 "agentID": "example",

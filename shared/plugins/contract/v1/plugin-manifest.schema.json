@@ -10,6 +10,7 @@
     {"if": {"required": ["agents"]}, "then": {"required": ["permissions", "requiresTools"], "properties": {"requires": {"required": ["agents"]}, "permissions": {"contains": {"const": "agents.run"}}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["native"]}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}, "permissions": {"contains": {"const": "agents.native"}}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["sessionSources"]}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}, "permissions": {"contains": {"const": "agents.sessions.read"}}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["latestVersion"]}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"]}}}}, "then": {"properties": {"permissions": {"contains": {"const": "agents.configuration"}}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["read"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["providers"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
@@ -389,7 +390,7 @@
       }
     },
     "agent": {
-      "description": "One agent command-line tool. It declares at least one of native, acp and terminal. native, sessionSources and the read and edit of configuration are served by the plugin backend and need the activation event onAgent:<id>.",
+      "description": "One agent command-line tool. It declares at least one of native, acp and terminal. native, sessionSources, latestVersion and the read and edit of configuration are served by the plugin backend and need the activation event onAgent:<id>.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -485,6 +486,36 @@
               }
             }
           ]
+        },
+        "latestVersion": {
+          "description": "function, a backend function, looks up the newest published version of the CLI when agents.cliVersions asks for it: when the host opens its agents page and the last answer is older than six hours, or when the user checks. It answers {format: litheAgentLatestVersion, version: 0, latest, publishedAtMs?, releaseNotesUrl?}. The install review lists it, because it reaches the network.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "function"
+          ],
+          "properties": {
+            "function": {
+              "$ref": "#/$defs/pluginFunctionID"
+            }
+          }
+        },
+        "install": {
+          "description": "How a missing CLI is installed. url is the page that explains it, which the host opens in the browser when the user asks; the commands that install the tool are the plugin's commandInstallers, which the catalog lists by ID.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 9,
+              "maxLength": 2048,
+              "pattern": "^https://",
+              "description": "HTTPS with a host, without credentials, fragment, space or control character; semantic URL validation is performed by Core."
+            }
+          }
         },
         "sessionSources": {
           "description": "Where the CLI keeps its session files. Core reads them only after the user consents; needs agents.sessions.read.",

@@ -16,7 +16,9 @@
 //! covers Lithe's library of MCP servers, hooks, skills and instructions and
 //! applies them to the agents' own configuration (the `library` module);
 //! `agentProviders.*` reads and changes an agent's model, model providers
-//! and profiles through the same staged copy. Backends reach it with
+//! and profiles through the same staged copy. `agents.cliVersions` compares
+//! each CLI the host found installed with the newest version its plugin
+//! reports (the `versions` module). Backends reach it with
 //! `lithe/host/agents/*` requests, which the engine hands to the installed
 //! [`AgentHost`] and which never reach the host application.
 //!
@@ -45,6 +47,7 @@ mod library;
 mod live;
 mod projection;
 mod records;
+mod versions;
 
 #[cfg(test)]
 mod tests;
@@ -62,15 +65,17 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use versions::Versions;
 
-/// The agent catalog, the live sessions, the session records and the
-/// agent library.
+/// The agent catalog, the live sessions, the session records, the agent
+/// library and the CLI versions.
 pub(crate) struct Runtime {
     pub link: Arc<dyn BackendLink>,
     pub catalog: Catalog,
     pub live: Live,
     pub records: Records,
     pub library: Library,
+    pub versions: Versions,
 }
 
 impl Runtime {
@@ -81,6 +86,7 @@ impl Runtime {
             live: Live::default(),
             records: Records::default(),
             library: Library::default(),
+            versions: Versions::default(),
         })
     }
 
@@ -93,6 +99,7 @@ impl Runtime {
             "agents.configure" => {
                 let answer = self.catalog.configure(payload)?;
                 self.live.queue.views.purge_unreadable(&self.catalog);
+                self.versions.retain(self);
                 // A session whose agent is gone or no longer granted ends.
                 self.live.end_where(|plugin_id, agent_id| {
                     self.catalog
@@ -102,6 +109,7 @@ impl Runtime {
                 Ok(answer)
             }
             "agents.catalog" => Ok(self.catalog.list()),
+            "agents.cliVersions" => self.versions.read(self, payload),
             "agents.sessions" => Ok(self.live.list()),
             "agents.start" => live::start(self, payload),
             "agents.prompt" => live::prompt(self, payload),

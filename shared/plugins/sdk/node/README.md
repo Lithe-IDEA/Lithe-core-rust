@@ -713,6 +713,26 @@ way, with the same 10 seconds and the same `agents.configuration` permission:
   `credentials.store` permission; see the contract for the extra `change`
   fields.
 
+An agent may also declare
+[`latestVersion`](../../contract/v1/README.md#cli-versions-and-installation),
+a function that looks up the newest published version of the agent's CLI.
+It is an ordinary plugin function too, registered with `backend.function(id, handler)`,
+under `agents.run`; Core calls it only when the host asks
+`agents.cliVersions` and waits 30 seconds:
+
+- It receives `{agentID, installedVersion?, toolPath?, timeoutMilliseconds,
+  maximumResponseBytes}` and answers
+  `{format: "litheAgentLatestVersion", version: 0, latest, publishedAtMs?,
+  releaseNotesUrl?}`. `latest` is 1–64 bytes of ASCII letters, digits, `.`,
+  `-`, `_` and `+`; `releaseNotesUrl` is an `https` page without user,
+  password or fragment. Core refuses any other field.
+- It asks where the CLI is published, chosen from `toolPath` and
+  `installedVersion` (how the CLI was installed), within
+  `timeoutMilliseconds` for the whole exchange, reading at most
+  `maximumResponseBytes`, with the proxy and certificates the CLI itself
+  would use. It only reads: it never runs the update, and it reaches the
+  network for nothing else.
+
 ## Testing
 
 Run these from the root of this repository:

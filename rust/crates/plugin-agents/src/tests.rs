@@ -227,7 +227,7 @@ fn launch_answer_runs_only_the_agent_tool() {
 
 #[test]
 fn catalog_entry_hides_session_functions() {
-    let entry = catalog_entry("dev.lithe.test.agents", &agent(sample()));
+    let entry = catalog_entry("dev.lithe.test.agents", &agent(sample()), &[]);
     assert_eq!(entry["modes"], json!(["native"]));
     assert_eq!(entry["forms"], json!(["conversation", "terminal"]));
     assert_eq!(entry["readsSessions"], json!(true));
@@ -243,7 +243,7 @@ fn image_types_are_distinct_known_types_and_reach_the_catalog() {
     value["native"]["imageTypes"] = json!(["image/png", "image/webp"]);
     let mut agents = [agent(value.clone())];
     check(&mut agents, true).expect("image types validate");
-    let entry = catalog_entry("dev.lithe.test.agents", &agents[0]);
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0], &[]);
     assert_eq!(entry["imageTypes"], json!(["image/png", "image/webp"]));
 
     for types in [
@@ -295,7 +295,7 @@ fn accepts_configuration_and_reports_it() {
         BTreeSet::from(["SAMPLE_CONFIG".to_string(), "SAMPLE_HOME".to_string()])
     );
 
-    let entry = catalog_entry("dev.lithe.test.agents", &agents[0]);
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0], &[]);
     assert_eq!(
         entry["configuration"],
         json!({
@@ -422,7 +422,7 @@ fn accepts_providers_and_reports_their_operations() {
         "operations": ["addProvider", "setModel"]
     })))];
     check(&mut agents, true).expect("providers validate");
-    let entry = catalog_entry("dev.lithe.test.agents", &agents[0]);
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0], &[]);
     assert_eq!(
         entry["configuration"]["providers"],
         json!({ "operations": ["addProvider", "setModel"] })
@@ -447,7 +447,7 @@ fn accepts_providers_and_reports_their_operations() {
     check(&mut agents, true).expect("providers alone read the files");
     assert!(agents[0].needs_backend());
     assert_eq!(
-        catalog_entry("dev.lithe.test.agents", &agents[0])["configuration"]["providers"],
+        catalog_entry("dev.lithe.test.agents", &agents[0], &[])["configuration"]["providers"],
         json!({ "operations": [] })
     );
 }
@@ -604,7 +604,7 @@ fn mcp_server_support_defaults_to_every_transport_and_no_field() {
     assert_eq!(support.transports, ["stdio", "http", "sse"]);
     assert!(support.fields.is_empty());
     assert_eq!(
-        catalog_entry("dev.lithe.test.agents", &agents[0])["configuration"]["mcpServers"],
+        catalog_entry("dev.lithe.test.agents", &agents[0], &[])["configuration"]["mcpServers"],
         json!({ "transports": ["stdio", "http", "sse"], "fields": [] })
     );
 
@@ -678,4 +678,105 @@ fn mcp_server_support_is_known_distinct_and_read() {
         rejected_field(value, true),
         "agents[0].configuration.mcpServers"
     );
+}
+
+/// `latestVersion` is a backend function: the agent needs the backend and
+/// its activation event, the catalog says the agent checks versions, and the
+/// review lists the function that reaches the network.
+#[test]
+fn latest_version_is_a_reviewed_backend_function() {
+    let terminal_only = json!({
+        "id": "sample",
+        "displayName": "Sample",
+        "tool": "sample-cli",
+        "terminal": { "arguments": [] },
+        "latestVersion": { "function": "sample.latestVersion" }
+    });
+    let mut agents = [agent(terminal_only.clone())];
+    check(&mut agents, true).expect("a latest-version function validates");
+    assert!(agents[0].needs_backend());
+    assert_eq!(
+        catalog_entry("dev.lithe.test.agents", &agents[0], &[])["checksLatestVersion"],
+        json!(true)
+    );
+    assert_eq!(
+        programs(&agents[0])
+            .into_iter()
+            .filter(|program| program["kind"] == "agentLatestVersion")
+            .collect::<Vec<_>>(),
+        vec![json!({
+            "kind": "agentLatestVersion",
+            "agentID": "sample",
+            "tool": "sample-cli",
+            "function": "sample.latestVersion"
+        })]
+    );
+    assert_eq!(rejected_field(terminal_only.clone(), false), "agents[0]");
+
+    let mut misnamed = terminal_only.clone();
+    misnamed["latestVersion"]["function"] = json!("Sample Latest");
+    assert_eq!(
+        rejected_field(misnamed, true),
+        "agents[0].latestVersion.function"
+    );
+    let mut extra = terminal_only;
+    extra["latestVersion"]["url"] = json!("https://example.com/latest");
+    assert!(serde_json::from_value::<AgentDeclaration>(extra).is_err());
+
+    let plain = catalog_entry("dev.lithe.test.agents", &agent(sample()), &[]);
+    assert_eq!(plain["checksLatestVersion"], json!(false));
+    assert!(plain.get("install").is_none());
+}
+
+/// The install page is an https page the host may open on a click; the
+/// catalog lists it with the installers the manifest has for the tool.
+#[test]
+fn install_pages_are_https_pages_and_reach_the_catalog() {
+    let mut value = sample();
+    value["install"] = json!({ "url": "https://example.com/docs/install?channel=stable" });
+    let mut agents = [agent(value.clone())];
+    check(&mut agents, true).expect("an install page validates");
+    let installers = ["sample-cli".to_string()];
+    assert_eq!(
+        catalog_entry("dev.lithe.test.agents", &agents[0], &installers)["install"],
+        json!({
+            "installers": ["sample-cli"],
+            "url": "https://example.com/docs/install?channel=stable"
+        })
+    );
+    // Installers alone are enough for an install section.
+    assert_eq!(
+        catalog_entry("dev.lithe.test.agents", &agent(sample()), &installers)["install"],
+        json!({ "installers": ["sample-cli"] })
+    );
+
+    for url in [
+        "http://example.com/install",
+        "https://",
+        "https:///install",
+        "https://user@example.com/install",
+        "https://user:secret@example.com/install",
+        "https://example.com/install#steps",
+        "https://example.com/in stall",
+        "https://example.com/\u{7}",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        &format!("https://example.com/{}", "a".repeat(MAX_PAGE_URL_BYTES)),
+    ] {
+        let mut refused = value.clone();
+        refused["install"]["url"] = json!(url);
+        assert_eq!(
+            rejected_field(refused, true),
+            "agents[0].install.url",
+            "{url}"
+        );
+    }
+    for url in [
+        "https://example.com",
+        "https://example.com:8443/install",
+        "https://[2001:db8::1]/install",
+        "https://example.com?step=1",
+    ] {
+        assert!(is_page_url(url), "{url}");
+    }
 }
