@@ -4469,11 +4469,8 @@ Lithe list, search and sum them without the CLI running:
     `agentSessions.invalidOverviewGroup`, and missing or false detail with
     `agentSessions.invalidOverviewDetail`. Invalid calendar offsets, ordering or
     too many changes refuse with `agentSessions.invalidCalendar`.
-    Earlier Core versions reject `overview`.
     This host command is separate from the plugin SDK method `agents/usage`.
-  - All of this was added within `agents` 0. An older Core refuses `splitBy`,
-    the filters and `detail` as unknown fields and the new group names as
-    `agentSessions.invalidGroup`.
+  - All of this was added within `agents` 0.
 - `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
   models?, providers?, accounts?, purposes?, cwds?, failed?, cancelled?,
   search?, offset?, limit, previews?}` serves
@@ -4502,7 +4499,7 @@ Lithe list, search and sum them without the CLI running:
   context curve from its rows in call order. A price the user set for the
   model applies before the table's. Another page or
   limit refuses with `agentSessions.invalidPage`. It was added within
-  `agents` 0; an older Core refuses it as an unknown command.
+  `agents` 0.
   - Each row also gives `readBytes` and `generation`, those of `path` (which
     may be a subagent file of the session), as a search hit does. With them
     the host shows the call in its session through `agentSessions.page
@@ -4544,12 +4541,9 @@ Lithe list, search and sum them without the CLI running:
   changes when the file was replaced or truncated and read again from the
   start; byte offsets taken under another generation do not apply. A search
   hit gives the `generation` and `readBytes` of its own file, which may be a
-  subagent file. Both were added within `agents` 0; an older Core does not
-  answer them.
-- `sessionID`, `readBytes` and `end` were added within `agents` 0. A Core
-  that predates them refuses `sessionID` as an unknown field, answers neither
-  `readBytes` nor `end`, and may hand `read` a range that ends inside a line;
-  the backend skips a line that is not a whole JSON value.
+  subagent file. Both were added within `agents` 0.
+- `sessionID`, `readBytes` and `end` were added within `agents` 0. The
+  backend skips a line of a range that is not a whole JSON value.
 - `cwdUnder` keeps the sessions whose `cwd` is one of at most 64 directories
   or lies below one; each is 1–4096 bytes without control characters, and a
   trailing `/` or `\` changes nothing. A session without `cwd` is under none.
@@ -4649,9 +4643,8 @@ state?, threads?, promptRanges?}` and has 30 seconds. It answers:
   back through `read` in `titles` mode. A file may describe a thread again:
   the latest value of each field wins in that file, and across files the
   first by path, the earliest start and the latest change.
-  [`agentSessions.subagents`](#subagents) shows them. Core asks for
-  `threads` from this version on; an older Core neither asks nor accepts
-  them, so a backend returns `threads` only when asked. A backend that
+  [`agentSessions.subagents`](#subagents) shows them. A backend returns
+  `threads` only when Core asks for them. A backend that
   ignores the flag keeps working, and its subagents are the threads its
   calls name.
 
@@ -4663,7 +4656,7 @@ mode `{title}` (cut to 512 bytes), in `messages` mode `{messages}`, at most
 bytes. Optional `id` is 1–256 visible ASCII bytes, opaque to the host, stable
 within the source session, and equal for mirrored representations of the same
 message. Return it only when `messageIDs` is `true`; when absent or `false`,
-omit every `id` so older Core revisions keep accepting the original shape.
+omit every `id`.
 Omit it when the format has no reliable identity. Hosts may use it to
 remove mirrors across adjacent record pages; it does not identify a live turn.
 This optional field remains within `agents` 0. Core's `agentSessions.page`

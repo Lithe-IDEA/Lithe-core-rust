@@ -53,7 +53,7 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 
 支持提问的插件用 `questionRequested` 报告普通文本问题及不透明选项 ID，最多 8 批、每批 8 题、每题 16 选项。`agents.respondQuestion` 校验单选、多选、允许的文字及取消操作，然后通过 `didAnswerQuestion` 发给插件。四语 SDK 在处理器真正交付后报告 `questionAnswered`，失败保留请求和用户草稿供重试；插件不要重复确认。秘密输入不得转成普通文本提问。
 
-本次扩展仍是 API-45 / `agents` 0 / `litheFunctions` 0。首个支持这些交互的 Core revision 和桌面版本尚未发布；旧 Core 严格拒绝新字段和事件，插件不能仅凭能力版本 0 推断支持。字段、失败分类与日志归属见[正式契约](../../contract/v1/README.md#native-sessions)。四语 SDK 读取[同一组通知用例](../../contract/v1/fixtures/agents/native-session.json)，Core 和宿主读取[同一组应用交互用例](../../../../rust/fixtures/agents/turn-interaction-v1.json)。
+本次扩展仍是 API-45 / `agents` 0 / `litheFunctions` 0。插件不能仅凭能力版本 0 推断宿主支持这些交互。字段、失败分类与日志归属见[正式契约](../../contract/v1/README.md#native-sessions)。四语 SDK 读取[同一组通知用例](../../contract/v1/fixtures/agents/native-session.json)，Core 和宿主读取[同一组应用交互用例](../../../../rust/fixtures/agents/turn-interaction-v1.json)。
 
 ### 会话记录与用量
 
@@ -251,7 +251,7 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 - **状态**：有备份时，`agentLibrary.read` 的每个 Agent 和 `agentProviders.read`（只列声明了 `providers` 的 Agent）都带同一个 `backup: {savedAtMs, modifiedSince}`：最早基线的保存时间，以及备份过的文件现在是否和 Lithe 最后写入的不一样（文件不见了或读不出也算改过）。
 - **恢复**：`agentProviders.restore {agent, discardLaterChanges?}` 只接受用户发起的请求，接受任何声明了 `configuration` 且已授权的 Agent，不要求声明 `providers`。它把备份过的每个文件放回基线，原来不存在的就删掉；没有备份是 `agentProviders.noBackup`，Lithe 最后一次写入后文件又被改过、且没给 `discardLaterChanges: true` 是 `agentProviders.changedSinceApply`（都不写任何文件），写不回去是 `agentProviders.restoreFailed`。
 - **恢复后状态与磁盘一致**：放回指令文件之前，Core 先忘掉“最后写入块的内容哈希”，并把该 Agent 的 `enabled` 关掉，回答 `{restored: true, unfollowed}`；`unfollowed` 表示这次恢复是否让 Agent 不再跟随资源库（没放回指令文件、原本就不跟随，或 `library.json` 读不了时为 `false`）。恢复后 `instructions.state` 只按文件实际内容显示；用户重新打开跟随后，块追加在恢复的文字之后，恢复的文件里不是 Lithe 写的块算 `edited`。MCP 服务器和 Hooks 的状态按恢复后的文件读取。资源库的其他内容、Lithe 保存的供应商列表和插件保存的密钥都不变。
-- 资源库改动的备份、`agentLibrary.read` 的 `backup` 和不声明 `providers` 的 Agent 的恢复是 `agents` 0 内的补充。旧 Core 只备份 `agentProviders.apply` 的改动，`agentLibrary.read` 不带 `backup`，对没有 `providers` 的 Agent 的 `agentProviders.restore` 以 `agentProviders.notDeclared` 拒绝。详见[契约](../../contract/v1/README.md#backups-and-restore)。
+- 资源库改动的备份、`agentLibrary.read` 的 `backup` 和不声明 `providers` 的 Agent 的恢复是 `agents` 0 内的补充。详见[契约](../../contract/v1/README.md#backups-and-restore)。
 
 ### 契约章节
 
@@ -359,9 +359,8 @@ failure retains the question and draft for retry. Handlers must not duplicate
 that report. Secret input must never become an ordinary text question.
 
 This extends API-45 / `agents` 0 / `litheFunctions` 0 without new versions.
-The first supporting Core revision and desktop release are not published.
-Older Core strictly rejects the new fields and events; capability 0 alone
-does not establish support. See the [contract](../../contract/v1/README.md#native-sessions),
+Capability 0 alone does not establish that a host supports these
+interactions. See the [contract](../../contract/v1/README.md#native-sessions),
 the [four-SDK notification fixture](../../contract/v1/fixtures/agents/native-session.json),
 and the [shared Core/desktop fixture](../../../../rust/fixtures/agents/turn-interaction-v1.json).
 
@@ -560,7 +559,7 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 - **Status**: while a backup exists, each agent of `agentLibrary.read`, and of `agentProviders.read` for an agent that declares `providers`, carries the same `backup: {savedAtMs, modifiedSince}`: when the oldest baseline was kept, and whether a backed-up file now differs from what Lithe last wrote (a file that is gone or cannot be read counts as changed).
 - **Restore**: `agentProviders.restore {agent, discardLaterChanges?}` accepts only a request the user started, for any agent that declares `configuration` and whose plugin is granted, with or without `providers`. It puts each backed-up file back as its baseline, removing a file that did not exist. No backup is `agentProviders.noBackup`, a file changed after Lithe's last write without `discardLaterChanges: true` is `agentProviders.changedSinceApply` (neither writes anything), and a restore that cannot be written is `agentProviders.restoreFailed`.
 - **State follows the disk after a restore**: before it puts the instruction file back, Core forgets the digest of what it last put in the block and turns the agent's `enabled` off, answering `{restored: true, unfollowed}`; `unfollowed` says whether the restore stopped the agent following the library (`false` when no instruction file was put back, the agent did not follow, or `library.json` cannot be read). `instructions.state` then follows what the file holds; once the user turns following on again, the block goes after the restored text, and a block in it Lithe did not write is `edited`. MCP servers and hooks are read from the restored files. The rest of the library, the providers Lithe keeps and the keys a plugin keeps do not change.
-- The backups of library changes, `backup` in `agentLibrary.read` and restoring an agent without `providers` were added within `agents` 0. An older Core backs up only what `agentProviders.apply` replaces, gives no `backup` in `agentLibrary.read`, and refuses `agentProviders.restore` for an agent without `providers` with `agentProviders.notDeclared`. See the [contract](../../contract/v1/README.md#backups-and-restore).
+- The backups of library changes, `backup` in `agentLibrary.read` and restoring an agent without `providers` were added within `agents` 0. See the [contract](../../contract/v1/README.md#backups-and-restore).
 
 ### Contract sections
 
