@@ -6,9 +6,10 @@
 //! the library directory, which the host puts in the platform's application
 //! data and never in the app bundle, an install directory, a temporary
 //! directory or next to the CLI's own files. Every replacement goes through
-//! here: a declared file that a library change (MCP servers, hooks) or a
-//! providers change edits, and the instruction file a library change writes.
-//! Linking a skill replaces no file and keeps nothing.
+//! here: a declared file that a library change (MCP servers, hooks,
+//! environment variables) or a providers change edits, the instruction file
+//! a library change writes, and a document file a library change writes or
+//! removes. Linking a skill replaces no file and keeps nothing.
 //!
 //! ```text
 //! <library>/backups/<agent>/record.json       what Core keeps per file
@@ -20,7 +21,9 @@
 //!
 //! `<agent>` and `<file>` are digests of the agent's record key and the
 //! file's backup ID (`AgentPaths::backup_id`), so no name a plugin chose
-//! becomes a path. `<skill>` is the digest of [`skill_key`], which holds a
+//! becomes a path. A document file's own backup ID is
+//! `<category>:<file name>`, which `AgentPaths::backup_path` turns back
+//! into its path in the category's directory. `<skill>` is the digest of [`skill_key`], which holds a
 //! `:` that no agent key holds, so a skill and an agent never share one.
 //! A skill's backups go with the skill when it is removed.
 //!
@@ -29,8 +32,9 @@
 //!   the last restore; later changes never replace it. A file that did not
 //!   exist is kept as "absent", and restoring it removes the file Lithe
 //!   created.
-//! - The record holds the digest of what Lithe last wrote, so a read can tell
-//!   whether something else changed the file since.
+//! - The record holds the digest of what Lithe last wrote, or that Lithe
+//!   removed the file, so a read can tell whether something else changed
+//!   the file since.
 //! - History keeps the bytes before each change and before each restore, the
 //!   newest [`MAX_HISTORY`] per agent.
 //! - Every directory is owner-only and every file is created owner-only. The
@@ -66,6 +70,9 @@ const BASELINE_DIRECTORY: &str = "baseline";
 const HISTORY_DIRECTORY: &str = "history";
 /// Suffix of a history entry that stands for a file that did not exist.
 const ABSENT_SUFFIX: &str = ".absent";
+/// What a record keeps as written for a file Lithe removed: no digest is
+/// this word.
+const REMOVED: &str = "removed";
 
 /// History entries kept per agent; the oldest go first.
 pub(super) const MAX_HISTORY: usize = 20;
@@ -78,8 +85,20 @@ struct FileRecord {
     existed: bool,
     /// When the baseline was kept, in milliseconds since the epoch.
     saved_at_ms: i64,
-    /// SHA-256 of the bytes Lithe last wrote, in lowercase hex.
+    /// SHA-256 of the bytes Lithe last wrote, in lowercase hex, or
+    /// [`REMOVED`] when Lithe last removed the file.
     written: String,
+}
+
+impl FileRecord {
+    /// Whether `current`, what the file holds now (`None`: nothing), is
+    /// what Lithe last left there.
+    fn left(&self, current: Option<&[u8]>) -> bool {
+        match current {
+            Some(bytes) => digest(bytes) == self.written,
+            None => self.written == REMOVED,
+        }
+    }
 }
 
 /// One agent's backups, by backup ID (`AgentPaths::backup_id`).
@@ -260,16 +279,17 @@ fn prune_history(history: &Path) {
 }
 
 /// Keeps a backup of `original` (none when the file does not exist) before
-/// Lithe writes `edited` to the agent's file of backup ID `file_id`: the
-/// baseline if this is the first change since the last restore, a history
-/// entry always, and the digest of `edited` in the record. Fails without
-/// changing anything kept so far when any of it cannot be written.
+/// Lithe writes `edited` to the agent's file of backup ID `file_id`, or
+/// removes the file when `edited` is `None`: the baseline if this is the
+/// first change since the last restore, a history entry always, and the
+/// digest of `edited` in the record. Fails without changing anything kept
+/// so far when any of it cannot be written.
 pub(super) fn take(
     config: &Config,
     agent_key: &str,
     file_id: &str,
     original: Option<&[u8]>,
-    edited: &[u8],
+    edited: Option<&[u8]>,
 ) -> Result<Taken, BackupFailed> {
     let directory = agent_directory(config, agent_key);
     prepare(config, &directory)?;
@@ -307,7 +327,7 @@ pub(super) fn take(
         }
     };
     if let Some(file) = record.files.get_mut(file_id) {
-        file.written = digest(edited);
+        file.written = edited.map_or_else(|| REMOVED.to_string(), digest);
     }
     if store(&directory, &record).is_err() {
         undo_baseline(&baseline);
@@ -333,32 +353,31 @@ pub(super) fn undo(taken: Taken) {
     remove_leftover(&taken.history, Leftover::Backup);
 }
 
-/// Whether the file at `path` differs from what Lithe last wrote.
+/// Whether the file at `path` differs from what Lithe last left there. A
+/// file that cannot be read counts as changed.
 fn modified(path: &Path, file: &FileRecord) -> bool {
     match real_file(path)
         .ok()
         .and_then(|real| read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).ok())
     {
-        Some(Some(bytes)) => digest(&bytes) != file.written,
-        _ => true,
+        Some(current) => !file.left(current.as_deref()),
+        None => true,
     }
 }
 
-/// The agent's backup as both reads report it, if it has one. `files` are
-/// the agent's files by backup ID (`AgentPaths::backed_up`).
+/// The agent's backup as both reads report it, if it has one. `path_of`
+/// turns a backup ID into the file's path (`AgentPaths::backup_path`).
 pub(super) fn status(
     config: &Config,
     agent_key: &str,
-    files: &[(String, PathBuf)],
+    path_of: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Option<Status> {
     let record = load(&agent_directory(config, agent_key))?;
     let saved_at_ms = record.files.values().map(|file| file.saved_at_ms).min()?;
-    let modified_since = record.files.iter().any(|(id, file)| {
-        files
-            .iter()
-            .find(|(declared, _)| declared == id)
-            .is_none_or(|(_, path)| modified(path, file))
-    });
+    let modified_since = record
+        .files
+        .iter()
+        .any(|(id, file)| path_of(id).is_none_or(|path| modified(&path, file)));
     Some(Status {
         saved_at_ms,
         modified_since,
@@ -375,14 +394,15 @@ pub(super) enum RestoreRefusal {
 /// Puts each backed-up file back as its baseline holds it, removing a file
 /// that did not exist, then forgets the backup. A file something else
 /// changed since Lithe's last write is put back only with `discard`. Each
-/// file's current bytes are kept in history first. `files` are the agent's
-/// files by backup ID. Once every check passed and before the first file is
-/// written, `before_write` gets the backup IDs about to be put back; when it
-/// fails, nothing is written. Answers how many files were restored.
+/// file's current bytes are kept in history first. `path_of` turns a backup
+/// ID into the file's path. Once every check passed and before the first
+/// file is written, `before_write` gets the backup IDs about to be put
+/// back; when it fails, nothing is written. Answers how many files were
+/// restored.
 pub(super) fn restore(
     config: &Config,
     agent_key: &str,
-    files: &[(String, PathBuf)],
+    path_of: &dyn Fn(&str) -> Option<PathBuf>,
     discard: bool,
     before_write: impl FnOnce(&[&str]) -> Result<(), CoreError>,
 ) -> Result<usize, RestoreRefusal> {
@@ -390,18 +410,11 @@ pub(super) fn restore(
     let record = load(&directory).ok_or(RestoreRefusal::NoBackup)?;
     let mut targets = Vec::with_capacity(record.files.len());
     for (id, file) in &record.files {
-        let (_, path) = files
-            .iter()
-            .find(|(declared, _)| declared == id)
-            .ok_or(RestoreRefusal::Failed)?;
-        let real = real_file(path).map_err(|_| RestoreRefusal::Failed)?;
+        let path = path_of(id).ok_or(RestoreRefusal::Failed)?;
+        let real = real_file(&path).map_err(|_| RestoreRefusal::Failed)?;
         let current = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES)
             .map_err(|_| RestoreRefusal::Failed)?;
-        if !discard
-            && current
-                .as_deref()
-                .is_none_or(|bytes| digest(bytes) != file.written)
-        {
+        if !discard && !file.left(current.as_deref()) {
             return Err(RestoreRefusal::ChangedSinceApply);
         }
         let baseline = if file.existed {
@@ -424,7 +437,12 @@ pub(super) fn restore(
     for (id, real, current, baseline) in &targets {
         keep_history(&directory, id, current.as_deref()).map_err(|_| RestoreRefusal::Failed)?;
         let put_back = match baseline {
-            Some(bytes) => write_replacing(real, bytes),
+            // A document file Lithe removed may have been its directory's
+            // last, and the directory removed since.
+            Some(bytes) => real
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| write_replacing(real, bytes)),
             None => match fs::remove_file(real) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -570,7 +588,7 @@ impl Library {
             restore(
                 &config,
                 &key,
-                &paths.backed_up(),
+                &|id| paths.backup_path(id),
                 request.discard_later_changes,
                 |restoring| {
                     // Lithe's text leaves the instruction file, so Core stops

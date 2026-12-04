@@ -695,6 +695,8 @@ impl Library {
                 &agent,
                 &configuration,
                 &paths.files,
+                &[],
+                false,
             )?)
         } else {
             None

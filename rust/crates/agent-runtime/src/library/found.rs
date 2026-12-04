@@ -17,6 +17,9 @@
 //!   links elsewhere, then the skills their CLIs installed themselves. Two
 //!   copies are the same when their `SKILL.md` bytes are; a skill a CLI
 //!   installed has no file Core reads and is compared by its description.
+//! - Subagents, commands and rules are grouped by name, each category
+//!   apart (`documents` module); environment variables by name, told apart
+//!   by their values (`environment` module).
 //!
 //! Each copy names its agent and its place in that agent's entry, and the
 //! number of the distinct copy it is (`variant`, from 0 in the order the
@@ -27,6 +30,8 @@
 //! (`valuesMissing`). Answers never carry a variable's value: two copies
 //! that differ only in a value are two variants.
 
+use super::documents::{self, Kind};
+use super::environment;
 use super::hooks;
 use super::servers::{import_rank, in_library, AgentServer};
 use super::skills::{is_new_skill_name, no_room, NoRoom};
@@ -35,7 +40,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// Groups `items` by `key`, in the order the first item of each comes.
-fn grouped<K: Ord + Clone, T>(items: Vec<T>, key: impl Fn(&T) -> K) -> Vec<(K, Vec<T>)> {
+pub(super) fn grouped<K: Ord + Clone, T>(items: Vec<T>, key: impl Fn(&T) -> K) -> Vec<(K, Vec<T>)> {
     let mut groups: Vec<(K, Vec<T>)> = Vec::new();
     let mut at: BTreeMap<K, usize> = BTreeMap::new();
     for item in items {
@@ -51,7 +56,7 @@ fn grouped<K: Ord + Clone, T>(items: Vec<T>, key: impl Fn(&T) -> K) -> Vec<(K, V
 
 /// The variant of each of `copies`: the index, among the distinct copies
 /// in order, of the first that `same` says it is; and how many there are.
-fn variants<T>(copies: &[T], same: impl Fn(&T, &T) -> bool) -> (Vec<usize>, usize) {
+pub(super) fn variants<T>(copies: &[T], same: impl Fn(&T, &T) -> bool) -> (Vec<usize>, usize) {
     let mut firsts: Vec<&T> = Vec::new();
     let numbers = copies
         .iter()
@@ -70,7 +75,7 @@ fn variants<T>(copies: &[T], same: impl Fn(&T, &T) -> bool) -> (Vec<usize>, usiz
 
 /// Adds what a group says about importing: `importable`, and `importFrom`
 /// or the `reason` it cannot be.
-fn import(group: &mut Value, from: Result<Option<&str>, &'static str>) {
+pub(super) fn import(group: &mut Value, from: Result<Option<&str>, &'static str>) {
     match from {
         Ok(agent) => {
             group["importable"] = json!(true);
@@ -313,17 +318,23 @@ fn skills(library: &[LibrarySkill], entries: &[String], views: &[AgentView]) -> 
         .collect()
 }
 
-/// `found` of `agentLibrary.read`: `{mcpServers, hooks, skills}`, the
-/// groups of each category in the order their first copy comes.
+/// `found` of `agentLibrary.read`: `{mcpServers, hooks, skills,
+/// subagents, commands, rules, environment}`, the groups of each category
+/// in the order their first copy comes.
 pub(super) fn found(
     library: &LibraryData,
     skills_kept: &[LibrarySkill],
     skill_entries: &[String],
     views: &[AgentView],
 ) -> Value {
-    json!({
+    let mut found = json!({
         "mcpServers": servers(library, views),
         "hooks": hooks(library, views),
         "skills": skills(skills_kept, skill_entries, views),
-    })
+        "environment": environment::found(library, views),
+    });
+    for kind in Kind::ALL {
+        found[kind.token()] = json!(documents::found(library, kind, views));
+    }
+    found
 }

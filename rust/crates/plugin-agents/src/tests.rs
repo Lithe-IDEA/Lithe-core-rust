@@ -1081,3 +1081,135 @@ fn hook_events_are_known_distinct_and_read() {
     configuration.remove("edit");
     assert_eq!(rejected_field(value, true), "agents[0].configuration.hooks");
 }
+
+fn with_documents() -> Value {
+    let mut value = configured();
+    value["configuration"]["subagents"] = json!({
+        "roots": ["${env:SAMPLE_AGENTS}/agents", "${userHome}/.sample/agents"],
+        "extension": "md",
+        "fields": ["model", "tools"]
+    });
+    value["configuration"]["commands"] =
+        json!({ "roots": ["${userHome}/.sample/commands"], "extension": "md" });
+    value["configuration"]["rules"] = json!({
+        "roots": ["${userHome}/.sample/rules"], "extension": "rule.md", "fields": ["paths"]
+    });
+    value
+}
+
+/// Each document category names its directory, file extension and kept
+/// fields; the catalog shows the fields, the install review the
+/// directories, and the roots' variables are the agent's.
+#[test]
+fn document_directories_are_declared_per_category_and_reported() {
+    let mut agents = [agent(with_documents())];
+    check(&mut agents, true).expect("document directories validate");
+    let configuration = agents[0].configuration.as_ref().unwrap();
+    assert_eq!(
+        configuration
+            .declared_documents()
+            .into_iter()
+            .map(|(category, _)| category)
+            .collect::<Vec<_>>(),
+        ["subagents", "commands", "rules"]
+    );
+    let subagents = configuration.documents("subagents").unwrap();
+    assert!(subagents.keeps("tools") && !subagents.keeps("effort"));
+    assert!(configuration.documents("skills").is_none());
+    assert_eq!(document_fields("rules"), Some(&["paths"][..]));
+    assert_eq!(document_fields("hooks"), None);
+    assert!(root_variables(&agents[0]).contains("SAMPLE_AGENTS"));
+
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0], &[]);
+    assert_eq!(
+        entry["configuration"]["subagents"],
+        json!({ "fields": ["model", "tools"] })
+    );
+    assert_eq!(entry["configuration"]["commands"], json!({ "fields": [] }));
+    let programs = programs(&agents[0]);
+    let program = programs
+        .iter()
+        .find(|program| program["kind"] == "agentConfiguration")
+        .expect("configuration is in the install review");
+    assert_eq!(
+        program["rules"],
+        json!({ "roots": ["${userHome}/.sample/rules"], "extension": "rule.md" })
+    );
+
+    // Documents alone are configuration, read without declared files.
+    let mut value = sample();
+    value["configuration"] = json!({
+        "commands": { "roots": ["${userHome}/.sample/commands"], "extension": "md" },
+        "read": "configuration.read",
+        "edit": "configuration.edit"
+    });
+    check(&mut [agent(value)], true).expect("commands alone validate");
+}
+
+#[test]
+fn document_directories_are_read_bounded_and_known() {
+    let cases: [(&str, Value, &str); 8] = [
+        (
+            "no roots",
+            json!({ "roots": [], "extension": "md" }),
+            "agents[0].configuration.subagents.roots",
+        ),
+        (
+            "a root leaving the base",
+            json!({ "roots": ["${userHome}/../agents"], "extension": "md" }),
+            "agents[0].configuration.subagents.roots[0]",
+        ),
+        (
+            "an empty extension",
+            json!({ "roots": ["${userHome}/agents"], "extension": "" }),
+            "agents[0].configuration.subagents.extension",
+        ),
+        (
+            "a leading dot",
+            json!({ "roots": ["${userHome}/agents"], "extension": ".md" }),
+            "agents[0].configuration.subagents.extension",
+        ),
+        (
+            "an uppercase extension",
+            json!({ "roots": ["${userHome}/agents"], "extension": "MD" }),
+            "agents[0].configuration.subagents.extension",
+        ),
+        (
+            "an empty part",
+            json!({ "roots": ["${userHome}/agents"], "extension": "agent..md" }),
+            "agents[0].configuration.subagents.extension",
+        ),
+        (
+            "a field of another category",
+            json!({ "roots": ["${userHome}/agents"], "extension": "md", "fields": ["model", "paths"] }),
+            "agents[0].configuration.subagents.fields[1]",
+        ),
+        (
+            "a repeated field",
+            json!({ "roots": ["${userHome}/agents"], "extension": "md", "fields": ["tools", "tools"] }),
+            "agents[0].configuration.subagents.fields[1]",
+        ),
+    ];
+    for (name, subagents, field) in cases {
+        let mut value = configured();
+        value["configuration"]["subagents"] = subagents;
+        assert_eq!(rejected_field(value, true), field, "{name}");
+    }
+
+    let mut unknown = configured();
+    unknown["configuration"]["rules"] =
+        json!({ "roots": ["${userHome}/rules"], "extension": "md", "recursive": true });
+    assert!(serde_json::from_value::<AgentDeclaration>(unknown).is_err());
+
+    // Without a read function no document is ever reported or written.
+    let mut value = configured();
+    let configuration = value["configuration"].as_object_mut().unwrap();
+    configuration.remove("files");
+    configuration.remove("read");
+    configuration.remove("edit");
+    configuration.insert(
+        "rules".into(),
+        json!({ "roots": ["${userHome}/rules"], "extension": "md" }),
+    );
+    assert_eq!(rejected_field(value, true), "agents[0].configuration.rules");
+}

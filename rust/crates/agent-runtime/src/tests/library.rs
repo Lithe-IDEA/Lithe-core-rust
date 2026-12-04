@@ -1,7 +1,8 @@
 //! The agent library: saving with revisions, MCP servers and hooks through a
 //! staged copy the synthetic plugin edits, instructions, skills and grants;
 //! the `servers` tests cover server fields, values, imports, found groups
-//! and pasted text.
+//! and pasted text; the `documents` tests subagents, commands and rules,
+//! and the `environment` tests environment variables.
 
 use super::*;
 
@@ -46,6 +47,10 @@ fn configuration_manifest() -> Value {
 /// The synthetic plugin's configuration file: the snapshot's servers keyed
 /// by name and its hooks, as JSON. `hookEvents` replaces the events `read`
 /// lists, and `hooksTarget: false` leaves hooks without a target.
+/// `environment` maps variable names to values (`null`: a value the plugin
+/// does not report), and `environmentTarget: false` leaves them without a
+/// target. `provided` lists, per document category, the documents the CLI
+/// installed itself.
 fn read_file(path: &Path) -> Value {
     match fs::read(path) {
         Ok(bytes) if !bytes.is_empty() => {
@@ -103,19 +108,83 @@ fn configuration_read(params: &Value) -> Result<Value, AgentCallFailure> {
         .get("hookEvents")
         .cloned()
         .unwrap_or_else(|| json!(["PreToolUse", "Stop"]));
-    let mut targets = json!({ "mcpServers": "main", "hooks": "main" });
+    let mut targets = json!({ "mcpServers": "main", "hooks": "main", "environment": "main" });
     if config["hooksTarget"] == false {
         targets.as_object_mut().unwrap().remove("hooks");
     }
-    Ok(json!({
+    if config["environmentTarget"] == false {
+        targets.as_object_mut().unwrap().remove("environment");
+    }
+    let environment: Vec<Value> = config["environment"]
+        .as_object()
+        .map(|variables| {
+            variables
+                .iter()
+                .map(|(name, value)| {
+                    let mut row = json!({ "name": name, "origin": "user" });
+                    if !value.is_null() {
+                        row["value"] = value.clone();
+                    }
+                    row
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut answer = json!({
         "format": "litheAgentConfiguration",
         "version": 0,
         "mcpServers": servers,
         "hooks": hooks,
         "hookEvents": hook_events,
         "skills": [{ "name": "provided-skill", "provider": "sample-plugin" }],
-        "targets": targets
-    }))
+        "targets": targets,
+        "environment": environment
+    });
+    if let Some(listed) = params["documents"].as_array() {
+        read_documents(&mut answer, listed, params["content"] == true, &config);
+    }
+    Ok(answer)
+}
+
+/// The synthetic plugin's documents: each listed file is the JSON of one
+/// document, `{name, description?, body, fields?}`; a file that is not is
+/// skipped, as a CLI skips one it cannot read. With `content`, the body and
+/// fields come too.
+fn read_documents(answer: &mut Value, listed: &[Value], content: bool, config: &Value) {
+    for category in ["subagents", "commands", "rules"] {
+        answer[category] = json!([]);
+    }
+    for param in listed {
+        let category = param["category"].as_str().unwrap();
+        let Ok(bytes) = fs::read(param["path"].as_str().unwrap()) else {
+            continue;
+        };
+        let Ok(document) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let mut row = json!({ "file": param["file"], "name": document["name"], "origin": "user" });
+        if let Some(description) = document.get("description") {
+            row["description"] = description.clone();
+        }
+        if content {
+            row["body"] = document["body"].clone();
+            if let Some(fields) = document.get("fields") {
+                row["fields"] = fields.clone();
+            }
+        }
+        answer[category].as_array_mut().unwrap().push(row);
+    }
+    for category in ["subagents", "commands", "rules"] {
+        for provided in config["provided"][category]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let mut row = provided.clone();
+            row["origin"] = json!("agent");
+            answer[category].as_array_mut().unwrap().push(row);
+        }
+    }
 }
 
 fn same_hook(left: &Value, right: &Value) -> bool {
@@ -124,7 +193,42 @@ fn same_hook(left: &Value, right: &Value) -> bool {
         && left.get("matcher") == right.get("matcher")
 }
 
+/// Writes a document `put` into its staged file as the document's JSON.
+fn document_edit(params: &Value, edit: &Edit) -> Result<Value, AgentCallFailure> {
+    let staging = PathBuf::from(params["document"]["staging"].as_str().unwrap());
+    let change = &params["change"];
+    let singular = match change["category"].as_str() {
+        Some("subagents") => "subagent",
+        Some("commands") => "command",
+        Some("rules") => "rule",
+        _ => return Err(failure("plugin.params.invalid")),
+    };
+    if change["op"] != "put" || params["document"]["category"] != change["category"] {
+        return Err(failure("plugin.params.invalid"));
+    }
+    let before = fs::read(&staging).unwrap_or_default();
+    let after = match edit {
+        Edit::Wrong => br#"{"name":"someone-else","body":"Not it."}"#.to_vec(),
+        Edit::Ignore => before.clone(),
+        Edit::Apply | Edit::Race(_) | Edit::Unreported => {
+            serde_json::to_vec_pretty(&change[singular]).unwrap()
+        }
+    };
+    if let Edit::Race(real) = edit {
+        fs::write(real, br#"{"name":"raced","body":"Changed meanwhile."}"#).unwrap();
+    }
+    let changed = after != before;
+    if changed {
+        fs::write(&staging, after).unwrap();
+    }
+    let reported = changed && !matches!(edit, Edit::Unreported);
+    Ok(json!({ "format": "litheAgentConfigurationEdit", "version": 0, "changed": reported }))
+}
+
 fn configuration_edit(params: &Value, edit: &Edit) -> Result<Value, AgentCallFailure> {
+    if params.get("document").is_some() {
+        return document_edit(params, edit);
+    }
     let staging = PathBuf::from(params["file"]["staging"].as_str().unwrap());
     let mut config = read_file(&staging);
     let before = config.clone();
@@ -153,6 +257,15 @@ fn configuration_edit(params: &Value, edit: &Edit) -> Result<Value, AgentCallFai
             let mut hooks = config["hooks"].as_array().cloned().unwrap_or_default();
             hooks.retain(|hook| !same_hook(hook, &change["hook"]));
             config["hooks"] = json!(hooks);
+        }
+        (Some("environment"), Some("put")) => {
+            let variable = &change["variable"];
+            config["environment"][variable["name"].as_str().unwrap()] = variable["value"].clone();
+        }
+        (Some("environment"), Some("remove")) => {
+            if let Some(variables) = config["environment"].as_object_mut() {
+                variables.remove(change["name"].as_str().unwrap());
+            }
         }
         _ => return Err(failure("plugin.params.invalid")),
     }
@@ -285,7 +398,7 @@ fn library_saves_only_unchanged_revisions_and_only_for_the_user() {
     assert_eq!(agent["instructions"]["state"], "absent");
     assert_eq!(
         agent["targets"],
-        json!({ "mcpServers": true, "hooks": true })
+        json!({ "mcpServers": true, "hooks": true, "environment": true })
     );
     assert_eq!(agent["hookEvents"], json!(["PreToolUse", "Stop"]));
     assert_eq!(agent["providedSkills"][0]["provider"], "sample-plugin");
@@ -693,7 +806,7 @@ fn library_read_filters_and_sorts_item_keys_and_keeps_the_library_whole() {
     assert_eq!(filtered["states"], whole["states"]);
     assert_eq!(
         filtered["matches"],
-        json!({ "mcpServers": ["alpha-docs", "Alpha-files"], "hooks": ["guard"], "skills": [] }),
+        json!({ "mcpServers": ["alpha-docs", "Alpha-files"], "hooks": ["guard"], "skills": [], "subagents": [], "commands": [], "rules": [], "environment": [] }),
         "without a sort the library order is kept; hooks match their command"
     );
     assert_eq!(
@@ -703,11 +816,11 @@ fn library_read_filters_and_sorts_item_keys_and_keeps_the_library_whole() {
     );
     assert_eq!(
         read(json!({ "agent": AGENT_KEY, "presence": "present" }))["matches"],
-        json!({ "mcpServers": ["beta-web"], "hooks": ["guard"], "skills": [] })
+        json!({ "mcpServers": ["beta-web"], "hooks": ["guard"], "skills": [], "subagents": [], "commands": [], "rules": [], "environment": [] })
     );
     assert_eq!(
         read(json!({ "agent": AGENT_KEY, "presence": "missing", "sort": "name" }))["matches"],
-        json!({ "mcpServers": ["alpha-docs", "Alpha-files"], "hooks": ["check-on-stop"], "skills": [] })
+        json!({ "mcpServers": ["alpha-docs", "Alpha-files"], "hooks": ["check-on-stop"], "skills": [], "subagents": [], "commands": [], "rules": [], "environment": [] })
     );
     assert_eq!(
         read(json!({ "sort": "name" }))["matches"]["mcpServers"],
@@ -790,6 +903,8 @@ fn malformed_requests_and_a_damaged_library_file_are_refused_each_with_its_own_c
 }
 
 mod backups;
+mod documents;
+mod environment;
 mod hooks;
 mod instructions;
 mod plans;

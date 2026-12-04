@@ -337,7 +337,10 @@ fn agents_are_reviewed_programs() {
                     "before-tool": {"event": "ToolStarting", "matchers": {"shell": "shell_exec", "edit": "file_write|file_patch"}},
                     "after-tool": {"event": "ToolFinished", "matchers": {"shell": "shell_exec", "edit": "file_write|file_patch"}},
                     "session-start": {"event": "SessionOpened", "matchers": {"startup": "new", "resume": "resumed"}}
-                }}
+                }},
+                "subagents": {"roots": ["${userHome}/.example/agents"], "extension": "md"},
+                "commands": {"roots": ["${userHome}/.example/commands"], "extension": "md"},
+                "rules": {"roots": ["${userHome}/.example/rules"], "extension": "md"}
             }),
             json!({"kind": "agentLatestVersion", "agentID": "example", "tool": "example-agent", "function": "example.latestVersion"}),
             json!({

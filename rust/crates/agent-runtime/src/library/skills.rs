@@ -915,7 +915,7 @@ impl Library {
                 &backups::skill_key(&request.name),
                 SKILL_FILE,
                 Some(current.as_bytes()),
-                request.text.as_bytes(),
+                Some(request.text.as_bytes()),
             )
             .map_err(backups::BackupFailed::library)?;
             if write_replacing(&directory.join(SKILL_FILE), request.text.as_bytes()).is_err() {

@@ -607,7 +607,7 @@ impl Library {
             key,
             backup_id,
             current.map(str::as_bytes),
-            next.as_bytes(),
+            Some(next.as_bytes()),
         )
         .map_err(backups::BackupFailed::library)?;
         let written = real

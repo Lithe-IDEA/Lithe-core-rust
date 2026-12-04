@@ -132,6 +132,34 @@
             }
           }
         },
+        "subagents": {
+          "roots": [
+            "${userHome}/.example/agents"
+          ],
+          "extension": "md",
+          "fields": [
+            "model",
+            "tools"
+          ]
+        },
+        "commands": {
+          "roots": [
+            "${userHome}/.example/commands"
+          ],
+          "extension": "md",
+          "fields": [
+            "argumentHint"
+          ]
+        },
+        "rules": {
+          "roots": [
+            "${userHome}/.example/rules"
+          ],
+          "extension": "md",
+          "fields": [
+            "paths"
+          ]
+        },
         "providers": {
           "read": "example.providers.read",
           "edit": "example.providers.edit",

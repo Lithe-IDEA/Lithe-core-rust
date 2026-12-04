@@ -4952,8 +4952,9 @@ under the agent's roots), `agentSessions.discoveryFailed`,
 
 ### Agent configuration
 
-An agent's CLI keeps the user's instructions, skills, MCP servers and hooks
-in its own files. `configuration` says where, so the host's agent library
+An agent's CLI keeps the user's instructions, skills, MCP servers, hooks,
+environment variables, subagents, slash commands and rules in its own
+files. `configuration` says where, so the host's agent library
 can show what each agent has and, when the user asks, turn an item of the
 library on or off for it. The library is Lithe's own data; the host draws
 every view of it. The host shows an agent by its `displayName` and `icon`
@@ -4968,6 +4969,9 @@ and keeps no name or icon of its own for any agent.
   "edit": "configuration.edit",
   "mcpServers": {"transports": ["stdio", "http"], "fields": ["environment", "headers", "enabled", "disabledTools"]},
   "hooks": {"events": {"turn-end": {"event": "TurnEnded"}, "before-tool": {"event": "ToolStarting", "matchers": {"shell": "shell_exec"}}}},
+  "subagents": {"roots": ["${userHome}/.sample/agents"], "extension": "md", "fields": ["model", "tools"]},
+  "commands": {"roots": ["${userHome}/.sample/commands"], "extension": "md", "fields": ["argumentHint"]},
+  "rules": {"roots": ["${userHome}/.sample/rules"], "extension": "md", "fields": ["paths"]},
   "providers": {
     "read": "providers.read",
     "edit": "providers.edit",
@@ -4980,15 +4984,17 @@ and keeps no name or icon of its own for any agent.
 | --- | --- |
 | `instructions` | `{roots}`: the Markdown file the CLI reads as the user's own instructions. Core reads it and writes only its own block in it (see [Instruction files](#instruction-files)). |
 | `skills` | `{roots}`: the directory of the CLI's user skills, one directory with a `SKILL.md` per skill. Core reads it and links library skills into it. |
-| `files` | At most 8 `{id, roots}`: the files in the CLI's own format that hold its MCP servers, hooks, model and model providers. `id` is 1–64 bytes of lowercase ASCII letters, digits and `-`, not starting or ending with `-`, unique in the agent. Only the backend reads their format. |
-| `read` | Backend function that reports the MCP servers and hooks `files` hold. Required with `files`, unless `providers` is declared, and refused without them. |
-| `edit` | Backend function that applies one change to a staged copy of one of `files`. Needs `read`. Without it the agent's MCP servers and hooks are shown, never changed. |
+| `files` | At most 8 `{id, roots}`: the files in the CLI's own format that hold its MCP servers, hooks, environment variables, model and model providers. `id` is 1–64 bytes of lowercase ASCII letters, digits and `-`, not starting or ending with `-`, unique in the agent. Only the backend reads their format. |
+| `read` | Backend function that reports the MCP servers, hooks and environment variables `files` hold, and the documents in the directories of `subagents`, `commands` and `rules`. Required with `files`, unless `providers` is declared, and with any of `subagents`, `commands` and `rules`; refused without `files` and without all three. |
+| `edit` | Backend function that applies one change to a staged copy of one of `files` or of one document file. Needs `read`. Without it the agent's MCP servers, hooks, environment variables and documents are shown, never changed. |
 | `mcpServers` | `{transports?, fields?}`: what the CLI's MCP servers can hold, as `read` reports them and `edit` writes them (see [MCP servers](#mcp-servers)). Needs `read`. `transports` lists the transports the CLI connects with, each of `stdio`, `http` and `sse` at most once and at least one; absent is all three. `fields` lists the server fields the CLI keeps beyond name, transport, command, arguments and URL, each at most once: `environment`, `headers`, `enabled`, `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Added within `agents` 0. |
 | `hooks` | `{events}`: what the CLI calls each portable hook event it runs and each matcher that narrows it (see [Hooks](#hooks)). Needs `read`. `events` maps at least one portable event to `{event, matchers?}`. `event` is the CLI's name for it, 1–64 ASCII letters, digits and `_`, a different one for each portable event. `matchers` maps matchers the portable event takes to the CLI's matcher for each, 1–256 characters without leading or trailing whitespace or control characters, a different one for each. A portable event or matcher left out is one the CLI does not run or cannot narrow to. Added within `agents` 0. |
+| `subagents`, `commands`, `rules` | `{roots, extension, fields?}`: the directory of the CLI's user subagents, slash commands or rules, one file per document in the CLI's own format (see [Subagents, commands and rules](#subagents-commands-and-rules)). Needs `read`. `extension` is what every document file's name ends with after a `.`, without that `.`: 1–32 bytes of lowercase ASCII letters and digits in parts joined by single dots, such as `md`, `toml` or `agent.md`. `fields` lists the fields of the category the CLI keeps, each at most once: for `subagents` `model`, `effort`, `tools`, `skills` and `mcpServers`; for `commands` `argumentHint` and `model`; for `rules` `paths`. Absent is none. Added within `agents` 0. |
 | `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProvider` and `setProfile`. `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
 
-- A configuration declares at least one of `instructions`, `skills` and
-  `files`. A function ID is dot-separated lowerCamelCase segments.
+- A configuration declares at least one of `instructions`, `skills`,
+  `files`, `subagents`, `commands` and `rules`. A function ID is
+  dot-separated lowerCamelCase segments.
 - Roots are written like [session roots](#session-records): 1–4 candidates,
   each `${userHome}` or `${env:NAME}` followed by at least one relative
   segment. The first candidate whose variable resolves to a nonempty value
@@ -5020,18 +5026,22 @@ are absolute (`agentLibrary.invalidDirectory`). `environment` gives the
 values of the catalog's `sessionRootVariables`: at most 256, each name 1–256
 bytes and each value at most 32 KiB (`agentLibrary.invalidEnvironment`). In
 `directory`, created owner-only, Core keeps `library.json` (the servers with
-the values of their environment variables and headers, the hooks and the
-instruction sets; always written owner-only), `skills/<name>/` (one
+the values of their environment variables and headers, the hooks, the
+instruction sets, the subagents, commands and rules, and the environment
+variables with their values; always written owner-only), `skills/<name>/` (one
 directory per skill), `sources.json` (the folder each skill copied in from
 this machine came from; always written owner-only; see
 [Library skills](#library-skills)),
 `state.json` (a digest of what Core last put in each agent's instruction
-block), `staging/` (the copies plugins edit and the skills being made or
+block, and of each document file Core wrote; see
+[Subagents, commands and rules](#subagents-commands-and-rules)), `staging/` (the copies plugins edit and the skills being made or
 copied in) and `backups/` (each agent's files as they were before Lithe
 changed them, and the versions of a library skill Lithe replaced; see
 [Backups and restore](#backups-and-restore)).
 
-The library is `{mcpServers, hooks, instructions}`:
+The library is `{mcpServers, hooks, instructions, subagents, commands,
+rules, environment}`; each list but `mcpServers`, `hooks` and
+`instructions` may be absent, which is empty:
 
 - `mcpServers`: at most 256 `{name, transport, command?, args?, url?,
   environment?, headers?, note?, enabled?, pausedAgents?, disabledTools?,
@@ -5057,6 +5067,11 @@ The library is `{mcpServers, hooks, instructions}`:
   the agent's instruction file follows the library, and at most 64 KiB of
   text only that agent gets. An agent key is at most 512 bytes and holds a
   `/`; it need not name an agent the catalog has now.
+- `subagents`, `commands` and `rules`: at most 256 each `{name,
+  description?, body, fields?}`, names unique in the category, as
+  [Subagents, commands and rules](#subagents-commands-and-rules) describes.
+- `environment`: at most 256 `{name, value?, note?}`, names unique, as
+  [Environment variables](#environment-variables) describes.
 
 A name is 1–128 characters without leading or trailing spaces or control
 characters. A command, URL, matcher or argument is at most 4 KiB without
@@ -5085,7 +5100,7 @@ and its `agents` when not empty.
 | `agentLibrary.read` | `{query?, agent?, presence?, sort?}` | `{directory, revision, library, portableHookEvents, skills, states, stateDetails, found, agents, matches?}` |
 | `agentLibrary.save` | `{revision, library}` | `{revision, instructions}` |
 | `agentLibrary.parseServers` | `{text}` | `{servers, problems}` |
-| `agentLibrary.apply` | `{agent, change}` | `{changed}`; `{changed, revision, instructions}` for an instructions `import`, `{changed, revision}` for a server `import` |
+| `agentLibrary.apply` | `{agent, change}` | `{changed}`; `{changed, revision, instructions}` for an instructions `import`, `{changed, revision}` for the `import` of a server, subagent, command, rule or environment variable |
 | `agentLibrary.createSkill` | `{name, description, body?}` | `{name, revision}` |
 | `agentLibrary.readSkill` | `{name}` | `{name, text, revision, files, truncated?}` |
 | `agentLibrary.writeSkill` | `{name, revision, text}` | `{changed, revision}` |
@@ -5115,8 +5130,8 @@ and its `agents` when not empty.
 
 `read` answers `directory`, the library directory as configured, so the
 host can show where the library is; the library, as `save` takes it back,
-with each variable of a server given as `{name, valueSet}` in place of its
-value; and `portableHookEvents`, `skills`, `states`, `stateDetails`, `found`
+with each variable of a server and each environment variable given as
+`{name, valueSet}` (and a variable's `note`) in place of its value; and `portableHookEvents`, `skills`, `states`, `stateDetails`, `found`
 and `agents`:
 
 - `portableHookEvents`: the portable hook events, each `{event, matchers}`,
@@ -5127,31 +5142,42 @@ and `agents`:
   directory has a link of that name into the library), `conflict` (an entry
   of that name that is not) or `off`. `source` is `{path, installedAtMs}`
   for a skill copied in from a folder (see [Library skills](#library-skills)).
-- `states.mcpServers` maps each library server's name, and
-  `states.hooks` each library hook's `id`, to the same kind of map. A
-  server's state is as [MCP servers](#mcp-servers) describes. A hook is `on`
+- `states.mcpServers` maps each library server's name, `states.hooks` each
+  library hook's `id`, `states.subagents`, `states.commands` and
+  `states.rules` each library document's name, and `states.environment`
+  each library variable's name, to the same kind of map. A server's state
+  is as [MCP servers](#mcp-servers) describes, a document's as
+  [Subagents, commands and rules](#subagents-commands-and-rules) and a
+  variable's as [Environment variables](#environment-variables). A hook is `on`
   when the agent has a hook with the `event`, `matcher` and `command` a
   `put` writes (an empty matcher is no matcher), `unsupported` when a `put`
   would be refused as [Hooks](#hooks) describes, otherwise `off`.
   An agent whose plugin is not granted, whose `read` failed or that declares
-  no `files` is in neither map; one whose skills directory Lithe could not
-  read, or that declares no `skills`, is in no skill's `agents`.
-- `stateDetails` is `{mcpServers, hooks}`, keyed like `states`, with an
-  entry only where there is something to say: `{reason?,
-  unsupportedFields?}`. `reason` is why the item cannot be put into the
-  agent, as the refusal of that `put` would say it: for a hook
-  `agentLibrary.noTarget`, `agentLibrary.hooksNotDeclared`,
-  `agentLibrary.unsupportedEvent` or `agentLibrary.unsupportedMatcher`, for a server
-  those of [MCP servers](#mcp-servers), also for a `conflict` the library's
-  server cannot replace. `unsupportedFields` lists the fields the server uses
-  that the agent does not keep, as `configuration.mcpServers.fields` names
-  them, in that table's order.
+  no `read` is in none of these maps, and one whose directory of a document
+  category Core could not list is in none of that category's; one whose
+  skills directory Lithe could not read, or that declares no `skills`, is in
+  no skill's `agents`.
+- `stateDetails` is `{mcpServers, hooks, subagents, commands, rules,
+  environment}`, keyed like `states`, with an entry only where there is
+  something to say: `{reason?, unsupportedFields?}`. `reason` is why the
+  item cannot be put into the agent, as the refusal of that `put` would say
+  it: for a hook `agentLibrary.noTarget`, `agentLibrary.hooksNotDeclared`,
+  `agentLibrary.unsupportedEvent` or `agentLibrary.unsupportedMatcher`, for
+  a server those of [MCP servers](#mcp-servers), for a document those of
+  [Subagents, commands and rules](#subagents-commands-and-rules), for a
+  variable those of [Environment variables](#environment-variables); for a
+  server, a document or a variable also for a `conflict` the library's
+  item cannot replace. `unsupportedFields` lists the fields the server or
+  document uses that the agent does not keep, as
+  `configuration.mcpServers.fields` or the category's `fields` names them,
+  in the contract's order.
 - `found`: what agents hold outside the library, one group per item (see
   [Found items](#found-items)).
 - `agents`: one entry per agent that declares `configuration`, in catalog
   order: `{agent, pluginID, agentID, displayName, icon?, mayConfigure,
   editable, mcpServerSupport?, hookSupport?, backup?, instructions?, skills?,
-  mcpServers?, hooks?, hookEvents?, providedSkills?, targets?, readError?}`.
+  mcpServers?, hooks?, hookEvents?, providedSkills?, environment?, targets?,
+  readError?, subagents?, commands?, rules?}`.
   An agent whose plugin is not granted gives only the fields up to
   `editable`.
   - `mcpServerSupport`: `{transports, fields}`, the agent's
@@ -5184,8 +5210,20 @@ and `agents`:
     (see [Hooks](#hooks)). A server's variables are `{name, valueSet}`,
     whether the plugin reported a value, never the value, and names
     reported alone are variables without one. `hookEvents` and `providedSkills` are as `read`
-    reported them; `targets` is `{mcpServers, hooks}`, whether the plugin
-    names a file for each.
+    reported them; `targets` is `{mcpServers, hooks, environment}`, whether
+    the plugin names a file for each.
+  - `environment` is the variables `read` reported, each `{name, valueSet,
+    origin, provider?, inLibrary}`: `valueSet` whether the plugin reported a
+    value, never the value, and `inLibrary` whether the library holds the
+    variable with that value.
+  - `subagents`, `commands` and `rules`, for an agent that declares the
+    category and whose directory resolves: `{path, fields, items}`, `fields`
+    the ones the agent keeps and `items` the documents `read` reported, each
+    `{name, origin, file?, description?, provider?, inLibrary}`, `file`
+    naming the listed file that holds one of the user's own and `inLibrary`
+    whether it is a library document Core wrote there as it is now; `{path,
+    fields, error: "agentLibrary.unreadable"}` when Core could not list the
+    directory. Without a successful `read` there are no `items`.
   - `readError` is the code of a failed `read` (`agentLibrary.backendUnavailable`,
     `agentLibrary.readFailed` or `agentLibrary.invalidSnapshot`); the rest
     of the entry still answers.
@@ -5193,13 +5231,14 @@ and `agents`:
 The filters of `read` are optional. Without any, the answer is exactly as
 above and has no `matches`. With any, `library`, `skills`, `states`,
 `stateDetails`, `found` and `agents` are still whole, because `save` replaces the whole library, and
-`matches` is `{mcpServers, hooks, skills}`: the keys (server name, hook
-`id`, skill name) of the library items the filters keep, in the order
+`matches` is `{mcpServers, hooks, skills, subagents, commands, rules,
+environment}`: the keys (server name, hook `id`, skill name, document name,
+variable name) of the library items the filters keep, in the order
 `sort` gives, or in library order without `sort`.
 
 | Filter | Keeps |
 | --- | --- |
-| `query` | Items whose text contains it, ignoring case: a server's name and note; a hook's `id`, `name`, `description`, `event`, `matcher` and `command`; a skill's name and description. At most 256 characters without NUL. |
+| `query` | Items whose text contains it, ignoring case: a server's name and note; a hook's `id`, `name`, `description`, `event`, `matcher` and `command`; a skill's name and description; a document's name and description; a variable's name and note, never its value. At most 256 characters without NUL. |
 | `agent` with `presence` | Items whose state for the agent key `agent` is `on` (`presence: "present"`) or anything else (`"missing"`: `off`, `conflict` or `unsupported`). An agent with no state for the item, such as one whose `read` failed, keeps nothing. The two come together. |
 | `sort` | `name` orders by name ignoring case, a hook by its `name`, or its `id` when it has none, and hooks of the same name by `id`; `agentCount` orders by how many agents have the item `on`, most first, then by name. |
 
@@ -5224,20 +5263,29 @@ already had what it asks for:
 | `{category: "skills", op: "unlink", name}` | removes the agent's link of that name into the library |
 | `{category: "instructions", op: "write", replace?}` | brings Lithe's block in the agent's instruction file up to date |
 | `{category: "instructions", op: "import", id, name?, revision, replace?}` | moves the user's own text in the agent's instruction file into the set `id` of the library |
+| `{category: "subagents" \| "commands" \| "rules", op: "put", name}` | writes the library document `name` into the agent's file for it (see [Subagents, commands and rules](#subagents-commands-and-rules)) |
+| `{category: "subagents" \| "commands" \| "rules", op: "remove", name}` | removes the agent's own files that hold a document `name` |
+| `{category: "subagents" \| "commands" \| "rules", op: "import", name, revision}` | copies the agent's own document `name` into the library at `revision`; the agent's files stay as they are |
+| `{category: "environment", op: "put", name}` | puts the library variable `name`, with its value, into the agent (see [Environment variables](#environment-variables)) |
+| `{category: "environment", op: "remove", name}` | removes the agent's own variable `name` |
+| `{category: "environment", op: "import", name, revision}` | copies the agent's variable `name`, value included, into the library at `revision`; the agent's files stay as they are |
 
 Any other combination, such as a hook `remove` with both `id` and `hook` or
 neither, is `agentLibrary.invalidChange`; a library item that does not exist
 is `agentLibrary.unknownItem`.
 
-A server or hook changes through the plugin, on a copy:
+A server, hook or environment variable changes through the plugin, on a
+copy (a document as
+[Subagents, commands and rules](#subagents-commands-and-rules) describes):
 
 1. Core asks `read` for what the files hold now and takes the file its
    `targets` names for the category (`agentLibrary.noTarget`; an agent
    without `edit` is `agentLibrary.notEditable`). Removing an item the
    user's own configuration does not hold, including one the CLI installed
-   itself, is `agentLibrary.notInAgent`; putting a hook or a server the
-   agent cannot take is refused as [Hooks](#hooks) and
-   [MCP servers](#mcp-servers) describe.
+   itself, is `agentLibrary.notInAgent`; putting a hook, a server or a
+   variable the agent cannot take is refused as [Hooks](#hooks),
+   [MCP servers](#mcp-servers) and
+   [Environment variables](#environment-variables) describe.
 2. Core follows links in the file's path to the file itself (a link to
    nothing is `agentLibrary.brokenLink`), copies the file, or nothing when it
    does not exist, into an owner-only file in `staging/`, and calls `edit`
@@ -5540,11 +5588,153 @@ of these that applies:
 
 A hook already `on` has no reason.
 
+#### Subagents, commands and rules
+
+A subagent, a slash command and a rule are each a document the user keeps
+once in the library and that goes into an agent as one file in the CLI's
+own format, in the directory the agent's plugin declares for the category
+(`configuration.subagents`, `commands` or `rules`). Core reads no CLI's
+format: it lists the directory, the plugin's `read` says what each listed
+file holds, and its `edit` writes one document into a staged copy of one
+file.
+
+A library document is `{name, description?, body, fields?}`:
+
+| Category | `description` | `fields` |
+| --- | --- | --- |
+| `subagents` | required: a CLI picks a subagent by it | `model`, `effort` (text); `tools`, `skills`, `mcpServers` (lists) |
+| `commands` | optional | `argumentHint`, `model` (text) |
+| `rules` | none | `paths` (list) |
+
+- `name` is 1–64 bytes of lowercase ASCII letters, digits, `-` and `_`,
+  starting and ending with a letter or digit, and not a Windows device name
+  such as `con`, so it names the same file on every host. It is unique in
+  its category.
+- `description` is at most 8192 characters, `body` (the subagent's prompt,
+  the command's text, the rule) at most 128 KiB; neither is blank or holds
+  NUL.
+- A text field is 1–512 characters without leading or trailing whitespace
+  or control characters; a list holds 1–64 distinct such entries. Core
+  checks only that, and hands the values to the plugin as they are: what a
+  model name, a tool, a skill, a server or a path pattern means is the
+  CLI's.
+
+A `put` writes the document as the agent can keep it:
+
+- An agent whose plugin declares no directory for the category, or whose
+  directory does not resolve, takes none (`agentLibrary.noTarget`).
+- `tools` and `paths` narrow what a document does: the tools a subagent may
+  use, the files a rule applies to. A document with one goes only into an
+  agent that keeps it (`agentLibrary.fieldUnsupported`); written without it,
+  it would do more than the user said.
+- Any other field the agent does not keep is left out of what `edit`
+  receives, and listed in `unsupportedFields`.
+- The document replaces the agent's own document of the name in the file
+  that holds it. When the agent holds none, it goes into
+  `<name>.<extension>`, where nothing may be yet (`agentLibrary.fileTaken`:
+  something is there that the plugin does not read as a document of the
+  name).
+
+Core tells a document it wrote by what it recorded when it wrote it: in
+`state.json`, per agent and document, the file, the SHA-256 of the bytes
+written there and that of the document as `edit` received it. A file
+changed since, by hand or by the CLI, or a library document changed since,
+no longer matches, even if it holds the same text again.
+
+| State | When |
+| --- | --- |
+| `on` | Core wrote the library's document as it is now into a file of the agent that still holds those bytes. |
+| `conflict` | The agent holds a document of the name that is not that; `reason` says why a `put` cannot replace it, when it cannot. |
+| `unsupported` | The agent holds none and a `put` is refused: `agentLibrary.noTarget`, `agentLibrary.fieldUnsupported` or `agentLibrary.fileTaken`. |
+| `off` | The agent holds none and a `put` would write it. |
+
+- `put` copies the file, or nothing when there is none, into `staging/`,
+  calls `edit` on the copy, and calls `read` with the copy in place of the
+  file and `content: true`. The copy must give the document back: the same
+  name, description and body, each compared without surrounding
+  whitespace, and the same value or none of each field the agent keeps, a
+  list in any order (`agentLibrary.editNotApplied`). Core then replaces the
+  file as for a server (steps 4 and 5 of [Library commands](#library-commands))
+  and records it. A `put` that finds the file already holding what it would
+  write answers `changed: false` and records the file once `read` gives the
+  document back from it.
+- `remove` removes each of the user's own files that hold a document of the
+  name, each backed up first; a link is removed, not the file it leads to.
+  A file whose bytes changed since Core listed it is
+  `agentLibrary.fileChanged`; an agent whose own files hold none is
+  `agentLibrary.notInAgent`. A document the CLI installed itself is never
+  removed.
+- `import` reads the agent's own file that holds a document of the name
+  with `content: true`, adds what `read` gives to the library at
+  `revision`, and records the file as the library's document, so it reads
+  as `on` while neither changes; the file stays as it is. It is refused when
+  no file of the user's own holds one (`agentLibrary.notInAgent`), the
+  library is no longer at `revision` (`agentLibrary.revisionChanged`),
+  already has a document of the category and name
+  (`agentLibrary.itemExists`) or holds 256 (`agentLibrary.libraryFull`), or
+  the document breaks a rule above (`agentLibrary.invalidLibrary`, such as
+  a name the library does not take or a subagent without a description).
+  A missing `name` or `revision` is `agentLibrary.invalidChange`.
+
+Core lists a declared directory itself: each entry whose UTF-8 name ends in
+`.<extension>` after at least one character, does not start with `.`, has
+no control character, is at most 255 bytes and is a regular file or a link
+to one; at most 256, the first by name. A directory that does not exist
+lists none. Core reads at most 1 MiB of a document file, to compare it with
+its record or back it up; a larger file never reads as `on`, and removing
+it is `agentLibrary.fileTooLarge`.
+
+#### Environment variables
+
+The library's `environment` holds variables the user keeps once and puts
+into the agents whose CLI gives them to the processes it starts, such as a
+settings file's block of variables. The plugin's `read` names the declared
+file that holds them in `targets.environment` and reports them; its `edit`
+puts or removes one in a staged copy of that file, as for a server (see
+[Library commands](#library-commands)).
+
+A library variable is `{name, value?, note?}`: `name` is 1–128 ASCII
+letters, digits and `_`, not starting with a digit; `value` at most 32 KiB
+without NUL; `note`, the user's own word on it, at most 1024 characters
+without NUL, never written into an agent.
+
+Values are secrets, kept as a server's variables are (see
+[MCP servers](#mcp-servers)):
+
+- `library.json` keeps them, and Core writes it owner-only.
+- `read` gives a library variable as `{name, valueSet, note?}` and an
+  agent's as `{name, valueSet, origin, provider?, inLibrary}`, never a
+  value.
+- In a `save`, a variable with `value` takes that value; one without keeps
+  the value the library has for its name, or for the name it gives as
+  `renamedFrom` when the user renamed it, which is not kept itself.
+- A `put` hands the value to the plugin's `edit`; the plugin's `read`
+  reports values back, so Core can tell whether the agent holds the
+  library's variable and can import one.
+- No answer, refusal or log carries a value, and no log a variable's name.
+
+| State | When |
+| --- | --- |
+| `on` | The agent holds the variable with the library's value. |
+| `conflict` | The agent holds the name with another value, or with one its plugin does not report; `reason` is `agentLibrary.valueMissing` when the library has no value to put there. |
+| `unsupported` | The agent holds none and a `put` is refused: its plugin names no file for variables (`agentLibrary.noTarget`), or the library has no value (`agentLibrary.valueMissing`). |
+| `off` | The agent holds none and a `put` would write it. |
+
+`remove` takes the user's own variable out; one the CLI holds from
+elsewhere is `agentLibrary.notInAgent`. `import` takes the agent's variable
+`name` into the library: of its copies, the first whose value the plugin
+reported and that is the user's own, else the first whose value it
+reported, else the first of the user's own, else the first. A value the
+plugin did not report is imported as none, which the user gives before a
+`put`. It is refused as a document's import is: `agentLibrary.notInAgent`,
+`agentLibrary.revisionChanged`, `agentLibrary.itemExists`,
+`agentLibrary.libraryFull` or `agentLibrary.invalidLibrary`.
+
 #### Found items
 
 `found` in `read` is what agents hold outside the library, so the host shows
-each item once, whichever agents hold it: `{mcpServers, hooks, skills}`, each
-a list of groups in the order of their first copy, agents in catalog order
+each item once, whichever agents hold it: `{mcpServers, hooks, skills,
+subagents, commands, rules, environment}`, each a list of groups in the order of their first copy, agents in catalog order
 and each agent's items in the order its entry lists them.
 
 | Category | A copy is found when | Grouped by | Two copies are the same when |
@@ -5552,6 +5742,8 @@ and each agent's items in the order its entry lists them.
 | `mcpServers` | the library has no server of its name that a `put` writes exactly as the copy is into its agent (`inLibrary: false`) | name | their transport, `command`, `args`, `url`, variables with their values (header names ignoring ASCII case), switch, `disabledTools` in any order and timeouts are |
 | `hooks` | no library hook's `put` writes its `event`, `matcher` and `command` into its agent (`inLibrary: false`) | `event`, `matcher` (an empty one is none), `command` and `timeoutSeconds`, the event and matcher in the library's terms: the portable event and matcher a copy is (its `portable`), else its own | always: a group is one hook |
 | `skills` | it is an entry of the agent's skills directory that is not a link into the library (`own` or `link`), or a skill the CLI installed itself (`providedSkills`) | name | their `SKILL.md` bytes are; a skill the CLI installed is compared by its description, and is never the same as a directory |
+| `subagents`, `commands`, `rules` | it is not a library document Core wrote into its file as it is now (`inLibrary: false`) | name, each category apart | their files' bytes are; a document the CLI installed is compared by its description, and is never the same as a file |
+| `environment` | the library holds no variable of its name with its value (`inLibrary: false`) | name | the plugin reported a value for both and the values are |
 
 - A server group is `{name, copies, variants, inLibrary, importable,
   importFrom?, valuesMissing?, reason?}`, each copy `{agent, index, variant,
@@ -5564,15 +5756,26 @@ and each agent's items in the order its entry lists them.
   importFrom?, reason?}`, each copy `{agent, source, index, variant,
   differsFromLibrary?}`. The directory entries come before the skills CLIs
   installed.
+- A document group is `{name, copies, variants, inLibrary, importable,
+  importFrom?, reason?}`, each copy `{agent, index, variant}`; `index` is
+  the copy's place in its agent's `items` of the category.
+- A variable group is `{name, copies, variants, inLibrary, importable,
+  importFrom?, valuesMissing?, reason?}`, each copy `{agent, index,
+  variant, differsFromLibrary?}`; `index` is the copy's place in its agent's
+  `environment`. A copy whose value the plugin did not report is the same
+  as no other.
 - `index` is the copy's place in its agent's `mcpServers` or `hooks`, or,
   by `source`, in its `skills.items` (`skills`) or `providedSkills`
   (`providedSkills`). `variant` numbers the distinct copies of a group from
   0 in the order they come, and `variants` counts them. Two copies that
   differ only in a value are two variants; no group carries a value.
 - `inLibrary` says the library has an item of the group's name. Then every
-  copy has `differsFromLibrary`: always `true` for a server, since a copy
-  the same as the library's is not found, and for a skill whether its
-  `SKILL.md` differs from the library skill's.
+  copy of a server, skill or variable has `differsFromLibrary`: always
+  `true` for a server or a variable, since a copy the same as the library's
+  is not found, and for a skill whether its `SKILL.md` differs from the
+  library skill's. A document's copies have none: Core does not read a
+  CLI's format, so the agent's state for the library document says how it
+  stands.
 - `importable` says whether the library can take the group in, and `reason`
   why not:
 
@@ -5581,9 +5784,11 @@ and each agent's items in the order its entry lists them.
   | `mcpServers` | `apply` `import` from the agent `importFrom`, whose copy is the first by the order `import` takes copies in | `agentLibrary.serverExists`, `agentLibrary.libraryFull`, or `agentLibrary.invalidLibrary` when that copy breaks a rule of the library |
   | `hooks` | the host adds the hook to the library in a `save` | `agentLibrary.libraryFull` |
   | `skills` | `importSkill {agent, name}` from `importFrom`, the first agent whose own directory holds it | `agentLibrary.skillExists` or `agentLibrary.skillNameTaken` (the library holds a skill, or another entry, of the name, ignoring ASCII case; see [Library skills](#library-skills)), `agentLibrary.notOwnSkill` when no copy is an agent's own directory, `agentLibrary.invalidSkillName` for a name a skill entering the library cannot have, or `agentLibrary.libraryFull` |
+  | `subagents`, `commands`, `rules` | `apply` `import` from the agent `importFrom`, the first whose own file holds it | `agentLibrary.itemExists` (the library has a document of the category and name), `agentLibrary.notInAgent` when every copy is one a CLI installed, `agentLibrary.invalidLibrary` for a name a library document cannot have, or `agentLibrary.libraryFull` |
+  | `environment` | `apply` `import` from the agent `importFrom`, whose copy is the first by the order `import` takes copies in | `agentLibrary.itemExists` (the library has a variable of the name) or `agentLibrary.libraryFull` |
 
-  `valuesMissing: true` says the server copy an import takes lacks a
-  variable's value.
+  `valuesMissing: true` says the server or variable copy an import takes
+  lacks a value.
 
 #### Pasted servers
 
@@ -5758,10 +5963,16 @@ file again; see [Backups and restore](#backups-and-restore).
 
 #### Configuration functions
 
-`read` receives `{agentID, files: [{id, path, exists}]}`, one item per
-declared file whose path resolves. `path` may be a staged copy standing in
-for the file, with the same extension; `exists` says whether anything is at
-`path`. It has 10 seconds and answers exactly:
+`read` receives `{agentID, files: [{id, path, exists}], documents?,
+content?}`, one item of `files` per declared file whose path resolves.
+`path` may be a staged copy standing in for the file, with the same
+extension; `exists` says whether anything is at `path`. A plugin that
+declares `subagents`, `commands` or `rules` also receives `documents`: one
+`{category, file, path}` per file Core listed in those directories, `file`
+its name there and `path` where to read it, the file or a staged copy
+standing in for it. With `content: true`, given with one document file,
+the plugin also gives that file's document whole. It has 10 seconds and
+answers exactly:
 
 - `format: "litheAgentConfiguration"` and `version: 0`;
 - `mcpServers`: at most 256 `{name, transport, command?, args?, url?,
@@ -5788,19 +5999,41 @@ for the file, with the same extension; `exists` says whether anything is at
 - `skills`: at most 512 `{name, description?, provider?}`, skills the CLI
   installed itself outside the skills directory, `description` at most 1024
   characters;
-- `targets`: `{mcpServers?, hooks?}`, the `id` of the declared file a
-  change of each category goes to. A category without one is only shown.
+- `environment`: at most 256 `{name, value?, origin, provider?}`, the
+  variables the files give the processes the CLI starts, names as in the
+  library; `value` as the files hold it, which a plugin that does not report
+  values leaves out;
+- `subagents`, `commands` and `rules`: at most 512 each `{file?, name,
+  description?, body?, fields?, origin, provider?}`. Each of the user's own
+  (`origin: user`) names the listed `file` that holds it; a file the plugin
+  does not read as a document of the category is left out. What the CLI
+  installed itself (`origin: agent`, named by `provider`) names no file.
+  `name` is a name as in the library's rules above for names, `description`
+  at most 1024 characters, or 8192 with `content`. With `content`, each of
+  the user's own gives `body` (at most 128 KiB) and the `fields` the file
+  holds, of its category's fields; without, none gives either;
+- `targets`: `{mcpServers?, hooks?, environment?}`, the `id` of the declared
+  file a change of each category goes to. A category without one is only
+  shown.
 
 Any other answer is `agentLibrary.invalidSnapshot`; a failed call is
 `agentLibrary.readFailed`.
 
-`edit` receives `{agentID, file: {id, staging, exists}, change}`, with
-`change` one of `{category: "mcpServers", op: "put", server: {name,
-transport, command?, args?, url?, environment?, headers?, enabled?,
-disabledTools?, startupTimeoutSeconds?, callTimeoutSeconds?}}`,
+`edit` receives `{agentID, file: {id, staging, exists}, change}` for a
+declared file, with `change` one of `{category: "mcpServers", op: "put",
+server: {name, transport, command?, args?, url?, environment?, headers?,
+enabled?, disabledTools?, startupTimeoutSeconds?, callTimeoutSeconds?}}`,
 `{category: "mcpServers", op: "remove", name}`, `{category: "hooks", op:
-"put", hook: {event, matcher?, command, timeoutSeconds?}}` and `{category:
-"hooks", op: "remove", hook}`. A hook's event and matcher are the CLI's
+"put", hook: {event, matcher?, command, timeoutSeconds?}}`, `{category:
+"hooks", op: "remove", hook}`, `{category: "environment", op: "put",
+variable: {name, value}}` and `{category: "environment", op: "remove",
+name}`; or `{agentID, document: {category, file, staging, exists}, change}`
+for a document file, with `change` `{category, op: "put", subagent |
+command | rule: {name, description?, body, fields?}}`, the key the
+category's singular. A document carries only the fields the agent keeps.
+Its `put` makes the file hold exactly that document in the CLI's format,
+keeping what else of the file the CLI keeps beside it; Core removes a
+document file itself and never asks `edit` to. A hook's event and matcher are the CLI's
 own, as `configuration.hooks` declares them for a portable hook; a hook
 never carries its library name or description. A server carries only the fields its plugin
 declares in `configuration.mcpServers.fields`, `environment` and `headers`
@@ -6536,7 +6769,12 @@ directories `0700`, files `0600`. Every replacement is backed up, whichever
 command makes it:
 
 - a declared file `agentProviders.apply` changes;
-- a declared file `agentLibrary.apply` changes for an MCP server or hook;
+- a declared file `agentLibrary.apply` changes for an MCP server, hook or
+  environment variable;
+- a document file an `agentLibrary.apply` `put` writes or a `remove`
+  removes: its backup ID is the category and the file's name, so a restore
+  puts a removed file back, creating its directory again if it is gone,
+  and removes a file a `put` created;
 - a declared file `agentPlans.apply` changes, through the same changes;
 - the instruction file an `agentLibrary.apply` write or import, or the
   writes after an `agentLibrary.save`, change, the write over an `edited`
@@ -6804,7 +7042,7 @@ agents to be in a plan.
 #### Limits, refusals and logging
 
 - Core reads at most 8 MiB of `library.json` or `plans.json`, 16 MiB of a
-  configuration file and 1 MiB of an instruction file
+  configuration file and 1 MiB of an instruction file or a document file
   (`agentLibrary.fileTooLarge`), and 64 KiB of a `SKILL.md`; a larger
   `SKILL.md` is a skill without a description.
   A file Core cannot read is `agentLibrary.unreadable`, one it cannot write
@@ -6822,7 +7060,12 @@ agents to be in a plan.
   logs `agent.library.change_applied` or `agent.library.change_failed`
   (refusal code), an import with the operation `import`; each agent a save
   writes logs `agent.library.change_applied` with the operation `write`,
-  and each it skips or fails to write `agent.library.change_failed`. A file
+  and each it skips or fails to write `agent.library.change_failed`; the
+  category is a token such as `subagents` or `environment`, never a
+  document's or variable's name, a file name, a body or a value. A save
+  logs `agent.library.updated` with how many servers, hooks, instruction
+  sets, subagents, commands, rules and environment variables the library
+  keeps. A file
   the library no longer needs and cannot remove (a write's temporary file,
   a staged copy, a partly imported skill, a backup baseline or history
   entry), or a backup record it cannot put back after a failure, stays

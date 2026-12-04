@@ -1963,7 +1963,7 @@ impl Library {
                 // The agent's whole backup, as `agentLibrary.read` reports
                 // it: a library change may have written the same files.
                 if let Some(backup) =
-                    backups::status(&config, &agent.record_key(), &paths.backed_up())
+                    backups::status(&config, &agent.record_key(), &|id| paths.backup_path(id))
                 {
                     entry["backup"] = backup.answer();
                 }
@@ -2242,11 +2242,15 @@ impl Library {
         self.edit_staged(
             config,
             &target_path,
-            (&agent_key, &backup_id),
-            backups::BackupFailed::providers,
+            super::StagedBackup {
+                agent: &agent_key,
+                file: &backup_id,
+                failed: backups::BackupFailed::providers,
+            },
             edit_file,
             shows_change,
         )
+        .map(|written| written.is_some())
     }
 }
 

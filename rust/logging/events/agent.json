@@ -516,6 +516,26 @@
           "type": "int",
           "required": true,
           "description": "Instruction sets kept in the library after the save"
+        },
+        "subagents": {
+          "type": "int",
+          "required": true,
+          "description": "Subagents kept in the library after the save"
+        },
+        "commands": {
+          "type": "int",
+          "required": true,
+          "description": "Slash commands kept in the library after the save"
+        },
+        "rules": {
+          "type": "int",
+          "required": true,
+          "description": "Rules kept in the library after the save"
+        },
+        "variables": {
+          "type": "int",
+          "required": true,
+          "description": "Environment variables kept in the library after the save; never their names or values"
         }
       },
       "rate": 60,
@@ -540,7 +560,7 @@
         "category": {
           "type": "token",
           "required": true,
-          "description": "Library category changed: mcpServers, hooks, skills or instructions"
+          "description": "Library category changed: mcpServers, hooks, skills, instructions, subagents, commands, rules or environment"
         },
         "change": {
           "type": "token",
@@ -580,7 +600,7 @@
         "category": {
           "type": "token",
           "required": true,
-          "description": "Library category changed: mcpServers, hooks, skills or instructions"
+          "description": "Library category changed: mcpServers, hooks, skills, instructions, subagents, commands, rules or environment"
         },
         "change": {
           "type": "token",

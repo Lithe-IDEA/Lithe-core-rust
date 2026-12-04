@@ -45,6 +45,10 @@
 //!   when the user asks, and whether the user may set prices for its models
 //!   or alerts on its rate-limit windows. Core refuses a feature the plugin
 //!   leaves out.
+//!   `configuration.subagents`, `commands` and `rules` name the directory
+//!   that holds each such item of the CLI as one file, the extension of
+//!   those files and which fields of [`DOCUMENT_CATEGORIES`] the CLI keeps;
+//!   only the backend reads and writes their format.
 //!
 //! Note: the decision is recorded in .agents/notes/proposed/architecture/2026-11-25-agent-native-cli-and-local-session-records.md
 
@@ -188,6 +192,32 @@ pub fn is_cli_hook_event(event: &str) -> bool {
 /// Longest matcher a hooks declaration gives the CLI, in characters.
 const MAX_HOOK_MATCHER_CHARS: usize = 256;
 
+/// The library's document categories, in the order the contract lists
+/// them, each with the fields beyond a document's name, description and
+/// body that a CLI may keep. Each document of a category is one file in the
+/// directory its agent declares, in the CLI's own format; Core never reads
+/// that format, only the backend does.
+pub const DOCUMENT_CATEGORIES: [(&str, &[&str]); 3] = [
+    (
+        "subagents",
+        &["model", "effort", "tools", "skills", "mcpServers"],
+    ),
+    ("commands", &["argumentHint", "model"]),
+    ("rules", &["paths"]),
+];
+
+/// The fields of the document category `category` a CLI may keep, in the
+/// contract's order; `None` when `category` is no document category.
+pub fn document_fields(category: &str) -> Option<&'static [&'static str]> {
+    DOCUMENT_CATEGORIES
+        .iter()
+        .find(|(known, _)| *known == category)
+        .map(|(_, fields)| *fields)
+}
+
+/// Longest extension of a document file, in bytes.
+const MAX_DOCUMENT_EXTENSION_BYTES: usize = 32;
+
 /// Template variable of the user's home directory in a session root.
 const USER_HOME_VARIABLE: &str = "${userHome}";
 
@@ -284,13 +314,17 @@ pub struct ConfigurationDeclaration {
     /// `SKILL.md` per skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<RootsDeclaration>,
-    /// The files that hold the CLI's MCP servers and hooks.
+    /// The files that hold the CLI's MCP servers, hooks and environment
+    /// variables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ConfigurationFileDeclaration>,
-    /// Backend function that reports the MCP servers and hooks of `files`.
+    /// Backend function that reports the MCP servers, hooks and environment
+    /// variables of `files`, and the subagents, commands and rules of their
+    /// directories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<String>,
-    /// Backend function that applies changes to a staged copy of one file.
+    /// Backend function that applies changes to a staged copy of one file,
+    /// a declared file or a document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<String>,
     /// Backend functions that report and change the CLI's model, model
@@ -306,6 +340,41 @@ pub struct ConfigurationDeclaration {
     /// gives the agent only hooks named by a CLI's own event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<HooksDeclaration>,
+    /// The directory of the CLI's user subagents, one file each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<DocumentsDeclaration>,
+    /// The directory of the CLI's user slash commands, one file each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<DocumentsDeclaration>,
+    /// The directory of the CLI's user rules, one file each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<DocumentsDeclaration>,
+}
+
+/// Where a CLI keeps the documents of one category of
+/// [`DOCUMENT_CATEGORIES`]: a directory whose files with `extension` each
+/// hold one document. `read` reports what each file holds and `edit` writes
+/// one; Core lists the directory, keeps the files' backups and removes one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentsDeclaration {
+    /// Path candidates of the directory, written like session roots.
+    pub roots: Vec<String>,
+    /// What every document file's name ends with after a `.`: lowercase
+    /// ASCII letters and digits in `.`-separated parts, such as `md` or
+    /// `agent.md`.
+    pub extension: String,
+    /// The fields of the category the CLI keeps, each once; a field left
+    /// out is written into no agent of this plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+}
+
+impl DocumentsDeclaration {
+    /// Whether the CLI keeps `field` of the category.
+    pub fn keeps(&self, field: &str) -> bool {
+        self.fields.iter().any(|known| known == field)
+    }
 }
 
 /// The portable hook events of [`HOOK_EVENTS`] a CLI runs, each under the
@@ -359,6 +428,26 @@ impl HookEventDeclaration {
 }
 
 impl ConfigurationDeclaration {
+    /// The directory of the document category `category`, if the agent
+    /// declares one.
+    pub fn documents(&self, category: &str) -> Option<&DocumentsDeclaration> {
+        match category {
+            "subagents" => self.subagents.as_ref(),
+            "commands" => self.commands.as_ref(),
+            "rules" => self.rules.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The document categories the agent declares, in the contract's
+    /// order, each with its declaration.
+    pub fn declared_documents(&self) -> Vec<(&'static str, &DocumentsDeclaration)> {
+        DOCUMENT_CATEGORIES
+            .iter()
+            .filter_map(|(category, _)| Some((*category, self.documents(category)?)))
+            .collect()
+    }
+
     /// What the CLI's MCP servers can hold. Without a declaration they take
     /// every transport and none of [`MCP_SERVER_FIELDS`], which is all a
     /// plugin written before the declaration reads and writes.
@@ -995,13 +1084,15 @@ fn check_roots(roots: &[String], field: &str) -> Validation<()> {
 }
 
 fn check_configuration(configuration: &ConfigurationDeclaration, field: &str) -> Validation<()> {
+    let documents = configuration.declared_documents();
     if configuration.instructions.is_none()
         && configuration.skills.is_none()
         && configuration.files.is_empty()
+        && documents.is_empty()
     {
         return Err(invalid(
             field,
-            "Configuration declares at least one of instructions, skills and files.",
+            "Configuration declares at least one of instructions, skills, files, subagents, commands and rules.",
         ));
     }
     if let Some(instructions) = &configuration.instructions {
@@ -1040,12 +1131,10 @@ fn check_configuration(configuration: &ConfigurationDeclaration, field: &str) ->
                 "Configuration files need a read function.",
             ))
         }
-        (true, Some(_)) => {
-            return Err(invalid(
-                format!("{field}.read"),
-                "A read function reads the declared configuration files.",
-            ))
-        }
+        (true, Some(_)) if documents.is_empty() => return Err(invalid(
+            format!("{field}.read"),
+            "A read function reads the declared configuration files, subagents, commands or rules.",
+        )),
         _ => {}
     }
     if configuration.edit.is_some() && configuration.read.is_none() {
@@ -1074,7 +1163,54 @@ fn check_configuration(configuration: &ConfigurationDeclaration, field: &str) ->
     if let Some(hooks) = &configuration.hooks {
         check_hooks(hooks, configuration, &format!("{field}.hooks"))?;
     }
+    for (category, declared) in documents {
+        check_documents(
+            declared,
+            category,
+            configuration,
+            &format!("{field}.{category}"),
+        )?;
+    }
     Ok(())
+}
+
+/// Checks the directory of the document category `category`: read by the
+/// `read` function, its roots, an extension of `.`-separated lowercase
+/// ASCII letters and digits, and only the category's fields, each once.
+fn check_documents(
+    declared: &DocumentsDeclaration,
+    category: &str,
+    configuration: &ConfigurationDeclaration,
+    field: &str,
+) -> Validation<()> {
+    if configuration.read.is_none() {
+        return Err(invalid(
+            field,
+            "Subagents, commands and rules are what the read function reports.",
+        ));
+    }
+    check_roots(&declared.roots, &format!("{field}.roots"))?;
+    let extension = &declared.extension;
+    if extension.is_empty()
+        || extension.len() > MAX_DOCUMENT_EXTENSION_BYTES
+        || !extension.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+    {
+        return Err(invalid(
+            format!("{field}.extension"),
+            "An extension is 1 to 32 bytes of lowercase ASCII letters and digits in parts joined by single dots, without the leading dot.",
+        ));
+    }
+    check_distinct_of(
+        &declared.fields,
+        document_fields(category).unwrap_or_default(),
+        &format!("{field}.fields"),
+        "A field is one the contract gives this category, listed once.",
+    )
 }
 
 /// Checks `configuration.hooks`: only the events of [`HOOK_EVENTS`], each
@@ -1357,6 +1493,12 @@ pub fn root_variables(agent: &AgentDeclaration) -> BTreeSet<String> {
                     .iter()
                     .flat_map(|file| file.roots.iter()),
             )
+            .chain(
+                configuration
+                    .declared_documents()
+                    .into_iter()
+                    .flat_map(|(_, declared)| declared.roots.iter()),
+            )
     });
     agent
         .session_sources
@@ -1508,6 +1650,9 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration, installers: &[St
         if let Some(hooks) = &configuration.hooks {
             entry["configuration"]["hooks"] = json!(hooks);
         }
+        for (category, declared) in configuration.declared_documents() {
+            entry["configuration"][category] = json!({ "fields": declared.fields });
+        }
     }
     if let Some(icon) = &agent.icon {
         entry["icon"] = json!(icon);
@@ -1625,6 +1770,9 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         }
         if let Some(hooks) = &configuration.hooks {
             program["hooks"] = json!(hooks);
+        }
+        for (category, declared) in configuration.declared_documents() {
+            program[category] = json!({ "roots": declared.roots, "extension": declared.extension });
         }
         programs.push(program);
     }

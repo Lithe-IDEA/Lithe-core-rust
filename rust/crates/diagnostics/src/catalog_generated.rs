@@ -28,7 +28,7 @@ pub static EVENTS: &[EventMetadata] = &[
         message: "A library change was applied to an agent's configuration",
         fields: &[
             FieldMetadata { name: "agent", field_type: FieldType::Id, required: true, description: "Agent ID the plugin declares", reason: None },
-            FieldMetadata { name: "category", field_type: FieldType::Token, required: true, description: "Library category changed: mcpServers, hooks, skills or instructions", reason: None },
+            FieldMetadata { name: "category", field_type: FieldType::Token, required: true, description: "Library category changed: mcpServers, hooks, skills, instructions, subagents, commands, rules or environment", reason: None },
             FieldMetadata { name: "change", field_type: FieldType::Token, required: true, description: "Change applied: put, remove, link, unlink, write (also each agent a library save brings up to date) or import", reason: None },
             FieldMetadata { name: "changed", field_type: FieldType::Bool, required: true, description: "False when the agent's configuration already matched", reason: None },
             FieldMetadata { name: "duration", field_type: FieldType::Duration, required: true, description: "Milliseconds the command took, including plugin calls", reason: None },
@@ -45,7 +45,7 @@ pub static EVENTS: &[EventMetadata] = &[
         message: "A library change to an agent's configuration was refused",
         fields: &[
             FieldMetadata { name: "agent", field_type: FieldType::Id, required: true, description: "Agent ID the plugin declares", reason: None },
-            FieldMetadata { name: "category", field_type: FieldType::Token, required: true, description: "Library category changed: mcpServers, hooks, skills or instructions", reason: None },
+            FieldMetadata { name: "category", field_type: FieldType::Token, required: true, description: "Library category changed: mcpServers, hooks, skills, instructions, subagents, commands, rules or environment", reason: None },
             FieldMetadata { name: "change", field_type: FieldType::Token, required: true, description: "Change applied: put, remove, link, unlink, write (also each agent a library save brings up to date) or import", reason: None },
             FieldMetadata { name: "plugin", field_type: FieldType::Id, required: true, description: "Validated plugin identity that declares the agent", reason: None },
             FieldMetadata { name: "reason", field_type: FieldType::Token, required: true, description: "Stable refusal code such as agentLibrary.fileChanged; never names, commands, paths or text", reason: None },
@@ -194,9 +194,13 @@ pub static EVENTS: &[EventMetadata] = &[
         level: LogLevel::Info,
         message: "Agent library saved",
         fields: &[
+            FieldMetadata { name: "commands", field_type: FieldType::Int, required: true, description: "Slash commands kept in the library after the save", reason: None },
             FieldMetadata { name: "hooks", field_type: FieldType::Int, required: true, description: "Hooks kept in the library after the save", reason: None },
+            FieldMetadata { name: "rules", field_type: FieldType::Int, required: true, description: "Rules kept in the library after the save", reason: None },
             FieldMetadata { name: "servers", field_type: FieldType::Int, required: true, description: "MCP servers kept in the library after the save", reason: None },
             FieldMetadata { name: "sets", field_type: FieldType::Int, required: true, description: "Instruction sets kept in the library after the save", reason: None },
+            FieldMetadata { name: "subagents", field_type: FieldType::Int, required: true, description: "Subagents kept in the library after the save", reason: None },
+            FieldMetadata { name: "variables", field_type: FieldType::Int, required: true, description: "Environment variables kept in the library after the save; never their names or values", reason: None },
         ],
         span: None,
         rate: 60,

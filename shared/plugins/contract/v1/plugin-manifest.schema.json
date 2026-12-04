@@ -565,24 +565,42 @@
       }
     },
     "agentConfiguration": {
-      "description": "Where the CLI keeps the instructions, skills, MCP servers, hooks, model and model providers Lithe's agent library manages. Core reads and changes them only for a change the user applies; needs agents.configuration. Declares at least one of instructions, skills and files; files need read or providers, read and providers need files, and edit needs read.",
+      "description": "Where the CLI keeps the instructions, skills, MCP servers, hooks, environment variables, subagents, slash commands, rules, model and model providers Lithe's agent library manages. Core reads and changes them only for a change the user applies; needs agents.configuration. Declares at least one of instructions, skills, files, subagents, commands and rules; files need read or providers, read needs files or a document directory, providers need files, and edit, mcpServers, hooks and every document directory need read.",
       "type": "object",
       "additionalProperties": false,
       "anyOf": [
         {"required": ["instructions"]},
         {"required": ["skills"]},
-        {"required": ["files"], "properties": {"files": {"minItems": 1}}}
+        {"required": ["files"], "properties": {"files": {"minItems": 1}}},
+        {"required": ["subagents"]},
+        {"required": ["commands"]},
+        {"required": ["rules"]}
       ],
       "dependentRequired": {
-        "read": ["files"],
         "edit": ["read"],
         "providers": ["files"],
         "mcpServers": ["read"],
-        "hooks": ["read"]
+        "hooks": ["read"],
+        "subagents": ["read"],
+        "commands": ["read"],
+        "rules": ["read"]
       },
-      "if": {"required": ["files"], "properties": {"files": {"minItems": 1}}},
-      "then": {"anyOf": [{"required": ["read"]}, {"required": ["providers"]}]},
-      "else": {"properties": {"read": false, "providers": false}},
+      "allOf": [
+        {
+          "if": {"required": ["files"], "properties": {"files": {"minItems": 1}}},
+          "then": {"anyOf": [{"required": ["read"]}, {"required": ["providers"]}]},
+          "else": {"properties": {"providers": false}}
+        },
+        {
+          "if": {"required": ["read"]},
+          "then": {"anyOf": [
+            {"required": ["files"], "properties": {"files": {"minItems": 1}}},
+            {"required": ["subagents"]},
+            {"required": ["commands"]},
+            {"required": ["rules"]}
+          ]}
+        }
+      ],
       "properties": {
         "instructions": {
           "description": "The Markdown file the CLI reads as the user's own instructions. Core reads and writes it.",
@@ -593,7 +611,7 @@
           "$ref": "#/$defs/agentConfigurationPath"
         },
         "files": {
-          "description": "Files in the CLI's own format that hold its MCP servers and hooks. Only the backend reads their format.",
+          "description": "Files in the CLI's own format that hold its MCP servers, hooks, environment variables, model and model providers. Only the backend reads their format.",
           "type": "array",
           "maxItems": 8,
           "items": {
@@ -612,11 +630,11 @@
           }
         },
         "read": {
-          "description": "Backend function that reports what files hold: {agentID, files: [{id, path, exists}]} to a litheAgentConfiguration answer.",
+          "description": "Backend function that reports what files hold and what each listed document file holds: {agentID, files: [{id, path, exists}], documents?: [{category, file, path}], content?} to a litheAgentConfiguration answer. documents is given when the agent declares a document directory; content asks for the body and fields of the user's own documents.",
           "$ref": "#/$defs/pluginFunctionID"
         },
         "edit": {
-          "description": "Backend function that applies one change to a staged copy of one file: {agentID, file: {id, staging, exists}, change} to a litheAgentConfigurationEdit answer.",
+          "description": "Backend function that applies one change to a staged copy of one file: {agentID, file: {id, staging, exists}, change} for a declared file, or {agentID, document: {category, file, staging, exists}, change} for a document file, to a litheAgentConfigurationEdit answer.",
           "$ref": "#/$defs/pluginFunctionID"
         },
         "providers": {
@@ -711,6 +729,49 @@
               }
             }
           }
+        },
+        "subagents": {
+          "description": "Added within agents 0. The directory of the CLI's user subagents, one file each; needs read. Core lists it; read reports each file's subagent and edit writes one into a staged copy of its file. A subagent with tools goes only into a CLI that keeps them; other fields the CLI does not keep are left out.",
+          "$ref": "#/$defs/agentDocuments",
+          "properties": {
+            "fields": {"items": {"enum": ["model", "effort", "tools", "skills", "mcpServers"]}}
+          }
+        },
+        "commands": {
+          "description": "Added within agents 0. The directory of the CLI's user slash commands, one file each; needs read. Core lists it; read reports each file's command and edit writes one into a staged copy of its file.",
+          "$ref": "#/$defs/agentDocuments",
+          "properties": {
+            "fields": {"items": {"enum": ["argumentHint", "model"]}}
+          }
+        },
+        "rules": {
+          "description": "Added within agents 0. The directory of the CLI's user rules, one file each; needs read. Core lists it; read reports each file's rule and edit writes one into a staged copy of its file. A rule with paths goes only into a CLI that keeps them.",
+          "$ref": "#/$defs/agentDocuments",
+          "properties": {
+            "fields": {"items": {"enum": ["paths"]}}
+          }
+        }
+      }
+    },
+    "agentDocuments": {
+      "description": "A directory whose files with extension each hold one document of a library category, in the CLI's own format, and the fields of the category the CLI keeps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roots", "extension"],
+      "properties": {
+        "roots": {
+          "$ref": "#/$defs/agentConfigurationRoots"
+        },
+        "extension": {
+          "description": "What each document file's name ends with after a dot, without the leading dot: 1 to 32 bytes of lowercase ASCII letters and digits in parts joined by single dots, such as md or toml.",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9]+(?:\\.[a-z0-9]+)*(?![\\s\\S])"
+        },
+        "fields": {
+          "description": "The fields of the category the CLI keeps, each once; absent is none.",
+          "type": "array",
+          "uniqueItems": true
         }
       }
     },

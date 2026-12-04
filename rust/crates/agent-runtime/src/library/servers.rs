@@ -93,6 +93,12 @@ impl SecretValue {
         Self(value)
     }
 
+    /// Whether the value may be an environment variable's: at most
+    /// [`MAX_VALUE_BYTES`] without NUL.
+    pub(super) fn is_valid_environment(&self) -> bool {
+        self.is_valid(Place::Environment)
+    }
+
     /// At most [`MAX_VALUE_BYTES`] without NUL; a header value also has no
     /// line break, which would split the header.
     fn is_valid(&self, place: Place) -> bool {

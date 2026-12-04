@@ -857,16 +857,30 @@ every SDK version can serve them. Core calls them only for the agent library
 and gives each call 10 seconds.
 
 - `read` receives `{agentID, files: [{id, path, exists}]}` and answers the
-  `litheAgentConfiguration` snapshot: the MCP servers, hooks, hook events and
-  self-installed skills the files hold, and which declared file takes the
-  changes of each category. For the server fields the agent declares in
+  `litheAgentConfiguration` snapshot: the MCP servers, hooks, hook events,
+  environment variables and self-installed skills the files hold, and which
+  declared file takes the changes of each category. For the server fields
+  the agent declares in
   [`configuration.mcpServers`](../../contract/v1/README.md#mcp-servers)
   report what the files hold, the values of environment variables and
-  headers included; never log a value or put one in an error.
-- `edit` receives `{agentID, file: {id, staging, exists}, change}`, changes
-  only the file at `staging` in the CLI's own format, keeps everything else
-  the file holds (a server `put` carries only the declared fields, values
-  included), and answers
+  headers included, and report the value of each
+  [environment variable](../../contract/v1/README.md#environment-variables);
+  never log a value or put one in an error.
+- An agent that declares `configuration.subagents`, `commands` or `rules`
+  also gets `documents: [{category, file, path}]` in `read`, one per file
+  Core listed in those directories, and answers what each file holds as one
+  document `{file, name, description?, origin: "user"}` of its category,
+  leaving out a file it cannot read as one; with `content: true` it also
+  gives the document's `body` and `fields`. Only the backend reads the CLI's
+  format (Markdown with front matter, TOML, ...); Core lists the directories
+  and removes files itself (see
+  [Subagents, commands and rules](../../contract/v1/README.md#subagents-commands-and-rules)).
+- `edit` receives `{agentID, file: {id, staging, exists}, change}`, or
+  `{agentID, document: {category, file, staging, exists}, change}` for a
+  document file, changes only the file at `staging` in the CLI's own format,
+  keeps everything else the file holds (a server `put` carries only the
+  declared fields, values included; a document `put` only the fields the
+  agent keeps), and answers
   `{format: "litheAgentConfigurationEdit", version: 0, changed}`. Core checks
   the staged copy and moves it into place; the backend never writes the real
   file. With `changed: false`, Core reads the file as it is and the change
