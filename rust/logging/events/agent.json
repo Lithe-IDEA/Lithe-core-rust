@@ -455,7 +455,7 @@
         "target": {
           "type": "token",
           "required": true,
-          "description": "What stays behind: temporary (the new file a failed write left next to the file it replaces), staging (a staged copy of an agent's configuration file), skillImport (a partly copied skill), backup (a backup baseline or history entry) or backupRecord (the backup record, not put back after a failure)"
+          "description": "What stays behind: temporary (the new file a failed write left next to the file it replaces), staging (a staged copy of an agent's configuration file), skillImport (a skill copied or made in staging that did not go into the library), backup (a backup baseline or history entry), backupRecord (the backup record, not put back after a failure), skillBackup (the backups of a removed skill, or the version an earlier reinstall replaced), skillSource (the source record of a removed skill) or skillReplaced (the version a reinstall replaced, not put back after the new one could not take its place)"
         },
         "error": {
           "type": "error",
@@ -681,6 +681,121 @@
           "type": "int",
           "required": true,
           "description": "Links to the skill removed from agents' skills directories"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.skill_create_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "A skill was made in the agent library",
+      "fields": {
+        "bytes": {
+          "type": "int",
+          "required": true,
+          "description": "Bytes of the SKILL.md written; never its text"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.skill_write_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "A library skill's SKILL.md was written",
+      "fields": {
+        "changed": {
+          "type": "bool",
+          "required": true,
+          "description": "False when the text was what the file already held"
+        },
+        "bytes": {
+          "type": "int",
+          "required": true,
+          "description": "Bytes of the SKILL.md sent; never its text"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.skill_sources_inspected",
+      "channel": "agent",
+      "level": "debug",
+      "message": "Library skills were compared with the folders they were installed from",
+      "fields": {
+        "skills": {
+          "type": "int",
+          "required": true,
+          "description": "Skills with a recorded source that were checked"
+        },
+        "changed": {
+          "type": "int",
+          "required": true,
+          "description": "Skills whose source folder changed since it was copied"
+        },
+        "unavailable": {
+          "type": "int",
+          "required": true,
+          "description": "Skills whose source folder could not be read as a skill"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the check took"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.skill_reinstall_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "A library skill was copied again from the folder it was installed from",
+      "fields": {
+        "files": {
+          "type": "int",
+          "required": true,
+          "description": "Regular files copied"
+        },
+        "skipped": {
+          "type": "int",
+          "required": true,
+          "description": "Links and left-behind entries not copied"
+        },
+        "changed": {
+          "type": "bool",
+          "required": true,
+          "description": "False when the library's copy already held what the folder holds"
+        },
+        "discarded": {
+          "type": "bool",
+          "required": true,
+          "description": "True when the copy replaced edits made in the library since the install"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.library.skill_change_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A change to the library's skills was refused",
+      "fields": {
+        "change": {
+          "type": "token",
+          "required": true,
+          "description": "Skill command refused: create, write, import, reinstall or remove"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentLibrary.skillEdited; never names, paths or text"
         }
       },
       "rate": 60,

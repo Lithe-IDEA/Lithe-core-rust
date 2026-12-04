@@ -1959,6 +1959,7 @@ impl Library {
             config,
             &target_path,
             (&agent_key, &backup_id),
+            backups::BackupFailed::providers,
             edit_file,
             shows_change,
         )

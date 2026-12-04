@@ -6,10 +6,15 @@
 //! `library.json`, owner-only, holds the servers with the values of their
 //! environment variables and headers (`servers` module), the hooks and the
 //! instruction sets,
-//! `skills/<name>/` holds one directory per skill, `state.json` records what
+//! `skills/<name>/` holds one directory per skill, `sources.json`,
+//! owner-only, the folder each skill copied in from this machine came
+//! from, when, and the digest of what was copied (`skills` module), written
+//! when such a skill is installed or reinstalled and dropped with the skill,
+//! `state.json` records what
 //! Core last wrote to each agent's instruction file, `staging/` holds the
-//! copies plugins edit, `backups/` the agents' files as they were before
-//! Lithe changed them (`backups` module), `saved-providers.json` the
+//! copies plugins edit and the skills being copied in, `backups/` the
+//! agents' files as they were before Lithe changed them and the versions of
+//! a skill Lithe replaced (`backups` module), `saved-providers.json` the
 //! providers Lithe keeps for an agent whose CLI holds one endpoint, and
 //! `models.json` the models the user hid from Lithe's pickers
 //! (`providers` module).
@@ -44,6 +49,10 @@
 //! replaces nothing. A restore puts the agent's files back whichever kind of
 //! change wrote them.
 //!
+//! The library's own skills are made, edited, copied in from a folder and
+//! installed again from it by the `skills` module; Core changes no file of
+//! a skill outside the library for that.
+//!
 //! `agentLibrary.read` also answers, for the host to show without rules of
 //! its own, why a server cannot be put into an agent and which of its
 //! fields the agent does not keep, and the items agents hold that the
@@ -60,6 +69,7 @@ mod paste;
 mod providers;
 mod saved;
 mod servers;
+mod skills;
 
 #[cfg(test)]
 pub(crate) use providers::is_endpoint_for_test;
@@ -774,12 +784,21 @@ enum Leftover {
     Temporary,
     /// A staged copy of an agent's configuration file.
     Staging,
-    /// A skill directory copied in part before its import failed.
+    /// A skill directory copied in part before its import failed, or one
+    /// made or copied whole that did not go into the library.
     SkillImport,
     /// A backup baseline or history entry.
     Backup,
     /// The backup record, not put back after a failure.
     BackupRecord,
+    /// The backups of a skill removed from the library, or the version a
+    /// reinstall replaced before the one before it.
+    SkillBackup,
+    /// The source record of a skill removed from the library.
+    SkillSource,
+    /// The version of a skill a reinstall replaced, not put back after the
+    /// new version could not go into the library.
+    SkillReplaced,
 }
 
 impl Leftover {
@@ -790,7 +809,18 @@ impl Leftover {
             Leftover::SkillImport => "skillImport",
             Leftover::Backup => "backup",
             Leftover::BackupRecord => "backupRecord",
+            Leftover::SkillBackup => "skillBackup",
+            Leftover::SkillSource => "skillSource",
+            Leftover::SkillReplaced => "skillReplaced",
         }
+    }
+
+    /// Whether what stays behind is a directory.
+    fn directory(self) -> bool {
+        matches!(
+            self,
+            Leftover::SkillImport | Leftover::SkillBackup | Leftover::SkillReplaced
+        )
     }
 }
 
@@ -810,11 +840,11 @@ fn leftover_kept(leftover: Leftover, error: &io::Error) {
 }
 
 /// Removes `path`, a file the library no longer needs, or a directory for
-/// a [`Leftover::SkillImport`]. Nothing at `path` is what removing wants;
-/// any other failure leaves it there and is logged, since it is a fact no
-/// other record holds.
+/// a leftover that is one ([`Leftover::directory`]). Nothing at `path` is
+/// what removing wants; any other failure leaves it there and is logged,
+/// since it is a fact no other record holds.
 fn remove_leftover(path: &Path, leftover: Leftover) {
-    let removed = if leftover == Leftover::SkillImport {
+    let removed = if leftover.directory() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -873,8 +903,37 @@ fn links_into(link: &Path, directory: &Path) -> bool {
 // Skills.
 
 /// A skill's `name` and `description` from the YAML front matter of its
-/// `SKILL.md`. Only plain, quoted and block scalars are read.
+/// `SKILL.md`, the description cut to [`MAX_DESCRIPTION_CHARS`]. Only plain,
+/// quoted and block scalars are read, without the comments YAML leaves out
+/// ([`scalar`]); front matter without its closing line is read to the end
+/// of the text.
 fn front_matter(text: &str) -> (Option<String>, Option<String>) {
+    let fields = parse_front_matter(text);
+    let description = fields
+        .description
+        .map(|text| text.chars().take(MAX_DESCRIPTION_CHARS).collect());
+    (fields.name, description)
+}
+
+/// The fields of a `SKILL.md`'s front matter Core reads.
+#[derive(Debug, Default)]
+struct FrontMatter {
+    name: Option<String>,
+    /// Whole, never cut.
+    description: Option<String>,
+    /// Whether a `---` line closes the front matter.
+    closed: bool,
+}
+
+/// The front matter of a `SKILL.md` as a write must give it: opened and
+/// closed by `---` lines; `None` without both.
+fn front_matter_fields(text: &str) -> Option<FrontMatter> {
+    let fields = parse_front_matter(text);
+    fields.closed.then_some(fields)
+}
+
+/// Reads `name` and `description` from the front matter that opens `text`.
+fn parse_front_matter(text: &str) -> FrontMatter {
     /// A block scalar being read: its key, whether it folds its lines, and
     /// the lines so far.
     type Block = (&'static str, bool, Vec<String>);
@@ -892,12 +951,14 @@ fn front_matter(text: &str) -> (Option<String>, Option<String>) {
 
     let mut lines = text.lines();
     if lines.next().map(str::trim_end) != Some("---") {
-        return (None, None);
+        return FrontMatter::default();
     }
     let mut values: BTreeMap<&'static str, String> = BTreeMap::new();
     let mut block: Option<Block> = None;
+    let mut closed = false;
     for line in lines {
         if line.trim_end() == "---" {
+            closed = true;
             break;
         }
         let indented = line.starts_with(' ') || line.starts_with('\t');
@@ -923,31 +984,90 @@ fn front_matter(text: &str) -> (Option<String>, Option<String>) {
         if value.starts_with('|') || value.starts_with('>') {
             block = Some((key, value.starts_with('>'), Vec::new()));
         } else {
-            values.insert(key, unquote(value));
+            values.insert(key, scalar(value));
         }
     }
     finish(&mut values, block.take());
     let mut take = |key| values.remove(key).filter(|value| !value.is_empty());
-    let name = take("name");
-    let description =
-        take("description").map(|text| text.chars().take(MAX_DESCRIPTION_CHARS).collect());
-    (name, description)
+    FrontMatter {
+        name: take("name"),
+        description: take("description"),
+        closed,
+    }
 }
 
-fn unquote(value: &str) -> String {
-    let bytes = value.as_bytes();
-    if bytes.len() >= 2 {
-        let (first, last) = (bytes[0], bytes[bytes.len() - 1]);
-        if first == last && (first == b'"' || first == b'\'') {
-            let inner = &value[1..value.len() - 1];
-            return if first == b'"' {
-                inner.replace("\\\"", "\"")
-            } else {
-                inner.replace("''", "'")
-            };
+/// A one-line YAML scalar as YAML reads it. A quoted scalar is its text
+/// between the quotes, `#` and all, and may be followed by a comment; a
+/// plain scalar ends where a comment starts, at a `#` that opens the value
+/// or follows a space or tab. Quotes that do not close the value leave it
+/// as written.
+fn scalar(value: &str) -> String {
+    let quoted = match value.chars().next() {
+        Some('\'') => single_quoted(&value[1..]),
+        Some('"') => double_quoted(&value[1..]),
+        _ => return plain_scalar(value),
+    };
+    quoted.unwrap_or_else(|| value.to_string())
+}
+
+/// A plain scalar without the comment after it.
+fn plain_scalar(value: &str) -> String {
+    let mut blank = true;
+    for (index, character) in value.char_indices() {
+        if character == '#' && blank {
+            return value[..index].trim_end().to_string();
         }
+        blank = character == ' ' || character == '\t';
     }
     value.to_string()
+}
+
+/// Whether what follows a closing quote is nothing or a comment.
+fn ends_scalar(rest: &str) -> bool {
+    let trimmed = rest.trim_start_matches([' ', '\t']);
+    trimmed.is_empty() || (trimmed.len() < rest.len() && trimmed.starts_with('#'))
+}
+
+/// The text of a single-quoted scalar after its opening quote, where `''`
+/// is one quote; `None` when it does not close or more than a comment
+/// follows.
+fn single_quoted(rest: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut characters = rest.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        if character != '\'' {
+            text.push(character);
+        } else if characters.next_if(|(_, next)| *next == '\'').is_some() {
+            text.push('\'');
+        } else {
+            return ends_scalar(&rest[index + 1..]).then_some(text);
+        }
+    }
+    None
+}
+
+/// The text of a double-quoted scalar after its opening quote, with the
+/// escapes `\\`, `\"`, `\/`, `\t` and `\n` read and any other kept as
+/// written; `None` when it does not close or more than a comment follows.
+fn double_quoted(rest: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut characters = rest.char_indices();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '"' => return ends_scalar(&rest[index + 1..]).then_some(text),
+            '\\' => match characters.next()?.1 {
+                escaped @ ('\\' | '"' | '/') => text.push(escaped),
+                't' => text.push('\t'),
+                'n' => text.push('\n'),
+                other => {
+                    text.push('\\');
+                    text.push(other);
+                }
+            },
+            _ => text.push(character),
+        }
+    }
+    None
 }
 
 /// What Core reads of a skill directory's `SKILL.md`.
@@ -977,12 +1097,6 @@ fn skill_file(directory: &Path) -> Option<SkillFile> {
     })
 }
 
-/// The description in the `SKILL.md` of `directory`, if it has one; `None`
-/// as the outer value when there is no readable `SKILL.md`.
-fn skill_description(directory: &Path) -> Option<Option<String>> {
-    skill_file(directory).map(|file| file.description)
-}
-
 /// A skill of the library.
 struct LibrarySkill {
     name: String,
@@ -991,20 +1105,27 @@ struct LibrarySkill {
     digest: Option<String>,
 }
 
-/// The skills of the library, by name.
+/// The skills of the library, by name: each directory of `skills/`, not a
+/// link, whose name is a skill name and whose `SKILL.md` Core can open. Of
+/// more than [`MAX_SKILLS`], the first by name, so every read lists the
+/// same ones.
 fn library_skills(directory: &Path) -> Vec<LibrarySkill> {
     let Ok(entries) = fs::read_dir(directory.join(SKILLS_DIRECTORY)) else {
         return Vec::new();
     };
-    let mut skills: Vec<LibrarySkill> = entries
+    let mut candidates: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            if !is_skill_name(&name) {
-                return None;
-            }
-            let file = skill_file(&entry.path())?;
+            is_skill_name(&name).then(|| (name, entry.path()))
+        })
+        .collect();
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    candidates
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let file = skill_file(&path)?;
             Some(LibrarySkill {
                 name,
                 description: file.description,
@@ -1012,9 +1133,19 @@ fn library_skills(directory: &Path) -> Vec<LibrarySkill> {
             })
         })
         .take(MAX_SKILLS)
-        .collect();
-    skills.sort_by(|left, right| left.name.cmp(&right.name));
-    skills
+        .collect()
+}
+
+/// The name of every entry of the library's `skills/` that is UTF-8,
+/// whatever it is: the names a new skill must not take.
+fn skill_entry_names(directory: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(directory.join(SKILLS_DIRECTORY)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
 }
 
 /// What one entry of an agent's skills directory is.
@@ -1054,18 +1185,21 @@ fn agent_skills(root: &Path, library: &Path) -> Result<Vec<AgentSkill>, ReadFail
         Err(_) => return Err(ReadFailure::Io),
     };
     let library_skills = library.join(SKILLS_DIRECTORY);
+    let mut candidates: Vec<(String, PathBuf, fs::FileType)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') || check_name(&name, "").is_err() {
+                return None;
+            }
+            Some((name, entry.path(), entry.file_type().ok()?))
+        })
+        .collect();
+    // Of more than MAX_SKILLS, the first by name, so every read lists the
+    // same ones.
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
     let mut skills = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if name.starts_with('.') || check_name(&name, "").is_err() {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+    for (name, path, kind) in candidates {
         let kind = if kind.is_symlink() {
             if links_into(&path, &library_skills) {
                 SkillKind::Library
@@ -1090,48 +1224,7 @@ fn agent_skills(root: &Path, library: &Path) -> Result<Vec<AgentSkill>, ReadFail
             break;
         }
     }
-    skills.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(skills)
-}
-
-/// Counts of a tree copy.
-#[derive(Default)]
-struct Copied {
-    files: usize,
-    bytes: u64,
-    skipped: usize,
-}
-
-/// Copies the regular files and directories of `from` into the new directory
-/// `to`, skipping links and other entries, within the import bounds.
-fn copy_tree(from: &Path, to: &Path, depth: usize, copied: &mut Copied) -> Result<(), CoreError> {
-    if depth > MAX_IMPORT_DEPTH {
-        return Err(too_large_skill());
-    }
-    fs::create_dir(to).map_err(|_| write_failed())?;
-    let entries = fs::read_dir(from).map_err(|_| unreadable_file())?;
-    for entry in entries {
-        let entry = entry.map_err(|_| unreadable_file())?;
-        let kind = entry.file_type().map_err(|_| unreadable_file())?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target, depth + 1, copied)?;
-        } else if kind.is_file() {
-            copied.files += 1;
-            if copied.files > MAX_IMPORT_FILES {
-                return Err(too_large_skill());
-            }
-            let length = entry.metadata().map_err(|_| unreadable_file())?.len();
-            copied.bytes += length;
-            if copied.bytes > MAX_IMPORT_BYTES {
-                return Err(too_large_skill());
-            }
-            fs::copy(entry.path(), &target).map_err(|_| write_failed())?;
-        } else {
-            copied.skipped += 1;
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,19 +1266,19 @@ fn too_large_file() -> CoreError {
     )
 }
 
-fn too_large_skill() -> CoreError {
-    refusal(
-        ErrorCode::InvalidRequest,
-        "agentLibrary.skillTooLarge",
-        "The skill has more files, bytes or levels than Lithe copies.",
-    )
-}
-
 fn read_failure(failure: ReadFailure) -> CoreError {
     match failure {
         ReadFailure::TooLarge => too_large_file(),
         ReadFailure::Io => unreadable_file(),
     }
+}
+
+fn no_skills() -> CoreError {
+    refusal(
+        ErrorCode::NotSupported,
+        "agentLibrary.noSkills",
+        "The agent keeps no skills directory.",
+    )
 }
 
 fn backend_unavailable() -> CoreError {
@@ -1727,6 +1820,7 @@ impl Library {
         let (library, revision) = self.load(&config)?;
         let state = Self::load_state(&config);
         let skills = library_skills(&config.directory);
+        let sources = skills::source_answers(&config);
         let mut failed = 0u64;
         let views: Vec<AgentView> = runtime
             .catalog
@@ -1812,6 +1906,9 @@ impl Library {
                 if let Some(description) = &kept.description {
                     row["description"] = json!(description);
                 }
+                if let Some(source) = sources.get(&kept.name) {
+                    row["source"] = source.clone();
+                }
                 row
             })
             .collect();
@@ -1874,7 +1971,12 @@ impl Library {
                 "skills": matching(&request, skills),
             })
         });
-        let found = found::found(&library, &skills, &views);
+        let found = found::found(
+            &library,
+            &skills,
+            &skill_entry_names(&config.directory),
+            &views,
+        );
         let mut answer = json!({
             "directory": path_text(&config.directory),
             "revision": revision,
@@ -2428,6 +2530,7 @@ impl Library {
             config,
             &target_path,
             (&agent_key, &backup_id),
+            backups::BackupFailed::library,
             edit_file,
             shows_change,
         )
@@ -2440,12 +2543,14 @@ impl Library {
     /// The staged copy is removed whatever happens. Before the file is
     /// replaced its bytes are backed up under `backup` (the agent's record
     /// key and the file's backup ID), and the change fails, unwritten, if
-    /// they cannot be. Answers whether the file changed.
+    /// they cannot be, with the refusal `backup_failed` gives in the
+    /// command's own domain. Answers whether the file changed.
     fn edit_staged(
         &self,
         config: &Config,
         target: &Path,
         backup: (&str, &str),
+        backup_failed: fn(backups::BackupFailed) -> CoreError,
         edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
         shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
     ) -> Result<bool, CoreError> {
@@ -2474,7 +2579,8 @@ impl Library {
                 ));
             }
             let (agent, file) = backup;
-            let taken = backups::take(config, agent, file, now.as_deref(), &edited)?;
+            let taken = backups::take(config, agent, file, now.as_deref(), &edited)
+                .map_err(backup_failed)?;
             let written = real
                 .parent()
                 .map_or(Ok(()), ensure_directory)
@@ -2531,11 +2637,7 @@ impl Library {
         name: &str,
     ) -> Result<bool, CoreError> {
         let Some(root) = &paths.skills else {
-            return Err(refusal(
-                ErrorCode::NotSupported,
-                "agentLibrary.noSkills",
-                "The agent keeps no skills directory.",
-            ));
+            return Err(no_skills());
         };
         let library_skills = config.directory.join(SKILLS_DIRECTORY);
         let skill = library_skills.join(name);
@@ -2588,192 +2690,6 @@ impl Library {
             },
         }
     }
-
-    /// `agentLibrary.importSkill`: copies a skill into the library, from an
-    /// agent's skills directory or from a directory the user chose.
-    pub fn import_skill(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct ImportRequest {
-            #[serde(default)]
-            agent: Option<String>,
-            #[serde(default)]
-            name: Option<String>,
-            #[serde(default)]
-            directory: Option<String>,
-        }
-        require_user()?;
-        let request: ImportRequest = crate::decode(payload)?;
-        let config = self.config()?;
-        let source = match (&request.agent, &request.name, &request.directory) {
-            (Some(agent), Some(name), None) => {
-                let agent = configurable_agent(runtime, agent)?;
-                let configuration = agent
-                    .agent
-                    .configuration
-                    .as_ref()
-                    .expect("configurable agents declare configuration");
-                let root = agent_paths(&config, configuration).skills.ok_or_else(|| {
-                    refusal(
-                        ErrorCode::NotSupported,
-                        "agentLibrary.noSkills",
-                        "The agent keeps no skills directory.",
-                    )
-                })?;
-                if !is_skill_name(name) {
-                    return Err(invalid_skill_name());
-                }
-                let source = root.join(name);
-                if fs::symlink_metadata(&source).is_ok_and(|m| m.file_type().is_symlink()) {
-                    return Err(refusal(
-                        ErrorCode::InvalidRequest,
-                        "agentLibrary.notOwnSkill",
-                        "Only a skill directory of the agent's own is imported.",
-                    ));
-                }
-                source
-            }
-            (None, None, Some(directory)) => {
-                let directory = PathBuf::from(directory);
-                if !directory.is_absolute() {
-                    return Err(refusal(
-                        ErrorCode::InvalidRequest,
-                        "agentLibrary.invalidSkillDirectory",
-                        "The skill directory must be an absolute path.",
-                    ));
-                }
-                directory
-            }
-            _ => {
-                return Err(refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentLibrary.invalidImport",
-                    "A skill is imported from an agent and a name, or from a directory.",
-                ))
-            }
-        };
-        if skill_description(&source).is_none() {
-            return Err(refusal(
-                ErrorCode::EntryNotFound,
-                "agentLibrary.notSkill",
-                "The directory has no readable SKILL.md.",
-            ));
-        }
-        let name = match request.name {
-            Some(name) => name,
-            None => {
-                let bytes = read_bounded(&source.join(SKILL_FILE), MAX_SKILL_FILE_BYTES)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                front_matter(&String::from_utf8_lossy(&bytes))
-                    .0
-                    .or_else(|| {
-                        source
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default()
-            }
-        };
-        if !is_skill_name(&name) {
-            return Err(invalid_skill_name());
-        }
-
-        let skills = config.directory.join(SKILLS_DIRECTORY);
-        let destination = skills.join(&name);
-        if fs::symlink_metadata(&destination).is_ok() {
-            return Err(refusal(
-                ErrorCode::EntryExists,
-                "agentLibrary.skillExists",
-                "The library already has a skill of this name.",
-            ));
-        }
-        ensure_private_directory(&config.directory)?;
-        ensure_private_directory(&config.directory.join(STAGING_DIRECTORY))?;
-        ensure_directory(&skills)?;
-        let partial = sibling_temporary(
-            &config.directory.join(STAGING_DIRECTORY).join(&name),
-            "import",
-        )
-        .ok_or_else(write_failed)?;
-        let mut copied = Copied::default();
-        let outcome = copy_tree(&source, &partial, 0, &mut copied).and_then(|()| {
-            let _writing = self.lock_writing();
-            lithe_platform::entries::rename_no_replace(&partial, &destination).map_err(|error| {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    refusal(
-                        ErrorCode::EntryExists,
-                        "agentLibrary.skillExists",
-                        "The library already has a skill of this name.",
-                    )
-                } else {
-                    write_failed()
-                }
-            })
-        });
-        if outcome.is_err() {
-            remove_leftover(&partial, Leftover::SkillImport);
-        }
-        outcome?;
-        log(
-            "agent.library.skill_import_finished",
-            [
-                ("files", json!(copied.files)),
-                ("skipped", json!(copied.skipped)),
-            ],
-        );
-        Ok(json!({ "name": name, "files": copied.files, "skipped": copied.skipped }))
-    }
-
-    /// `agentLibrary.removeSkill`: removes a library skill and every link to
-    /// it in the agents' skills directories.
-    pub fn remove_skill(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct RemoveRequest {
-            name: String,
-        }
-        require_user()?;
-        let request: RemoveRequest = crate::decode(payload)?;
-        let config = self.config()?;
-        if !is_skill_name(&request.name) {
-            return Err(invalid_skill_name());
-        }
-        let skill = config.directory.join(SKILLS_DIRECTORY).join(&request.name);
-        if !skill.is_dir() {
-            return Err(unknown_item());
-        }
-        let mut unlinked = 0u64;
-        let _writing = self.lock_writing();
-        for agent in runtime.catalog.configurable() {
-            if !agent.may_configure {
-                continue;
-            }
-            let configuration = agent
-                .agent
-                .configuration
-                .as_ref()
-                .expect("configurable agents declare configuration");
-            let Some(root) = agent_paths(&config, configuration).skills else {
-                continue;
-            };
-            let link = root.join(&request.name);
-            if fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
-                && links_into(&link, &skill)
-            {
-                remove_link(&link).map_err(|_| write_failed())?;
-                unlinked += 1;
-            }
-        }
-        fs::remove_dir_all(&skill).map_err(|_| write_failed())?;
-        log(
-            "agent.library.skill_removed",
-            [("unlinked", json!(unlinked))],
-        );
-        Ok(json!({ "unlinked": unlinked }))
-    }
 }
 
 fn unknown_item() -> CoreError {
@@ -2796,7 +2712,7 @@ fn invalid_skill_name() -> CoreError {
     refusal(
         ErrorCode::InvalidRequest,
         "agentLibrary.invalidSkillName",
-        "A skill name uses ASCII letters, digits, `.`, `_` and `-`.",
+        "A skill name is 1 to 64 ASCII letters, digits, `.`, `_` and `-`, not starting with `.`; a new one also does not end with `.` and is no Windows device name.",
     )
 }
 
@@ -2849,6 +2765,9 @@ fn configurable_agent(runtime: &Runtime, key: &str) -> Result<CatalogAgent, Core
 pub(crate) fn front_matter_for_test(text: &str) -> (Option<String>, Option<String>) {
     front_matter(text)
 }
+
+#[cfg(test)]
+pub(crate) use skills::yaml_scalar_for_test;
 
 /// The instruction text of the agent `key` for `library`, read as `load`
 /// reads `library.json`, so a library with `active` is migrated first.

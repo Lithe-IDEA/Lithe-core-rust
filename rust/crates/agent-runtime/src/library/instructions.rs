@@ -606,7 +606,8 @@ impl Library {
             backup_id,
             current.map(str::as_bytes),
             next.as_bytes(),
-        )?;
+        )
+        .map_err(backups::BackupFailed::library)?;
         let written = real
             .parent()
             .map_or(Ok(()), ensure_directory)

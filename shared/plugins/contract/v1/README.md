@@ -4694,10 +4694,13 @@ bytes and each value at most 32 KiB (`agentLibrary.invalidEnvironment`). In
 `directory`, created owner-only, Core keeps `library.json` (the servers with
 the values of their environment variables and headers, the hooks and the
 instruction sets; always written owner-only), `skills/<name>/` (one
-directory per skill),
+directory per skill), `sources.json` (the folder each skill copied in from
+this machine came from; always written owner-only; see
+[Library skills](#library-skills)),
 `state.json` (a digest of what Core last put in each agent's instruction
-block), `staging/` (the copies plugins edit) and `backups/` (each agent's
-files as they were before Lithe changed them; see
+block), `staging/` (the copies plugins edit and the skills being made or
+copied in) and `backups/` (each agent's files as they were before Lithe
+changed them, and the versions of a library skill Lithe replaced; see
 [Backups and restore](#backups-and-restore)).
 
 The library is `{mcpServers, hooks, instructions}`:
@@ -4752,13 +4755,20 @@ and its `agents` when not empty.
 | `agentLibrary.save` | `{revision, library}` | `{revision, instructions}` |
 | `agentLibrary.parseServers` | `{text}` | `{servers, problems}` |
 | `agentLibrary.apply` | `{agent, change}` | `{changed}`; `{changed, revision, instructions}` for an instructions `import`, `{changed, revision}` for a server `import` |
+| `agentLibrary.createSkill` | `{name, description, body?}` | `{name, revision}` |
+| `agentLibrary.readSkill` | `{name}` | `{name, text, revision, files, truncated?}` |
+| `agentLibrary.writeSkill` | `{name, revision, text}` | `{changed, revision}` |
 | `agentLibrary.importSkill` | `{agent, name}` or `{directory}` | `{name, files, skipped}` |
+| `agentLibrary.checkSkillSources` | `{names?}` | `{skills}` |
+| `agentLibrary.reinstallSkill` | `{name, discardEdits?}` | `{name, files, skipped, changed}` |
 | `agentLibrary.removeSkill` | `{name}` | `{unlinked}` |
 
-- `save`, `apply`, `importSkill` and `removeSkill` run only for a request
-  whose origin is the user (`agentLibrary.userActionRequired`): a plugin
-  never changes the library or an agent's configuration. `parseServers`
-  only reads the text it is given (see [Pasted servers](#pasted-servers)).
+- `save`, `apply`, `createSkill`, `writeSkill`, `importSkill`,
+  `reinstallSkill` and `removeSkill` run only for a request whose origin is
+  the user (`agentLibrary.userActionRequired`): a plugin never changes the
+  library or an agent's configuration. `parseServers` only reads the text
+  it is given (see [Pasted servers](#pasted-servers)); `readSkill` and
+  `checkSkillSources` only read.
 - `revision` is the SHA-256 of `library.json` in lowercase hex, or `empty`
   before the first save. `save` replaces the library only while the file is
   still at `revision` (`agentLibrary.revisionChanged`) and never replaces a
@@ -4777,10 +4787,11 @@ host can show where the library is; the library, as `save` takes it back,
 with each variable of a server given as `{name, valueSet}` in place of its
 value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
 
-- `skills`: the library's skills, `{name, description?, agents}`, sorted by
-  name. `agents` maps each agent key to `on` (the agent's skills directory
-  has a link of that name into the library), `conflict` (an entry of that
-  name that is not) or `off`.
+- `skills`: the library's skills, `{name, description?, agents, source?}`,
+  sorted by name; of more than 512, the first 512 by name. `agents` maps each agent key to `on` (the agent's skills
+  directory has a link of that name into the library), `conflict` (an entry
+  of that name that is not) or `off`. `source` is `{path, installedAtMs}`
+  for a skill copied in from a folder (see [Library skills](#library-skills)).
 - `states.mcpServers` maps each library server's name, and
   `states.hooks` each library hook's `id`, to the same kind of map. A
   server's state is as [MCP servers](#mcp-servers) describes. A hook is `on`
@@ -4820,7 +4831,8 @@ value; and `skills`, `states`, `stateDetails`, `found` and `agents`:
     `absent`, `noBlock`, `current`, `stale`, `edited`, `tooLarge` or
     `unreadable`. `ownLines`, given whenever the file could be read, counts
     the lines of the user's own text outside Lithe's block.
-  - `skills`: `{path, items}` with up to 512 `{name, kind, description?}`,
+  - `skills`: `{path, items}` with up to 512 `{name, kind, description?}`
+    sorted by name, the first 512 by name when the directory holds more,
     `kind` being `library` (a link into the library), `own` (a directory of
     the agent's own) or `link` (a link elsewhere); or `{path, error:
     "agentLibrary.unreadable"}`. Entries without a readable `SKILL.md`,
@@ -4897,7 +4909,7 @@ A server or hook changes through the plugin, on a copy:
    it. The copy is removed either way.
 5. Before replacing the file, Core backs it up
    ([Backups and restore](#backups-and-restore)); when it cannot, the file
-   is not changed (`agentProviders.backupFailed`).
+   is not changed (`agentLibrary.backupFailed`).
 
 A skill is linked as a symbolic link to `skills/<name>` of the library.
 Unlinking removes only a link into the library
@@ -4911,26 +4923,145 @@ as they are.
 Instructions are written and imported as
 [Instruction files](#instruction-files) describes.
 
-`importSkill` copies a skill into the library: `{agent, name}` the agent's
-own skill directory `name` (a link is `agentLibrary.notOwnSkill`),
-`{directory}` an absolute directory the user chose
-(`agentLibrary.invalidSkillDirectory`); any other shape is
-`agentLibrary.invalidImport`. The directory needs a readable `SKILL.md`
-(`agentLibrary.notSkill`). The skill's name is `name`, else the `name` of the
-`SKILL.md` front matter, else the directory's name, and is 1–64 bytes of
-ASCII letters, digits, `.`, `_` and `-`, not starting with `.`
-(`agentLibrary.invalidSkillName`). Core copies the regular files and
-directories, counting the links and other entries it skips in `skipped`,
-within 1024 files, 16 MiB and 16 levels (`agentLibrary.skillTooLarge`), and
-moves the copy into the library without replacing a skill
-(`agentLibrary.skillExists`). Of the front matter Core reads only `name` and
-`description`, as plain, quoted or block scalars; a description is cut to
-1024 characters.
+The library's own skills are made, edited, copied in and installed again
+as [Library skills](#library-skills) describes.
 
-`removeSkill` removes the skill's links from the skills directory of every
-agent whose plugin is granted, then the skill, and answers how many links it
-removed. A link in an agent whose plugin is not granted is left, and leads
-nowhere.
+#### Library skills
+
+A library skill is a directory `skills/<name>/`, not a link, holding a
+regular file `SKILL.md` Core can open, whose YAML front matter gives the
+skill's `name` and `description`. Of the front matter Core reads only these
+two, as YAML reads them: a plain scalar ends where a comment starts, at a
+`#` that opens the value or follows a space or tab; a single- or
+double-quoted scalar is the text between its quotes, `#` included, and may
+be followed by a comment; the lines of a block scalar (`|` or `>`) are its
+text. `read` cuts a description to 1024 characters, and reads a `SKILL.md`
+larger than 64 KiB as a skill without one. A skill's name is 1–64 bytes of
+ASCII letters, digits, `.`, `_` and `-`, not starting with `.`
+(`agentLibrary.invalidSkillName`). `read` lists at most 512 skills, the
+first 512 by name.
+
+A skill that enters the library, made or copied in, also has a name that
+does not end with `.` and is no Windows device name such as `con`. Names
+are compared ignoring ASCII case, so that every host can hold the library:
+
+- a skill `read` lists of that name is `agentLibrary.skillExists`;
+- any other entry of `skills/` of that name is
+  `agentLibrary.skillNameTaken`: a file, a link, a directory without a
+  `SKILL.md` Core can open, or a skill beyond the 512 `read` lists. `read`
+  lists none of them; the user removes or renames the entry in the library
+  directory (`directory` in `read`);
+- a library that lists 512 skills is `agentLibrary.libraryFull`.
+
+A skill is made or copied in `staging/` and moved into `skills/` whole,
+never over anything there.
+
+`createSkill {name, description, body?}` makes a skill whose `SKILL.md` is
+front matter with `name` and `description`, a blank line, then `body`, or a
+heading `# <name>` without one. Core joins the description's lines and runs
+of whitespace into single spaces; it is then 1–1024 characters without
+other control characters (`agentLibrary.invalidSkillDescription`). Each
+value is written as a plain YAML scalar when YAML reads it back as the same
+string, otherwise single-quoted. The file is at most 64 KiB
+(`agentLibrary.fileTooLarge`) without NUL (`agentLibrary.invalidSkillFile`).
+It answers the skill's `name` and the `revision` of its `SKILL.md`.
+
+`readSkill {name}` answers the skill's `SKILL.md` whole as `text`, with its
+`revision`, the SHA-256 of the file in lowercase hex. The file must be a
+regular file of at most 64 KiB (`agentLibrary.fileTooLarge`) that is UTF-8
+(`agentLibrary.unreadable`). `files` lists the skill's other regular files,
+`{path, size}` in path order, `path` relative to the skill with `/` and
+`size` in bytes; Core never reads or writes them. It lists at most 1024 of
+them, 16 levels deep, and adds `truncated: true` when there are more. A
+name the library has no skill of is `agentLibrary.unknownItem`.
+
+`writeSkill {name, revision, text}` replaces the `SKILL.md` with `text`
+while the file is still at `revision` (`agentLibrary.revisionChanged`).
+`text` is at most 64 KiB (`agentLibrary.fileTooLarge`), has no NUL and
+opens with front matter between two `---` lines
+(`agentLibrary.invalidSkillFile`); its `name` is the skill's name, or the
+`name` the file gives now (`agentLibrary.skillNameMismatch`), and its
+`description` has 1–1024 characters, not all whitespace, without control
+characters other than whitespace (`agentLibrary.invalidSkillDescription`).
+Text the file already holds answers `changed: false` and writes nothing.
+Before the file is replaced, Core backs it up
+([Backups and restore](#backups-and-restore)); when it cannot, the file is
+not changed (`agentLibrary.backupFailed`). The new file replaces the old
+one with the old one's permissions. Every agent the skill is linked into
+reads the new text at once. It answers `changed` and the new `revision`.
+
+`importSkill` copies a skill into the library: `{agent, name}` the agent's
+own skill directory `name` (a link is `agentLibrary.notOwnSkill`; an agent
+without `skills` is `agentLibrary.noSkills`), `{directory}` an absolute
+folder the user chose (`agentLibrary.invalidSkillDirectory`); any other
+shape is `agentLibrary.invalidImport`. The directory needs a `SKILL.md`
+that is a regular file, not a link (`agentLibrary.notSkill`). The skill's
+name is `name`, else the `name` of the `SKILL.md` front matter, else the
+directory's name. The copy:
+
+- reads the directory through handles that never follow a link, so nothing
+  outside it is read; links inside it are left out;
+- leaves behind entries named `.git` and `.DS_Store`, wherever they are;
+- refuses a device, socket, pipe or other entry that is not a regular file,
+  directory or link (`agentLibrary.specialFile`);
+- takes at most 1024 files, 16 MiB and 16 levels (`agentLibrary.skillTooLarge`);
+- keeps a file's executable bit where the platform has one.
+
+It answers how many regular files it copied (`files`) and how many entries
+it left out (`skipped`). A copy that fails leaves nothing behind.
+
+A skill copied in from `{directory}` has a source, which `sources.json`
+records: the folder's path as given, when the copy was made
+(`installedAtMs`, milliseconds since the epoch), and the digest of what was
+copied. The digest is the SHA-256 over each copied file's path, whether it
+is executable, and the SHA-256 of its bytes, so it changes when a file the
+copy takes changes and not when a link or a left-behind entry does. A skill
+made with `createSkill` or copied from an agent has no source. `read` gives
+each skill's source as `{path, installedAtMs}`.
+
+`checkSkillSources {names?}` answers `skills`, one `{name, path,
+installedAtMs, state, reason?, edited}` for each library skill with a
+source, or each of `names` (at most 512 skill names; more is
+`agentLibrary.invalidFilter`, an invalid one `agentLibrary.invalidSkillName`)
+that has one:
+
+| `state` | Meaning |
+| --- | --- |
+| `unchanged` | The folder holds what was copied. |
+| `changed` | The folder holds something else; `reinstallSkill` copies it. |
+| `unavailable` | The folder cannot be copied now; `reason` is the refusal `reinstallSkill` would give: `agentLibrary.sourceMissing` (not a directory any more), `agentLibrary.notSkill`, `agentLibrary.specialFile`, `agentLibrary.skillTooLarge` or `agentLibrary.unreadable`. |
+
+`edited` says whether the library's copy differs from what was copied, as
+the same digest of the library's directory tells, or cannot be read in
+full. The check reads every file of each folder it compares; it changes
+nothing and never uses the network.
+
+`reinstallSkill {name, discardEdits?}` copies the skill again from its
+source, as `importSkill` copies, and puts the copy in place of the
+library's. A skill without a source is `agentLibrary.noSource`, and the
+refusals of the copy are those of `importSkill` with
+`agentLibrary.sourceMissing` for a folder that is no longer a directory.
+When the library's copy is `edited`, it is replaced only with
+`discardEdits: true` (`agentLibrary.skillEdited`). When the library already
+holds what the folder holds, nothing changes (`changed: false`). Otherwise
+the library's directory moves into the skill's backups
+([Backups and restore](#backups-and-restore)) and the copy takes its
+place; when the directory cannot move there nothing changes
+(`agentLibrary.backupFailed`), and when the copy cannot take its place
+the directory is put back (`agentLibrary.writeFailed`). The source record
+then holds the new time and digest. Links into the library keep pointing at
+the skill, so agents read the new version at once.
+
+`removeSkill {name}` removes the skill's links from the skills directory of
+every agent whose plugin is granted, then the skill with its source record
+and its backups, and answers how many links it removed. A link in an agent
+whose plugin is not granted is left, and leads nowhere.
+
+These commands, `sources.json`, the skill backups and `source` in `read`
+were added within `agents` 0, as were the refusal of special files, the
+entries left behind, the stricter names of skills entering the library,
+`agentLibrary.skillNameTaken`, comments in front matter, the first 512 by
+name, and `agentLibrary.backupFailed` for the library's commands.
 
 #### MCP servers
 
@@ -5053,7 +5184,7 @@ and each agent's items in the order its entry lists them.
   | --- | --- | --- |
   | `mcpServers` | `apply` `import` from the agent `importFrom`, whose copy is the first by the order `import` takes copies in | `agentLibrary.serverExists`, `agentLibrary.libraryFull`, or `agentLibrary.invalidLibrary` when that copy breaks a rule of the library |
   | `hooks` | the host adds the hook to the library in a `save` | `agentLibrary.libraryFull` |
-  | `skills` | `importSkill {agent, name}` from `importFrom`, the first agent whose own directory holds it | `agentLibrary.skillExists`, or `agentLibrary.notOwnSkill` when no copy is an agent's own directory |
+  | `skills` | `importSkill {agent, name}` from `importFrom`, the first agent whose own directory holds it | `agentLibrary.skillExists` or `agentLibrary.skillNameTaken` (the library holds a skill, or another entry, of the name, ignoring ASCII case; see [Library skills](#library-skills)), `agentLibrary.notOwnSkill` when no copy is an agent's own directory, `agentLibrary.invalidSkillName` for a name a skill entering the library cannot have, or `agentLibrary.libraryFull` |
 
   `valuesMissing: true` says the server copy an import takes lacks a
   variable's value.
@@ -5185,13 +5316,13 @@ Writing:
   first); `failed` is a write that failed, `reason` being its refusal code,
   such as `agentLibrary.unreadable`, `agentLibrary.fileTooLarge`,
   `agentLibrary.brokenLink`, `agentLibrary.writeFailed` or
-  `agentProviders.backupFailed`. One agent's outcome never stops the
+  `agentLibrary.backupFailed`. One agent's outcome never stops the
   others, and the library stays saved. An agent whose `enabled` is false is
   not written, so turning it off leaves its block as it is.
 - Each write follows links in the file's path to the file itself
   (`agentLibrary.brokenLink`), replaces the file the same way as a
   configuration file, and backs it up first like one
-  (`agentProviders.backupFailed`), the write over an `edited` block
+  (`agentLibrary.backupFailed`), the write over an `edited` block
   included. An agent without `instructions` is
   `agentLibrary.noInstructions`.
 
@@ -5689,7 +5820,17 @@ command makes it:
 
 Linking or unlinking a skill replaces and removes nothing of the agent's
 own, so it keeps nothing. When the backup cannot be kept, the file is not
-changed, and either command refuses with `agentProviders.backupFailed`.
+changed, and the command refuses in its own domain: an `agentLibrary.*`
+command with `agentLibrary.backupFailed`, an `agentProviders.*` command
+with `agentProviders.backupFailed`.
+
+A library skill's `SKILL.md` that `agentLibrary.writeSkill` replaces is
+backed up the same way, under the digest of the skill's own key, which no
+agent key can have: one baseline and the newest 20 earlier contents. The
+directory an `agentLibrary.reinstallSkill` replaces moves to `replaced/`
+there, in place of the one an earlier reinstall left. No restore command
+reads them; they stay in the library directory for the user, and go when
+`agentLibrary.removeSkill` removes the skill.
 
 For each file Core keeps one baseline: the file as it was before Lithe's
 first change since the last restore, or that it did not exist. A file has
@@ -5773,7 +5914,18 @@ in `agentLibrary.read` offers no restore there.
   a staged copy, a partly imported skill, a backup baseline or history
   entry), or a backup record it cannot put back after a failure, stays
   where it is and logs `agent.library.cleanup_failed` with what it is and
-  the filesystem error category, never its path. Models and providers log `agent.providers.read_finished`,
+  the filesystem error category, never its path; for skills that is a
+  skill copied or made in `staging/` that did not go into the library, a
+  removed skill's backups or source record, or the version a reinstall
+  replaced and could not put back. Skill commands log
+  `agent.library.skill_create_finished` and
+  `agent.library.skill_write_finished` with byte counts,
+  `agent.library.skill_import_finished` and
+  `agent.library.skill_reinstall_finished` with file counts,
+  `agent.library.skill_sources_inspected` with counts and the duration,
+  `agent.library.skill_removed`, and `agent.library.skill_change_failed`
+  with the command and the refusal code; none carries a skill's name,
+  path or text. Models and providers log `agent.providers.read_finished`,
   `agent.providers.read_failed`, `agent.providers.change_applied` and
   `agent.providers.change_failed` with the `op` only. A restore, of any
   agent, logs `agent.providers.restore_applied` (file count, whether

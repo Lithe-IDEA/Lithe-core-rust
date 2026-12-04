@@ -285,8 +285,22 @@ pub enum AgentsCommand {
     LibraryParseServers,
     /// Applies one library change to one agent's configuration (`agentLibrary.apply`).
     LibraryApply,
+    /// Makes a library skill with front matter (`agentLibrary.createSkill`).
+    LibraryCreateSkill,
+    /// Reads a library skill's `SKILL.md` whole with its revision and lists
+    /// its other files (`agentLibrary.readSkill`).
+    LibraryReadSkill,
+    /// Replaces a library skill's `SKILL.md` if it is still at the revision
+    /// read (`agentLibrary.writeSkill`).
+    LibraryWriteSkill,
     /// Copies a skill into the library (`agentLibrary.importSkill`).
     LibraryImportSkill,
+    /// Compares library skills with the folders they were installed from
+    /// (`agentLibrary.checkSkillSources`).
+    LibraryCheckSkillSources,
+    /// Copies a library skill again from the folder it was installed from
+    /// (`agentLibrary.reinstallSkill`).
+    LibraryReinstallSkill,
     /// Removes a library skill and its links (`agentLibrary.removeSkill`).
     LibraryRemoveSkill,
     /// Reads each agent's model, providers and profiles (`agentProviders.read`).
@@ -339,7 +353,12 @@ impl AgentsCommand {
             Self::LibrarySave => "agentLibrary.save",
             Self::LibraryParseServers => "agentLibrary.parseServers",
             Self::LibraryApply => "agentLibrary.apply",
+            Self::LibraryCreateSkill => "agentLibrary.createSkill",
+            Self::LibraryReadSkill => "agentLibrary.readSkill",
+            Self::LibraryWriteSkill => "agentLibrary.writeSkill",
             Self::LibraryImportSkill => "agentLibrary.importSkill",
+            Self::LibraryCheckSkillSources => "agentLibrary.checkSkillSources",
+            Self::LibraryReinstallSkill => "agentLibrary.reinstallSkill",
             Self::LibraryRemoveSkill => "agentLibrary.removeSkill",
             Self::ProvidersRead => "agentProviders.read",
             Self::ProvidersApply => "agentProviders.apply",
@@ -1369,7 +1388,16 @@ impl CoreCommand {
             "agentLibrary.save" => Some(Self::Agents(AgentsCommand::LibrarySave)),
             "agentLibrary.parseServers" => Some(Self::Agents(AgentsCommand::LibraryParseServers)),
             "agentLibrary.apply" => Some(Self::Agents(AgentsCommand::LibraryApply)),
+            "agentLibrary.createSkill" => Some(Self::Agents(AgentsCommand::LibraryCreateSkill)),
+            "agentLibrary.readSkill" => Some(Self::Agents(AgentsCommand::LibraryReadSkill)),
+            "agentLibrary.writeSkill" => Some(Self::Agents(AgentsCommand::LibraryWriteSkill)),
             "agentLibrary.importSkill" => Some(Self::Agents(AgentsCommand::LibraryImportSkill)),
+            "agentLibrary.checkSkillSources" => {
+                Some(Self::Agents(AgentsCommand::LibraryCheckSkillSources))
+            }
+            "agentLibrary.reinstallSkill" => {
+                Some(Self::Agents(AgentsCommand::LibraryReinstallSkill))
+            }
             "agentLibrary.removeSkill" => Some(Self::Agents(AgentsCommand::LibraryRemoveSkill)),
             "agentProviders.read" => Some(Self::Agents(AgentsCommand::ProvidersRead)),
             "agentProviders.apply" => Some(Self::Agents(AgentsCommand::ProvidersApply)),

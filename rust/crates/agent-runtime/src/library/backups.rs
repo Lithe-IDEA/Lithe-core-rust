@@ -1,5 +1,6 @@
 //! Backups of the files Core replaces in an agent's configuration, and
-//! `agentProviders.restore`, which puts them back.
+//! `agentProviders.restore`, which puts them back; and the same backups of
+//! the library's own skills, which no restore command reads.
 //!
 //! Before Core replaces one of an agent's files, it keeps the file's bytes in
 //! the library directory, which the host puts in the platform's application
@@ -13,11 +14,15 @@
 //! <library>/backups/<agent>/record.json       what Core keeps per file
 //! <library>/backups/<agent>/baseline/<file>   the bytes before Lithe's first change
 //! <library>/backups/<agent>/history/<entry>   the bytes before each later change
+//! <library>/backups/<skill>/...               the same for a library skill's SKILL.md
+//! <library>/backups/<skill>/replaced/         the skill directory the last reinstall replaced
 //! ```
 //!
 //! `<agent>` and `<file>` are digests of the agent's record key and the
 //! file's backup ID (`AgentPaths::backup_id`), so no name a plugin chose
-//! becomes a path.
+//! becomes a path. `<skill>` is the digest of [`skill_key`], which holds a
+//! `:` that no agent key holds, so a skill and an agent never share one.
+//! A skill's backups go with the skill when it is removed.
 //!
 //! - One file has one backup ID, whichever kind of change reaches it, so it
 //!   has one baseline: the file as it was before Lithe's first change since
@@ -38,8 +43,9 @@
 
 use super::{
     agent_paths, configurable_agent, digest, ensure_private_directory, leftover_kept, read_bounded,
-    real_file, refusal, remove_leftover, require_user, write_replacing, Config, Leftover, Library,
-    INSTRUCTIONS_BACKUP_ID, MAX_CONFIGURATION_FILE_BYTES, MAX_LIBRARY_FILE_BYTES,
+    real_file, refusal, remove_leftover, require_user, write_failed, write_replacing, Config,
+    Leftover, Library, INSTRUCTIONS_BACKUP_ID, MAX_CONFIGURATION_FILE_BYTES,
+    MAX_LIBRARY_FILE_BYTES,
 };
 use crate::{log, Runtime};
 use lithe_protocol::{CoreError, ErrorCode};
@@ -53,6 +59,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const BACKUPS_DIRECTORY: &str = "backups";
+/// The skill directory a reinstall replaced, in the skill's backups.
+const REPLACED_DIRECTORY: &str = "replaced";
 const RECORD_FILE: &str = "record.json";
 const BASELINE_DIRECTORY: &str = "baseline";
 const HISTORY_DIRECTORY: &str = "history";
@@ -114,13 +122,31 @@ pub(super) struct Taken {
     history: PathBuf,
 }
 
-/// The refusal when a backup cannot be kept; the file is then not written.
-pub(super) fn backup_failed() -> CoreError {
-    refusal(
-        ErrorCode::PermissionDenied,
-        "agentProviders.backupFailed",
-        "The configuration file could not be backed up, so it was not changed.",
-    )
+/// A backup that could not be kept; the file is then not written. The
+/// command that wanted it refuses in its own domain.
+#[derive(Debug)]
+pub(super) struct BackupFailed;
+
+impl BackupFailed {
+    /// The refusal of an `agentLibrary.*` command:
+    /// `agentLibrary.backupFailed`.
+    pub(super) fn library(self) -> CoreError {
+        refusal(
+            ErrorCode::PermissionDenied,
+            "agentLibrary.backupFailed",
+            "The file could not be backed up, so it was not changed.",
+        )
+    }
+
+    /// The refusal of an `agentProviders.*` command:
+    /// `agentProviders.backupFailed`.
+    pub(super) fn providers(self) -> CoreError {
+        refusal(
+            ErrorCode::PermissionDenied,
+            "agentProviders.backupFailed",
+            "The configuration file could not be backed up, so it was not changed.",
+        )
+    }
 }
 
 fn restore_failed() -> CoreError {
@@ -180,8 +206,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Creates the agent's backup directories owner-only.
-fn prepare(config: &Config, directory: &Path) -> Result<(), CoreError> {
-    let map = |_| backup_failed();
+fn prepare(config: &Config, directory: &Path) -> Result<(), BackupFailed> {
+    let map = |_| BackupFailed;
     ensure_private_directory(&config.directory).map_err(map)?;
     ensure_private_directory(&config.directory.join(BACKUPS_DIRECTORY)).map_err(map)?;
     ensure_private_directory(directory).map_err(map)?;
@@ -244,7 +270,7 @@ pub(super) fn take(
     file_id: &str,
     original: Option<&[u8]>,
     edited: &[u8],
-) -> Result<Taken, CoreError> {
+) -> Result<Taken, BackupFailed> {
     let directory = agent_directory(config, agent_key);
     prepare(config, &directory)?;
     let previous = load(&directory);
@@ -256,7 +282,7 @@ pub(super) fn take(
         // stay, writing the new one fails, and the backup with it.
         remove_leftover(&path, Leftover::Backup);
         if let Some(bytes) = original {
-            write_private(&path, bytes).map_err(|_| backup_failed())?;
+            write_private(&path, bytes).map_err(|_| BackupFailed)?;
             baseline = Some(path);
         }
         record.files.insert(
@@ -277,7 +303,7 @@ pub(super) fn take(
         Ok(path) => path,
         Err(_) => {
             undo_baseline(&baseline);
-            return Err(backup_failed());
+            return Err(BackupFailed);
         }
     };
     if let Some(file) = record.files.get_mut(file_id) {
@@ -286,7 +312,7 @@ pub(super) fn take(
     if store(&directory, &record).is_err() {
         undo_baseline(&baseline);
         remove_leftover(&history, Leftover::Backup);
-        return Err(backup_failed());
+        return Err(BackupFailed);
     }
     Ok(Taken {
         directory,
@@ -437,6 +463,68 @@ pub(super) fn restore_error(refusal_kind: &RestoreRefusal) -> CoreError {
         ),
         RestoreRefusal::Failed => restore_failed(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Library skills.
+
+/// The key a library skill's backups are kept under, as an agent's are
+/// under its record key.
+pub(super) fn skill_key(name: &str) -> String {
+    format!("lithe:skill:{name}")
+}
+
+/// Puts the new version `fresh` of the library skill `name` in place of the
+/// directory `current`, which goes into the skill's backups as the version
+/// replaced, over the one an earlier reinstall left there. When `current`
+/// cannot go there nothing changes (`agentLibrary.backupFailed`); when
+/// `fresh` cannot then take its place, `current` is put back
+/// (`agentLibrary.writeFailed`).
+pub(super) fn replace_skill(
+    config: &Config,
+    name: &str,
+    current: &Path,
+    fresh: &Path,
+) -> Result<(), CoreError> {
+    let directory = agent_directory(config, &skill_key(name));
+    let map = |_| BackupFailed.library();
+    ensure_private_directory(&config.directory).map_err(map)?;
+    ensure_private_directory(&config.directory.join(BACKUPS_DIRECTORY)).map_err(map)?;
+    ensure_private_directory(&directory).map_err(map)?;
+    let replaced = directory.join(REPLACED_DIRECTORY);
+    // Should the older version stay, the rename below fails, and the
+    // reinstall with it.
+    remove_leftover(&replaced, Leftover::SkillBackup);
+    fs::rename(current, &replaced).map_err(|_| BackupFailed.library())?;
+    if lithe_platform::entries::rename_no_replace(fresh, current).is_err() {
+        if let Err(error) = fs::rename(&replaced, current) {
+            leftover_kept(Leftover::SkillReplaced, &error);
+        }
+        return Err(write_failed());
+    }
+    Ok(())
+}
+
+/// Undoes a [`replace_skill`] whose record could not be written: the new
+/// version goes back to `fresh` and the replaced one back to `current`.
+pub(super) fn put_back_skill(config: &Config, name: &str, current: &Path, fresh: &Path) {
+    let replaced = agent_directory(config, &skill_key(name)).join(REPLACED_DIRECTORY);
+    if let Err(error) = fs::rename(current, fresh) {
+        leftover_kept(Leftover::SkillImport, &error);
+        return;
+    }
+    if let Err(error) = fs::rename(&replaced, current) {
+        leftover_kept(Leftover::SkillReplaced, &error);
+    }
+}
+
+/// Removes every backup of the library skill `name`, once the skill is
+/// gone.
+pub(super) fn forget_skill(config: &Config, name: &str) {
+    remove_leftover(
+        &agent_directory(config, &skill_key(name)),
+        Leftover::SkillBackup,
+    );
 }
 
 // ---------------------------------------------------------------------------
