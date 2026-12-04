@@ -122,54 +122,33 @@ impl ScriptedServer {
     }
 
     /// Blocks until the engine has written a request for `method`, returning its
-    /// JSON-RPC id. Polling the written bytes is what lets a test stay in step
-    /// with the engine's reader and monitor threads without fixed sleeps.
+    /// JSON-RPC id. Waking on each written frame is what lets a test stay in
+    /// step with the engine's reader and monitor threads without fixed sleeps.
     pub fn await_request(&self, method: &str) -> Option<String> {
         self.await_request_at(method, 0)
     }
 
     /// Blocks until the zero-based request occurrence for `method` is written.
     pub fn await_request_at(&self, method: &str, index: usize) -> Option<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if let Some(id) = self.request_ids(method).get(index).cloned() {
-                return Some(id);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        None
+        self.await_written_message(|messages| {
+            messages
+                .iter()
+                .filter(|message| message.get("method").and_then(Value::as_str) == Some(method))
+                .filter_map(|message| message.get("id").and_then(Value::as_str))
+                .nth(index)
+                .map(str::to_string)
+        })
     }
 
     /// Blocks until the engine has written a notification for `method`.
     pub fn await_notification(&self, method: &str) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if self
-                .messages()
+        self.await_written_message(|messages| {
+            messages
                 .iter()
                 .any(|message| message.get("method").and_then(Value::as_str) == Some(method))
-            {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        false
-    }
-
-    fn request_ids(&self, method: &str) -> Vec<String> {
-        self.messages()
-            .into_iter()
-            .filter_map(|message| {
-                (message.get("method").and_then(Value::as_str) == Some(method))
-                    .then(|| {
-                        message
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .flatten()
-            })
-            .collect()
+                .then_some(())
+        })
+        .is_some()
     }
 
     /// Blocks until the engine writes a response with the given JSON-RPC id.
@@ -215,7 +194,11 @@ impl ScriptedServer {
         }
     }
 
-    fn await_written_message(&self, find: impl Fn(&[Value]) -> Option<Value>) -> Option<Value> {
+    /// Waits up to five seconds for the messages written so far to yield a
+    /// value. Every write signals `written_changed`, so the check reruns on
+    /// each new frame instead of on a timer, and a stuck engine fails the
+    /// caller's assertion rather than the CI job.
+    fn await_written_message<T>(&self, find: impl Fn(&[Value]) -> Option<T>) -> Option<T> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut written = self.shared.written.lock().unwrap();
         loop {

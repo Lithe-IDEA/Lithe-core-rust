@@ -513,7 +513,7 @@
               "type": "string",
               "minLength": 9,
               "maxLength": 2048,
-              "pattern": "^https://",
+              "pattern": "^https://[^/?#@\\s\\u0000-\\u001f\\u007f]+([/?][^#\\s\\u0000-\\u001f\\u007f]*)?$",
               "description": "HTTPS with a host, without credentials, fragment, space or control character; semantic URL validation is performed by Core."
             }
           }
@@ -1672,7 +1672,7 @@
     "managedRuntimePath": {
       "description": "Empty or a portable relative path, without empty, dot or parent components; no backslash, colon, control character or surrounding whitespace.",
       "type": "string", "maxLength": 512,
-      "pattern": "^(?:[^/\\\\:]+(?:/[^/\\\\:]+)*)?$"
+      "pattern": "^(?:(?!(?!\\ufeff)\\s)(?![\\s\\S]*(?!\\ufeff)\\s(?![\\s\\S]))(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(?:/(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*)?(?![\\s\\S])"
     },
     "commandInstaller": {
       "description": "One way to install bare commands: run a tool, or, with requires.commandInstallers 1, download a pinned archive. The host shows the tool and the expanded command line, or the version and the archive URL, with the network use and the target directory, and installs only after the user confirms.",
@@ -1805,10 +1805,12 @@
       "propertyNames": { "pattern": "^[A-Z_][A-Z0-9_]{0,63}$" },
       "additionalProperties": { "type": "string", "maxLength": 4096 }
     },
-    "commandInstallerRelativePath": {
+    "commandInstallerRelativePath": { "$ref": "#/$defs/safeRelativePath" },
+    "safeRelativePath": {
+      "description": "A relative path that stays inside its base directory (the package, a build-system root or a project): not absolute, no .. component, no backslash or NUL.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?!/)(?!.*(?:^|/)[.]{2}(?:/|$))[^\\\\\\u0000]+$"
+      "pattern": "^(?!/)(?![\\s\\S]*(?:^|/)\\.\\.(?:/|(?![\\s\\S])))[^\\\\\\u0000]+(?![\\s\\S])"
     },
     "outputLinkMatcher": {
       "type": "object",
@@ -1857,9 +1859,18 @@
       ]
     },
     "generatorField": {
+      "description": "A field takes only the properties of its type: options for enum and multiSelect, presentation for enum, pattern, maxLength and placeholder for text, optional for text and tool, tool, pinAs and minimumVersion for tool, maximumVersion for text and enum. A tool field names its tool and has no default.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "type", "title"],
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "tool" } } }, "then": { "required": ["tool"], "properties": { "default": false } }, "else": { "properties": { "tool": false, "pinAs": false, "minimumVersion": false } } },
+        { "if": { "properties": { "type": { "enum": ["enum", "multiSelect"] } } }, "else": { "properties": { "options": { "maxItems": 0 } } } },
+        { "if": { "properties": { "type": { "const": "enum" } } }, "else": { "properties": { "presentation": false } } },
+        { "if": { "properties": { "type": { "const": "text" } } }, "else": { "properties": { "pattern": false, "maxLength": false, "placeholder": false } } },
+        { "if": { "properties": { "type": { "enum": ["text", "tool"] } } }, "else": { "properties": { "optional": { "const": false } } } },
+        { "if": { "properties": { "type": { "enum": ["text", "enum"] } } }, "else": { "properties": { "maximumVersion": false } } }
+      ],
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$" },
         "type": { "enum": ["text", "enum", "boolean", "multiSelect", "tool"] },
@@ -1893,7 +1904,7 @@
           "pattern": "^([a-z0-9]+([.-][a-z0-9]+)*:)?[a-z][a-z0-9-]{0,63}$"
         },
         "pinAs": { "description": "tool: project saves the selection as the created project's own tool choice.", "enum": ["project"] },
-        "minimumVersion": { "type": "string", "description": "tool: one to three dotted numbers." },
+        "minimumVersion": { "$ref": "#/$defs/minimumVersion", "description": "tool: one to three dotted numbers." },
         "maximumVersion": { "type": "string", "description": "text and enum: the highest version the value may name, a template over earlier fields such as ${field.jdk.major}." }
       }
     },
@@ -2242,7 +2253,7 @@
           "required": ["kind", "path"],
           "properties": {
             "kind": { "description": "Highlighting engine of the file. Only textmate is defined: a TextMate grammar in the JSON form VS Code reads (.tmLanguage.json).", "enum": ["textmate"] },
-            "path": { "description": "Package-relative grammar file inside the package.", "type": "string", "minLength": 1 }
+            "path": { "description": "Package-relative grammar file inside the package; no colon.", "allOf": [{ "$ref": "#/$defs/safeRelativePath" }, { "pattern": "^[^:]*$" }] }
           }
         },
         "configuration": {
@@ -2258,7 +2269,13 @@
         }
       }
     },
-    "editorDelimiter": { "type": "string", "minLength": 1, "maxLength": 16 },
+    "editorDelimiter": {
+      "description": "1 to 16 bytes without control characters; maxLength counts characters, so Core also measures the UTF-8 bytes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*(?![\\s\\S])"
+    },
     "editorDelimiterPair": {
       "type": "array",
       "minItems": 2,
@@ -2279,6 +2296,13 @@
       "maxLength": 256,
       "pattern": "^[^\\s\\u0000-\\u001f\\u007f]+$"
     },
+    "hostOwnedLspMethod": {
+      "description": "Methods the host sends or consumes itself to keep the session and the open documents consistent, and every $/ method. requestMethods and forwardNotifications cannot name them.",
+      "anyOf": [
+        { "enum": ["initialize", "initialized", "shutdown", "exit", "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose", "textDocument/didSave", "textDocument/willSave", "textDocument/willSaveWaitUntil", "workspace/didChangeWorkspaceFolders"] },
+        { "type": "string", "pattern": "^\\$/" }
+      ]
+    },
     "languageServer": {
       "type": "object",
       "$ref": "#/$defs/processLaunch",
@@ -2288,6 +2312,11 @@
         {
           "if": { "required": ["launch"], "properties": { "launch": { "required": ["kind"], "properties": { "kind": { "const": "backend" } } } } },
           "then": { "properties": { "arguments": false, "validationArguments": false, "runtimeDependencies": false, "initializationOptions": false }, "not": { "required": ["hostIntegration"] } }
+        },
+        {
+          "if": { "required": ["requestMethods"], "properties": { "requestMethods": { "contains": { "const": "workspace/executeCommand" } } } },
+          "then": { "required": ["commands"], "properties": { "commands": { "minItems": 1 } } },
+          "else": { "properties": { "commands": { "maxItems": 0 } } }
         }
       ],
       "properties": {
@@ -2303,7 +2332,7 @@
           "type": "array",
           "maxItems": 64,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/protocolName" }
+          "items": { "$ref": "#/$defs/protocolName", "not": { "$ref": "#/$defs/hostOwnedLspMethod" } }
         },
         "commands": {
           "description": "Workspace/executeCommand commands the backend may run. Declared exactly when requestMethods lists workspace/executeCommand.",
@@ -2320,11 +2349,11 @@
           "items": { "$ref": "#/$defs/protocolName" }
         },
         "forwardNotifications": {
-          "description": "Server notifications the host forwards to the backend. Requires the languageServer.request permission.",
+          "description": "Server notifications the host forwards to the backend. The methods the host consumes itself are refused. Requires the languageServer.request permission.",
           "type": "array",
           "maxItems": 32,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/protocolName" }
+          "items": { "$ref": "#/$defs/protocolName", "not": { "$ref": "#/$defs/hostOwnedLspMethod" } }
         },
         "state": {
           "description": "How the host keeps the server's per-workspace state directories.",
@@ -2397,6 +2426,13 @@
       "description": "The launch fields a language server, a build provider, and a VCS provider share; all are LSP base-protocol processes and pass the same validation.",
       "type": "object",
       "required": ["launch"],
+      "allOf": [
+        {
+          "description": "A runtime launch is verified by its minimum version; a probe would have no command line.",
+          "if": { "required": ["launch"], "properties": { "launch": { "required": ["kind"], "properties": { "kind": { "const": "runtime" } } } } },
+          "then": { "properties": { "validationArguments": { "maxItems": 0 } } }
+        }
+      ],
       "properties": {
         "launch": {
           "oneOf": [
@@ -2406,7 +2442,7 @@
               "required": ["kind", "path"],
               "properties": {
                 "kind": { "const": "packaged" },
-                "path": { "type": "string", "minLength": 1 }
+                "path": { "$ref": "#/$defs/safeRelativePath" }
               }
             },
             {
@@ -2423,17 +2459,18 @@
               }
             },
             {
-              "description": "A packaged entry file started by a tool, either a runtime the plugin ships or a tool definition the host resolves.",
+              "description": "A packaged entry file started by a tool, either a runtime the plugin ships or a tool definition the host resolves. A packaged runtime cannot also state a minimum version.",
               "type": "object",
               "additionalProperties": false,
               "required": ["kind", "tool", "entry"],
+              "not": { "required": ["packagedRuntime", "minimumVersion"] },
               "properties": {
                 "kind": { "const": "runtime" },
                 "tool": { "description": "The ID of a tool definition listed in requiresTools.", "$ref": "#/$defs/toolchainToolID" },
                 "minimumVersion": { "$ref": "#/$defs/minimumVersion" },
                 "packagedRuntime": { "type": "string", "minLength": 1 },
                 "runtimeArguments": { "type": "array", "items": { "type": "string" } },
-                "entry": { "type": "string", "minLength": 1 }
+                "entry": { "$ref": "#/$defs/safeRelativePath" }
               }
             },
             {
@@ -2707,16 +2744,12 @@
               "const": "projectFile"
             },
             "path": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^[^/\\\\]"
+              "$ref": "#/$defs/safeRelativePath"
             },
             "requires": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^/\\\\]"
+                "$ref": "#/$defs/safeRelativePath"
               }
             },
             "platforms": {
@@ -2793,9 +2826,7 @@
               "maxLength": 64
             },
             "path": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^[^/\\\\]"
+              "$ref": "#/$defs/safeRelativePath"
             },
             "platforms": {
               "type": "array",
@@ -3167,7 +3198,7 @@
       "description": "A selector (\"\", @key, /a/b, or $/a/b), a selector with a transform, or a literal value.",
       "oneOf": [
         {
-          "type": "string"
+          "$ref": "#/$defs/buildSelector"
         },
         {
           "type": "object",
@@ -3178,7 +3209,7 @@
           ],
           "properties": {
             "from": {
-              "type": "string"
+              "$ref": "#/$defs/buildSelector"
             },
             "transform": {
               "enum": [
@@ -3195,13 +3226,26 @@
           ],
           "properties": {
             "value": {
+              "description": "1 to 512 bytes of printable text, not only whitespace.",
               "type": "string",
               "minLength": 1,
-              "maxLength": 512
+              "maxLength": 512,
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f]|\\ufeff)[^\\u0000-\\u001f\\u007f-\\u009f]*(?![\\s\\S])"
             }
           }
         }
       ]
+    },
+    "buildSelector": {
+      "description": "\"\" (the current element), @key, or a /-separated JSON Pointer that may start with $ (the document root); a * segment fans out, and ~0 and ~1 escape ~ and /. At most 512 bytes; maxLength counts characters.",
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^(?:@key|\\$?(?:/(?:[^~\\u0000]|~[01])*)?)(?![\\s\\S])"
+    },
+    "buildEachSelector": {
+      "description": "A selector of the elements to iterate, so not @key.",
+      "$ref": "#/$defs/buildSelector",
+      "not": { "const": "@key" }
     },
     "buildPredicate": {
       "type": "object",
@@ -3211,7 +3255,7 @@
       ],
       "properties": {
         "pointer": {
-          "type": "string"
+          "$ref": "#/$defs/buildSelector"
         },
         "equals": {},
         "exists": {
@@ -3265,6 +3309,48 @@
       },
       "minItems": 1
     },
+    "buildDependencyScopes": {
+      "description": "Dependencies are listed for the workspace or a project, never for a target.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "workspace",
+          "project"
+        ]
+      },
+      "minItems": 1
+    },
+    "buildTargetTagsNeedTargetScope": {
+      "description": "targetTags filter the targets a command runs on, so they need the target scope.",
+      "if": {
+        "required": [
+          "targetTags"
+        ],
+        "properties": {
+          "targetTags": {
+            "minItems": 1
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "scopes"
+        ],
+        "properties": {
+          "scopes": {
+            "contains": {
+              "const": "target"
+            }
+          }
+        }
+      }
+    },
+    "buildProjectPath": {
+      "description": "A /-separated path inside the project: no empty, . or .. component, no leading /, backslash, * or NUL.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\*\\u0000]+(?:/(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\*\\u0000]+)*(?![\\s\\S])"
+    },
     "buildTargetRule": {
       "type": "object",
       "additionalProperties": false,
@@ -3274,7 +3360,7 @@
       ],
       "properties": {
         "each": {
-          "type": "string"
+          "$ref": "#/$defs/buildEachSelector"
         },
         "where": {
           "type": "array",
@@ -3323,7 +3409,7 @@
             ],
             "properties": {
               "each": {
-                "type": "string"
+                "$ref": "#/$defs/buildEachSelector"
               },
               "where": {
                 "type": "array",
@@ -3368,7 +3454,7 @@
                   ],
                   "properties": {
                     "each": {
-                      "type": "string"
+                      "$ref": "#/$defs/buildEachSelector"
                     },
                     "where": {
                       "type": "array",
@@ -3415,7 +3501,7 @@
             ],
             "properties": {
               "each": {
-                "type": "string"
+                "$ref": "#/$defs/buildEachSelector"
               },
               "where": {
                 "type": "array",
@@ -3441,7 +3527,7 @@
             ],
             "properties": {
               "each": {
-                "type": "string"
+                "$ref": "#/$defs/buildEachSelector"
               },
               "where": {
                 "type": "array",
@@ -3466,7 +3552,7 @@
       ],
       "properties": {
         "each": {
-          "type": "string"
+          "$ref": "#/$defs/buildEachSelector"
         },
         "where": {
           "type": "array",
@@ -3669,6 +3755,11 @@
           "required": [
             "executables"
           ],
+          "dependentRequired": {
+            "minimumVersion": [
+              "version"
+            ]
+          },
           "properties": {
             "executableSetting": {
               "deprecated": true,
@@ -3704,6 +3795,34 @@
                 "required": [
                   "id"
                 ],
+                "if": {
+                  "required": [
+                    "minimumVersion"
+                  ],
+                  "not": {
+                    "required": [
+                      "version"
+                    ]
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "executables": {
+                      "description": "Without a version probe, a minimumVersion is checked by the tool definition: no candidate, or a single toolchain candidate.",
+                      "maxItems": 1,
+                      "items": {
+                        "required": [
+                          "kind"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "toolchain"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
                 "properties": {
                   "id": {
                     "type": "string",
@@ -3757,6 +3876,17 @@
               "id",
               "displayName",
               "kind"
+            ],
+            "allOf": [
+              {
+                "if": { "required": ["presentation"], "properties": { "presentation": { "const": "toolbar" } } },
+                "then": { "required": ["icon"], "properties": { "kind": { "const": "boolean" } } },
+                "else": { "not": { "required": ["icon"] } }
+              },
+              {
+                "if": { "required": ["presentation"], "properties": { "presentation": { "const": "tree" } } },
+                "then": { "properties": { "kind": { "const": "multiSelect" } } }
+              }
             ],
             "properties": {
               "id": {
@@ -3873,9 +4003,7 @@
                   "const": "static"
                 },
                 "file": {
-                  "type": "string",
-                  "minLength": 1,
-                  "pattern": "^[^/\\\\]"
+                  "$ref": "#/$defs/safeRelativePath"
                 },
                 "decoder": {
                   "enum": [
@@ -3953,6 +4081,11 @@
               "group",
               "arguments"
             ],
+            "allOf": [
+              {
+                "$ref": "#/$defs/buildTargetTagsNeedTargetScope"
+              }
+            ],
             "properties": {
               "id": {
                 "type": "string",
@@ -4021,7 +4154,13 @@
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 4,
-                "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                "items": {
+                  "description": "Core trims surrounding whitespace; what remains is 1 to 120 bytes without control characters.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^(?:(?!\\ufeff)\\s|\\u0085)*(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f]|\\ufeff)(?:[^\\u0000-\\u001f\\u007f-\\u009f]*(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f]|\\ufeff))?(?:(?!\\ufeff)\\s|\\u0085)*(?![\\s\\S])"
+                }
               },
               "arguments": {
                 "$ref": "#/$defs/buildArgumentList"
@@ -4209,6 +4348,9 @@
                 "required": ["filters"],
                 "properties": {"filters": {"allOf": [{"contains": {"const": "suite"}}, {"contains": {"const": "case"}}]}}
               }
+            },
+            {
+              "$ref": "#/$defs/buildTargetTagsNeedTargetScope"
             }
           ],
           "required": [
@@ -4414,7 +4556,7 @@
                   "const": "command"
                 },
                 "scopes": {
-                  "$ref": "#/$defs/buildScopes"
+                  "$ref": "#/$defs/buildDependencyScopes"
                 },
                 "arguments": {
                   "$ref": "#/$defs/buildArgumentList"
@@ -4455,7 +4597,7 @@
                   "const": "provider"
                 },
                 "scopes": {
-                  "$ref": "#/$defs/buildScopes"
+                  "$ref": "#/$defs/buildDependencyScopes"
                 }
               }
             }
@@ -4471,9 +4613,7 @@
             "watch": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^/\\\\]"
+                "$ref": "#/$defs/buildProjectPath"
               },
               "minItems": 1,
               "maxItems": 32
@@ -4487,9 +4627,7 @@
             "excluded": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^/\\\\]"
+                "$ref": "#/$defs/buildProjectPath"
               },
               "maxItems": 32
             },

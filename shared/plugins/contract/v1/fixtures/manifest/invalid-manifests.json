@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Each case edits a valid fixture manifest and states the stable rejection code every host must report. Edits use JSON Pointer paths; `set` replaces or adds a value and `remove` deletes it. When a case has `expectedField`, the reported error also names that manifest field.",
+  "description": "Each case edits a valid fixture manifest and states the stable rejection code every host must report. Edits use JSON Pointer paths; `set` replaces or adds a value and `remove` deletes it. When a case has `expectedField`, the reported error also names that manifest field. `plugin-manifest.schema.json` rejects every edited manifest except the cases with `coreOnly`, whose rule JSON Schema leaves to Core; its value names the kind of rule: `unique` (two entries, or an entry and a value it may not repeat, are the same), `reference` (a value names something the manifest does not declare, or an ID outside the plugin's namespace), `requires` (`requires` lists a capability or version the manifest does not use, or misses one it uses), `permission` (a declaration needs a permission, or a permission needs a declaration), `activation` (activation events, or what starts a backend, do not match the declarations), `template` (template variables and where they may appear), `comparison` (a value outside a range or set another field of the same declaration states), `regex` (a pattern that does not compile in Core or lacks a capture group another field names), and `host` (a name only the host provides, such as a host integration).",
   "cases": [
     {
       "name": "manifest schemaVersion 1 is not accepted",
@@ -50,13 +50,15 @@
       "name": "language server for an undeclared language",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/languageID", "value": "hack" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "runtime dependency not listed in requiresTools",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/runtimeDependencies", "value": [{ "tool": "python" }] }],
-      "expectedCode": "plugin.runtime.undeclared"
+      "expectedCode": "plugin.runtime.undeclared",
+      "coreOnly": "reference"
     },
     {
       "name": "unknown permission",
@@ -68,43 +70,50 @@
       "name": "language server without its permission",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": ["process.run", "process.test"] }],
-      "expectedCode": "plugin.permission.undeclared"
+      "expectedCode": "plugin.permission.undeclared",
+      "coreOnly": "permission"
     },
     {
       "name": "missing activation event",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/activationEvents", "value": ["onLanguage:php", "onRun:php"] }],
-      "expectedCode": "plugin.activation.invalid"
+      "expectedCode": "plugin.activation.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "activation event without a provider",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "remove", "path": "/executionProviders/0/run" }],
-      "expectedCode": "plugin.activation.invalid"
+      "expectedCode": "plugin.activation.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "unknown template variable",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/executionProviders/0/run/arguments", "value": ["${workspaceRoot}/${file}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "user arguments embedded in an element",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/executionProviders/0/run/arguments", "value": ["${file}", "--args=${userArguments}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "test case uses the file without a guard",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/executionProviders/0/test/testCaseArguments", "value": ["vendor/bin/phpunit", "--filter", "${testName:regex}", "${file}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "test case never names the test",
       "base": "language-packaged-server.plugin.json",
       "edits": [{ "op": "set", "path": "/executionProviders/0/test/testCaseArguments", "value": ["vendor/bin/phpunit"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "executable is an absolute path",
@@ -134,7 +143,8 @@
       "name": "launch runtime repeated as a dependency",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/runtimeDependencies", "value": [{ "tool": "node" }] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "unique"
     },
     {
       "name": "runtime launch with a validation probe",
@@ -152,31 +162,36 @@
       "name": "unknown launch template variable",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/arguments/2", "value": "${homeDir}/storage" }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "package path leaves the package",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/launch/runtimeArguments/1", "value": "--require=${pluginDir}/../preload.js" }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "plugin directory without a package path",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/arguments/2", "value": "${pluginDir}" }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "package path varies by a state directory",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/arguments/2", "value": "${pluginDir}/storage/${stateDir}" }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "validation probe uses a state directory",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/launch", "value": { "kind": "packaged", "path": "language-server/bin/server" } }, { "op": "set", "path": "/languageServers/0/validationArguments", "value": ["--check", "${workspaceStateDir}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "initialization options are not an object",
@@ -188,23 +203,25 @@
       "name": "unknown template variable inside initialization options",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/initializationOptions/stubs/0", "value": "${stubDir}/php" }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "unknown host integration",
       "base": "node-runtime.plugin.json",
       "edits": [{ "op": "set", "path": "/languageServers/0/hostIntegration", "value": { "id": "roslyn" } }],
-      "expectedCode": "plugin.integration.unsupported"
+      "expectedCode": "plugin.integration.unsupported",
+      "coreOnly": "host"
     },
-    {"name": "launch template names an undeclared setting", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/arguments/1", "value": "--log-level=${setting:verbosity}"}], "expectedCode": "plugin.template.invalid"},
-    {"name": "setting shapes a package path", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/launch/runtimeArguments/1", "value": "--require=${pluginDir}/language-server/${setting:logLevel}.js"}], "expectedCode": "plugin.template.invalid"},
+    {"name": "launch template names an undeclared setting", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/arguments/1", "value": "--log-level=${setting:verbosity}"}], "expectedCode": "plugin.template.invalid", "coreOnly": "template"},
+    {"name": "setting shapes a package path", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/launch/runtimeArguments/1", "value": "--require=${pluginDir}/language-server/${setting:logLevel}.js"}], "expectedCode": "plugin.template.invalid", "coreOnly": "template"},
     {"name": "setting identifier with a separator", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/0/id", "value": "heap-mb"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "duplicate setting identifier", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/1/id", "value": "heapMB"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "duplicate setting identifier", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/1/id", "value": "heapMB"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "unique"},
     {"name": "unknown setting type", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/0/type", "value": "string"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "integer setting without a range", "base": "node-runtime.plugin.json", "edits": [{"op": "remove", "path": "/settings/0/maximum"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "integer default outside its range", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/0/default", "value": 100}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "integer default outside its range", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/0/default", "value": 100}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "comparison"},
     {"name": "integer default is not a whole number", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/0/default", "value": 2048.5}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "enum default is not an option", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/1/default", "value": "trace"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "enum default is not an option", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/1/default", "value": "trace"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "comparison"},
     {"name": "enum option value could inject an argument", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/1/options/0/value", "value": "error --inspect"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "boolean default is text", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/2/default", "value": "false"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "setting with an unknown field", "base": "node-runtime.plugin.json", "edits": [{"op": "set", "path": "/settings/2/scope", "value": "workspace"}], "expectedCode": "plugin.manifest.invalid"},
@@ -218,7 +235,8 @@
           "value": []
         }
       ],
-      "expectedCode": "plugin.permission.undeclared"
+      "expectedCode": "plugin.permission.undeclared",
+      "coreOnly": "permission"
     },
     {
       "name": "UI activation is required",
@@ -230,7 +248,8 @@
           "value": []
         }
       ],
-      "expectedCode": "plugin.activation.invalid"
+      "expectedCode": "plugin.activation.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "UI rejects foreign tool identity",
@@ -242,7 +261,8 @@
           "value": "database.workspace"
         }
       ],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "UI rejects foreign command identity",
@@ -254,7 +274,8 @@
           "value": "database.toggle"
         }
       ],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "UI rejects foreign command target",
@@ -266,7 +287,8 @@
           "value": "database.workspace"
         }
       ],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "UI rejects executable content",
@@ -304,7 +326,8 @@
           "value": []
         }
       ],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "UI rejects toggle action collision",
@@ -316,7 +339,8 @@
           "value": "dev.lithe.fixture.hello.window.toggle"
         }
       ],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "unique"
     },
     {
       "name": "UI rejects placement identity collision",
@@ -333,25 +357,29 @@
           "value": "dev.lithe.fixture.hello.open.toolbar"
         }
       ],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "unique"
     },
     {
       "name": "build systems need the build permission",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": [] }],
-      "expectedCode": "plugin.permission.undeclared"
+      "expectedCode": "plugin.permission.undeclared",
+      "coreOnly": "permission"
     },
     {
       "name": "build systems need their activation event",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/activationEvents", "value": [] }],
-      "expectedCode": "plugin.activation.invalid"
+      "expectedCode": "plugin.activation.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "build activation names an undeclared build system",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/activationEvents", "value": ["onBuildSystem:cargo", "onBuildSystem:bazel"] }],
-      "expectedCode": "plugin.activation.invalid"
+      "expectedCode": "plugin.activation.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "build system ID is not an identifier",
@@ -366,73 +394,85 @@
       "name": "host integration the host does not provide",
       "base": "build-toolchains.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/hostIntegration", "value": "sbt" }],
-      "expectedCode": "plugin.integration.unsupported"
+      "expectedCode": "plugin.integration.unsupported",
+      "coreOnly": "host"
     },
     {
       "name": "option arguments placed twice",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/tasks/0/arguments", "value": ["build", "${optionArguments}", "${optionArguments:release}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "option arguments name an undeclared option",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/tasks/2/arguments", "value": ["clean", "${optionArguments:profile}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "target variable without its guard",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/test/arguments", "value": ["test", "${target.name}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "test case variable without its guard",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/test/arguments", "value": ["test", "--", "${test.case}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "test variables outside a test command",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/tasks/0/arguments", "value": ["build", "${test.case}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "user arguments in a model command",
       "base": "build-command-stdout.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/model/arguments", "value": ["list", "-json", "${userArguments}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "output file without the file channel",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "remove", "path": "/buildSystems/0/model/output" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "file channel without the output file",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/model/arguments", "value": ["-q", "litheModel"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "plugin directory in a task",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/tasks/1/arguments", "value": ["--init-script", "${pluginDir}/x.gradle", "build"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "user arguments required but never placed",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/tasks/2/arguments", "value": ["tasks"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "run entries from a task that is not a model template",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/run/0/fromTasks/templates", "value": ["build"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "runtime minimum version with a command candidate but no probe",
@@ -444,13 +484,15 @@
       "name": "runtime executable without its dependency",
       "base": "build-command-stdout.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/invocation/runtimeDependencies", "value": [] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "environment executable not declared as an input",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/invocation/environmentInputs", "value": [] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "project-file executable leaves the root",
@@ -462,7 +504,8 @@
       "name": "version pattern without a capture group",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/invocation/version/pattern", "value": "cargo \\d+" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "regex"
     },
     {
       "name": "minimum version without a probe",
@@ -573,7 +616,8 @@
       "name": "diagnostic capture group beyond the pattern",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/diagnostics/patterns/0/message", "value": 9 }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "regex"
     },
     {
       "name": "option environment name is not uppercase",
@@ -597,19 +641,22 @@
       "name": "provider that no source uses",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/provider", "value": { "launch": { "kind": "systemCommand", "commands": ["gradle-provider"] }, "executesProjectCode": true, "mayUseNetwork": true } }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "provider source without a provider",
       "base": "build-provider.plugin.json",
       "edits": [{ "op": "remove", "path": "/buildSystems/0/provider" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "shared provider names a language without a language server",
       "base": "build-provider-language-server.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/provider/languageServer", "value": "erlang" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "reference"
     },
     {
       "name": "provider mixes the shared and own forms",
@@ -627,7 +674,8 @@
       "name": "own provider without the language server permission",
       "base": "build-provider.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": ["process.build"] }],
-      "expectedCode": "plugin.permission.undeclared"
+      "expectedCode": "plugin.permission.undeclared",
+      "coreOnly": "permission"
     },
     {
       "name": "provider entry leaves the package",
@@ -639,13 +687,15 @@
       "name": "provider runtime tool not listed in requiresTools",
       "base": "build-provider.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/provider/launch/tool", "value": "go" }],
-      "expectedCode": "plugin.runtime.undeclared"
+      "expectedCode": "plugin.runtime.undeclared",
+      "coreOnly": "reference"
     },
     {
       "name": "provider argument names an undeclared setting",
       "base": "build-provider.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/provider/arguments", "value": ["--heap=${setting:missing}"] }],
-      "expectedCode": "plugin.template.invalid"
+      "expectedCode": "plugin.template.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "provider dependencies of a target",
@@ -700,18 +750,20 @@
     },
     {"name": "capability version 3 is not defined", "base": "build-static-file.plugin.json", "edits": [{"op": "set", "path": "/requires/buildSystems", "value": 3}], "expectedCode": "plugin.api.unsupported", "expectedField": "requires.buildSystems"},
     {"name": "languageServers capability version 2 is not defined", "base": "language-packaged-server.plugin.json", "edits": [{"op": "set", "path": "/requires/languageServers", "value": 2}], "expectedCode": "plugin.api.unsupported", "expectedField": "requires.languageServers"},
-    {"name": "executesProjectCode needs languageServers 1", "base": "language-packaged-server.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/executesProjectCode", "value": false}], "expectedCode": "plugin.manifest.invalid", "expectedField": "requires.languageServers"},
+    {"name": "executesProjectCode needs languageServers 1", "base": "language-packaged-server.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/executesProjectCode", "value": false}], "expectedCode": "plugin.manifest.invalid", "expectedField": "requires.languageServers", "coreOnly": "requires"},
     {
       "name": "used capability missing from requires",
       "base": "build-provider-language-server.plugin.json",
       "edits": [{ "op": "remove", "path": "/requires/languageServers" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "requires lists an unused capability",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/requires/ui", "value": 0 }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {"name": "serverProcess is not a capability", "base": "language-packaged-server.plugin.json", "edits": [{"op": "set", "path": "/requires/serverProcess", "value": 0}], "expectedCode": "plugin.api.unsupported", "expectedField": "requires.serverProcess"},
     {"name": "executableResolution is not a capability", "base": "language-packaged-server.plugin.json", "edits": [{"op": "set", "path": "/requires/executableResolution", "value": 0}], "expectedCode": "plugin.api.unsupported", "expectedField": "requires.executableResolution"},
@@ -719,19 +771,22 @@
       "name": "own provider without buildProviders capability",
       "base": "build-provider.plugin.json",
       "edits": [{ "op": "remove", "path": "/requires/buildProviders" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "shared provider without buildProviders capability",
       "base": "build-provider-language-server.plugin.json",
       "edits": [{ "op": "remove", "path": "/requires/buildProviders" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "template build lists unused buildProviders capability",
       "base": "build-static-file.plugin.json",
       "edits": [{ "op": "set", "path": "/requires/buildProviders", "value": 0 }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "UI window shows neither text nor web content",
@@ -743,7 +798,8 @@
       "name": "UI web content needs its permission",
       "base": "web-panel.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": ["ui.contribute"] }],
-      "expectedCode": "plugin.permission.undeclared"
+      "expectedCode": "plugin.permission.undeclared",
+      "coreOnly": "permission"
     },
     {
       "name": "UI window shows text and web content",
@@ -800,6 +856,13 @@
       "expectedCode": "plugin.manifest.invalid"
     },
     {
+      "name": "a tree option has no icon",
+      "base": "build-static-file.plugin.json",
+      "edits": [{ "op": "set", "path": "/buildSystems/0/options/1/presentation", "value": "tree" }, { "op": "set", "path": "/buildSystems/0/options/1/icon", "value": {"host": "settings"} }],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "buildSystems[0].options[1].icon"
+    },
+    {
       "name": "task category deeper than four headings",
       "base": "build-command-output-file.plugin.json",
       "edits": [{ "op": "set", "path": "/buildSystems/0/tasks/0/category", "value": ["a", "b", "c", "d", "e"] }],
@@ -815,7 +878,8 @@
       "name": "backend needs its capability in requires",
       "base": "backend.plugin.json",
       "edits": [{ "op": "remove", "path": "/requires/backend" }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "requires"
     },
     {
       "name": "backend capability version this Core does not know",
@@ -827,19 +891,22 @@
       "name": "backend needs the backend.launch permission",
       "base": "backend.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": ["credentials.store", "ui.contribute", "ui.web"] }],
-      "expectedCode": "plugin.permission.undeclared"
+      "expectedCode": "plugin.permission.undeclared",
+      "coreOnly": "permission"
     },
     {
       "name": "backend serves only web pages",
       "base": "backend.plugin.json",
       "edits": [{ "op": "remove", "path": "/ui/toolWindows/0/web" }, { "op": "set", "path": "/ui/toolWindows/0/text", "value": "No page" }, { "op": "set", "path": "/requires/ui", "value": 0 }, { "op": "set", "path": "/permissions", "value": ["backend.launch", "credentials.store", "ui.contribute"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "backend is not bound to a workspace",
       "base": "backend.plugin.json",
       "edits": [{ "op": "set", "path": "/backend/arguments", "value": ["--cache", "${workspaceStateDir}"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "template"
     },
     {
       "name": "backend launch stays inside the package",
@@ -857,19 +924,22 @@
       "name": "credentials.store without a backend",
       "base": "backend.plugin.json",
       "edits": [{ "op": "remove", "path": "/backend" }, { "op": "set", "path": "/requires", "value": {"ui": 0} }, { "op": "set", "path": "/permissions", "value": ["credentials.store", "ui.contribute", "ui.web"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "permission"
     },
     {
       "name": "backend still needs a way to start",
       "base": "backend-workspace.plugin.json",
       "edits": [{ "op": "set", "path": "/activationEvents", "value": [] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "activation"
     },
     {
       "name": "workspace.metadata without a backend",
       "base": "backend.plugin.json",
       "edits": [{ "op": "remove", "path": "/backend" }, { "op": "set", "path": "/requires", "value": {"ui": 0} }, { "op": "set", "path": "/permissions", "value": ["ui.contribute", "ui.web", "workspace.metadata"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "permission"
     },
     {
       "name": "backend does not start on every launch",
@@ -881,27 +951,28 @@
       "name": "backend is one process for every workspace",
       "base": "backend-workspace.plugin.json",
       "edits": [{ "op": "set", "path": "/backend/arguments", "value": ["--cache", "${workspaceStateDir}"] }],
-      "expectedCode": "plugin.manifest.invalid"
+      "expectedCode": "plugin.manifest.invalid",
+      "coreOnly": "template"
     },
     {"name": "a grammar names a known engine", "base": "language-grammar.plugin.json", "edits": [{"op": "set", "path": "/languages/0/grammar/kind", "value": "monarch"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a grammar file stays in the package", "base": "language-grammar.plugin.json", "edits": [{"op": "set", "path": "/languages/0/grammar/path", "value": "../http.tmLanguage.json"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a comment delimiter is one short line", "base": "language-grammar.plugin.json", "edits": [{"op": "set", "path": "/languages/0/configuration/lineComment", "value": "#\n"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "a runtime tool must be listed in requiresTools", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/requiresTools", "value": ["other-tool"]}], "expectedCode": "plugin.runtime.undeclared"},
-    {"name": "a runtime tool needs a requiresTools list", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "remove", "path": "/requiresTools"}], "expectedCode": "plugin.runtime.undeclared"},
+    {"name": "a runtime tool must be listed in requiresTools", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/requiresTools", "value": ["other-tool"]}], "expectedCode": "plugin.runtime.undeclared", "coreOnly": "reference"},
+    {"name": "a runtime tool needs a requiresTools list", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "remove", "path": "/requiresTools"}], "expectedCode": "plugin.runtime.undeclared", "coreOnly": "reference"},
     {"name": "a required tool is a tool-definition ID", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/requiresTools", "value": ["Interpreter"]}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a step filter argument is a DAP name", "base": "debug-adapter-features.plugin.json", "edits": [{"op": "set", "path": "/debugAdapters/0/features/stepFilters/argument", "value": "step filters"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a hot code replace request is a DAP name", "base": "debug-adapter-features.plugin.json", "edits": [{"op": "set", "path": "/debugAdapters/0/features/hotCodeReplace/request", "value": "1reload"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "an output link pattern must compile", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/outputLinkMatchers/0/pattern", "value": "File ("}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "an output link without a resolver captures a path", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/outputLinkMatchers/0/pattern", "value": "File (?P<name>.+)"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "debug.start needs a declared adapter", "base": "backend-workspace.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "debug.start"]}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "an output link pattern must compile", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/outputLinkMatchers/0/pattern", "value": "File ("}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "regex"},
+    {"name": "an output link without a resolver captures a path", "base": "tool-reference-launch.plugin.json", "edits": [{"op": "set", "path": "/outputLinkMatchers/0/pattern", "value": "File (?P<name>.+)"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "regex"},
+    {"name": "debug.start needs a declared adapter", "base": "backend-workspace.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "debug.start"]}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "permission"},
     {"name": "a backend launch needs a backend", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "remove", "path": "/backend"}, {"op": "remove", "path": "/requires/backend"}, {"op": "set", "path": "/permissions", "value": ["languageServer.launch", "languageServer.request"]}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a backend launch takes its arguments from the answer", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/arguments", "value": ["--stdio"]}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a backend launch function is a function ID", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/launch/function", "value": "Resolve Launch"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a backend launch timeout stays in range", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/launch/timeoutMilliseconds", "value": 100}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "request methods need the request permission", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "languageServer.launch"]}], "expectedCode": "plugin.permission.undeclared"},
-    {"name": "the request permission needs a server to reach", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "remove", "path": "/languageServers/0/requestMethods"}, {"op": "remove", "path": "/languageServers/0/commands"}, {"op": "remove", "path": "/languageServers/0/serializedCommands"}, {"op": "remove", "path": "/languageServers/0/forwardNotifications"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "request methods need the request permission", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "languageServer.launch"]}], "expectedCode": "plugin.permission.undeclared", "coreOnly": "permission"},
+    {"name": "the request permission needs a server to reach", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "remove", "path": "/languageServers/0/requestMethods"}, {"op": "remove", "path": "/languageServers/0/commands"}, {"op": "remove", "path": "/languageServers/0/serializedCommands"}, {"op": "remove", "path": "/languageServers/0/forwardNotifications"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "permission"},
     {"name": "executeCommand needs a command list", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "remove", "path": "/languageServers/0/commands"}, {"op": "remove", "path": "/languageServers/0/serializedCommands"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "a serialized command is a listed command", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/serializedCommands", "value": ["build-reset"]}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "a serialized command is a listed command", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/serializedCommands", "value": ["build-reset"]}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "reference"},
     {"name": "a request method is listed once", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/requestMethods", "value": ["workspace/executeCommand", "workspace/executeCommand"]}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a backend cannot send what the host sends", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/requestMethods", "value": ["textDocument/didOpen", "workspace/executeCommand"]}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a backend cannot forward protocol plumbing", "base": "language-server-backend-launch.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/forwardNotifications", "value": ["$/progress"]}], "expectedCode": "plugin.manifest.invalid"},
@@ -916,40 +987,40 @@
     {"name": "an export names a context Lithe knows", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/0/context", "value": "remote"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "an export is an object, not a bare function ID", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/0", "value": "document.format"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "an export version is a positive integer", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/0/version", "value": 0}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "a function is exported once", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/1/id", "value": "document.format"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "a function is exported once", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/1/id", "value": "document.format"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "unique"},
     {"name": "an exported function ID is lowerCamelCase segments", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/0/id", "value": "Document.Format"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a call states the contract version it was written for", "base": "plugin-functions-caller.plugin.json", "edits": [{"op": "remove", "path": "/pluginFunctions/calls/0/version"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a call never names the provider plugin", "base": "plugin-functions-caller.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/calls/0/pluginID", "value": "dev.lithe.fixture.functionexporter"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "pluginFunctions lists an export or a call", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions", "value": {}}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "pluginFunctions is listed in requires", "base": "plugin-functions-caller.plugin.json", "edits": [{"op": "remove", "path": "/requires/pluginFunctions"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "requires lists pluginFunctions only when the manifest uses it", "base": "plugin-functions-caller.plugin.json", "edits": [{"op": "remove", "path": "/pluginFunctions"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "editor providers read the documents they answer for", "base": "editor-providers.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "editor.providers", "workspace.metadata"]}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "requires lists pluginFunctions only when the manifest uses it", "base": "plugin-functions-caller.plugin.json", "edits": [{"op": "remove", "path": "/pluginFunctions"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "requires"},
+    {"name": "editor providers read the documents they answer for", "base": "editor-providers.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "editor.providers", "workspace.metadata"]}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "permission"},
     {"name": "a tool field names a tool definition ID", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/fields/0/tool", "value": "Python Interpreter"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a tool field names a tool", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "remove", "path": "/projectGenerators/0/fields/0/tool"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a tool field minimum version is dotted numbers", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/fields/0/minimumVersion", "value": "latest"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a tool field is pinned to a known scope", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/fields/0/pinAs", "value": "workspace"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "the host chooses a tool field's initial installation", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/fields/0/default", "value": "/usr/bin"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "only a tool field has an executable", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/steps/1/arguments/2", "value": "${field.venv.executable}"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "only a tool field has an executable", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/steps/1/arguments/2", "value": "${field.venv.executable}"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "template"},
     {"name": "a tool property needs a tool field", "base": "project-generator-tool-field.plugin.json", "edits": [{"op": "set", "path": "/projectGenerators/0/fields/1/tool", "value": "python"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "an installed command is one a systemCommand launch names", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/commands", "value": ["unknown-ls"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].commands[0]"},
+    {"name": "an installed command is one a systemCommand launch names", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/commands", "value": ["unknown-ls"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].commands[0]", "coreOnly": "reference"},
     {"name": "an installed command is a bare command name", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/commands", "value": ["bin/sample-ls"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].commands[0]"},
-    {"name": "one command has one installer", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/1/commands", "value": ["sample-ls"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[1].commands[0]"},
-    {"name": "installer IDs are unique", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/1/id", "value": "sample-ls"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[1].id"},
-    {"name": "the installing tool is listed in requiresTools", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/tool", "value": "other"}], "expectedCode": "plugin.runtime.undeclared", "expectedField": "commandInstallers[0].tool"},
+    {"name": "one command has one installer", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/1/commands", "value": ["sample-ls"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[1].commands[0]", "coreOnly": "unique"},
+    {"name": "installer IDs are unique", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/1/id", "value": "sample-ls"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[1].id", "coreOnly": "unique"},
+    {"name": "the installing tool is listed in requiresTools", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/tool", "value": "other"}], "expectedCode": "plugin.runtime.undeclared", "expectedField": "commandInstallers[0].tool", "coreOnly": "reference"},
     {"name": "an installer minimum version is dotted numbers", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/minimumVersion", "value": "latest"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "installer arguments are literal", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/arguments", "value": ["install", "${installDirectory}"]}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].arguments[1]"},
+    {"name": "installer arguments are literal", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/arguments", "value": ["install", "${installDirectory}"]}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].arguments[1]", "coreOnly": "template"},
     {"name": "an installer declares at least one target", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/1/targets", "value": {}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[1].targets"},
-    {"name": "a managed target passes the install directory", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/managed", "value": {"environment": {"BUILDER_BIN": "/opt/builder/bin"}}}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].targets.managed"},
-    {"name": "a managed target uses only installDirectory", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/managed/environment/BUILDER_BIN", "value": "${workspaceFolder}"}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].targets.managed.environment.BUILDER_BIN"},
+    {"name": "a managed target passes the install directory", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/managed", "value": {"environment": {"BUILDER_BIN": "/opt/builder/bin"}}}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].targets.managed", "coreOnly": "template"},
+    {"name": "a managed target uses only installDirectory", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/managed/environment/BUILDER_BIN", "value": "${workspaceFolder}"}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].targets.managed.environment.BUILDER_BIN", "coreOnly": "template"},
     {"name": "an installer environment name is uppercase", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/managed/environment", "value": {"builder_bin": "${installDirectory}"}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].targets.managed.environment.builder_bin"},
     {"name": "the command directory stays inside the install directory", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/1/targets/managed/commandDirectory", "value": "../bin"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[1].targets.managed.commandDirectory"},
-    {"name": "toolDefault values are literal", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/toolDefault/environment", "value": {"BUILDER_BIN": "${installDirectory}"}}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].targets.toolDefault.environment.BUILDER_BIN"},
+    {"name": "toolDefault values are literal", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/toolDefault/environment", "value": {"BUILDER_BIN": "${installDirectory}"}}], "expectedCode": "plugin.template.invalid", "expectedField": "commandInstallers[0].targets.toolDefault.environment.BUILDER_BIN", "coreOnly": "template"},
     {"name": "a directory probe passes arguments", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/toolDefault/directory/0/arguments", "value": []}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].targets.toolDefault.directory[0].arguments"},
     {"name": "an appended probe path stays below the printed directory", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/targets/toolDefault/directory/1/append", "value": "../bin"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].targets.toolDefault.directory[1].append"},
     {"name": "an installation times out within an hour", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/timeoutSeconds", "value": 0}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].timeoutSeconds"},
     {"name": "an installer states whether it uses the network", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers/0/mayUseNetwork"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "command installers need commands.install", "base": "command-installer.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["debug.launch", "languageServer.launch"]}], "expectedCode": "plugin.permission.undeclared", "expectedField": "permissions"},
-    {"name": "commands.install needs a command installer", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "commands.install needs a command installer", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "requires"},
     {"name": "commandInstallers is listed in requires", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/requires/commandInstallers"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a tool installer names its tool", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers/0/tool"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].tool"},
     {"name": "a tool installer lists its arguments", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers/0/arguments"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].arguments"},
@@ -966,10 +1037,10 @@
     {"name": "a download names its upstream version", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/version", "value": ""}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.version"},
     {"name": "a download declares at least one archive", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts", "value": []}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts"},
     {"name": "a download archive targets a supported platform", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/1/os", "value": "freebsd"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[1]"},
-    {"name": "a download declares one archive per platform", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/2/os", "value": "macos"}, {"op": "set", "path": "/commandInstallers/0/download/artifacts/2/arch", "value": "arm64"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[2]"},
+    {"name": "a download declares one archive per platform", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/2/os", "value": "macos"}, {"op": "set", "path": "/commandInstallers/0/download/artifacts/2/arch", "value": "arm64"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[2]", "coreOnly": "unique"},
     {"name": "a download archive uses HTTPS", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/0/url", "value": "http://downloads.example.org/sample-lldb.zip"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[0].url"},
     {"name": "a download mirror uses HTTPS", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/0/mirrors", "value": ["http://mirror.example.net/sample-lldb.zip"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[0].mirrors[0]"},
-    {"name": "a download mirror differs from the primary URL", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/0/mirrors", "value": ["https://downloads.example.org/sample-lldb/1.2.3/sample-lldb-darwin-arm64.zip"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[0].mirrors[0]"},
+    {"name": "a download mirror differs from the primary URL", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/0/mirrors", "value": ["https://downloads.example.org/sample-lldb/1.2.3/sample-lldb-darwin-arm64.zip"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[0].mirrors[0]", "coreOnly": "unique"},
     {"name": "a download archive pins its SHA-256 digest", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/0/sha256", "value": "2f114a99"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[0].sha256"},
     {"name": "a download archive is zip or tar.gz", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/0/archive", "value": "7z"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[0].archive"},
     {"name": "a download strip prefix stays inside the archive", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/download/artifacts/1/stripPrefix", "value": "../sample-lldb"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].download.artifacts[1].stripPrefix"},
@@ -977,9 +1048,9 @@
     {"name": "agents need agents.run", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.native", "agents.sessions.read", "agents.usage.read", "backend.launch"]}], "expectedCode": "plugin.permission.undeclared", "expectedField": "permissions"},
     {"name": "a native agent needs agents.native", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.run", "agents.sessions.read", "agents.usage.read", "backend.launch"]}], "expectedCode": "plugin.permission.undeclared", "expectedField": "permissions"},
     {"name": "session sources need agents.sessions.read", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.native", "agents.run", "agents.usage.read", "backend.launch"]}], "expectedCode": "plugin.permission.undeclared", "expectedField": "permissions"},
-    {"name": "agents.native without a native agent", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.native", "agents.run"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions"},
-    {"name": "agents.sessions.read without a session source", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.run", "agents.sessions.read"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions"},
-    {"name": "an agent runs one of the required tools", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/tool", "value": "other-agent"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].tool"},
+    {"name": "agents.native without a native agent", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.native", "agents.run"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions", "coreOnly": "permission"},
+    {"name": "agents.sessions.read without a session source", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.run", "agents.sessions.read"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions", "coreOnly": "permission"},
+    {"name": "an agent runs one of the required tools", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/tool", "value": "other-agent"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].tool", "coreOnly": "reference"},
     {"name": "an agent ID is lowercase", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/id", "value": "Example"}, {"op": "set", "path": "/activationEvents", "value": ["onAgent:Example"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].id"},
     {"name": "an agent ID does not end with a hyphen", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/id", "value": "example-"}, {"op": "set", "path": "/activationEvents", "value": ["onAgent:example-"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].id"},
     {"name": "an agent display name has no surrounding spaces", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/displayName", "value": " Example"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].displayName"},
@@ -997,15 +1068,15 @@
     {"name": "a session include pattern stays in the root", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/include", "value": ["../**/*.jsonl"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].sessionSources[0].include[0]"},
     {"name": "a session source format is jsonLines", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/format", "value": "json"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a native agent needs a backend", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/backend"}, {"op": "remove", "path": "/requires/backend"}, {"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.native", "agents.run", "agents.sessions.read", "agents.usage.read"]}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "a backend agent declares onAgent", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": []}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents"},
-    {"name": "a terminal-only agent declares no onAgent", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": ["onAgent:example"]}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents"},
+    {"name": "a backend agent declares onAgent", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": []}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents", "coreOnly": "activation"},
+    {"name": "a terminal-only agent declares no onAgent", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": ["onAgent:example"]}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents", "coreOnly": "activation"},
     {"name": "configuration needs agents.configuration", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.native", "agents.run", "agents.sessions.read", "agents.usage.read", "backend.launch"]}], "expectedCode": "plugin.permission.undeclared", "expectedField": "permissions"},
-    {"name": "agents.configuration without a configuration", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.run"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions"},
+    {"name": "agents.configuration without a configuration", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.run"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions", "coreOnly": "permission"},
     {"name": "a configuration declares something", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration", "value": {}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration"},
     {"name": "a configuration path starts with a variable", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/instructions/roots", "value": ["/etc/INSTRUCTIONS.md"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.instructions.roots[0]"},
     {"name": "a configuration path names something below its variable", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/skills/roots", "value": ["${userHome}"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.skills.roots[0]"},
     {"name": "a configuration path does not leave its variable", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/files/0/roots", "value": ["${userHome}/../config.json"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.files[0].roots[0]"},
-    {"name": "a configuration file is declared once", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/files", "value": [{"id": "main", "roots": ["${userHome}/.example/a.json"]}, {"id": "main", "roots": ["${userHome}/.example/b.json"]}]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.files[1].id"},
+    {"name": "a configuration file is declared once", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/files", "value": [{"id": "main", "roots": ["${userHome}/.example/a.json"]}, {"id": "main", "roots": ["${userHome}/.example/b.json"]}]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.files[1].id", "coreOnly": "unique"},
     {"name": "configuration files need a read function", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/edit"}, {"op": "remove", "path": "/agents/0/configuration/read"}, {"op": "remove", "path": "/agents/0/configuration/providers"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.read"},
     {"name": "providers are read from configuration files", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/edit"}, {"op": "remove", "path": "/agents/0/configuration/read"}, {"op": "set", "path": "/agents/0/configuration/files", "value": []}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers"},
     {"name": "a usage declaration declares a feature", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/usage", "value": {"customPrices": false}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].usage"},
@@ -1024,14 +1095,14 @@
     {"name": "a providers probe function declares its probes", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/providers/probes"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.probes"},
     {"name": "provider probes need a probe function", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/providers/probe"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.probe"},
     {"name": "a provider probe is a contract probe", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/providers/probes", "value": ["fetchModels", "ping"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.probes[1]"},
-    {"name": "provider headers are saved only where the CLI keeps the list", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/providers/listKeptBy", "value": "lithe"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.editsHeaders"},
+    {"name": "provider headers are saved only where the CLI keeps the list", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/providers/listKeptBy", "value": "lithe"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.editsHeaders", "coreOnly": "comparison"},
     {"name": "hook events need a read function", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/edit"}, {"op": "remove", "path": "/agents/0/configuration/read"}, {"op": "remove", "path": "/agents/0/configuration/mcpServers"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks"},
     {"name": "hooks declare at least one portable event", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events", "value": {}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events"},
     {"name": "a portable hook event is a contract event", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/turn-start", "value": {"event": "TurnStarted"}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events"},
     {"name": "a CLI hook event is letters, digits and underscores", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/turn-end/event", "value": "turn-ended"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events.turn-end.event"},
-    {"name": "two portable events never share a CLI event", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/prompt-submit", "value": {"event": "TurnEnded"}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events.turn-end.event"},
+    {"name": "two portable events never share a CLI event", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/prompt-submit", "value": {"event": "TurnEnded"}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events.turn-end.event", "coreOnly": "unique"},
     {"name": "a hook matcher is one its event takes", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/before-tool/matchers/resume", "value": "resumed"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events.before-tool.matchers"},
-    {"name": "two hook matchers never share a CLI matcher", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/after-tool/matchers/edit", "value": "shell_exec"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events.after-tool.matchers.shell"},
+    {"name": "two hook matchers never share a CLI matcher", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/after-tool/matchers/edit", "value": "shell_exec"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events.after-tool.matchers.shell", "coreOnly": "unique"},
     {"name": "document directories need a read function", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/edit"}, {"op": "remove", "path": "/agents/0/configuration/read"}, {"op": "remove", "path": "/agents/0/configuration/mcpServers"}, {"op": "remove", "path": "/agents/0/configuration/hooks"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.subagents"},
     {"name": "a document extension has no leading dot", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/subagents/extension", "value": ".md"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.subagents.extension"},
     {"name": "a document extension is lowercase", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/commands/extension", "value": "MD"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.commands.extension"},
