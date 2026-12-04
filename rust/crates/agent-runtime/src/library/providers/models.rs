@@ -28,7 +28,8 @@ use super::super::{
 };
 use super::{
     check_level_value, check_model_ids, declaration, invalid_change, log_change, not_declared,
-    prepared_change, unknown_model, writes_model_menu, ProviderChange, ProvidersSnapshot,
+    prepared_change, unknown_model, writes_model_menu, Applied, Named, ProviderChange,
+    ProvidersSnapshot,
 };
 use crate::catalog::CatalogAgent;
 use crate::Runtime;
@@ -273,9 +274,14 @@ impl Library {
         let request: ShowRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;
-        let outcome = self.show_models_checked(runtime, &agent, request.show, request.hide);
+        let outcome = self
+            .show_models_checked(runtime, &agent, request.show, request.hide)
+            .map(|changed| Applied {
+                changed,
+                ..Applied::default()
+            });
         log_change(&agent, "showModels", started, &outcome);
-        outcome.map(|changed| json!({ "changed": changed }))
+        outcome.map(|applied| applied.answer())
     }
 
     fn show_models_checked(
@@ -420,7 +426,7 @@ impl Library {
         let agent = configurable_agent(runtime, &request.agent)?;
         let outcome = self.apply_model_settings_checked(runtime, &agent, request.settings);
         log_change(&agent, "applyModelSettings", started, &outcome);
-        outcome.map(|changed| json!({ "changed": changed }))
+        outcome.map(|applied| applied.answer())
     }
 
     fn apply_model_settings_checked(
@@ -428,28 +434,35 @@ impl Library {
         runtime: &Runtime,
         agent: &CatalogAgent,
         settings: ModelSettings,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<Applied, CoreError> {
         settings.check()?;
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         let config = self.config()?;
         let paths = agent_paths(&config, configuration);
         let snapshot = self.read_and_remember(runtime, agent, &paths)?;
+        // An effort or speed the settings give is the user's, also when it
+        // is the one in use and so no change carries it: Core never
+        // replaces it with the new model's default.
+        let named = Named {
+            effort: settings.effort.is_some(),
+            speed: settings.speed.is_some(),
+        };
         // Every change is checked before the first is made, so a refused
         // one leaves the configuration as it was.
         let changes = settings.selection_changes(&snapshot);
         for (op, change) in &changes {
-            prepared_change(declared, op, change.clone())?.check_against(
-                &snapshot,
-                declared.list_kept_by,
-                &[],
-            )?;
+            let mut prepared = prepared_change(declared, op, change.clone())?;
+            // Checked as it will be made; the change below carries the
+            // same defaults again and answers them.
+            prepared.carry_defaults(&snapshot, declared, named);
+            prepared.check_against(&snapshot, declared.list_kept_by, &[])?;
         }
-        let mut changed = false;
+        let mut applied = Applied::default();
         for (op, change) in changes {
-            changed |= self.apply_providers_checked(runtime, agent, op, change)?;
+            applied.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
         }
         let hidden = settings.hidden;
-        changed |= self.change_hidden(runtime, agent, |_, _| Ok(hidden))?;
-        Ok(changed)
+        applied.changed |= self.change_hidden(runtime, agent, |_, _| Ok(hidden))?;
+        Ok(applied)
     }
 }

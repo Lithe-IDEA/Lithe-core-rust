@@ -1,5 +1,5 @@
 {
-  "description": "The models a plugin lists for an agent in its providers read answer (configuration.providers, plan API-45). `answer` is what the plugin's read function returns; `hidden` the models the user hid in Lithe's pickers; `view` the model fields of the agent's entry in agentProviders.read, each listed model with `shown`; `refusals` changes agentProviders.apply refuses against this answer, with their codes. The agent declares setModel, setEffort and setSpeed.",
+  "description": "The models a plugin lists for an agent in its providers read answer (configuration.providers, plan API-45). `answer` is what the plugin's read function returns; `hidden` the models the user hid in Lithe's pickers; `view` the model fields of the agent's entry in agentProviders.read, each listed model with `shown`; `refusals` changes agentProviders.apply refuses against this answer, with their codes; `replacements` changes it makes from this answer, each with the change Core hands the plugin's edit function (`edit`) and the answer of agentProviders.apply (`result`), whose `replaced` lists the effort and speed Core replaced with the new model's defaults. The agent declares setModel, setEffort and setSpeed.",
   "operations": ["setModel", "setEffort", "setSpeed"],
   "answer": {
     "format": "litheAgentProviders",
@@ -88,8 +88,20 @@
     { "change": { "op": "setModel", "model": "model-d" }, "code": "agentProviders.unknownModel" },
     { "change": { "op": "setEffort", "effort": "max" }, "code": "agentProviders.unknownEffort" },
     { "change": { "op": "setSpeed", "speed": "turbo" }, "code": "agentProviders.unknownSpeed" },
-    { "change": { "op": "setModel", "model": "model-b" }, "code": "agentProviders.unsupportedCombination" },
+    { "change": { "op": "setModel", "model": "model-b", "effort": "high" }, "code": "agentProviders.unsupportedCombination" },
     { "change": { "op": "setModel", "model": "model-b", "effort": "low", "speed": "fast" }, "code": "agentProviders.unsupportedCombination" },
     { "change": { "op": "setModelMenu", "models": ["model-a"] }, "code": "agentProviders.invalidChange" }
+  ],
+  "replacements": [
+    {
+      "change": { "op": "setModel", "model": "model-b" },
+      "edit": { "op": "setModel", "model": "model-b", "effort": "low" },
+      "result": { "changed": true, "replaced": { "effort": { "from": "high", "to": "low" } } }
+    },
+    {
+      "change": { "op": "setModel", "model": "model-b", "effort": "medium" },
+      "edit": { "op": "setModel", "model": "model-b", "effort": "medium" },
+      "result": { "changed": true }
+    }
   ]
 }

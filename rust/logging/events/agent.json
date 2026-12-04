@@ -546,6 +546,16 @@
           "type": "duration",
           "required": true,
           "description": "Milliseconds the command took, including plugin calls"
+        },
+        "effort_replaced": {
+          "type": "bool",
+          "required": false,
+          "description": "Present and true when a setModel or applyModelSettings replaced the reasoning effort in use, which the new model does not take, with the new model's default"
+        },
+        "speed_replaced": {
+          "type": "bool",
+          "required": false,
+          "description": "Present and true when a setModel or applyModelSettings replaced the speed in use, which the new model does not take, with the new model's default"
         }
       },
       "rate": 60,

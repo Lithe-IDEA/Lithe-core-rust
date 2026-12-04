@@ -698,7 +698,10 @@ way, with the same 10 seconds and the same `agents.configuration` permission:
   file at `staging` and answers
   `{format: "litheAgentProvidersEdit", version: 0, changed}`.
 - `setModel` may carry `effort` and `speed`, beside `setEffort` and
-  `setSpeed`. A plugin that declares `setModelMenu` receives
+  `setSpeed`. Core also puts them in itself when the effort or speed in
+  use is one the new model does not list: it carries the new model's
+  `defaultEffort` or `defaultSpeed`. Without a listed default such a model
+  change is refused. A plugin that declares `setModelMenu` receives
   `{op: "setModelMenu", models}` from Core, never from the host, with the
   listed models Lithe shows, and writes them into the CLI's own menu.
 - Keys are write-only: a `change` may carry a `key` (or `clearKey`) for

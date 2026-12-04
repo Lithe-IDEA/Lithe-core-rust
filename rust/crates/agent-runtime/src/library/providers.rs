@@ -29,7 +29,9 @@
 //! A plugin may also list the models an agent offers, with the reasoning
 //! efforts and speeds each takes. Core checks a change of model, effort or
 //! speed against that list, and keeps which listed models Lithe's pickers
-//! show (`models` module).
+//! show (`models` module). A model change that keeps an effort or speed the
+//! new model does not take carries the new model's default in its place,
+//! and the answer says what Core replaced.
 
 mod models;
 
@@ -44,7 +46,7 @@ use super::{
 };
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;
-use crate::{log, Runtime};
+use crate::{log, log_fields, Runtime};
 use lithe_plugin_agents::{
     ConfigurationDeclaration, ListKeptBy, ProvidersDeclaration, PROVIDER_OPERATIONS,
 };
@@ -250,9 +252,19 @@ struct CurrentLevel {
 impl CurrentLevel {
     /// Whether the CLI's own default sets it, so it follows the model.
     fn is_default(&self) -> bool {
+        self.layer_is(Layer::Default)
+    }
+
+    /// Whether an environment variable sets it, so a value written to a
+    /// file would not take effect.
+    fn is_environment(&self) -> bool {
+        self.layer_is(Layer::Environment)
+    }
+
+    fn layer_is(&self, layer: Layer) -> bool {
         self.source
             .as_ref()
-            .is_some_and(|source| source.layer == Layer::Default)
+            .is_some_and(|source| source.layer == layer)
     }
 }
 
@@ -737,7 +749,9 @@ impl ProvidersSnapshot {
     /// or speed the change sets is one the agent offers and, when the plugin
     /// lists the model in use after the change, one that model takes. A new
     /// model also takes the effort and speed the change keeps, unless the
-    /// CLI's default sets them or the model lists none of that kind.
+    /// CLI's default sets them or the model lists none of that kind. Runs
+    /// after [`ProviderChange::carry_defaults`], so a kept one Core could
+    /// replace with the new model's default is no longer kept here.
     fn check_selection(
         &self,
         model: Option<&str>,
@@ -923,6 +937,104 @@ enum Target {
     Profile,
 }
 
+/// The kinds of level a request names itself, whatever value it gives:
+/// Core never replaces them along with a model. `agentProviders.apply`
+/// names a kind by giving it in the change; `applyModelSettings` by giving
+/// it in the settings, also when it is the one in use and so is left out
+/// of the change.
+#[derive(Debug, Clone, Copy, Default)]
+struct Named {
+    effort: bool,
+    speed: bool,
+}
+
+/// One effort or speed Core replaced along with a model, by the IDs the
+/// CLI writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Replacement {
+    /// The one in use, which the new model does not take.
+    from: String,
+    /// The new model's default, which the change wrote instead.
+    to: String,
+}
+
+/// The effort and speed Core replaced with the new model's defaults along
+/// with a `setModel`, answered as `replaced` so the host can tell the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+struct Replaced {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<Replacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed: Option<Replacement>,
+}
+
+impl Replaced {
+    fn is_empty(&self) -> bool {
+        self.effort.is_none() && self.speed.is_none()
+    }
+}
+
+/// What a command that changes an agent's models or providers made.
+#[derive(Debug, Default)]
+struct Applied {
+    /// Whether anything changed; false when it already was as asked.
+    changed: bool,
+    /// What Core replaced along with a model; empty for any other change.
+    replaced: Replaced,
+}
+
+impl Applied {
+    /// Adds what a later change of the same command made.
+    fn absorb(&mut self, later: Applied) {
+        self.changed |= later.changed;
+        if later.replaced.effort.is_some() {
+            self.replaced.effort = later.replaced.effort;
+        }
+        if later.replaced.speed.is_some() {
+            self.replaced.speed = later.replaced.speed;
+        }
+    }
+
+    /// `{changed}`, with `replaced` when Core replaced an effort or speed.
+    fn answer(&self) -> Value {
+        let mut answer = json!({ "changed": self.changed });
+        if !self.replaced.is_empty() {
+            answer["replaced"] = json!(self.replaced);
+        }
+        answer
+    }
+}
+
+/// Sets `set` to the new model's `default` in place of the level in use,
+/// and answers the replacement, when all of these hold: the change does not
+/// give `set` and the kind is Core's to fill (`free`: the request does not
+/// name it and the agent declares the change of this kind); a level is in
+/// use that neither the CLI's default (which follows the model without a
+/// write) nor an environment variable (which would hide the write) sets;
+/// and the new model takes levels of this kind (`takes`), not the one in
+/// use, with `default` among them.
+fn carry_default(
+    set: &mut Option<String>,
+    free: bool,
+    current: Option<&CurrentLevel>,
+    takes: &[String],
+    default: Option<&str>,
+) -> Option<Replacement> {
+    if set.is_some() || !free {
+        return None;
+    }
+    let current = current.filter(|current| !current.is_default() && !current.is_environment())?;
+    let default = default.filter(|default| takes.iter().any(|took| took == default))?;
+    if takes.contains(&current.id) {
+        return None;
+    }
+    *set = Some(default.to_string());
+    Some(Replacement {
+        from: current.id.clone(),
+        to: default.to_string(),
+    })
+}
+
 impl ProviderChange {
     fn target(&self) -> Target {
         match self {
@@ -1019,6 +1131,47 @@ impl ProviderChange {
             Self::SetProfile { name } => check_name(name, "name"),
         };
         fields.map_err(|field| invalid_change(&format!("The change's {field} is invalid.")))
+    }
+
+    /// Lets a `setModel` that keeps an effort or speed the new model does
+    /// not take carry the new model's default in its place, in the same
+    /// change, so the plugin writes both at once (see [`carry_default`]).
+    /// Only a model the plugin lists has defaults to carry. Answers what it
+    /// replaced; any other change is left as it is.
+    fn carry_defaults(
+        &mut self,
+        snapshot: &ProvidersSnapshot,
+        declared: &ProvidersDeclaration,
+        named: Named,
+    ) -> Replaced {
+        let Self::SetModel {
+            model,
+            effort,
+            speed,
+        } = self
+        else {
+            return Replaced::default();
+        };
+        let Some(listed) = snapshot.listed(model) else {
+            return Replaced::default();
+        };
+        let declares = |op: &str| declared.operations.iter().any(|declared| declared == op);
+        Replaced {
+            effort: carry_default(
+                effort,
+                !named.effort && declares("setEffort"),
+                snapshot.effort.as_ref(),
+                &listed.efforts,
+                listed.default_effort.as_deref(),
+            ),
+            speed: carry_default(
+                speed,
+                !named.speed && declares("setSpeed"),
+                snapshot.speed.as_ref(),
+                &listed.speeds,
+                listed.default_speed.as_deref(),
+            ),
+        }
     }
 
     /// Refuses a change the current snapshot rules out, before the plugin
@@ -1580,24 +1733,37 @@ fn prepared_change(
 }
 
 /// Logs the outcome of one command that changes an agent's models or
-/// providers; `change` is the operation or the command's own name.
+/// providers; `change` is the operation or the command's own name. An
+/// effort or speed Core replaced along with a model is marked by kind,
+/// never by value.
 fn log_change(
     agent: &CatalogAgent,
     change: &str,
     started: Instant,
-    outcome: &Result<bool, CoreError>,
+    outcome: &Result<Applied, CoreError>,
 ) {
     match outcome {
-        Ok(changed) => log(
-            "agent.providers.change_applied",
-            [
-                ("plugin", json!(agent.plugin_id)),
-                ("agent", json!(agent.agent.id)),
-                ("change", json!(change)),
-                ("changed", json!(changed)),
-                ("duration_ms", json!(elapsed_ms(started))),
-            ],
-        ),
+        Ok(applied) => {
+            let replaced = [
+                ("effort_replaced", applied.replaced.effort.is_some()),
+                ("speed_replaced", applied.replaced.speed.is_some()),
+            ]
+            .into_iter()
+            .filter(|(_, replaced)| *replaced)
+            .map(|(field, replaced)| (field, json!(replaced)));
+            log_fields(
+                "agent.providers.change_applied",
+                [
+                    ("plugin", json!(agent.plugin_id)),
+                    ("agent", json!(agent.agent.id)),
+                    ("change", json!(change)),
+                    ("changed", json!(applied.changed)),
+                    ("duration_ms", json!(elapsed_ms(started))),
+                ]
+                .into_iter()
+                .chain(replaced),
+            );
+        }
         Err(error) => log(
             "agent.providers.change_failed",
             [
@@ -1771,25 +1937,31 @@ impl Library {
             .filter(|op| PROVIDER_OPERATIONS.contains(op))
             .unwrap_or("invalid")
             .to_string();
-        let outcome = self.apply_providers_checked(runtime, &agent, &op, request.change);
+        let outcome =
+            self.apply_providers_checked(runtime, &agent, &op, request.change, Named::default());
         log_change(&agent, &op, started, &outcome);
-        outcome.map(|changed| json!({ "changed": changed }))
+        outcome.map(|applied| applied.answer())
     }
 
+    /// Makes one change. A `setModel` first carries the new model's
+    /// defaults in place of an effort or speed it keeps that the new model
+    /// does not take, except the kinds `named` (see
+    /// [`ProviderChange::carry_defaults`]); the answer lists them.
     fn apply_providers_checked(
         &self,
         runtime: &Runtime,
         agent: &CatalogAgent,
         op: &str,
         change: Value,
-    ) -> Result<bool, CoreError> {
+        named: Named,
+    ) -> Result<Applied, CoreError> {
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         if op == MODEL_MENU_OPERATION {
             return Err(invalid_change(
                 "The CLI's model menu follows the models Lithe shows; change them with agentProviders.showModels.",
             ));
         }
-        let change = prepared_change(declared, op, change)?;
+        let mut change = prepared_change(declared, op, change)?;
         let kept_by = declared.list_kept_by;
 
         let config = self.config()?;
@@ -1800,16 +1972,25 @@ impl Library {
             ListKeptBy::Lithe => Some(saved::load(&config, &agent_key)?),
             ListKeptBy::Cli => None,
         };
+        // The carried defaults are checked and written like values the
+        // request gave.
+        let replaced = change.carry_defaults(&snapshot, declared, named);
         change.check_against(
             &snapshot,
             kept_by,
             saved_before.as_deref().unwrap_or_default(),
         )?;
+        let applied = |changed| Applied {
+            changed,
+            replaced: replaced.clone(),
+        };
         let Some(saved_before) = saved_before else {
             let params = json!(change);
-            return self.edit_providers(
-                runtime, agent, &config, &paths, &snapshot, &change, params, None,
-            );
+            return self
+                .edit_providers(
+                    runtime, agent, &config, &paths, &snapshot, &change, params, None,
+                )
+                .map(applied);
         };
 
         // Lithe keeps the list: the saved providers change first, and go
@@ -1866,7 +2047,7 @@ impl Library {
             // log-exempt: Same failure already recorded: this put-back follows the plugin edit failure returned below, which `apply` logs as agent.providers.change_failed and the request trace records; a list it cannot put back keeps the provider the user just saved, shown as saved.
             let _ = saved::store(&config, &agent_key, saved_before);
         }
-        edited.map(|changed| changed || listed)
+        edited.map(|changed| applied(changed || listed))
     }
 
     /// Hands `change` (as `params`, which may carry more than the change)

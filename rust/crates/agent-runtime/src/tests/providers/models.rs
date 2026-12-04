@@ -1,6 +1,7 @@
 //! The models a plugin lists for an agent: what Core accepts from it, which
 //! models Lithe's pickers show, the checks of a model, effort or speed
-//! change, the CLI's own model menu and the settings as one group.
+//! change, the defaults a model change carries, the CLI's own model menu and
+//! the settings as one group.
 
 use super::*;
 
@@ -27,13 +28,21 @@ fn catalog() -> Value {
 
 /// `providers.read` of a CLI that keeps its model, effort, speed and model
 /// menu in `main`. Without a menu in the file the CLI's menu lists every
-/// model.
+/// model. A value in the file's `env` table stands for an environment
+/// variable that sets it, which wins over the file.
 fn models_read(params: &Value, catalog: &Value) -> Value {
     let config = read_json(Path::new(params["files"][0]["path"].as_str().unwrap()));
     let user = json!({ "layer": "user", "file": "main" });
-    let current = |key: &str, default: &str| match config[key].as_str() {
-        Some(id) => json!({ "id": id, "source": user }),
-        None => json!({ "id": default, "source": { "layer": "default" } }),
+    let current = |key: &str, default: &str| match (
+        config["env"][key].as_str(),
+        config[key].as_str(),
+    ) {
+        (Some(id), _) => json!({
+            "id": id,
+            "source": { "layer": "environment", "variable": format!("ALPHA_{}", key.to_uppercase()) }
+        }),
+        (None, Some(id)) => json!({ "id": id, "source": user }),
+        (None, None) => json!({ "id": default, "source": { "layer": "default" } }),
     };
     let listed: Vec<&Value> = catalog
         .as_array()
@@ -166,12 +175,28 @@ impl ModelsTest {
     }
 
     fn apply_settings(&self, settings: Value) -> bool {
+        self.apply_settings_answer(settings)["changed"]
+            .as_bool()
+            .unwrap()
+    }
+
+    /// The whole answer of `agentProviders.applyModelSettings`.
+    fn apply_settings_answer(&self, settings: Value) -> Value {
         self.test.harness.run(
             "agentProviders.applyModelSettings",
             json!({ "agent": AGENT_KEY, "settings": settings }),
-        )["changed"]
-            .as_bool()
-            .unwrap()
+        )
+    }
+
+    /// The change the plugin's `edit` got last.
+    fn last_edit(&self) -> Value {
+        self.test
+            .harness
+            .link
+            .calls_of("providers.edit")
+            .last()
+            .expect("the plugin was asked to edit")["change"]
+            .clone()
     }
 
     fn settings_refused(&self, settings: Value) -> String {
@@ -543,10 +568,6 @@ fn combinations_a_model_does_not_take_are_refused() {
         .write_config(json!({ "model": "alpha-large", "effort": "xhigh" }));
     let expect = |change: Value, code: &str| assert_eq!(test.test.refused(change), code);
     expect(
-        json!({ "op": "setModel", "model": "alpha-mini" }),
-        "agentProviders.unsupportedCombination",
-    );
-    expect(
         json!({ "op": "setModel", "model": "alpha-mini", "effort": "high" }),
         "agentProviders.unsupportedCombination",
     );
@@ -579,7 +600,8 @@ fn combinations_a_model_does_not_take_are_refused() {
         "agentProviders.unsupportedCombination",
     );
 
-    // An effort the CLI's default sets follows the model.
+    // An effort the CLI's default sets follows the model: Core neither
+    // refuses it nor writes the new model's default in its place.
     test.test.write_config(json!({ "model": "alpha-large" }));
     *test.catalog.lock().unwrap() = {
         let mut models = catalog();
@@ -587,9 +609,244 @@ fn combinations_a_model_does_not_take_are_refused() {
         models[1]["defaultEffort"] = json!("low");
         models
     };
-    assert!(test
+    assert_eq!(
+        test.test
+            .apply_answer(json!({ "op": "setModel", "model": "alpha-mini" })),
+        json!({ "changed": true })
+    );
+    assert_eq!(
+        read_json(&test.test.config_file()),
+        json!({ "model": "alpha-mini" })
+    );
+}
+
+/// The catalog with `change` made to the listed model at `index`.
+fn catalog_with(index: usize, change: impl FnOnce(&mut Value)) -> Value {
+    let mut models = catalog();
+    change(&mut models[index]);
+    models
+}
+
+#[test]
+fn a_model_change_carries_the_new_models_defaults() {
+    let test = ModelsTest::new("models carried", MODEL_OPERATIONS);
+    test.set_catalog(catalog_with(1, |mini| {
+        mini["defaultSpeed"] = json!("standard")
+    }));
+    let to_mini = json!({ "op": "setModel", "model": "alpha-mini" });
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh", "speed": "fast" }));
+    let (answer, logs) = capture::run(false, || test.test.apply_answer(to_mini.clone()));
+    assert_eq!(
+        answer,
+        json!({ "changed": true, "replaced": {
+            "effort": { "from": "xhigh", "to": "medium" },
+            "speed": { "from": "fast", "to": "standard" }
+        } }),
+        "the answer says what Core replaced, by the IDs the CLI writes"
+    );
+    assert_eq!(
+        test.last_edit(),
+        json!({ "op": "setModel", "model": "alpha-mini", "effort": "medium", "speed": "standard" }),
+        "one change hands the plugin the model and both defaults"
+    );
+    assert_eq!(
+        read_json(&test.test.config_file()),
+        json!({ "model": "alpha-mini", "effort": "medium", "speed": "standard" })
+    );
+    let applied = logs
+        .iter()
+        .find(|log| log.event == "agent.providers.change_applied")
+        .expect("the change is logged");
+    assert_eq!(applied.fields["change"], json!("setModel"));
+    assert_eq!(applied.fields["effort_replaced"], json!(true));
+    assert_eq!(applied.fields["speed_replaced"], json!(true));
+
+    // An effort the new model takes stays as it is; only the speed goes.
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "low", "speed": "fast" }));
+    assert_eq!(
+        test.test.apply_answer(to_mini.clone()),
+        json!({ "changed": true, "replaced": { "speed": { "from": "fast", "to": "standard" } } })
+    );
+    assert_eq!(
+        test.last_edit(),
+        json!({ "op": "setModel", "model": "alpha-mini", "speed": "standard" })
+    );
+    assert_eq!(read_json(&test.test.config_file())["effort"], "low");
+
+    // What the change gives is the user's: used as given, never replaced,
+    // and refused when the new model does not take it.
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh", "speed": "fast" }));
+    assert_eq!(
+        test.test
+            .apply_answer(json!({ "op": "setModel", "model": "alpha-mini", "effort": "low" })),
+        json!({ "changed": true, "replaced": { "speed": { "from": "fast", "to": "standard" } } })
+    );
+    assert_eq!(
+        test.last_edit(),
+        json!({ "op": "setModel", "model": "alpha-mini", "effort": "low", "speed": "standard" })
+    );
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh", "speed": "fast" }));
+    assert_eq!(
+        test.test
+            .refused(json!({ "op": "setModel", "model": "alpha-mini", "effort": "xhigh" })),
+        "agentProviders.unsupportedCombination"
+    );
+
+    // Nothing to replace: the answer has no `replaced`, the log no marks.
+    test.test
+        .write_config(json!({ "model": "alpha-mini", "effort": "low", "speed": "standard" }));
+    let (answer, logs) = capture::run(false, || {
+        test.test
+            .apply_answer(json!({ "op": "setModel", "model": "alpha-large" }))
+    });
+    assert_eq!(answer, json!({ "changed": true }));
+    let applied = logs
+        .iter()
+        .find(|log| log.event == "agent.providers.change_applied")
+        .expect("the change is logged");
+    assert!(!applied.fields.contains_key("effort_replaced"));
+    assert!(!applied.fields.contains_key("speed_replaced"));
+}
+
+#[test]
+fn core_replaces_only_a_level_it_can_write() {
+    let test = ModelsTest::new("models carried limits", MODEL_OPERATIONS);
+    let to_mini = json!({ "op": "setModel", "model": "alpha-mini" });
+    let edits = || test.test.harness.link.calls_of("providers.edit").len();
+
+    // An environment variable would hide a written effort, so Core does not
+    // write one and refuses the pair as before.
+    test.test
+        .write_config(json!({ "model": "alpha-large", "env": { "effort": "xhigh" } }));
+    assert_eq!(test.test.read()["effort"]["source"]["layer"], "environment");
+    assert_eq!(
+        test.test.refused(to_mini.clone()),
+        "agentProviders.unsupportedCombination"
+    );
+
+    // A new model that names no default of the kind has none to carry:
+    // alpha-mini names no default speed.
+    test.test
+        .write_config(json!({ "model": "alpha-large", "speed": "fast" }));
+    assert_eq!(
+        test.test.refused(to_mini.clone()),
+        "agentProviders.unsupportedCombination"
+    );
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh" }));
+    test.set_catalog(catalog_with(1, |mini| {
+        mini.as_object_mut().unwrap().remove("defaultEffort");
+    }));
+    assert_eq!(
+        test.test.refused(to_mini.clone()),
+        "agentProviders.unsupportedCombination"
+    );
+    test.set_catalog(catalog());
+    assert_eq!(edits(), 0, "every refusal comes before the plugin is asked");
+
+    // A new model that lists no level of the kind takes none: the one in use
+    // is neither checked nor replaced.
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh", "speed": "fast" }));
+    assert_eq!(
+        test.test
+            .apply_answer(json!({ "op": "setModel", "model": "gateway-chat" })),
+        json!({ "changed": true })
+    );
+    assert_eq!(
+        test.last_edit(),
+        json!({ "op": "setModel", "model": "gateway-chat" })
+    );
+
+    // A model the plugin does not list has no defaults, and without a list
+    // Core does not check the pair.
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh" }));
+    assert_eq!(
+        test.test
+            .refused(json!({ "op": "setModel", "model": "alpha-absent" })),
+        "agentProviders.unknownModel"
+    );
+    test.set_catalog(json!([]));
+    assert_eq!(
+        test.test
+            .apply_answer(json!({ "op": "setModel", "model": "any-model-name" })),
+        json!({ "changed": true })
+    );
+    assert_eq!(
+        test.last_edit(),
+        json!({ "op": "setModel", "model": "any-model-name" })
+    );
+
+    // Without setEffort (or setSpeed) a model change cannot carry that kind.
+    let only_model = ModelsTest::new("models carried undeclared", &["setModel"]);
+    only_model
         .test
-        .apply(json!({ "op": "setModel", "model": "alpha-mini" })));
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh" }));
+    assert_eq!(
+        only_model.test.refused(to_mini.clone()),
+        "agentProviders.unsupportedCombination"
+    );
+    let effort_only = ModelsTest::new("models carried effort only", &["setModel", "setEffort"]);
+    effort_only.set_catalog(catalog_with(1, |mini| {
+        mini["defaultSpeed"] = json!("standard")
+    }));
+    effort_only
+        .test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh" }));
+    assert_eq!(
+        effort_only.test.apply_answer(to_mini.clone()),
+        json!({ "changed": true, "replaced": { "effort": { "from": "xhigh", "to": "medium" } } }),
+        "the speed follows the CLI's default, so only the effort is replaced"
+    );
+    effort_only
+        .test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh", "speed": "fast" }));
+    assert_eq!(
+        effort_only.test.refused(to_mini),
+        "agentProviders.unsupportedCombination",
+        "a speed the new model does not take cannot be replaced without setSpeed"
+    );
+}
+
+#[test]
+fn settings_carry_only_the_levels_they_leave_out() {
+    let test = ModelsTest::new("models settings carried", MODEL_OPERATIONS);
+    test.test
+        .write_config(json!({ "model": "alpha-large", "effort": "xhigh", "speed": "fast" }));
+    let config = fs::read(test.test.config_file()).unwrap();
+    assert_eq!(
+        test.settings_refused(json!({ "hidden": [], "model": "alpha-mini", "effort": "xhigh" })),
+        "agentProviders.unsupportedCombination",
+        "an effort the settings give is the user's, also the one in use"
+    );
+    assert_eq!(fs::read(test.test.config_file()).unwrap(), config);
+    assert!(test.test.harness.link.calls_of("providers.edit").is_empty());
+
+    let (answer, logs) = capture::run(false, || {
+        test.apply_settings_answer(
+            json!({ "hidden": [], "model": "alpha-mini", "speed": "standard" }),
+        )
+    });
+    assert_eq!(
+        answer,
+        json!({ "changed": true, "replaced": { "effort": { "from": "xhigh", "to": "medium" } } })
+    );
+    assert_eq!(
+        test.last_edit(),
+        json!({ "op": "setModel", "model": "alpha-mini", "effort": "medium", "speed": "standard" })
+    );
+    let applied = logs
+        .iter()
+        .find(|log| log.event == "agent.providers.change_applied")
+        .expect("the group is logged");
+    assert_eq!(applied.fields["change"], json!("applyModelSettings"));
+    assert_eq!(applied.fields["effort_replaced"], json!(true));
+    assert!(!applied.fields.contains_key("speed_replaced"));
 }
 
 #[test]
@@ -756,7 +1013,7 @@ fn listed_models_follow_the_saved_provider_in_use() {
 }
 
 #[test]
-fn the_shared_fixture_reads_and_refuses_as_written() {
+fn the_shared_fixture_reads_refuses_and_replaces_as_written() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../../../shared/plugins/contract/v1/fixtures/agents/model-catalog.json"
     ))
@@ -791,4 +1048,41 @@ fn the_shared_fixture_reads_and_refuses_as_written() {
         );
     }
     assert!(test.harness.link.calls_of("providers.edit").is_empty());
+
+    // The replacements need a plugin that writes the change: it reads the
+    // model, effort and speed the file holds over the fixture's answer.
+    let answer = fixture["answer"].clone();
+    test.harness
+        .link
+        .set_answer(move |function, params| match function {
+            "providers.read" => {
+                let config = read_json(Path::new(params["files"][0]["path"].as_str().unwrap()));
+                let mut snapshot = answer.clone();
+                for key in ["model", "effort", "speed"] {
+                    if let Some(id) = config[key].as_str() {
+                        snapshot[key] =
+                            json!({ "id": id, "source": { "layer": "user", "file": "main" } });
+                    }
+                }
+                Ok(snapshot)
+            }
+            "providers.edit" => models_edit(params),
+            other => sample_backend(other, params),
+        });
+    for replacement in fixture["replacements"].as_array().unwrap() {
+        test.write_config(json!({}));
+        assert_eq!(
+            test.apply_answer(replacement["change"].clone()),
+            replacement["result"],
+            "{}",
+            replacement["change"]
+        );
+        let edits = test.harness.link.calls_of("providers.edit");
+        assert_eq!(
+            edits.last().unwrap()["change"],
+            replacement["edit"],
+            "{}",
+            replacement["change"]
+        );
+    }
 }

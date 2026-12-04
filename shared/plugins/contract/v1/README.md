@@ -5458,11 +5458,11 @@ there is none: the host and Core keep no model names of their own.
 | Command | Payload | Result |
 | --- | --- | --- |
 | `agentProviders.read` | `{agent?}` | `{agents}` |
-| `agentProviders.apply` | `{agent, change}` | `{changed}` |
+| `agentProviders.apply` | `{agent, change}` | `{changed, replaced?}` |
 | `agentProviders.restore` | `{agent, discardLaterChanges?}` | `{restored: true, unfollowed}` |
 | `agentProviders.showModels` | `{agent, show?, hide?}` | `{changed}` |
 | `agentProviders.readModelSettings` | `{agent}` | `{settings}` |
-| `agentProviders.applyModelSettings` | `{agent, settings}` | `{changed}` |
+| `agentProviders.applyModelSettings` | `{agent, settings}` | `{changed, replaced?}` |
 
 `restore` puts back every file of the agent Lithe changed, for any agent
 that declares `configuration`, with or without `providers`; see
@@ -5609,6 +5609,17 @@ whether there is one. Core checks, in this order:
    is not changed (`agentProviders.backupFailed`).
 
 `apply` answers `changed: false` when the file already held the change.
+When Core replaced an effort or speed along with a model (see
+[Listed models](#listed-models)), the answer also has
+`replaced: {effort?, speed?}`, each `{from, to}`: the ID in use before and
+the new model's default Core wrote in its place, as the CLI writes them
+(their names are in `efforts` and `speeds`). Without a replacement there is
+no `replaced`. The host tells the user what changed with the model from
+it, without working it out itself.
+
+```json
+{"changed": true, "replaced": {"effort": {"from": "high", "to": "low"}}}
+```
 
 ##### Listed models
 
@@ -5626,12 +5637,34 @@ offer in `efforts` or `speeds` is `agentProviders.unknownEffort` or
 the change, the effort and speed the change sets must be ones that model
 takes; a model that lists no efforts (or speeds) takes none, and Core
 refuses a `setEffort` (or `setSpeed`) for it. A `setModel` must also leave
-an effort and speed the new model takes: the current ones it keeps are
-checked against the new model too, except a value whose `source.layer` is
-`default`, which follows the model, and a kind the new model lists none
-of. Every one of these refusals is `agentProviders.unsupportedCombination`
-and happens before the plugin is called; to change both, a `setModel`
-carries the `effort` or `speed` the new model takes.
+an effort and speed the new model takes, so Core checks the ones it keeps
+against the new model too:
+
+- **Replaced with the new model's default.** When the change leaves out
+  `effort` (or `speed`) and the one in use is not among those the new
+  model lists, Core puts the new model's `defaultEffort` (or
+  `defaultSpeed`) in its place, in the same change: the plugin's `edit`
+  receives `{op: "setModel", model, effort}` exactly as if the host had
+  sent the effort, the re-read copy must show it, and the answer lists it
+  in `replaced` (see above). Core does so only when the agent declares
+  `setEffort` (or `setSpeed`), the plugin lists the new model with levels
+  of that kind and a default among them, and the value in use comes from
+  neither the `default` nor the `environment` layer.
+- **Not checked.** A value whose `source.layer` is `default` follows the
+  model: Core writes nothing for it, and the CLI uses the new model's own
+  default. Nor is a kind the new model lists none of: the model takes
+  none, and the value in use stays as it is.
+- **Refused.** A kept value the new model does not take and Core cannot
+  replace: one an environment variable sets (writing the file would not
+  change what the CLI uses), one of a kind whose change (`setEffort` or
+  `setSpeed`) the agent does not declare, or one the new model names no
+  default for.
+- **As given.** An `effort` or `speed` the change gives is used as given
+  and never replaced; one the new model does not take is refused.
+
+Every refusal of a combination, above and in these points, is
+`agentProviders.unsupportedCombination` and happens before the plugin is
+called.
 
 **Showing.** Core keeps, for each agent, the listed models the user hid in
 Lithe's pickers, in `models.json` in the library directory (owner-only,
@@ -5674,10 +5707,15 @@ whose origin is the user, takes the same shape back: `hidden` is required
 others optional. Core reads the agent and turns each of `model`, `effort`
 and `speed` that differs from the one in use into changes: one `setModel`
 carrying the effort and speed that change with it, or else a `setEffort`
-and a `setSpeed`. It checks every change as `apply` would before making the
-first, so a refused one changes nothing; then it makes them, replaces the
-hidden records with `hidden` and has the CLI's menu follow as above. It
-answers `{changed}`. A value left out stays as it is. A malformed
+and a `setSpeed`. An `effort` or `speed` the settings give is the user's
+even when it is the one in use and so no change carries it: Core never
+replaces it with the new model's default, and refuses a new model that
+does not take it. One the settings leave out stays as it is, except that a
+`setModel` replaces it with the new model's default as `apply` does. Core
+checks every change as `apply` would before making the first, so a refused
+one changes nothing; then it makes them, replaces the hidden records with
+`hidden` and has the CLI's menu follow as above. It answers
+`{changed, replaced?}`, `replaced` as `apply` gives it. A malformed
 `settings` is `agentProviders.invalidChange`, and a payload without
 `hidden` is `agents.invalidPayload`.
 
@@ -5815,8 +5853,11 @@ an unknown field, is `agentProviders.invalidSnapshot`; a failed call is
   [`lithe/host/credentials`](#host-services) are its own, not the CLI's.
 
 `providers.edit` receives `{agentID, file: {id, staging, exists}, change}`
-with `change` as the host gave it, changes only the file at `staging` in the
-CLI's own format, keeping everything else it holds, and answers
+with `change` as the host gave it, except that a `setModel` may also carry
+the new model's default effort or speed, which Core put in place of one
+the new model does not take (see [Listed models](#listed-models)). It
+changes only the file at `staging` in the CLI's own format, keeping
+everything else it holds, and answers
 `{format: "litheAgentProvidersEdit", version: 0, changed}` within 10
 seconds. Any other answer is `agentProviders.invalidEdit`; a failed call is
 `agentProviders.editFailed`. A provider `edit` adds is enabled unless

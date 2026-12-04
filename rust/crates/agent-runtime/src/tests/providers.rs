@@ -231,12 +231,15 @@ impl ProvidersTest {
     }
 
     fn apply(&self, change: Value) -> bool {
+        self.apply_answer(change)["changed"].as_bool().unwrap()
+    }
+
+    /// The whole answer of `agentProviders.apply`.
+    fn apply_answer(&self, change: Value) -> Value {
         self.harness.run(
             "agentProviders.apply",
             json!({ "agent": AGENT_KEY, "change": change }),
-        )["changed"]
-            .as_bool()
-            .unwrap()
+        )
     }
 
     fn refused(&self, change: Value) -> String {
