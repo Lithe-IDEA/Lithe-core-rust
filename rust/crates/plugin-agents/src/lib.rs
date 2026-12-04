@@ -31,7 +31,9 @@
 //!   that read and edit those files. Core writes them only when the user
 //!   applies a change, and only through a staged copy it checks first.
 //!   `configuration.providers` names the backend functions that report and
-//!   change the CLI's model, model providers and profiles in those files.
+//!   change the CLI's model, model providers and profiles in those files,
+//!   and the one that reaches a provider over the network when the user
+//!   asks for its models or a connection test.
 //!   `configuration.mcpServers` says which transports the CLI's MCP servers
 //!   connect with and which further fields it keeps, so Core writes no
 //!   field the CLI does not read.
@@ -132,6 +134,12 @@ pub const MCP_SERVER_FIELDS: [&str; 6] = [
     "startupTimeout",
     "callTimeout",
 ];
+
+/// The requests a providers `probe` function answers, in the order the
+/// contract lists them: list the models a provider serves, and send it the
+/// smallest request its protocol takes. Each reaches the network, and Core
+/// asks for one only for a request the user started.
+pub const PROVIDER_PROBES: [&str; 2] = ["fetchModels", "testConnection"];
 
 /// Template variable of the user's home directory in a session root.
 const USER_HOME_VARIABLE: &str = "${userHome}";
@@ -283,6 +291,40 @@ pub struct ProvidersDeclaration {
     /// Who keeps the list of custom providers.
     #[serde(default, skip_serializing_if = "ListKeptBy::is_cli")]
     pub list_kept_by: ListKeptBy,
+    /// Whether `edit` saves the request headers that `addProvider` and
+    /// `updateProvider` carry. Header values are write-only, like keys.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edits_headers: bool,
+    /// Backend function that reaches a provider over the network for the
+    /// user: it lists the models the provider serves, or sends it the
+    /// smallest request its protocol takes, with the key and headers the
+    /// plugin keeps for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
+    /// The requests `probe` answers, from [`PROVIDER_PROBES`]; Core refuses
+    /// any other before calling the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl ProvidersDeclaration {
+    /// What the catalog and the install review show of the declaration: the
+    /// changes `edit` makes and, when declared, the probes and whether
+    /// headers are saved. Function IDs stay inside Core.
+    pub fn summary(&self) -> Value {
+        let mut summary = json!({ "operations": self.operations });
+        if !self.probes.is_empty() {
+            summary["probes"] = json!(self.probes);
+        }
+        if self.edits_headers {
+            summary["editsHeaders"] = json!(true);
+        }
+        summary
+    }
 }
 
 /// Who keeps an agent's list of custom providers.
@@ -950,6 +992,7 @@ fn check_providers(
     for (name, function) in [
         ("read", Some(&providers.read)),
         ("edit", providers.edit.as_ref()),
+        ("probe", providers.probe.as_ref()),
     ] {
         if function.is_some_and(|function| !is_function_id(function)) {
             return Err(invalid(
@@ -979,6 +1022,44 @@ fn check_providers(
             return Err(invalid(
                 format!("{field}.operations[{index}]"),
                 "A provider operation is one of the contract's operations, listed once.",
+            ));
+        }
+    }
+    match (&providers.probe, providers.probes.is_empty()) {
+        (Some(_), true) => {
+            return Err(invalid(
+                format!("{field}.probes"),
+                "A providers probe function declares the requests it answers.",
+            ))
+        }
+        (None, false) => {
+            return Err(invalid(
+                format!("{field}.probe"),
+                "Provider probes need a probe function.",
+            ))
+        }
+        _ => {}
+    }
+    let mut seen = BTreeSet::new();
+    for (index, probe) in providers.probes.iter().enumerate() {
+        if !PROVIDER_PROBES.contains(&probe.as_str()) || !seen.insert(probe.as_str()) {
+            return Err(invalid(
+                format!("{field}.probes[{index}]"),
+                "A provider probe is one of the contract's probes, listed once.",
+            ));
+        }
+    }
+    if providers.edits_headers {
+        // Core keeps no header value, so a list Lithe keeps could not hand
+        // the plugin a saved provider's headers when it is chosen.
+        let saves_providers = providers
+            .operations
+            .iter()
+            .any(|op| op == "addProvider" || op == "updateProvider");
+        if !saves_providers || providers.list_kept_by == ListKeptBy::Lithe {
+            return Err(invalid(
+                format!("{field}.editsHeaders"),
+                "Headers are saved by addProvider or updateProvider where the CLI keeps the list of providers.",
             ));
         }
     }
@@ -1181,7 +1262,7 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration, installers: &[St
             "editable": configuration.edit.is_some(),
         });
         if let Some(providers) = &configuration.providers {
-            entry["configuration"]["providers"] = json!({ "operations": providers.operations });
+            entry["configuration"]["providers"] = providers.summary();
         }
         if configuration.read.is_some() {
             entry["configuration"]["mcpServers"] = json!(configuration.mcp_server_support());
@@ -1285,8 +1366,10 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         if let Some(skills) = &configuration.skills {
             program["skills"] = json!(skills.roots);
         }
+        // The review shows the probes too: they reach the network when the
+        // user asks.
         if let Some(providers) = &configuration.providers {
-            program["providers"] = json!({ "operations": providers.operations });
+            program["providers"] = providers.summary();
         }
         if let Some(servers) = &configuration.mcp_servers {
             program["mcpServers"] = json!(servers);

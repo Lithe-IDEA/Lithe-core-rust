@@ -322,6 +322,12 @@ pub enum AgentsCommand {
     PlansApply,
     /// Answers which plans the agents are as now (`agentPlans.current`).
     PlansCurrent,
+    /// Lists the models one provider serves, through the agent's plugin
+    /// (`agentProviders.fetchModels`).
+    ProvidersFetchModels,
+    /// Sends one provider the smallest request of its protocol, through the
+    /// agent's plugin (`agentProviders.testConnection`).
+    ProvidersTestConnection,
 }
 
 impl AgentsCommand {
@@ -374,6 +380,8 @@ impl AgentsCommand {
             Self::PlansPreview => "agentPlans.preview",
             Self::PlansApply => "agentPlans.apply",
             Self::PlansCurrent => "agentPlans.current",
+            Self::ProvidersFetchModels => "agentProviders.fetchModels",
+            Self::ProvidersTestConnection => "agentProviders.testConnection",
         }
     }
 }
@@ -1416,6 +1424,10 @@ impl CoreCommand {
             "agentPlans.preview" => Some(Self::Agents(AgentsCommand::PlansPreview)),
             "agentPlans.apply" => Some(Self::Agents(AgentsCommand::PlansApply)),
             "agentPlans.current" => Some(Self::Agents(AgentsCommand::PlansCurrent)),
+            "agentProviders.fetchModels" => Some(Self::Agents(AgentsCommand::ProvidersFetchModels)),
+            "agentProviders.testConnection" => {
+                Some(Self::Agents(AgentsCommand::ProvidersTestConnection))
+            }
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }

@@ -32,10 +32,20 @@
 //! show (`models` module). A model change that keeps an effort or speed the
 //! new model does not take carries the new model's default in its place,
 //! and the answer says what Core replaced.
+//!
+//! A plugin may offer presets of providers its CLI can reach (`presets`
+//! module), save a provider's request headers, whose values are write-only
+//! like keys (`headers` module), and reach a provider over the network when
+//! the user asks for its models or a connection test (`probe` module).
 
+mod headers;
 mod models;
+mod presets;
+mod probe;
 
 pub(super) use models::{Catalogs, ModelGroup, MAX_HIDDEN};
+
+use headers::HeaderInput;
 
 use super::backups;
 use super::saved::{self, SavedProvider};
@@ -196,8 +206,15 @@ struct Provider {
     /// The model the configuration pairs with this provider, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// The provider's request headers by name, from a plugin that does not
+    /// report `headers`. The read answer has it for every provider with a
+    /// header, however the plugin reported it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     header_names: Vec<String>,
+    /// The provider's request headers with whether each value is set, from
+    /// a plugin that reports them; never with `headerNames`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<headers::ReportedHeader>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     query_parameter_names: Vec<String>,
     /// Absent when the CLI has no on/off switch for providers.
@@ -358,6 +375,9 @@ struct ProvidersSnapshot {
     /// writes that menu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_menu: Option<Vec<String>>,
+    /// Providers the plugin offers to add; empty when it offers none.
+    #[serde(default)]
+    presets: Vec<presets::Preset>,
     #[serde(default)]
     targets: ProviderTargets,
 }
@@ -595,6 +615,10 @@ impl ProvidersSnapshot {
                 &format!("{field}.headerNames"),
                 is_parameter_name,
             )?;
+            if !provider.headers.is_empty() && !provider.header_names.is_empty() {
+                return Err(format!("{field}.headers"));
+            }
+            headers::check_reported(&provider.headers, &format!("{field}.headers"))?;
             check_names(
                 &provider.query_parameter_names,
                 &format!("{field}.queryParameterNames"),
@@ -826,9 +850,9 @@ impl ProvidersSnapshot {
 // ---------------------------------------------------------------------------
 // Changes.
 
-/// A provider as a change gives it: no headers or query parameters, which
-/// the plugin keeps as they are, and no key, which the change carries
-/// beside it.
+/// A provider as a change gives it: no query parameters, which the plugin
+/// keeps as they are, and no key or headers, which the change carries beside
+/// it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderInput {
@@ -880,6 +904,10 @@ enum ProviderChange {
         provider: ProviderInput,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Secret>,
+        /// The provider's request headers; only for an agent that declares
+        /// `editsHeaders`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<Vec<HeaderInput>>,
     },
     UpdateProvider {
         provider: ProviderInput,
@@ -889,6 +917,11 @@ enum ProviderChange {
         /// Removes the key.
         #[serde(default, rename = "clearKey", skip_serializing_if = "is_false")]
         clear_key: bool,
+        /// The provider's whole list of request headers after the change;
+        /// none keeps them all. Only for an agent that declares
+        /// `editsHeaders`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<Vec<HeaderInput>>,
     },
     RemoveProvider {
         id: String,
@@ -1049,9 +1082,19 @@ impl ProviderChange {
         }
     }
 
-    /// Checks the change's own fields; a bad endpoint and a bad key have
-    /// their own codes. Where Lithe keeps the list, a provider has an
-    /// endpoint and may name a model; elsewhere it names none.
+    /// The request headers an `addProvider` or `updateProvider` carries.
+    fn headers(&self) -> Option<&[HeaderInput]> {
+        match self {
+            Self::AddProvider { headers, .. } | Self::UpdateProvider { headers, .. } => {
+                headers.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Checks the change's own fields; a bad endpoint, a bad key and bad
+    /// headers have their own codes. Where Lithe keeps the list, a provider
+    /// has an endpoint and may name a model; elsewhere it names none.
     fn check(&self, kept_by: ListKeptBy) -> Result<(), CoreError> {
         let (key, clear_key) = match self {
             Self::AddProvider { key, .. } => (key.as_ref(), false),
@@ -1060,6 +1103,9 @@ impl ProviderChange {
         };
         if key.is_some_and(|key| !key.is_valid()) {
             return Err(invalid_key());
+        }
+        if let Some(headers) = self.headers() {
+            headers::check_inputs(headers)?;
         }
         if key.is_some() && clear_key {
             return Err(invalid_change(
@@ -1208,13 +1254,24 @@ impl ProviderChange {
             }
         }
         match self {
-            Self::AddProvider { provider, .. } => {
+            Self::AddProvider {
+                provider, headers, ..
+            } => {
                 if snapshot.find(&provider.id).is_some() {
                     return Err(provider_exists());
                 }
+                // A new provider has no value to keep.
+                if let Some(headers) = headers {
+                    headers::check_kept(headers, std::iter::empty())?;
+                }
             }
-            Self::UpdateProvider { provider, .. } => {
-                changeable(&provider.id)?;
+            Self::UpdateProvider {
+                provider, headers, ..
+            } => {
+                let found = changeable(&provider.id)?;
+                if let Some(headers) = headers {
+                    headers::check_kept(headers, headers::names(found))?;
+                }
             }
             Self::RemoveProvider { id } => {
                 changeable(id)?;
@@ -1332,11 +1389,12 @@ impl ProviderChange {
     fn saved_after(&self, saved: &[SavedProvider]) -> Vec<SavedProvider> {
         let mut after = saved.to_vec();
         match self {
-            Self::AddProvider { provider, key } => after.push(provider.saved(key.is_some())),
+            Self::AddProvider { provider, key, .. } => after.push(provider.saved(key.is_some())),
             Self::UpdateProvider {
                 provider,
                 key,
                 clear_key,
+                ..
             } => {
                 if let Some(entry) = after.iter_mut().find(|entry| entry.id == provider.id) {
                     let key_set = key.is_some() || (entry.key_set && !*clear_key);
@@ -1349,21 +1407,24 @@ impl ProviderChange {
         after
     }
 
-    /// Whether a re-read staged copy holds the change. `saved` is the list
-    /// Lithe keeps after the change, none where the CLI keeps it.
-    fn shows_in(&self, snapshot: &ProvidersSnapshot, saved: Option<&[SavedProvider]>) -> bool {
+    /// Whether a re-read staged copy holds the change. `kept` is what Lithe
+    /// keeps after the change, none where the CLI keeps the list.
+    fn shows_in(&self, snapshot: &ProvidersSnapshot, kept: Option<Kept<'_>>) -> bool {
         let key_shows = |found: &Provider, key: &Option<Secret>, clear_key: bool| {
             (key.is_none() || found.key_set) && (!clear_key || !found.key_set)
         };
-        if let Some(saved) = saved {
+        if let Some(Kept { saved, in_use }) = kept {
             return match self {
                 // A saved provider that is not in use has nothing in the
-                // configuration to show.
+                // configuration to show: the plugin keeps its key in its
+                // own credentials.
                 Self::AddProvider { .. } | Self::RemoveProvider { .. } => true,
+                Self::UpdateProvider { .. } if !in_use => true,
                 Self::UpdateProvider {
                     provider,
                     key,
                     clear_key,
+                    ..
                 } => active_saved(snapshot, saved).is_some_and(|active| {
                     active.id == provider.id
                         && current_provider(snapshot)
@@ -1375,17 +1436,25 @@ impl ProviderChange {
                 _ => self.shows_in(snapshot, None),
             };
         }
+        // Headers a change gives must show by name, each value it set as set.
+        let headers_show = |found: &Provider| {
+            self.headers()
+                .is_none_or(|headers| headers::show_in(headers, found))
+        };
         match self {
-            Self::AddProvider { provider, key } => snapshot
-                .find(&provider.id)
-                .is_some_and(|found| provider.is_in(found) && key_shows(found, key, false)),
+            Self::AddProvider { provider, key, .. } => {
+                snapshot.find(&provider.id).is_some_and(|found| {
+                    provider.is_in(found) && key_shows(found, key, false) && headers_show(found)
+                })
+            }
             Self::UpdateProvider {
                 provider,
                 key,
                 clear_key,
-            } => snapshot
-                .find(&provider.id)
-                .is_some_and(|found| provider.is_in(found) && key_shows(found, key, *clear_key)),
+                ..
+            } => snapshot.find(&provider.id).is_some_and(|found| {
+                provider.is_in(found) && key_shows(found, key, *clear_key) && headers_show(found)
+            }),
             Self::RemoveProvider { id } => snapshot.find(id).is_none(),
             Self::SetProviderEnabled { id, enabled } => snapshot
                 .find(id)
@@ -1445,6 +1514,17 @@ fn current_provider(snapshot: &ProvidersSnapshot) -> Option<&Provider> {
         .provider
         .as_ref()
         .and_then(|current| snapshot.find(&current.id))
+}
+
+/// What a change where Lithe keeps the list of providers is checked
+/// against once the plugin has made it.
+#[derive(Clone, Copy)]
+struct Kept<'a> {
+    /// The saved providers after the change.
+    saved: &'a [SavedProvider],
+    /// Whether the provider an `updateProvider` changes is the one in use,
+    /// which the plugin then writes into the configuration too.
+    in_use: bool,
 }
 
 /// The saved provider the configuration currently uses: the one whose
@@ -1592,6 +1672,7 @@ fn read_providers(
     let snapshot: ProvidersSnapshot = serde_json::from_value(answer).map_err(|_| invalid())?;
     let ids: BTreeSet<&str> = configuration.files.iter().map(|f| f.id.as_str()).collect();
     snapshot.check(&ids).map_err(|_| invalid())?;
+    presets::check(&snapshot.presets, declared.list_kept_by).map_err(|_| invalid())?;
     Ok(snapshot)
 }
 
@@ -1623,6 +1704,15 @@ fn snapshot_view(snapshot: &ProvidersSnapshot, files: &[(String, PathBuf)]) -> V
     }
     let mut view = json!(snapshot);
     add_path(&mut view, files);
+    // A provider reported with `headers` gets `headerNames` too, so the host
+    // finds the names in one field whichever form the plugin reports.
+    if let Some(Value::Array(providers)) = view.get_mut("providers") {
+        for (entry, provider) in providers.iter_mut().zip(&snapshot.providers) {
+            if !provider.headers.is_empty() {
+                entry["headerNames"] = json!(headers::names(provider).collect::<Vec<_>>());
+            }
+        }
+    }
     if let Some(current) = &snapshot.provider {
         if current.name.is_none() {
             if let Some(found) = snapshot.find(&current.id) {
@@ -1727,6 +1817,10 @@ fn prepared_change(
         {
             return Err(unsupported_operation());
         }
+    }
+    // Headers are a part of the change only a plugin that saves them takes.
+    if change.headers().is_some() && !declared.edits_headers {
+        return Err(unsupported_operation());
     }
     change.check(declared.list_kept_by)?;
     Ok(change)
@@ -1858,6 +1952,8 @@ impl Library {
                     "mayConfigure": agent.may_configure,
                     "operations": declared.operations,
                     "listKeptBy": declared.list_kept_by,
+                    "editsHeaders": declared.edits_headers,
+                    "probes": declared.probes,
                 });
                 if !agent.may_configure {
                     return entry;
@@ -1997,17 +2093,19 @@ impl Library {
         // back as they were when the plugin's part fails.
         let saved_after = change.saved_after(&saved_before);
         let mut params = json!(change);
+        let mut in_use = false;
         let calls_plugin = match &change {
             ProviderChange::AddProvider { key, .. } => key.is_some(),
             ProviderChange::UpdateProvider {
                 provider,
                 key,
                 clear_key,
+                ..
             } => {
-                let active = active_saved(&snapshot, &saved_before)
+                in_use = active_saved(&snapshot, &saved_before)
                     .is_some_and(|active| active.id == provider.id);
-                params["active"] = json!(active);
-                key.is_some() || *clear_key || active
+                params["active"] = json!(in_use);
+                key.is_some() || *clear_key || in_use
             }
             ProviderChange::SetProvider { id } => {
                 if let Some(chosen) = saved_before.iter().find(|provider| provider.id == *id) {
@@ -2035,7 +2133,10 @@ impl Library {
                 &snapshot,
                 &change,
                 params,
-                Some(&saved_after),
+                Some(Kept {
+                    saved: &saved_after,
+                    in_use,
+                }),
             )
         } else {
             Ok(false)
@@ -2052,8 +2153,10 @@ impl Library {
 
     /// Hands `change` (as `params`, which may carry more than the change)
     /// to the plugin's `edit` on a staged copy of the change's target file,
-    /// and writes the copy when a re-read shows the change. `saved` is the
-    /// list Lithe keeps after the change, none where the CLI keeps it.
+    /// and writes the copy when a re-read shows the change; when the plugin
+    /// reports no change, a re-read of the file must show it already.
+    /// `kept` is what Lithe keeps after the change, none where the CLI
+    /// keeps the list.
     #[allow(clippy::too_many_arguments)]
     fn edit_providers(
         &self,
@@ -2064,7 +2167,7 @@ impl Library {
         snapshot: &ProvidersSnapshot,
         change: &ProviderChange,
         params: Value,
-        saved: Option<&[SavedProvider]>,
+        kept: Option<Kept<'_>>,
     ) -> Result<bool, CoreError> {
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         let edit = declared.edit.as_deref().ok_or_else(not_declared)?;
@@ -2122,7 +2225,7 @@ impl Library {
         let shows_change = |staging: &Path| -> Result<(), CoreError> {
             let staged_files = with_staged(&paths.files, &target_id, staging);
             let staged = read_providers(link, agent, configuration, declared, &staged_files)?;
-            if change.shows_in(&staged, saved) {
+            if change.shows_in(&staged, kept) {
                 Ok(())
             } else {
                 Err(refusal(

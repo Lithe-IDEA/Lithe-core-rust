@@ -672,7 +672,8 @@ and gives each call 10 seconds.
   included), and answers
   `{format: "litheAgentConfigurationEdit", version: 0, changed}`. Core checks
   the staged copy and moves it into place; the backend never writes the real
-  file.
+  file. With `changed: false`, Core reads the file as it is and the change
+  must already be there.
 - Both need `agents.configuration`. `read` reads the declared files at the
   paths Core passes, which may be staged copies, and may also read what the
   CLI installed itself, such as its plugins, to report it with
@@ -682,8 +683,10 @@ and gives each call 10 seconds.
 An agent may also declare
 [`configuration.providers`](../../contract/v1/README.md#models-and-providers)
 with a `read` function, an optional `edit` function and the `operations`
-`edit` makes. They are ordinary plugin functions too, registered the same
-way, with the same 10 seconds and the same `agents.configuration` permission:
+`edit` makes, and an optional `probe` function with the `probes` it answers.
+They are ordinary plugin functions too, registered the same way, under the
+same `agents.configuration` permission, `read` and `edit` with the same 10
+seconds:
 
 - `providers.read` receives `{agentID, files: [{id, path, exists}]}` and
   answers `{format: "litheAgentProviders", version: 0, ...}`: the model,
@@ -693,10 +696,14 @@ way, with the same 10 seconds and the same `agents.configuration` permission:
   speeds it takes and its context window), the `efforts` and `speeds` the CLI
   offers, the `effort` and `speed` in use and the CLI's own model menu
   (`modelMenu`); Core checks a pick against them before calling `edit`.
+  It may also list `presets`, the providers the user can add, and report a
+  provider's `headers` as `{name, valueSet?, variable?}` in place of
+  `headerNames`.
 - `providers.edit` receives `{agentID, file: {id, staging, exists}, change}`,
   where `change.op` is one of the declared `operations`, changes only the
   file at `staging` and answers
-  `{format: "litheAgentProvidersEdit", version: 0, changed}`.
+  `{format: "litheAgentProvidersEdit", version: 0, changed}`; with
+  `changed: false` the change must already be in the file.
 - `setModel` may carry `effort` and `speed`, beside `setEffort` and
   `setSpeed`. Core also puts them in itself when the effort or speed in
   use is one the new model does not list: it carries the new model's
@@ -706,15 +713,32 @@ way, with the same 10 seconds and the same `agents.configuration` permission:
   listed models Lithe shows, and writes them into the CLI's own menu.
 - Keys are write-only: a `change` may carry a `key` (or `clearKey`) for
   `edit` to write, and `read` reports only `keySet`, never the value; no
-  answer, error or log carries a key. Headers and query parameters are
-  reported by name only; a `baseUrl` has no user, password, query or
-  fragment. Neither function opens a CLI's credential files (such as
+  answer, error or log carries a key. Headers are reported by name, with
+  whether a value is set, and query parameters by name only; a `baseUrl`
+  has no user, password, query or fragment. Neither function opens a CLI's credential files (such as
   `auth.json` or `.credentials.json`) or the system keychain. Core refuses
   any answer that breaks these rules.
 - With `listKeptBy: "lithe"`, Lithe keeps the saved providers and the
   plugin keeps their keys with `lithe/host/credentials/*` under the
   `credentials.store` permission; see the contract for the extra `change`
   fields.
+- A plugin whose `edit` saves request headers declares `editsHeaders: true`
+  (with `listKeptBy: "cli"`). `addProvider` and `updateProvider` then may
+  carry `headers: [{name, value?}]`, the provider's whole list: `edit`
+  writes each value given, keeps the value it has for a header without one,
+  and removes the headers left out. Values are write-only like keys.
+- The `probe` function runs only when the user asks to list a provider's
+  models (`fetchModels`) or test the connection (`testConnection`). It
+  receives `{agentID, files, probe, provider, existing,
+  timeoutMilliseconds, maximumResponseBytes, key?, headers?}`, makes the
+  request with the plugin's own HTTP client, and answers
+  `{format: "litheAgentProvidersProbe", version: 0, result: {category,
+  status?, code?, durationMs, model?}, models?}` within 30 seconds. It
+  reaches only the endpoint's scheme, host and port, follows no redirect,
+  stays within the time and answer size it is given, and never puts a key,
+  a header value or a server's message in its answer, an error or a log;
+  see the contract's [Probes](../../contract/v1/README.md#probes) for the
+  categories.
 
 An agent may also declare
 [`latestVersion`](../../contract/v1/README.md#cli-versions-and-installation),

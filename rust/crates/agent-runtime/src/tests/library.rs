@@ -23,6 +23,10 @@ enum Edit {
     /// Applies the change, and something else changes the real file
     /// meanwhile.
     Race(PathBuf),
+    /// Leaves the copy as it is and reports no change.
+    Ignore,
+    /// Makes the change in the copy but reports no change.
+    Unreported,
 }
 
 /// The synthetic plugin with configuration declared for its agent.
@@ -144,15 +148,17 @@ fn configuration_edit(params: &Value, edit: &Edit) -> Result<Value, AgentCallFai
         _ => return Err(failure("plugin.params.invalid")),
     }
     match edit {
-        Edit::Apply => {}
+        Edit::Apply | Edit::Unreported => {}
         Edit::Wrong => config = json!({ "servers": before["servers"], "noise": true }),
         Edit::Race(real) => fs::write(real, br#"{"servers":{}}"#).unwrap(),
+        Edit::Ignore => config = before.clone(),
     }
     let changed = config != before;
     if changed {
         fs::write(&staging, serde_json::to_vec(&config).unwrap()).unwrap();
     }
-    Ok(json!({ "format": "litheAgentConfigurationEdit", "version": 0, "changed": changed }))
+    let reported = changed && !matches!(edit, Edit::Unreported);
+    Ok(json!({ "format": "litheAgentConfigurationEdit", "version": 0, "changed": reported }))
 }
 
 /// A harness with the configuration plugin granted `grants` and the library
@@ -425,6 +431,25 @@ fn servers_and_hooks_change_only_through_a_checked_staged_copy() {
         before,
         "a wrong edit never reaches the file"
     );
+    // A plugin that ignores a change and says nothing changed cannot pass
+    // it off as made, nor can one that makes it in its copy and says it
+    // did not: the file as it is must hold the change.
+    for edit in [Edit::Ignore, Edit::Unreported] {
+        *test.edit.lock().unwrap() = edit;
+        assert_eq!(
+            test.refused_change(
+                json!({ "category": "mcpServers", "op": "remove", "name": "docs" })
+            ),
+            "agentLibrary.editNotApplied"
+        );
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+    *test.edit.lock().unwrap() = Edit::Ignore;
+    assert!(
+        !test.apply(json!({ "category": "mcpServers", "op": "put", "name": "docs" })),
+        "what the file already holds needs no edit"
+    );
+    assert_eq!(test.staged_files(), 0, "every staged copy is removed");
     *test.edit.lock().unwrap() = Edit::Race(file.clone());
     assert_eq!(
         test.refused_change(json!({ "category": "mcpServers", "op": "remove", "name": "docs" })),

@@ -792,6 +792,91 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.providers.probe_finished",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent plugin reached a model provider for the user and reported what came back",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "probe": {
+          "type": "token",
+          "required": true,
+          "description": "Probe the user asked for: fetchModels or testConnection"
+        },
+        "category": {
+          "type": "token",
+          "required": true,
+          "description": "What came of the exchange, such as ok, unauthorized, timeout or tlsFailed; never the server's message"
+        },
+        "status": {
+          "type": "int",
+          "required": false,
+          "description": "HTTP status of the provider's answer when one came back, such as 200 or 401"
+        },
+        "models": {
+          "type": "int",
+          "required": false,
+          "description": "Models the provider listed, for a fetchModels probe that went ok"
+        },
+        "draft": {
+          "type": "bool",
+          "required": true,
+          "description": "Whether the request carried fields, a key or headers the user typed rather than only a saved provider's ID"
+        },
+        "duration": {
+          "type": "duration",
+          "required": true,
+          "description": "Milliseconds the command took, including reading the agent and the plugin's exchange"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.probe_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A probe of a model provider was refused or the agent plugin could not answer it",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "probe": {
+          "type": "token",
+          "required": true,
+          "description": "Probe the user asked for: fetchModels or testConnection"
+        },
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable refusal code such as agentProviders.noEndpoint or agentProviders.probeFailed; never endpoints, keys, headers or text"
+        },
+        "call_code": {
+          "type": "token",
+          "required": false,
+          "description": "Failure code of the plugin function call behind agentProviders.probeFailed, such as plugin.function.timeout"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.library.skill_import_finished",
       "channel": "agent",
       "level": "info",

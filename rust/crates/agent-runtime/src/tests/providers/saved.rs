@@ -192,6 +192,15 @@ fn saved_providers_are_listed_and_switched_with_their_keys() {
         let edits = lithe.edits();
         assert!(test.apply(json!({ "op": "addProvider", "provider": spare() })));
         assert_eq!(lithe.edits(), edits, "no key, nothing for the plugin");
+        // A key for a saved provider not in use goes only into the plugin's
+        // credentials, and the configuration has nothing to show for it.
+        let keyed = json!({ "op": "updateProvider", "provider": spare(), "key": KEY });
+        assert!(test.apply(keyed));
+        assert_eq!(lithe.credentials.lock().unwrap()["spare"], KEY);
+        let cleared = json!({ "op": "updateProvider", "provider": spare(), "clearKey": true });
+        assert!(test.apply(cleared));
+        assert!(!lithe.credentials.lock().unwrap().contains_key("spare"));
+        assert_eq!(lithe.env(), json!({ "OTHER": "kept" }));
         let listed = test.read();
         assert_hidden(&listed.to_string(), "the read answer");
         assert_eq!(listed["providers"][1]["id"], "relay");
@@ -355,4 +364,62 @@ fn saved_providers_are_checked_and_put_back_when_the_plugin_fails() {
         .collect();
     assert_eq!(ids, vec![json!("official"), json!("relay")]);
     assert!(!lithe.credentials.lock().unwrap().contains_key("spare"));
+}
+
+#[test]
+fn a_saved_provider_is_probed_with_the_key_the_plugin_keeps() {
+    let lithe = LitheTest::new("providers saved probe");
+    let test = &lithe.test;
+    let mut manifest = providers_manifest(LITHE_OPERATIONS);
+    let providers = &mut manifest["agents"][0]["configuration"]["providers"];
+    providers["listKeptBy"] = json!("lithe");
+    providers["probe"] = json!("providers.probe");
+    providers["probes"] = json!(["fetchModels", "testConnection"]);
+    test.harness.run(
+        "agents.configure",
+        json!({ "plugins": [{ "manifest": manifest, "grantedPermissions": PROVIDER_GRANTS }] }),
+    );
+    let kept = lithe.credentials.clone();
+    test.harness
+        .link
+        .set_answer(move |function, params| match function {
+            "providers.read" => lithe_read(params),
+            "providers.edit" => lithe_edit(params, &kept),
+            "providers.probe" => Ok(json!({
+                "format": "litheAgentProvidersProbe", "version": 0,
+                "result": { "category": "ok", "status": 200, "durationMs": 3 },
+                "models": [{ "id": "relay-large" }]
+            })),
+            other => sample_backend(other, params),
+        });
+    assert!(test.apply(json!({ "op": "addProvider", "provider": relay(), "key": KEY })));
+
+    let answer = test.harness.run(
+        "agentProviders.fetchModels",
+        json!({ "agent": AGENT_KEY, "provider": { "id": "relay" } }),
+    );
+    assert_eq!(answer["models"], json!([{ "id": "relay-large" }]));
+    let params = &test.harness.link.calls_of("providers.probe")[0];
+    assert_eq!(
+        params["provider"],
+        json!({
+            "id": "relay", "baseUrl": "https://relay.example.test",
+            "protocol": "messages", "model": "relay-large"
+        }),
+        "a saved provider is found by its saved ID"
+    );
+    assert_eq!(params["existing"], true);
+    assert!(
+        params.get("key").is_none(),
+        "the plugin uses the key it keeps"
+    );
+    assert_hidden(&answer.to_string(), "the probe answer");
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.testConnection",
+            json!({ "agent": AGENT_KEY, "provider": { "id": "relay" }, "headers": [{ "name": "X-Team" }] }),
+        ),
+        "agentProviders.unknownHeader",
+        "Lithe keeps no header values for a saved provider"
+    );
 }

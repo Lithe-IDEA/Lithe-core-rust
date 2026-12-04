@@ -8,7 +8,7 @@ const KEY: &str = "test-key-not-real";
 
 impl ProvidersTest {
     /// The whole error of a refused change, as Core would format it.
-    fn refusal_text(&self, change: Value) -> String {
+    pub(super) fn refusal_text(&self, change: Value) -> String {
         match self.harness.runtime.execute(
             "agentProviders.apply",
             json!({ "agent": AGENT_KEY, "change": change }),
@@ -18,7 +18,7 @@ impl ProvidersTest {
         }
     }
 
-    fn provider(&self, id: &str) -> Value {
+    pub(super) fn provider(&self, id: &str) -> Value {
         self.read()["providers"]
             .as_array()
             .unwrap()

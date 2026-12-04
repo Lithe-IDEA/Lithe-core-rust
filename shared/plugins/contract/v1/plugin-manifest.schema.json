@@ -586,13 +586,15 @@
           "$ref": "#/$defs/pluginFunctionID"
         },
         "providers": {
-          "description": "Added within agents 0. Backend functions that report and change the CLI's model, model providers and profiles kept in files, and may list the models the agent offers with the reasoning efforts and speeds each takes. Needs files. Keys are write-only: a change may carry one to the edit function, and answers report only whether one is set (keySet), never a key, token, header or query value; endpoints have no user, password, query or fragment; plugins never read credential files or the keychain.",
+          "description": "Added within agents 0. Backend functions that report and change the CLI's model, model providers and profiles kept in files, and may list the models the agent offers with the reasoning efforts and speeds each takes, and presets of the providers the user can add. Needs files. Keys are write-only: a change may carry one to the edit function, and answers report only whether one is set (keySet), never a key, token, header or query value; endpoints have no user, password, query or fragment; plugins never read credential files or the keychain.",
           "type": "object",
           "additionalProperties": false,
           "required": ["read"],
           "dependentRequired": {
             "edit": ["operations"],
-            "operations": ["edit"]
+            "operations": ["edit"],
+            "probe": ["probes"],
+            "probes": ["probe"]
           },
           "properties": {
             "read": {
@@ -615,6 +617,23 @@
             "listKeptBy": {
               "description": "Added within agents 0. Who keeps the list of custom providers. cli (the default): the CLI's configuration holds every provider, each with its key if one is set. lithe: the CLI's configuration holds one active custom endpoint, Lithe keeps the list of providers the user saved (without keys; the plugin keeps each key through credentials), and setProvider hands the plugin the chosen provider's whole definition.",
               "enum": ["cli", "lithe"]
+            },
+            "editsHeaders": {
+              "description": "Added within agents 0. Whether edit saves the request headers addProvider and updateProvider carry ({name, value?}, values write-only like keys). Needs addProvider or updateProvider among operations, and listKeptBy cli; Core refuses headers in a change of an agent without it with agentProviders.unsupportedOperation.",
+              "type": "boolean"
+            },
+            "probe": {
+              "description": "Added within agents 0. Backend function that reaches a provider over the network for the user: {agentID, files, probe, provider, existing, key?, headers?, timeoutMilliseconds, maximumResponseBytes} to a litheAgentProvidersProbe answer. Core calls it only for a request the user started.",
+              "$ref": "#/$defs/pluginFunctionID"
+            },
+            "probes": {
+              "description": "Added within agents 0. The requests probe answers: fetchModels lists the models a provider serves, testConnection sends it the smallest request its protocol takes. A manifest lists each at most once, and Core answers only the probes it lists (agentProviders.unsupportedProbe otherwise).",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": ["fetchModels", "testConnection"]
+              }
             }
           }
         },

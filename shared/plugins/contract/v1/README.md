@@ -34,7 +34,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/run/` | Run sessions and console links: `tool-reference-launch` names its runtimes by tool-definition ID and declares output link matchers; `run-start.json` holds what `run.decodeStart` returns for each case, including the rejections, and `output-link-matchers.json` the golden matches and resolutions |
 | `fixtures/vcs/` | A version control provider |
 | `fixtures/keymap-import/` | Two independent shortcut import providers sharing one packaged backend |
-| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses |
+| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
 | `fixtures/project-generators/` | Project generators: template files (`templates/`), a scaffolding command, and an archive download; `project-generator-tool-field.plugin.json` with `templates/tool-field/` picks tool installations with `tool` fields; `project-plans.json` holds golden `project.*` form evaluations, generation plans, and name checks, and a case's optional `manifest` names the fixture it runs against (`project-generator.plugin.json` by default) |
 | `fixtures/toolchains/` | Production-shape fixtures for tool definitions and a packaged toolchain provider; they require `toolDefinitions` and `toolchainProviders`, which a host advertises only when it implements them |
 | `fixtures/package-trust/` | `publisher-bundled.plugin.json` and `signature-vectors.json`: public cross-platform vectors for the package publisher signature: the RFC 8032 test key, a fixed package with non-ASCII file names, its canonical payload, RFC 8032 deterministic signature, and content digest. Both platforms must build the same canonical payload and digest and accept the recorded signature; signers that add randomness, such as CryptoKit, check the signature by verification instead of byte comparison |
@@ -4815,7 +4815,7 @@ and keeps no name or icon of its own for any agent.
 | `read` | Backend function that reports the MCP servers and hooks `files` hold. Required with `files`, unless `providers` is declared, and refused without them. |
 | `edit` | Backend function that applies one change to a staged copy of one of `files`. Needs `read`. Without it the agent's MCP servers and hooks are shown, never changed. |
 | `mcpServers` | `{transports?, fields?}`: what the CLI's MCP servers can hold, as `read` reports them and `edit` writes them (see [MCP servers](#mcp-servers)). Needs `read`. `transports` lists the transports the CLI connects with, each of `stdio`, `http` and `sse` at most once and at least one; absent is all three. `fields` lists the server fields the CLI keeps beyond name, transport, command, arguments and URL, each at most once: `environment`, `headers`, `enabled`, `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Added within `agents` 0. |
-| `providers` | `{read, edit?, operations?, listKeptBy?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProvider` and `setProfile`. `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). |
+| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProvider` and `setProfile`. `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
 
 - A configuration declares at least one of `instructions`, `skills` and
   `files`. A function ID is dot-separated lowerCamelCase segments.
@@ -5048,7 +5048,12 @@ A server or hook changes through the plugin, on a copy:
    on the copy.
 3. When `edit` answers `changed` and the copy differs from the file, Core
    calls `read` again with the copy in place of the file. The change must
-   show there (`agentLibrary.editNotApplied`).
+   show there (`agentLibrary.editNotApplied`). When `edit` answers
+   `changed: false`, or leaves the copy as the file was, nothing is written,
+   but the change must already show in the file: Core drops whatever the
+   plugin left in its copy and calls `read` again with a fresh copy of the
+   file (`agentLibrary.editNotApplied` when the change is not there). So a
+   plugin that ignores a change cannot pass it off as already made.
 4. Core replaces the file only if it still holds the bytes it copied
    (`agentLibrary.fileChanged`): a new file next to it, with the old file's
    permissions (owner-only for a new file), written to disk and renamed over
@@ -5451,9 +5456,15 @@ signed in, and lets the user change the operations the plugin declares.
 The plugin may also list the models the agent offers, with the reasoning
 efforts and speeds each takes; the user then picks among them and chooses
 which of them Lithe's pickers show (see [Listed models](#listed-models)).
-Core knows no CLI, model, variable or file layout: every name comes from
-the plugin, and the host draws the views. Without a list from the plugin
-there is none: the host and Core keep no model names of their own.
+It may list presets of the providers its CLI can reach, for the user to add
+([Provider presets](#provider-presets)), save a provider's request headers
+([Request headers](#request-headers)), and, when the user asks, reach a
+provider over the network to list the models it serves or test the
+connection ([Probes](#probes)).
+Core knows no CLI, model, provider, variable or file layout: every name
+comes from the plugin, and the host draws the views. Without a list from
+the plugin there is none: the host and Core keep no model names, provider
+presets or addresses of their own.
 
 | Command | Payload | Result |
 | --- | --- | --- |
@@ -5463,6 +5474,8 @@ there is none: the host and Core keep no model names of their own.
 | `agentProviders.showModels` | `{agent, show?, hide?}` | `{changed}` |
 | `agentProviders.readModelSettings` | `{agent}` | `{settings}` |
 | `agentProviders.applyModelSettings` | `{agent, settings}` | `{changed, replaced?}` |
+| `agentProviders.fetchModels` | `{agent, provider, key?, headers?}` | `{agent, result, models?}` |
+| `agentProviders.testConnection` | `{agent, provider, key?, headers?}` | `{agent, result}` |
 
 `restore` puts back every file of the agent Lithe changed, for any agent
 that declares `configuration`, with or without `providers`; see
@@ -5483,6 +5496,8 @@ without `providers`):
     "mayConfigure": true,
     "operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setProvider"],
     "listKeptBy": "cli",
+    "editsHeaders": true,
+    "probes": ["fetchModels", "testConnection"],
     "files": [{"id": "main", "path": "/home/user/.alpha/config.json", "exists": true}],
     "backup": {"savedAtMs": 1764633600000, "modifiedSince": false},
     "cliVersion": "1.4.0",
@@ -5491,9 +5506,17 @@ without `providers`):
     "providers": [
       {"id": "builtin", "name": "Built-in", "keySet": false, "builtIn": true, "saved": false, "origin": "configuration"},
       {"id": "gateway", "name": "Gateway", "baseUrl": "https://gateway.example.com/v1", "protocol": "responses",
-       "keyVariable": "GATEWAY_KEY", "keySet": true, "headerNames": ["X-Team"], "enabled": true, "builtIn": false,
+       "keyVariable": "GATEWAY_KEY", "keySet": true, "headers": [{"name": "X-Team", "valueSet": true}],
+       "headerNames": ["X-Team"], "enabled": true, "builtIn": false,
        "source": {"layer": "user", "file": "main", "path": "/home/user/.alpha/config.json"},
        "saved": false, "origin": "configuration"}
+    ],
+    "presets": [
+      {"id": "vendor", "name": "Vendor", "description": "The models' own maker.", "kind": "vendor",
+       "baseUrl": "https://api.vendor.example.com/v1", "protocol": "responses", "model": "vendor-large",
+       "keyVariable": "VENDOR_API_KEY", "headerNames": ["X-Vendor-Project"], "keysUrl": "https://vendor.example.com/keys"},
+      {"id": "on-device", "name": "On-device server", "kind": "local", "baseUrl": "http://127.0.0.1:11434/v1",
+       "protocol": "chat", "keyOptional": true}
     ],
     "profiles": [{"name": "fast", "model": "model-b", "provider": "gateway"}],
     "profile": {"name": "fast", "source": {"layer": "user", "file": "main", "path": "/home/user/.alpha/config.json"}},
@@ -5517,7 +5540,9 @@ without `providers`):
 ```
 
 - An agent whose plugin is not granted `agents.configuration` gives only
-  the fields up to `operations`, and is not read.
+  the fields up to `probes`, and is not read.
+- `listKeptBy`, `editsHeaders` and `probes` are the manifest's:
+  `editsHeaders` is `false` and `probes` empty when it declares none.
 - The rest is what the plugin's `read` reported, after Core's checks: Core
   adds the resolved `path` to each `source` that names a declared `file`,
   and the current provider's `name` from `providers` when the plugin left
@@ -5527,7 +5552,11 @@ without `providers`):
   provider the plugin read from the CLI's configuration, `origin: "lithe"`
   one Lithe saved that the configuration does not use now (only with
   `listKeptBy: "lithe"`); `saved` is whether Lithe keeps it. `keySet` is
-  always there.
+  always there. A provider the plugin reports with `headers` also has
+  `headerNames`, the same names, so a host finds every provider's header
+  names in one field.
+- `presets` is always there, empty when the plugin lists none (see
+  [Provider presets](#provider-presets)).
 - `backup?: {savedAtMs, modifiedSince}` is there while Core keeps a backup
   of the agent's files (see [Backups and restore](#backups-and-restore)),
   whichever command changed them: when it was kept, in milliseconds since
@@ -5546,8 +5575,8 @@ without `providers`):
 
 | `change` | Effect | Target |
 | --- | --- | --- |
-| `{op: "addProvider", provider, key?}` | adds a provider of a new `id` (`agentProviders.providerExists`) | `providers` |
-| `{op: "updateProvider", provider, key?, clearKey?}` | replaces the provider's `name`, `baseUrl`, `protocol`, `keyVariable` and, when given, `enabled`; a `key` replaces its key, `clearKey: true` removes it, neither keeps it | `providers` |
+| `{op: "addProvider", provider, key?, headers?}` | adds a provider of a new `id` (`agentProviders.providerExists`), with the request headers `headers` gives | `providers` |
+| `{op: "updateProvider", provider, key?, clearKey?, headers?}` | replaces the provider's `name`, `baseUrl`, `protocol`, `keyVariable` and, when given, `enabled`; a `key` replaces its key, `clearKey: true` removes it, neither keeps it; `headers` replaces its whole list of request headers, none keeps them | `providers` |
 | `{op: "removeProvider", id}` | removes the provider | `providers` |
 | `{op: "setProviderEnabled", id, enabled}` | turns the provider on or off (`agentProviders.noEnabledState` when its `enabled` was not reported) | `providers` |
 | `{op: "setModel", model, effort?, speed?}` | sets the model the CLI uses; `effort` and `speed` set the reasoning effort and speed with it, for an agent that also declares `setEffort` and `setSpeed` (`agentProviders.unsupportedOperation` otherwise) | `model` |
@@ -5561,8 +5590,10 @@ change (see [Listed models](#listed-models)); `apply` refuses it as
 `agentProviders.invalidChange`.
 
 `provider` in a change is `{id, name, baseUrl?, protocol?, keyVariable?,
-enabled?, model?}`; the provider's header and query parameter names stay as
-the plugin keeps them. With `listKeptBy: "lithe"` it is `{id, name,
+enabled?, model?}`; the provider's query parameters, and its headers when
+the change has no `headers`, stay as the plugin keeps them. `headers` is
+only for an agent that declares `editsHeaders` (see
+[Request headers](#request-headers)). With `listKeptBy: "lithe"` it is `{id, name,
 baseUrl, protocol?, model?}`: `baseUrl` is required, `model` is the model
 to use with the provider, and `keyVariable` and `enabled` are refused;
 elsewhere `model` is refused.
@@ -5582,7 +5613,10 @@ whether there is one. Core checks, in this order:
    `baseUrl` that is not an allowed endpoint is
    `agentProviders.invalidEndpoint`; a `key` that breaks the rule above is
    `agentProviders.invalidKey`; `key` with `clearKey: true` is
-   `agentProviders.invalidChange`.
+   `agentProviders.invalidChange`. `headers` from an agent that does not
+   declare `editsHeaders` is `agentProviders.unsupportedOperation`, and
+   headers that break the rules of [Request headers](#request-headers) are
+   `agentProviders.invalidHeaders`.
 3. Core calls `read`. `updateProvider`, `removeProvider`,
    `setProviderEnabled` and `setProvider` name a provider the agent has
    (`agentProviders.unknownProvider`); the first three refuse a `builtIn`
@@ -5591,16 +5625,21 @@ whether there is one. Core checks, in this order:
    `source.layer` is `environment` (`agentProviders.overridden`): the file
    would change and the CLI would still use the variable. `setModel`,
    `setEffort` and `setSpeed` follow the plugin's list of models (see
-   [Listed models](#listed-models)). With `listKeptBy: "lithe"`, the
+   [Listed models](#listed-models)). A header without a value names a
+   header the provider has (`agentProviders.unknownHeader`; a new provider
+   has none). With `listKeptBy: "lithe"`, the
    provider changes check the saved list instead, as
    [Providers Lithe keeps](#providers-lithe-keeps) describes.
 4. The snapshot's `targets` names the file for the change
    (`agentProviders.noTarget`). The file changes through a staged copy
    exactly like a server or hook: Core calls `edit` on the copy, reads the
-   copy back with `read`, and the change must show there
+   copy back with `read` (or, when `edit` reports no change, a fresh copy of
+   the file), and the change must show there
    (`agentProviders.editNotApplied`; a `key` shows as `keySet: true`,
    `clearKey` as `keySet: false`, an effort or speed as `effort` or `speed`
-   in use); the file is replaced only if it still
+   in use, `headers` as the same header names, case ignored, each header
+   given a value with `valueSet: true` when the plugin reports `headers`);
+   the file is replaced only if it still
    holds the bytes Core copied (`agentLibrary.fileChanged`), with the same
    `agentLibrary.brokenLink`, `agentLibrary.fileTooLarge`,
    `agentLibrary.unreadable` and `agentLibrary.writeFailed` refusals.
@@ -5608,7 +5647,8 @@ whether there is one. Core checks, in this order:
    ([Backups and restore](#backups-and-restore)); when it cannot, the file
    is not changed (`agentProviders.backupFailed`).
 
-`apply` answers `changed: false` when the file already held the change.
+`apply` answers `changed: false` when the file already held the change,
+which the read of the file confirms.
 When Core replaced an effort or speed along with a model (see
 [Listed models](#listed-models)), the answer also has
 `replaced: {effort?, speed?}`, each `{from, to}`: the ID in use before and
@@ -5767,7 +5807,175 @@ ID.
   built-in provider has no `provider`: the plugin removes the endpoint and
   key it wrote, and nothing else. `removeProvider` deletes the key the
   plugin keeps. A plugin that stores a key and changes no file answers
-  `changed: false`.
+  `changed: false`; for a provider not in use the configuration has nothing
+  to show, so Core looks for no change there.
+
+##### Provider presets
+
+A plugin may list `presets` in its `read` answer: the providers its CLI can
+reach that the plugin knows, for the host to offer when the user adds a
+provider. Core keeps no preset and no address of its own: without a list
+from the plugin, `presets` is empty and the host offers only a provider the
+user describes.
+
+A preset is `{id, name, description?, kind?, baseUrl?, protocol?, model?,
+keyVariable?, keyOptional?, headerNames?, keysUrl?}`; at most 128, IDs
+unique:
+
+- `id` follows the provider ID rule; the host offers it as the new
+  provider's `id`, which the user may change. `name` follows the display
+  name rule and `description`, one line about the provider, is at most 1024
+  characters without NUL.
+- `kind` is `vendor` (the models' own maker), `relay` (a service that
+  resells the models of many makers) or `local` (a server on the user's
+  machine); the host may group presets by it.
+- `baseUrl` follows the endpoint rule; a preset without one is a provider
+  reached at the user's own address, which the host asks for.
+- `protocol` is the wire protocol as the CLI names it, and `model` the
+  model to use with the provider.
+- `keyVariable` is where the CLI reads the key from, by the environment
+  variable name rule. With `listKeptBy: "lithe"` a provider names none, so
+  a preset that names one is refused.
+- `keyOptional: true` marks a provider that takes no key or an optional
+  one, such as a local server.
+- `headerNames` are at most 16 optional request headers the vendor
+  documents, by the rules of [Request headers](#request-headers), unique
+  ignoring ASCII case; the user types their values.
+- `keysUrl` is the page where the user makes a key, by the endpoint rule;
+  the host opens it in the browser only on the user's click.
+
+A preset that breaks a rule makes the answer `agentProviders.invalidSnapshot`.
+
+The host adds a provider from a preset with an ordinary `addProvider`: the
+preset's `id`, `name`, `baseUrl`, `protocol` and `keyVariable` (with
+`listKeptBy: "lithe"`, `model` too) as the user confirmed them, the `key`
+the user typed and, for an agent that declares `editsHeaders`, the headers
+the user filled in. Core records no link between a provider and a preset;
+the change follows every rule of `apply`. Elsewhere the host may set the
+preset's `model` with `setModel` once the provider is in use.
+
+##### Request headers
+
+Some providers take request headers besides the key, such as an
+organization or a project. A plugin reports a provider's headers in its
+`read` answer either as `headerNames`, names only, or as `headers`: at most
+64 `{name, valueSet?, variable?}`, where `valueSet` (default `false`) is
+whether the configuration holds a value for the header and `variable`
+names the environment variable the CLI reads the value from. A provider
+has one of the two fields, never both. A header value is never reported:
+like a key it is write-only.
+
+A plugin whose `edit` saves headers declares `editsHeaders: true` (only
+with `listKeptBy: "cli"`: Lithe keeps no header values for a provider it
+saves). Then `addProvider` and `updateProvider` may carry `headers`, the
+provider's whole list of headers after the change, each `{name, value?}`,
+the shape the library takes for an MCP server's variables:
+
+- a header with `value` takes it;
+- a header without `value` keeps the value the provider has for that name,
+  ASCII case ignored (`agentProviders.unknownHeader` when it has none; a new
+  provider has none);
+- a header left out is removed, and `headers: []` removes them all; a
+  change without `headers` keeps them all.
+
+A `valueSet` in a header is accepted and ignored, so the host can send back
+what it read. Headers are at most 64, each name follows the header name
+rule, is unique ignoring ASCII case and is none of the headers an HTTP
+client sets itself (`Host`, `Connection`, `Content-Length`,
+`Transfer-Encoding`, `Proxy-Authorization`, `Proxy-Connection`, `Upgrade`,
+`Trailer`, `TE`), and each value is 1–8192 bytes without a control
+character or line break; other headers are `agentProviders.invalidHeaders`.
+The same names, case ignored, are refused in a snapshot's `headers`,
+`headerNames` and a preset's `headerNames`.
+
+Core hands header values in memory to the plugin's `edit` and `probe` and
+nowhere else: no answer, refusal, log, event or debug output carries one.
+The re-read copy must show the headers: the same names, case ignored, and,
+from a plugin that reports `headers`, `valueSet: true` for each header the
+change gave a value (`agentProviders.editNotApplied`).
+
+##### Probes
+
+When the user asks, Lithe reaches a provider over the network through the
+agent's plugin: it lists the models the provider serves
+(`agentProviders.fetchModels`) or sends it the smallest request of its
+protocol to test the endpoint, key and model
+(`agentProviders.testConnection`). The plugin's `probe` function makes the
+request, not Core: the key is in the CLI's configuration or the plugin's
+own credentials and Core never reads it back, and only the plugin knows the
+wire protocol, its paths, how the key is sent and what the answer looks
+like. Nothing probes in the background, on a timer or when a view opens:
+each probe is one request the user started, and a probe changes nothing.
+
+Both commands take `{agent, provider, key?, headers?}`:
+
+- `provider` is `{id?, baseUrl?, protocol?, keyVariable?, model?}`: a
+  provider the agent has, by `id`, with any field the user changed, or a
+  provider the user is adding, by its fields and the `id` it will have.
+  Core fills each field left out from the provider the agent has: with
+  `listKeptBy: "lithe"` a saved provider of that `id` first, then one the
+  configuration holds. `model` is the model a connection test asks for.
+- `key` is a key the user typed, by the rule of a change's `key`; without
+  it the plugin uses the key it finds for the provider.
+- `headers` replace the provider's headers for this request, by the rules
+  of [Request headers](#request-headers): a header without a value takes
+  the provider's value. Without `headers` the plugin sends the provider's
+  own.
+
+Core checks, in this order, and calls the plugin only when every check
+passes:
+
+1. The request's origin is the user (`agentLibrary.userActionRequired`);
+   the payload has exactly these fields (`agents.invalidPayload`, whose
+   message quotes nothing of the payload); the agent declares
+   `configuration` and its plugin is granted (`agentLibrary.unknownAgent`,
+   `agentLibrary.notGranted`).
+2. The agent declares `providers` (`agentProviders.notDeclared`), a `probe`
+   function and this probe in `probes` (`agentProviders.unsupportedProbe`).
+3. Each field follows the snapshot rules (`agentProviders.invalidProbe`);
+   a `baseUrl` that is not an allowed endpoint is
+   `agentProviders.invalidEndpoint`, a bad `key`
+   `agentProviders.invalidKey`, bad headers `agentProviders.invalidHeaders`.
+4. Core reads the agent, with that read's own refusals. An `id` the agent
+   does not have, without a `baseUrl`, is `agentProviders.unknownProvider`;
+   a provider left without an endpoint is `agentProviders.noEndpoint`; a
+   header without a value the provider does not have is
+   `agentProviders.unknownHeader`.
+5. Core calls `probe` and waits at most 30 seconds. A failed call is
+   `agentProviders.probeFailed`, and an answer that breaks the rules of
+   [Provider functions](#provider-functions) is
+   `agentProviders.invalidProbeAnswer`.
+
+The answer is the plugin's `result` and, for `fetchModels` that went `ok`,
+its `models`:
+
+```json
+{
+  "agent": "dev.example.agents/alpha",
+  "result": {"category": "ok", "status": 200, "durationMs": 182},
+  "models": [{"id": "model-a", "name": "Model A", "contextWindow": 400000}, {"id": "model-b"}]
+}
+```
+
+```json
+{
+  "agent": "dev.example.agents/alpha",
+  "result": {"category": "unauthorized", "status": 401, "code": "invalid_api_key", "durationMs": 95, "model": "model-b"}
+}
+```
+
+A failed connection is a `result`, not a refusal. `result` carries no text:
+the host shows a message of its own for each `category`, with `status`,
+`code` and `durationMs`, so no server message, which may quote a key,
+reaches the host. Core keeps no fetched model; they are not the agent's
+listed `models`, and where the plugin lists models, a `setModel` takes only
+those it lists (see [Listed models](#listed-models)).
+
+Core logs `agent.providers.probe_finished` with the plugin, agent, probe,
+category, status, number of models, whether the request carried fields of
+its own, and the duration, and `agent.providers.probe_failed` with the
+refusal code and the call's failure code; never an endpoint, model, header
+or key.
 
 ##### Provider functions
 
@@ -5779,12 +5987,14 @@ configuration `read`, and answers within 10 seconds exactly:
 - `model?`: `{id, source?}`, the model in use;
 - `provider?`: `{id, name?, source?}`, the provider in use;
 - `providers`: at most 64 `{id, name, baseUrl?, protocol?, keyVariable?,
-  keySet?, model?, headerNames?, queryParameterNames?, enabled?, builtIn?,
-  source?}`, IDs unique. `keyVariable` is the environment variable the key
+  keySet?, model?, headerNames?, headers?, queryParameterNames?, enabled?,
+  builtIn?, source?}`, IDs unique. `keyVariable` is the environment variable the key
   is read from; `keySet` (default `false`) is whether the configuration
   holds a key value for the provider, the value itself never reported;
   `model` is the model the configuration pairs with the provider;
-  `headerNames` and `queryParameterNames` are at most 64 names each.
+  `headerNames` and `queryParameterNames` are at most 64 names each;
+  `headers` is at most 64 `{name, valueSet?, variable?}` in place of
+  `headerNames` (see [Request headers](#request-headers)).
   `enabled` is left out when the CLI has no on/off switch; `builtIn` marks a
   provider built into the CLI, which is shown and never changed;
 - `profiles`: at most 64 `{name, model?, provider?, source?}`, names unique;
@@ -5808,6 +6018,8 @@ configuration `read`, and answers within 10 seconds exactly:
 - `speeds`: at most 16 `{id, name?}`, the speeds the CLI offers, such as
   a normal speed and a fast mode, IDs unique;
 - `effort?` and `speed?`: `{id, source?}`, the effort and speed in use;
+- `presets?`: at most 128 providers the user can add (see
+  [Provider presets](#provider-presets));
 - `modelMenu?`: the IDs of the listed models the CLI's own model menu
   shows now, each once. A plugin that declares `setModelMenu` reports it,
   every listed model when the CLI's configuration keeps no menu of its
@@ -5871,7 +6083,83 @@ a key in its answer, an error message or a log. `setModel` writes the
 `effort` and `speed` it carries with the model; `setModelMenu` makes the
 CLI's own model menu show exactly `models`, which the plugin may write as
 the CLI's allow list, as a list of hidden models, or by removing the CLI's
-restriction when `models` holds every listed model.
+restriction when `models` holds every listed model. With `editsHeaders`,
+`headers` in `change` is the provider's whole list of headers: the plugin
+writes each header with a `value`, keeps the value it has for a header
+without one (matching the name with ASCII case ignored), and removes the
+headers left out; a change without `headers` keeps them all.
+
+The `probe` function receives `{agentID, files, probe, provider, existing,
+timeoutMilliseconds, maximumResponseBytes, key?, headers?}`:
+
+- `probe` is `fetchModels` or `testConnection`;
+- `provider` is `{id?, baseUrl, protocol?, keyVariable?, model?}`, the
+  host's request with the fields Core filled in, and `existing` whether the
+  agent has a provider of that `id`;
+- `key` and `headers` are as the user gave them. Without `key` the plugin
+  finds the key as the CLI would: the provider's key in the configuration,
+  its `keyVariable` in the environment the CLI runs with, or, with
+  `listKeptBy: "lithe"`, the key it keeps in its credentials for `id`.
+  Without `headers` it sends the provider's own; a header without a value
+  takes the provider's value;
+- `timeoutMilliseconds` (20000) is its budget for the whole exchange:
+  resolving the name, connecting, TLS, sending and reading the answer;
+  `maximumResponseBytes` (8 MiB for `fetchModels`, 64 KiB for
+  `testConnection`) is the most of an answer body it reads.
+
+The plugin makes the requests the probe needs with its own HTTP client, as
+the CLI would make them, and:
+
+- reaches only the scheme, host and port of `baseUrl`, and follows no
+  redirect: a 3xx answer is `redirected`;
+- uses the proxy and certificates the CLI would use;
+- sends the key and headers as the CLI does, and nothing else of the
+  user's;
+- for `testConnection`, sends the smallest request the protocol takes to
+  `model`, or to the provider's model without one, such as a single output
+  token; a request that costs nothing is better where the protocol has one;
+- sends nothing when the provider needs a key and there is none (`noKey`)
+  or the protocol has no such request (`unsupported`);
+- never puts a key, a header value or a server's message in its answer, an
+  error message or a log.
+
+It answers within 30 seconds exactly `{format: "litheAgentProvidersProbe",
+version: 0, result, models?}`:
+
+- `result` is `{category, status?, code?, durationMs, model?}`. `status` is
+  the HTTP status of the provider's answer, which the category requires or
+  refuses as the table below says; `code` is the provider's own error code
+  from its answer, such as `invalid_api_key`, by the `protocol` rule and
+  only with a `status` of 400 or more; `durationMs` is the milliseconds from
+  sending the request to the answer or the failure, 0 when nothing was
+  sent, at most 30000; `model` is the model a `testConnection` asked for,
+  by the model rule, and refused for `fetchModels`.
+- `models` is there exactly when a `fetchModels` went `ok`: at most 2048
+  `{id, name?, contextWindow?}`, IDs unique; `id` is the model as the
+  provider names it in a request and `name` a display name, both by the
+  model rule; `contextWindow` is 1–1000000000.
+
+| `category` | `status` | Meaning |
+| --- | --- | --- |
+| `ok` | 2xx | The provider answered as its protocol does. |
+| `unauthorized` | 401 or 403 | The key was refused or has no access. |
+| `notFound` | 404 | Nothing at that address, usually a wrong endpoint. |
+| `rateLimited` | 429 | The provider asks to wait. |
+| `requestRejected` | another 4xx | The provider refused the request, such as a model it does not serve. |
+| `serverError` | 5xx | The provider failed. |
+| `redirected` | 3xx | The endpoint redirects, which the plugin does not follow. |
+| `invalidResponse` | 2xx | The answer is not what the protocol answers. |
+| `responseTooLarge` | any, or none | The answer was larger than `maximumResponseBytes`. |
+| `timeout` | none | No whole answer within `timeoutMilliseconds`. |
+| `dnsFailed` | none | The endpoint's host name did not resolve. |
+| `connectFailed` | none | No connection could be made, directly or through a proxy. |
+| `tlsFailed` | none | The TLS handshake or the certificate check failed. |
+| `noKey` | none | The provider needs a key and there is none; nothing was sent. |
+| `unsupported` | none | The plugin cannot make this probe for this provider; nothing was sent. |
+
+Any other answer, including one with an unknown field, is
+`agentProviders.invalidProbeAnswer`; a failed call is
+`agentProviders.probeFailed`.
 
 #### Backups and restore
 

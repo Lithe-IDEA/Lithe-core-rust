@@ -2407,10 +2407,14 @@ impl Library {
     /// `staging/`, lets `edit` change only the copy and report whether it
     /// changed, lets `shows_change` confirm the copy holds the change, and
     /// replaces the file with the copy if the file is unchanged meanwhile.
-    /// The staged copy is removed whatever happens. Before the file is
-    /// replaced its bytes are backed up under `backup` (the agent's record
-    /// key and the file's backup ID), and the change fails, unwritten, if
-    /// they cannot be. Answers whether the file changed.
+    /// When `edit` reports no change, or leaves the copy as the file was,
+    /// nothing is written, but `shows_change` must still confirm that the
+    /// file as it is holds the change: a plugin that ignores part of a
+    /// change cannot pass it off as already made. The staged copies are
+    /// removed whatever happens. Before the file is replaced its bytes are
+    /// backed up under `backup` (the agent's record key and the file's
+    /// backup ID), and the change fails, unwritten, if they cannot be.
+    /// Answers whether the file changed.
     fn edit_staged(
         &self,
         config: &Config,
@@ -2424,12 +2428,20 @@ impl Library {
         let staging = self.stage(config, &real, original.as_deref())?;
         let outcome = (|| {
             if !edit(&staging, original.is_some())? {
-                return Ok(false);
+                // Whatever the plugin left in its copy is dropped: the
+                // plugin reads a fresh copy of the file, which must already
+                // hold the change.
+                let fresh = self.stage(config, &real, original.as_deref())?;
+                let shown = shows_change(&fresh);
+                remove_leftover(&fresh, Leftover::Staging);
+                return shown.map(|()| false);
             }
             let edited = read_bounded(&staging, MAX_CONFIGURATION_FILE_BYTES)
                 .map_err(read_failure)?
                 .unwrap_or_default();
             if original.as_deref() == Some(edited.as_slice()) {
+                // The copy is the file byte for byte.
+                shows_change(&staging)?;
                 return Ok(false);
             }
             shows_change(&staging)?;

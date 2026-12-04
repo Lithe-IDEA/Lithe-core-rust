@@ -1,0 +1,344 @@
+{
+  "description": "Provider presets, request headers and probes of an agent (configuration.providers, plan API-45). `providers` is the providers declaration of the agent; `answer` is what the plugin's read function returns; `view` the matching fields of the agent's entry in agentProviders.read. Each of `probes` is a host request to the command it names (the host adds `agent`), the fields Core gives the plugin's probe function besides agentID and files (`params`), the plugin's `answer`, and the host's answer besides `agent` (`view`). `refusals` are requests Core refuses before calling the plugin, with their code; each of `invalidAnswers` is a plugin answer Core refuses with agentProviders.invalidProbeAnswer. Keys and header values here are synthetic.",
+  "providers": {
+    "operations": ["addProvider", "updateProvider", "removeProvider", "setProvider"],
+    "editsHeaders": true,
+    "probe": "example.providers.probe",
+    "probes": ["fetchModels", "testConnection"]
+  },
+  "answer": {
+    "format": "litheAgentProviders",
+    "version": 0,
+    "providers": [
+      { "id": "builtin", "name": "Built-in", "builtIn": true },
+      {
+        "id": "gateway",
+        "name": "Gateway",
+        "baseUrl": "https://gateway.example.com/v1",
+        "protocol": "chat",
+        "keyVariable": "GATEWAY_API_KEY",
+        "keySet": true,
+        "headers": [
+          { "name": "X-Team", "valueSet": true },
+          { "name": "X-Region", "valueSet": false, "variable": "GATEWAY_REGION" }
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "id": "vendor",
+        "name": "Vendor",
+        "description": "The models' own maker.",
+        "kind": "vendor",
+        "baseUrl": "https://api.vendor.example.com/v1",
+        "protocol": "responses",
+        "model": "vendor-large",
+        "keyVariable": "VENDOR_API_KEY",
+        "headerNames": ["X-Vendor-Project"],
+        "keysUrl": "https://vendor.example.com/keys"
+      },
+      {
+        "id": "relay",
+        "name": "Relay",
+        "kind": "relay",
+        "baseUrl": "https://relay.example.com/v1",
+        "protocol": "chat",
+        "keyVariable": "RELAY_API_KEY"
+      },
+      {
+        "id": "on-device",
+        "name": "On-device server",
+        "kind": "local",
+        "baseUrl": "http://127.0.0.1:11434/v1",
+        "protocol": "chat",
+        "keyOptional": true
+      },
+      { "id": "own", "name": "Your own endpoint", "protocol": "chat" }
+    ]
+  },
+  "view": {
+    "editsHeaders": true,
+    "probes": ["fetchModels", "testConnection"],
+    "providers": [
+      {
+        "id": "builtin",
+        "name": "Built-in",
+        "builtIn": true,
+        "keySet": false,
+        "saved": false,
+        "origin": "configuration"
+      },
+      {
+        "id": "gateway",
+        "name": "Gateway",
+        "baseUrl": "https://gateway.example.com/v1",
+        "protocol": "chat",
+        "keyVariable": "GATEWAY_API_KEY",
+        "keySet": true,
+        "headers": [
+          { "name": "X-Team", "valueSet": true },
+          { "name": "X-Region", "valueSet": false, "variable": "GATEWAY_REGION" }
+        ],
+        "builtIn": false,
+        "headerNames": ["X-Team", "X-Region"],
+        "saved": false,
+        "origin": "configuration"
+      }
+    ],
+    "presets": [
+      {
+        "id": "vendor",
+        "name": "Vendor",
+        "description": "The models' own maker.",
+        "kind": "vendor",
+        "baseUrl": "https://api.vendor.example.com/v1",
+        "protocol": "responses",
+        "model": "vendor-large",
+        "keyVariable": "VENDOR_API_KEY",
+        "headerNames": ["X-Vendor-Project"],
+        "keysUrl": "https://vendor.example.com/keys"
+      },
+      {
+        "id": "relay",
+        "name": "Relay",
+        "kind": "relay",
+        "baseUrl": "https://relay.example.com/v1",
+        "protocol": "chat",
+        "keyVariable": "RELAY_API_KEY"
+      },
+      {
+        "id": "on-device",
+        "name": "On-device server",
+        "kind": "local",
+        "baseUrl": "http://127.0.0.1:11434/v1",
+        "protocol": "chat",
+        "keyOptional": true
+      },
+      { "id": "own", "name": "Your own endpoint", "protocol": "chat" }
+    ]
+  },
+  "probes": [
+    {
+      "command": "agentProviders.fetchModels",
+      "request": { "provider": { "id": "gateway" } },
+      "params": {
+        "probe": "fetchModels",
+        "provider": {
+          "id": "gateway",
+          "baseUrl": "https://gateway.example.com/v1",
+          "protocol": "chat",
+          "keyVariable": "GATEWAY_API_KEY"
+        },
+        "existing": true,
+        "timeoutMilliseconds": 20000,
+        "maximumResponseBytes": 8388608
+      },
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "ok", "status": 200, "durationMs": 182 },
+        "models": [
+          { "id": "model-a", "name": "Model A", "contextWindow": 400000 },
+          { "id": "model-b" }
+        ]
+      },
+      "view": {
+        "result": { "category": "ok", "status": 200, "durationMs": 182 },
+        "models": [
+          { "id": "model-a", "name": "Model A", "contextWindow": 400000 },
+          { "id": "model-b" }
+        ]
+      }
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": {
+        "provider": {
+          "id": "relay",
+          "baseUrl": "https://relay.example.com/v1",
+          "protocol": "chat",
+          "keyVariable": "RELAY_API_KEY",
+          "model": "model-b"
+        },
+        "key": "fixture-key-not-real",
+        "headers": [{ "name": "X-Team", "value": "fixture-header-not-real" }]
+      },
+      "params": {
+        "probe": "testConnection",
+        "provider": {
+          "id": "relay",
+          "baseUrl": "https://relay.example.com/v1",
+          "protocol": "chat",
+          "keyVariable": "RELAY_API_KEY",
+          "model": "model-b"
+        },
+        "existing": false,
+        "timeoutMilliseconds": 20000,
+        "maximumResponseBytes": 65536,
+        "key": "fixture-key-not-real",
+        "headers": [{ "name": "X-Team", "value": "fixture-header-not-real" }]
+      },
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": {
+          "category": "unauthorized",
+          "status": 401,
+          "code": "invalid_api_key",
+          "durationMs": 95,
+          "model": "model-b"
+        }
+      },
+      "view": {
+        "result": {
+          "category": "unauthorized",
+          "status": 401,
+          "code": "invalid_api_key",
+          "durationMs": 95,
+          "model": "model-b"
+        }
+      }
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": {
+        "provider": { "id": "gateway", "model": "model-a" },
+        "headers": [{ "name": "x-team", "valueSet": true }]
+      },
+      "params": {
+        "probe": "testConnection",
+        "provider": {
+          "id": "gateway",
+          "baseUrl": "https://gateway.example.com/v1",
+          "protocol": "chat",
+          "keyVariable": "GATEWAY_API_KEY",
+          "model": "model-a"
+        },
+        "existing": true,
+        "timeoutMilliseconds": 20000,
+        "maximumResponseBytes": 65536,
+        "headers": [{ "name": "x-team" }]
+      },
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "timeout", "durationMs": 20000, "model": "model-a" }
+      },
+      "view": {
+        "result": { "category": "timeout", "durationMs": 20000, "model": "model-a" }
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "command": "agentProviders.fetchModels",
+      "request": { "provider": { "id": "missing" } },
+      "code": "agentProviders.unknownProvider"
+    },
+    {
+      "command": "agentProviders.fetchModels",
+      "request": { "provider": { "id": "builtin" } },
+      "code": "agentProviders.noEndpoint"
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": { "provider": { "baseUrl": "https://user:secret@gateway.example.com/v1" } },
+      "code": "agentProviders.invalidEndpoint"
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": { "provider": { "id": "gateway", "protocol": "two words" } },
+      "code": "agentProviders.invalidProbe"
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": { "provider": { "id": "gateway" }, "key": "line\nbreak" },
+      "code": "agentProviders.invalidKey"
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": { "provider": { "id": "gateway" }, "headers": [{ "name": "X-Missing" }] },
+      "code": "agentProviders.unknownHeader"
+    },
+    {
+      "command": "agentProviders.testConnection",
+      "request": {
+        "provider": { "id": "gateway" },
+        "headers": [{ "name": "Host", "value": "fixture-header-not-real" }]
+      },
+      "code": "agentProviders.invalidHeaders"
+    }
+  ],
+  "invalidAnswers": [
+    {
+      "case": "a server message, which may quote a key",
+      "command": "agentProviders.testConnection",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": {
+          "category": "unauthorized",
+          "status": 401,
+          "durationMs": 95,
+          "message": "Incorrect API key provided: fixture-key-not-real"
+        }
+      }
+    },
+    {
+      "case": "a status that disagrees with the category",
+      "command": "agentProviders.testConnection",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "ok", "status": 401, "durationMs": 95 }
+      }
+    },
+    {
+      "case": "a server code without an error status",
+      "command": "agentProviders.testConnection",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "ok", "status": 200, "code": "fine", "durationMs": 95 }
+      }
+    },
+    {
+      "case": "a list of models without its probe",
+      "command": "agentProviders.testConnection",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "ok", "status": 200, "durationMs": 95 },
+        "models": []
+      }
+    },
+    {
+      "case": "a listing that went well without its models",
+      "command": "agentProviders.fetchModels",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "ok", "status": 200, "durationMs": 95 }
+      }
+    },
+    {
+      "case": "a model listed twice",
+      "command": "agentProviders.fetchModels",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "ok", "status": 200, "durationMs": 95 },
+        "models": [{ "id": "model-a" }, { "id": "model-a" }]
+      }
+    },
+    {
+      "case": "longer than Core waits",
+      "command": "agentProviders.fetchModels",
+      "answer": {
+        "format": "litheAgentProvidersProbe",
+        "version": 0,
+        "result": { "category": "timeout", "durationMs": 30001 }
+      }
+    }
+  ]
+}

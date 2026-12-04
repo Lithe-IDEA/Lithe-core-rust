@@ -126,6 +126,10 @@ enum Edit {
     Apply,
     /// Reports a change but writes something else.
     Wrong,
+    /// Leaves the copy as it is and reports no change.
+    Ignore,
+    /// Makes the change in the copy but reports no change.
+    Unreported,
 }
 
 fn providers_edit(params: &Value, edit: Edit) -> Result<Value, AgentCallFailure> {
@@ -161,14 +165,17 @@ fn providers_edit(params: &Value, edit: Edit) -> Result<Value, AgentCallFailure>
         "setProfile" => config["profile"] = change["name"].clone(),
         _ => return Err(failure("plugin.params.invalid")),
     }
-    if let Edit::Wrong = edit {
-        config = json!({ "noise": true });
+    match edit {
+        Edit::Wrong => config = json!({ "noise": true }),
+        Edit::Ignore => config = before.clone(),
+        Edit::Apply | Edit::Unreported => {}
     }
     let changed = config != before;
     if changed {
         fs::write(&staging, serde_json::to_vec(&config).unwrap()).unwrap();
     }
-    Ok(json!({ "format": "litheAgentProvidersEdit", "version": 0, "changed": changed }))
+    let reported = changed && !matches!(edit, Edit::Unreported);
+    Ok(json!({ "format": "litheAgentProvidersEdit", "version": 0, "changed": reported }))
 }
 
 struct ProvidersTest {
@@ -182,10 +189,16 @@ struct ProvidersTest {
 
 impl ProvidersTest {
     fn new(name: &str, grants: &[&str], operations: &[&str]) -> Self {
+        Self::with_manifest(name, grants, providers_manifest(operations))
+    }
+
+    /// A test whose plugin has `manifest`, such as [`providers_manifest`]
+    /// with more declared.
+    fn with_manifest(name: &str, grants: &[&str], manifest: Value) -> Self {
         let harness = Harness::new(name, ALL_GRANTS);
         harness.run(
             "agents.configure",
-            json!({ "plugins": [{ "manifest": providers_manifest(operations), "grantedPermissions": grants }] }),
+            json!({ "plugins": [{ "manifest": manifest, "grantedPermissions": grants }] }),
         );
         let home = harness.dir.path().join("home");
         let library = harness.dir.path().join("library");
@@ -563,6 +576,25 @@ fn changes_go_through_a_checked_staged_copy() {
     );
     assert_eq!(test.staged_files(), 0);
 
+    // A plugin that ignores a change and says nothing changed cannot pass
+    // it off as made, nor can one that makes it in its copy and says it
+    // did not: the file as it is must hold the change.
+    for edit in [Edit::Ignore, Edit::Unreported] {
+        *test.edit.lock().unwrap() = edit;
+        expect(
+            json!({ "op": "setProvider", "id": "alpha" }),
+            "agentProviders.editNotApplied",
+        );
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+    *test.edit.lock().unwrap() = Edit::Ignore;
+    assert!(
+        !test.apply(json!({ "op": "setProfile", "name": "work" })),
+        "what the file already holds needs no edit"
+    );
+    assert_eq!(test.staged_files(), 0, "every staged copy is removed");
+    *test.edit.lock().unwrap() = Edit::Apply;
+
     let previous = trace::replace(trace::Context {
         op: None,
         source: Source::Background,
@@ -651,6 +683,9 @@ impl LibraryHarness {
 }
 
 mod backups;
+mod headers;
 mod keys;
 mod models;
+mod presets;
+mod probes;
 mod saved;

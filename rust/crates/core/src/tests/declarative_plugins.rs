@@ -326,7 +326,11 @@ fn agents_are_reviewed_programs() {
                 "editable": true,
                 "instructions": ["${env:EXAMPLE_HOME}/INSTRUCTIONS.md", "${userHome}/.example/INSTRUCTIONS.md"],
                 "skills": ["${userHome}/.example/skills"],
-                "providers": {"operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider"]},
+                "providers": {
+                    "operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider"],
+                    "probes": ["fetchModels", "testConnection"],
+                    "editsHeaders": true
+                },
                 "mcpServers": {"transports": ["stdio", "http"], "fields": ["environment", "headers", "enabled", "disabledTools"]}
             }),
             json!({"kind": "agentLatestVersion", "agentID": "example", "tool": "example-agent", "function": "example.latestVersion"}),

@@ -514,6 +514,102 @@ fn providers_are_consistent_with_files_and_operations() {
     assert!(serde_json::from_value::<AgentDeclaration>(unknown).is_err());
 }
 
+/// The probe function and the header switch reach the catalog and the
+/// install review without the function ID; both are left out when not
+/// declared, so a review without them reads as before.
+#[test]
+fn accepts_probes_and_headers_and_reports_them() {
+    let mut agents = [agent(with_providers(json!({
+        "read": "configuration.providers.read",
+        "edit": "configuration.providers.edit",
+        "operations": ["addProvider", "updateProvider"],
+        "editsHeaders": true,
+        "probe": "configuration.providers.probe",
+        "probes": ["fetchModels", "testConnection"]
+    })))];
+    check(&mut agents, true).expect("probes and headers validate");
+    let summary = json!({
+        "operations": ["addProvider", "updateProvider"],
+        "probes": ["fetchModels", "testConnection"],
+        "editsHeaders": true
+    });
+    assert_eq!(
+        catalog_entry("dev.lithe.test.agents", &agents[0], &[])["configuration"]["providers"],
+        summary
+    );
+    let programs = programs(&agents[0]);
+    let program = programs
+        .iter()
+        .find(|program| program["kind"] == "agentConfiguration")
+        .expect("configuration is in the install review");
+    assert_eq!(program["providers"], summary);
+
+    // A probe needs no edit function: a read-only agent can still be probed.
+    let mut agents = [agent(with_providers(json!({
+        "read": "providers.read",
+        "probe": "providers.probe",
+        "probes": ["testConnection"]
+    })))];
+    check(&mut agents, true).expect("a probe without edit validates");
+}
+
+#[test]
+fn probes_and_headers_are_consistent_with_their_declaration() {
+    let files = json!([{ "id": "settings", "roots": ["${userHome}/a.json"] }]);
+    let cases: [(&str, Value, &str); 7] = [
+        (
+            "a probe without probes",
+            json!({ "read": "providers.read", "probe": "providers.probe" }),
+            "agents[0].configuration.providers.probes",
+        ),
+        (
+            "probes without a probe",
+            json!({ "read": "providers.read", "probes": ["fetchModels"] }),
+            "agents[0].configuration.providers.probe",
+        ),
+        (
+            "an invalid probe ID",
+            json!({ "read": "providers.read", "probe": "Probe It", "probes": ["fetchModels"] }),
+            "agents[0].configuration.providers.probe",
+        ),
+        (
+            "an unknown probe",
+            json!({ "read": "providers.read", "probe": "providers.probe", "probes": ["ping"] }),
+            "agents[0].configuration.providers.probes[0]",
+        ),
+        (
+            "a repeated probe",
+            json!({
+                "read": "providers.read", "probe": "providers.probe",
+                "probes": ["fetchModels", "fetchModels"]
+            }),
+            "agents[0].configuration.providers.probes[1]",
+        ),
+        (
+            "headers without a change that saves a provider",
+            json!({
+                "read": "providers.read", "edit": "providers.edit",
+                "operations": ["setModel"], "editsHeaders": true
+            }),
+            "agents[0].configuration.providers.editsHeaders",
+        ),
+        (
+            "headers where Lithe keeps the list",
+            json!({
+                "read": "providers.read", "edit": "providers.edit",
+                "operations": ["addProvider", "setProvider"], "listKeptBy": "lithe",
+                "editsHeaders": true
+            }),
+            "agents[0].configuration.providers.editsHeaders",
+        ),
+    ];
+    for (name, providers, field) in cases {
+        let mut value = sample();
+        value["configuration"] = json!({ "files": files, "providers": providers });
+        assert_eq!(rejected_field(value, true), field, "{name}");
+    }
+}
+
 /// `terminal.resumeArguments` names the session once with the only template
 /// it takes; the review lists it with the placeholder, and Core substitutes
 /// only IDs that are safe as one argument.
