@@ -51,8 +51,8 @@ use super::backups;
 use super::saved::{self, SavedProvider};
 use super::{
     agent_paths, backend_unavailable, check_description, check_name, configurable_agent,
-    files_param, path_text, refusal, require_user, with_staged, AgentPaths, Check, Config, Library,
-    FUNCTION_TIMEOUT,
+    files_param, path_text, refusal, require_user, user_action_required, with_staged, AgentPaths,
+    Check, Config, Library, FUNCTION_TIMEOUT,
 };
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;
@@ -2022,7 +2022,7 @@ impl Library {
     /// `agentProviders.apply`: one declared change to one agent's model,
     /// providers or profile.
     pub fn apply_providers(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        require_user()?;
+        require_user(user_action_required)?;
         let request: ApplyRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;

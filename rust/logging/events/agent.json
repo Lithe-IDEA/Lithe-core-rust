@@ -297,6 +297,156 @@
       "owner": "Lithe"
     },
     {
+      "id": "agent.usage.file_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "A usage file in the data directory could not be read or written",
+      "fields": {
+        "file": {
+          "type": "token",
+          "required": true,
+          "description": "Which file: settings (the user's prices, currency, rates and alerts) or history (the rate-limit history)"
+        },
+        "stage": {
+          "type": "token",
+          "required": true,
+          "description": "Step that failed: read, write (the new file and putting it in place), cleanup (removing the new file after a failed write, which leaves it behind) or setAside (moving an unreadable settings file aside)"
+        },
+        "error": {
+          "type": "error",
+          "required": true,
+          "description": "Filesystem error category, such as PermissionDenied; never a path or file content"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.usage.price_changed",
+      "channel": "agent",
+      "level": "info",
+      "message": "The user set or removed a model price for an agent",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "removed": {
+          "type": "bool",
+          "required": true,
+          "description": "True when the price was removed, false when it was set; the model and amounts are not logged"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.usage.rate_limits_updated",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent plugin reported the agent's current rate limits on request",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.usage.exchange_rates_updated",
+      "channel": "agent",
+      "level": "info",
+      "message": "An agent plugin reported exchange rates on request",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "asked": {
+          "type": "int",
+          "required": true,
+          "description": "Currencies the request named, after removing duplicates"
+        },
+        "answered": {
+          "type": "int",
+          "required": true,
+          "description": "Currencies the plugin gave a rate for"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.usage.plugin_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "An agent plugin could not answer a usage request",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "feature": {
+          "type": "token",
+          "required": true,
+          "description": "Usage feature asked for: rateLimits or exchangeRates"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.usage.alert_hit",
+      "channel": "agent",
+      "level": "info",
+      "message": "A rate-limit window of an agent reached an alert threshold the user set",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "threshold": {
+          "type": "int",
+          "required": true,
+          "description": "Highest threshold reached, in percent of the window used, such as 80"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.library.read_finished",
       "channel": "agent",
       "level": "debug",

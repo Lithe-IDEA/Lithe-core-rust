@@ -4,6 +4,9 @@
 //! is what the same tokens would cost at the provider's API prices. The table
 //! is models.dev's `api.json`: providers by ID, each with models by ID, each
 //! with a `cost` in US dollars per million tokens.
+//!
+//! The user may also set a price for a model of one agent, which applies to
+//! that agent's calls before the table's ([`PriceTable::set_overrides`]).
 
 use std::collections::HashMap;
 
@@ -75,13 +78,17 @@ pub struct CallCost {
     pub approximate: bool,
 }
 
-/// Prices by provider and model.
+/// Prices by provider and model, and the prices the user set by agent and
+/// model.
 #[derive(Debug, Clone, Default)]
 pub struct PriceTable {
     prices: HashMap<String, HashMap<String, Price>>,
     /// For a model without a known provider: the provider whose price to use,
     /// or `None` when providers price it differently.
     by_model: HashMap<String, Option<String>>,
+    /// The prices the user set, by agent record key, then model name as calls
+    /// are counted under it. They apply whatever provider served the call.
+    overrides: HashMap<String, HashMap<String, Price>>,
 }
 
 impl PriceTable {
@@ -136,12 +143,32 @@ impl PriceTable {
         self.prices.get(provider)?.get(model)
     }
 
-    /// Models with a price, counted once per provider.
+    /// The price of `model` for a call of `agent`: the one the user set for
+    /// the agent's model, otherwise [`lookup`](Self::lookup).
+    pub fn lookup_for(&self, agent: &str, provider: Option<&str>, model: &str) -> Option<&Price> {
+        self.overrides
+            .get(agent)
+            .and_then(|models| models.get(model))
+            .or_else(|| self.lookup(provider, model))
+    }
+
+    /// Replaces the prices the user set, by agent record key and model.
+    pub fn set_overrides(&mut self, overrides: HashMap<String, HashMap<String, Price>>) {
+        self.overrides = overrides;
+    }
+
+    /// Whether the user set any price.
+    pub fn has_overrides(&self) -> bool {
+        self.overrides.values().any(|models| !models.is_empty())
+    }
+
+    /// Models with a price in the table, counted once per provider; prices
+    /// the user set are not counted.
     pub fn len(&self) -> usize {
         self.prices.values().map(HashMap::len).sum()
     }
 
-    /// Whether the table has no prices.
+    /// Whether the table has no prices; prices the user set are not counted.
     pub fn is_empty(&self) -> bool {
         self.prices.is_empty()
     }

@@ -4,7 +4,7 @@
 //! because the engine may call back while holding its own backend lock.
 
 use crate::live::{self, LiveSession};
-use crate::Runtime;
+use crate::{refusal, require_user, Runtime};
 use lithe_plugin_rpc::{codes, AGENTS_DID_ANSWER_QUESTION, AGENTS_DID_CANCEL, AGENTS_DID_PROMPT};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -234,7 +234,7 @@ pub(crate) enum Delivery {
 
 pub(crate) fn send(session: &LiveSession, delivery: Delivery) -> Result<(), CoreError> {
     session.interaction_sender.try_send(delivery).map_err(|_| {
-        live::refusal(
+        refusal(
             ErrorCode::InvalidRequest,
             "agents.interactionBusy",
             "The agent input queue is busy; try again.",
@@ -443,7 +443,7 @@ pub(crate) fn worker(
 pub(crate) fn delivered(receiver: mpsc::Receiver<bool>) -> Result<(), CoreError> {
     match receiver.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(true) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
-        _ => Err(live::refusal(
+        _ => Err(refusal(
             ErrorCode::ProcessFailed,
             "agents.backendUnavailable",
             "The agent backend did not acknowledge the input.",
@@ -474,7 +474,7 @@ pub(crate) fn respond_question(runtime: &Arc<Runtime>, payload: Value) -> Result
         cancelled: bool,
     }
     let request: Request = crate::decode(payload)?;
-    live::require_user("answer a question of")?;
+    require_user(|| live::user_action_required("answer a question of"))?;
     let session = runtime.live.session(&request.session)?;
     let mut state = session.lock_turns();
     let pending = state
@@ -482,7 +482,7 @@ pub(crate) fn respond_question(runtime: &Arc<Runtime>, payload: Value) -> Result
         .questions
         .get(&request.request)
         .ok_or_else(|| {
-            live::refusal(
+            refusal(
                 ErrorCode::InvalidRequest,
                 "agents.questionNotPending",
                 "This question is no longer waiting for an answer.",
@@ -493,7 +493,7 @@ pub(crate) fn respond_question(runtime: &Arc<Runtime>, payload: Value) -> Result
         || state.interaction.stopping
         || state.active_turn != Some(pending.turn)
     {
-        return Err(live::refusal(
+        return Err(refusal(
             ErrorCode::InvalidRequest,
             "agents.questionNotPending",
             "The question's turn is stopping or ended.",
@@ -524,7 +524,7 @@ pub(crate) fn respond_question(runtime: &Arc<Runtime>, payload: Value) -> Result
             })
     };
     if !valid {
-        return Err(live::refusal(
+        return Err(refusal(
             ErrorCode::InvalidRequest,
             "agents.invalidQuestionAnswer",
             "Answer each question using its options or allowed text.",
@@ -558,11 +558,11 @@ pub(crate) fn update_queue(runtime: &Arc<Runtime>, payload: Value) -> Result<Val
         resume: bool,
     }
     let request: Request = crate::decode(payload)?;
-    live::require_user("change the queue of")?;
+    require_user(|| live::user_action_required("change the queue of"))?;
     let session = runtime.live.session(&request.session)?;
     let mut state = session.lock_turns();
     if state.interaction.closed || (request.resume && state.interaction.stopping) {
-        return Err(live::refusal(
+        return Err(refusal(
             ErrorCode::InvalidRequest,
             "agents.turnStopping",
             "Wait for the current turn to stop.",
@@ -575,7 +575,7 @@ pub(crate) fn update_queue(runtime: &Arc<Runtime>, payload: Value) -> Result<Val
             .iter()
             .position(|v| v.id == id)
             .ok_or_else(|| {
-                live::refusal(
+                refusal(
                     ErrorCode::InvalidRequest,
                     "agents.inputNotQueued",
                     "This input is no longer queued.",

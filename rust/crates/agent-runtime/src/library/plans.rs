@@ -45,9 +45,10 @@ use super::{
     agent_paths, agent_skills, check_name, configurable_agent, digest, ensure_private_directory,
     invalid_library, is_agent_key, is_item_id, is_skill_name, library_skills,
     log_change as log_library_change, read_bounded, read_failure, read_snapshot, refusal,
-    require_user, too_large_file, write_failed, write_replacing, AgentSkill, Category, Change,
-    Config, Library, LibraryData, Operation, Server, SkillKind, Snapshot, EMPTY_REVISION,
-    MAX_AGENT_ENTRIES, MAX_HOOKS, MAX_LIBRARY_FILE_BYTES, MAX_SERVERS, MAX_SETS, MAX_SKILLS,
+    require_user, too_large_file, user_action_required, write_failed, write_replacing, AgentSkill,
+    Category, Change, Config, Library, LibraryData, Operation, Server, SkillKind, Snapshot,
+    EMPTY_REVISION, MAX_AGENT_ENTRIES, MAX_HOOKS, MAX_LIBRARY_FILE_BYTES, MAX_SERVERS, MAX_SETS,
+    MAX_SKILLS,
 };
 use crate::catalog::CatalogAgent;
 use crate::{log, Runtime};
@@ -1580,7 +1581,7 @@ impl Library {
     /// as a new plan named `name`, or as the plan `plan`, if the plans are
     /// still at `revision`.
     pub fn capture_plan(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        let outcome = require_user()
+        let outcome = require_user(user_action_required)
             .and_then(|()| crate::decode(payload))
             .and_then(|request| self.capture_checked(runtime, request));
         match &outcome {
@@ -1716,7 +1717,7 @@ impl Library {
 
     /// `agentPlans.update`: renames a plan and replaces its icon.
     pub fn update_plan(&self, payload: Value) -> Result<Value, CoreError> {
-        let outcome = require_user()
+        let outcome = require_user(user_action_required)
             .and_then(|()| crate::decode(payload))
             .and_then(|request: UpdateRequest| {
                 check_label(&request.name, request.icon.as_deref())?;
@@ -1738,7 +1739,7 @@ impl Library {
 
     /// `agentPlans.delete`.
     pub fn delete_plan(&self, payload: Value) -> Result<Value, CoreError> {
-        let outcome = require_user()
+        let outcome = require_user(user_action_required)
             .and_then(|()| crate::decode(payload))
             .and_then(|request: DeleteRequest| {
                 self.change_plans(&request.revision, |file| {
@@ -1825,7 +1826,7 @@ impl Library {
     /// `agentPlans.apply`: applies the plan as `token` previewed it.
     pub fn apply_plan(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         let started = Instant::now();
-        let outcome = require_user()
+        let outcome = require_user(user_action_required)
             .and_then(|()| crate::decode(payload))
             .and_then(|request: ApplyRequest| self.apply_plan_checked(runtime, request));
         match &outcome {

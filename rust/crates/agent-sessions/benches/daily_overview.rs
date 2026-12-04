@@ -41,6 +41,7 @@ fn run(days: i64) {
         today_ms: days * DAY,
         initial_offset: 0,
         offsets: vec![],
+        speeds: false,
     };
     let day = GroupBy::Day {
         utc_offset_seconds: 0,
@@ -91,6 +92,7 @@ fn run(days: i64) {
         today_ms: (days - 1) * DAY,
         initial_offset: 0,
         offsets: Vec::new(),
+        speeds: false,
     };
     let live = measure("warm overview with 1000 calls today", || {
         store

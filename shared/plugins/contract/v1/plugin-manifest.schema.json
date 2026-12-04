@@ -14,6 +14,7 @@
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"]}}}}, "then": {"properties": {"permissions": {"contains": {"const": "agents.configuration"}}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["read"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["providers"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["usage"], "properties": {"usage": {"anyOf": [{"required": ["rateLimits"]}, {"required": ["exchangeRates"]}]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "agents.usage.read"}}}}, "then": {"required": ["backend"]}},
     {"if": {"required": ["outputLinkMatchers"]}, "then": {"properties": {"requires": {"required": ["outputLinkMatchers"]}}}},
     {"if": {"required": ["toolDefinitions"]}, "then": {"properties": {"requires": {"required": ["toolDefinitions"]}}}},
@@ -528,6 +529,38 @@
         },
         "configuration": {
           "$ref": "#/$defs/agentConfiguration"
+        },
+        "usage": {
+          "$ref": "#/$defs/agentUsage"
+        }
+      }
+    },
+    "agentUsage": {
+      "description": "The usage features the plugin implements for the agent. Core refuses a feature left out with agentUsage.notDeclared, and makes no network request for any of them.",
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {"required": ["rateLimits"]},
+        {"required": ["exchangeRates"]},
+        {"required": ["customPrices"], "properties": {"customPrices": {"const": true}}},
+        {"required": ["rateLimitAlerts"], "properties": {"rateLimitAlerts": {"const": true}}}
+      ],
+      "properties": {
+        "rateLimits": {
+          "description": "Backend function that reads the agent's current rate limits when the user asks: {agentID} to {windows, plan?}.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "exchangeRates": {
+          "description": "Backend function that answers exchange rates from US dollars: {agentID, base: \"USD\", currencies} to {rates: {CODE: unitsPerUSD}}.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "customPrices": {
+          "description": "Whether the user may set per-model prices for the agent's calls, which Core keeps and uses before the price table.",
+          "type": "boolean"
+        },
+        "rateLimitAlerts": {
+          "description": "Whether the user may set alert thresholds on the agent's rate-limit windows.",
+          "type": "boolean"
         }
       }
     },

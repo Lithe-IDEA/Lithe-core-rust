@@ -20,7 +20,9 @@
 //! when a message is shown.
 //!
 //! The cost, cache hit rate and speed of calls are computed once, here, in
-//! [`stats`], with prices from a models.dev table ([`pricing`]).
+//! [`stats`], with prices from a models.dev table and the prices the user
+//! set ([`pricing`]), and so are the figures per session and the messages
+//! per hour or day.
 //!
 //! [`folder_category`] tells which working directories of sessions are not
 //! project folders (a disk's root, a temporary directory, a hidden folder in
@@ -50,6 +52,6 @@ pub use store::{
     SessionEntry, SessionFilter, SessionGroup, SessionOrder, SessionStore, SyncReport, ThreadEntry,
     MAX_FILTER_DIRECTORIES, MAX_ID_BYTES, MAX_INDEXED_SPAN_BYTES, MAX_LABEL_BYTES, MAX_READ_BYTES,
     MAX_RECORDS_PER_CHUNK, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE, MAX_SESSION_GROUPS, MAX_STATE_BYTES,
-    SCHEMA_VERSION,
+    MAX_TOOL_USES, SCHEMA_VERSION,
 };
 pub use text::{snippet, Snippet, SNIPPET_AFTER_CHARS, SNIPPET_BEFORE_CHARS};

@@ -14,7 +14,7 @@
 //! session ID, the plugin and agent IDs and stable codes only.
 
 use crate::events::{EventQueue, ReportRefusal, SessionEvent, TurnState, MAX_EVENTS_PER_REPORT};
-use crate::{log, log_fields, Runtime};
+use crate::{log, log_fields, refusal, require_user, Runtime};
 use lithe_lsp_engine::agent_host::{AgentBackend, AgentHostFailure};
 use lithe_lsp_transport::process::{LspProcessHandle, LspProcessSpec};
 use lithe_plugin_rpc::{
@@ -22,7 +22,6 @@ use lithe_plugin_rpc::{
     AGENTS_DID_PROMPT, AGENTS_DID_SET_CONFIG_OPTION, AGENTS_DID_START,
 };
 use lithe_protocol::{CoreError, ErrorCode};
-use lithe_request_context::Source;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -467,20 +466,14 @@ struct StartRequest {
     environment: BTreeMap<String, String>,
 }
 
-pub(crate) fn refusal(code: ErrorCode, details: &'static str, message: &str) -> CoreError {
-    CoreError::new(code, message).with_details(details)
-}
-
-pub(crate) fn require_user(action: &str) -> Result<(), CoreError> {
-    if lithe_request_context::trace::current().source == Source::User {
-        Ok(())
-    } else {
-        Err(refusal(
-            ErrorCode::PermissionDenied,
-            "agents.userActionRequired",
-            &format!("Only the user can {action} an agent session."),
-        ))
-    }
+/// The refusal of `action` on a session by anyone but the user, for
+/// [`require_user`].
+pub(crate) fn user_action_required(action: &str) -> CoreError {
+    refusal(
+        ErrorCode::PermissionDenied,
+        "agents.userActionRequired",
+        &format!("Only the user can {action} an agent session."),
+    )
 }
 
 /// `agents.start`: starts a native session of an agent.
@@ -506,7 +499,7 @@ pub(crate) fn start(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Cor
 }
 
 fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value, CoreError> {
-    require_user("start")?;
+    require_user(|| user_action_required("start"))?;
     if lithe_workspace::is_remote() {
         return Err(refusal(
             ErrorCode::NotSupported,
@@ -1125,7 +1118,7 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         path: String,
     }
     let request: PromptRequest = crate::decode(payload)?;
-    require_user("prompt")?;
+    require_user(|| user_action_required("prompt"))?;
     if request.text.len() > MAX_PROMPT_BYTES
         || (request.text.trim().is_empty() && request.attachments.is_empty())
     {
@@ -1300,7 +1293,7 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
 /// `agents.cancel`: pauses the queue and waits for the CLI's turn end.
 pub(crate) fn cancel(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
     let request: SessionRequest = crate::decode(payload)?;
-    require_user("stop")?;
+    require_user(|| user_action_required("stop"))?;
     let session = runtime.live.session(&request.session)?;
     let mut state = session.lock_turns();
     let Some(turn) = state.active_turn else {
@@ -1347,7 +1340,7 @@ pub(crate) fn respond_permission(
         option: String,
     }
     let request: PermissionAnswer = crate::decode(payload)?;
-    require_user("answer a permission request of")?;
+    require_user(|| user_action_required("answer a permission request of"))?;
     let session = runtime.live.session(&request.session)?;
     let turn = session
         .lock_turns()
@@ -1405,7 +1398,7 @@ pub(crate) fn set_config_option(
         value: String,
     }
     let request: ConfigAnswer = crate::decode(payload)?;
-    require_user("change a setting of")?;
+    require_user(|| user_action_required("change a setting of"))?;
     let session = runtime.live.session(&request.session)?;
     session
         .lock_turns()

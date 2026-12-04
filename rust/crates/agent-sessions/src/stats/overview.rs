@@ -1,5 +1,6 @@
 //! Daily usage shared by the overview totals, breakdown and chart.
-//! Each finished local day contains only observed model/provider/outcome combinations.
+//! Each finished local day contains only observed combinations of model,
+//! provider, account, purpose and outcome.
 //! Its counts and speed block bounds can be read without loading the speed samples.
 
 use super::*;
@@ -18,7 +19,8 @@ pub struct CalendarOffset {
     pub seconds: i32,
 }
 
-/// Local calendar supplied by the desktop for an overview read.
+/// What the host asks of an overview read: its local calendar, and whether
+/// the models are also ranked by speed.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OverviewQuery {
@@ -29,6 +31,9 @@ pub struct OverviewQuery {
     /// Subsequent changes in chronological order.
     #[serde(default)]
     pub offsets: Vec<CalendarOffset>,
+    /// Whether [`Overview::speeds`] ranks the models by median output speed.
+    #[serde(default)]
+    pub speeds: bool,
 }
 
 impl OverviewQuery {
@@ -41,7 +46,9 @@ impl OverviewQuery {
             && self.offsets.windows(2).all(|w| w[0].at_ms < w[1].at_ms)
     }
 
-    fn day(&self, at: i64) -> (i64, i64, String) {
+    /// The local day that holds `at`: its first instant, the first instant
+    /// of the next day and its date.
+    pub(crate) fn day(&self, at: i64) -> (i64, i64, String) {
         let index = self.offsets.partition_point(|o| o.at_ms <= at);
         let offset = |i: usize| {
             if i == 0 {
@@ -94,17 +101,25 @@ pub struct Overview {
     pub groups: Vec<Summary>,
     /// Sparse hour or local day buckets, split by that dimension.
     pub series: Vec<Summary>,
+    /// The models ranked by median output speed over the same calls, as
+    /// [`rank_speed`] ranks them; empty unless [`OverviewQuery::speeds`].
+    pub speeds: Vec<SpeedRank>,
     /// Cache fallback reason for the runtime log; never included in the command response.
     #[serde(skip)]
     pub cache_warning: Option<String>,
 }
 
+/// The labels a day's calls are summed apart by: every dimension a filter or
+/// split of an overview can name, so a finished day serves them all.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct CellKey {
     agent: String,
     model: Option<String>,
     provider: Option<String>,
     failed: bool,
+    account: Option<String>,
+    purpose: Option<String>,
+    cancelled: bool,
 }
 
 impl CellKey {
@@ -114,16 +129,21 @@ impl CellKey {
             model: model_name(&entry.call).map(str::to_owned),
             provider: entry.call.provider.clone(),
             failed: entry.call.error_category.is_some(),
+            account: entry.call.account.clone(),
+            purpose: entry.call.purpose.clone(),
+            cancelled: entry.call.cancelled,
         }
     }
 
     fn keeps(&self, selector: &CallSelector) -> bool {
-        let matches = |names: &[String], value: Option<&str>| {
-            names.is_empty() || names.iter().any(|s| s == value.unwrap_or(""))
-        };
-        matches(&selector.models, self.model.as_deref())
-            && matches(&selector.providers, self.provider.as_deref())
-            && selector.failed.is_none_or(|f| f == self.failed)
+        selector.keeps_labels(
+            self.model.as_deref(),
+            self.provider.as_deref(),
+            self.account.as_deref(),
+            self.purpose.as_deref(),
+            self.failed,
+            self.cancelled,
+        )
     }
 
     fn group(&self, by: GroupBy) -> GroupKey {
@@ -140,6 +160,12 @@ impl CellKey {
             GroupBy::ModelProvider => GroupKey::ModelProvider {
                 model: self.model.clone(),
                 provider: self.provider.clone(),
+            },
+            GroupBy::Account => GroupKey::Account {
+                account: self.account.clone(),
+            },
+            GroupBy::Purpose => GroupKey::Purpose {
+                purpose: self.purpose.clone(),
             },
             _ => unreachable!("validated overview split"),
         }
@@ -340,6 +366,28 @@ fn block_median(
     Ok((at(last / 2)? + at(n / 2)?) / 2.0)
 }
 
+/// The speed ranking of per-model summaries: those with a median speed.
+fn speed_ranks(models: Vec<Summary>) -> Vec<SpeedRank> {
+    let mut ranks: Vec<SpeedRank> = models
+        .into_iter()
+        .filter_map(|summary| {
+            let (GroupKey::Model { model: Some(model) }, Some(speed)) =
+                (summary.key, summary.speed)
+            else {
+                return None;
+            };
+            Some(SpeedRank {
+                model,
+                calls: speed.calls,
+                median_tokens_per_second: speed.median_tokens_per_second,
+                lower_bound: speed.lower_bound,
+            })
+        })
+        .collect();
+    sort_ranks(&mut ranks);
+    ranks
+}
+
 fn db_error(e: rusqlite::Error) -> CoreError {
     sql_error("Could not read or update daily agent usage", e)
 }
@@ -385,15 +433,29 @@ struct Period<'a> {
 
 impl Period<'_> {
     // Only the rates used by this day's models matter. Updating an unrelated
-    // model in the price catalog keeps every statistic of this day reusable.
+    // model in the price catalog, or a price the user set for another agent
+    // or model, keeps every statistic of this day reusable.
     fn day_prices(&self, cells: &[Cell]) -> Result<Vec<u8>, CoreError> {
         let used = self.prices.map(|table| {
             cells
                 .iter()
-                .filter_map(|cell| Some((cell.key.model.as_deref()?, cell.key.provider.as_deref())))
+                .filter_map(|cell| {
+                    Some((
+                        cell.key.agent.as_str(),
+                        cell.key.model.as_deref()?,
+                        cell.key.provider.as_deref(),
+                    ))
+                })
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|(model, provider)| (model, provider, table.lookup(provider, model)))
+                .map(|(agent, model, provider)| {
+                    (
+                        agent,
+                        model,
+                        provider,
+                        table.lookup_for(agent, provider, model),
+                    )
+                })
                 .collect::<Vec<_>>()
         });
         serde_json::to_vec(&used).map_err(|_| cache_error())
@@ -403,13 +465,18 @@ impl Period<'_> {
         let Some(table) = self.prices else {
             return saved == b"null";
         };
-        type ModelPrice = (String, Option<String>, Option<crate::pricing::Price>);
+        type ModelPrice = (
+            String,
+            String,
+            Option<String>,
+            Option<crate::pricing::Price>,
+        );
         let Ok(Some(rows)) = serde_json::from_slice::<Option<Vec<ModelPrice>>>(saved) else {
             return false;
         };
 
-        rows.iter().all(|(model, provider, price)| {
-            table.lookup(provider.as_deref(), model) == price.as_ref()
+        rows.iter().all(|(agent, model, provider, price)| {
+            table.lookup_for(agent, provider.as_deref(), model) == price.as_ref()
         })
     }
 
@@ -511,7 +578,7 @@ impl Period<'_> {
             cells
                 .entry(CellKey::of(&entry))
                 .or_insert_with(|| Accumulator::new(GroupKey::All, None, self.prices))
-                .add(&entry.call, self.prices, true);
+                .add(&entry, self.prices, true);
             Ok(())
         })?;
         // A sync can remove the last copy between discovering a day and opening
@@ -569,7 +636,12 @@ impl SessionStore {
             || !matches!(series, GroupBy::Day { .. } | GroupBy::Hour { .. })
             || !matches!(
                 split,
-                GroupBy::Model | GroupBy::Agent | GroupBy::Provider | GroupBy::ModelProvider
+                GroupBy::Model
+                    | GroupBy::Agent
+                    | GroupBy::Provider
+                    | GroupBy::ModelProvider
+                    | GroupBy::Account
+                    | GroupBy::Purpose
             )
         {
             return Err(CoreError::new(
@@ -582,8 +654,10 @@ impl SessionStore {
             calendar,
             prices,
         };
+        // Cached days keep no directory, so a directory filter reads the calls.
         let reusable = matches!(series, GroupBy::Day { .. })
             && selector.words.is_empty()
+            && selector.cwds.is_empty()
             && filter.session_id.is_none();
         let mut warning = if reusable { period.warm(self)? } else { None };
         let snapshot = self.connection.unchecked_transaction().map_err(db_error)?;
@@ -681,11 +755,16 @@ impl Period<'_> {
             Projection::default(),
             Projection::default(),
         );
+        // Cells keep the same speeds a ranking takes, so one per model ranks them.
+        let mut ranking = self.calendar.speeds.then(Projection::default);
         let mut consume = |cell: &Cell, time: &GroupKey, samples: &Samples| {
             let group = cell.key.group(split);
             totals.add(GroupKey::All, None, cell, samples);
             groups.add(group.clone(), None, cell, samples);
             chart.add(time.clone(), Some(group), cell, samples);
+            if let (Some(ranking), Some(_)) = (ranking.as_mut(), &cell.key.model) {
+                ranking.add(cell.key.group(GroupBy::Model), None, cell, samples);
+            }
         };
         self.visit_days::<ReadFailure>(store, |agent, start, end, date, complete| {
             let day = GroupKey::Day { date };
@@ -716,7 +795,7 @@ impl Period<'_> {
                         .or_default()
                         .entry(CellKey::of(&entry))
                         .or_insert_with(|| Accumulator::new(GroupKey::All, None, prices))
-                        .add(&entry.call, prices, true);
+                        .add(&entry, prices, true);
                 }
                 Ok(())
             })?;
@@ -729,10 +808,15 @@ impl Period<'_> {
             }
             Ok(())
         })?;
+        let speeds = match ranking {
+            Some(ranking) => speed_ranks(ranking.finish(store)?),
+            None => Vec::new(),
+        };
         Ok(Overview {
             summaries: totals.finish(store)?,
             groups: groups.finish(store)?,
             series: chart.finish(store)?,
+            speeds,
             cache_warning: None,
         })
     }

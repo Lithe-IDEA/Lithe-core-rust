@@ -30,15 +30,20 @@ use crate::text;
 /// Version of the database layout. A cache of another version is deleted and
 /// rebuilt from the session files, so it is never migrated. Version 4 added
 /// the `threads` table; an older Core on the same machine keeps its own file,
-/// so it never leaves thread rows behind for file IDs it reuses.
-pub const SCHEMA_VERSION: u32 = 4;
+/// so it never leaves thread rows behind for file IDs it reuses. Version 5
+/// added each call's account, purpose, cancellation and tool uses, and the
+/// daily usage rows that count them.
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Longest identifier, in bytes: agent, session, call, thread and request IDs.
 pub const MAX_ID_BYTES: usize = 256;
 
 /// Longest label, in bytes: model, provider, effort, context window, error
-/// category, agent version and thread kind.
+/// category, account, purpose, agent version and thread kind.
 pub const MAX_LABEL_BYTES: usize = 256;
+
+/// Most tool uses one call may report.
+pub const MAX_TOOL_USES: u64 = 1_000_000;
 
 /// Longest working directory, in bytes.
 const MAX_CWD_BYTES: usize = 4096;
@@ -141,6 +146,10 @@ CREATE TABLE calls (
     compaction INTEGER NOT NULL,
     request_id TEXT,
     error_category TEXT,
+    account TEXT,
+    purpose TEXT,
+    cancelled INTEGER NOT NULL,
+    tool_uses INTEGER,
     range_start INTEGER NOT NULL,
     range_end INTEGER NOT NULL,
     PRIMARY KEY (file_id, call_key)
@@ -322,6 +331,12 @@ pub struct CallEntry {
     pub cwd: Option<String>,
     /// The call.
     pub call: CallRecord,
+    /// The cache's reading of `path` the call's range belongs to, as
+    /// [`SessionEntry::generation`] describes it.
+    pub generation: i64,
+    /// How many bytes of `path` the cache has read, as
+    /// [`SessionEntry::read_bytes`] describes it.
+    pub read_bytes: u64,
 }
 
 /// Which sessions [`SessionStore::sessions`] lists.
@@ -702,7 +717,9 @@ impl SessionStore {
                    r.input_tokens, r.output_tokens, r.cache_read_tokens,
                    r.cache_write_5m_tokens, r.cache_write_1h_tokens, r.reasoning_tokens,
                    r.first_token_ms, r.duration_ms, r.compaction, r.request_id,
-                   r.error_category, r.range_start, r.range_end
+                   r.error_category, r.range_start, r.range_end,
+                   r.account, r.purpose, r.cancelled, r.tool_uses,
+                   f.generation, f.cursor_offset
             FROM selected_calls w
             JOIN calls r ON r.file_id = w.file_id AND r.call_key = w.call_key
             JOIN files f ON f.id = w.file_id
@@ -732,6 +749,55 @@ impl SessionStore {
             let entry =
                 call_entry(row).map_err(|error| sql_error("Could not query agent calls", error))?;
             visit(entry)?;
+            visited += 1;
+        }
+        Ok(visited)
+    }
+
+    /// Visits the time of each message `filter` selects by agent, session
+    /// and time, in no particular order, and returns how many it visited. A
+    /// message is an indexed span of a session's own file: the file
+    /// [`sessions`](Self::sessions) lists the session from, so a session
+    /// copied into another file, or a subagent's file, is not counted twice.
+    /// Spans without a time are not visited.
+    pub fn for_each_message_time(
+        &self,
+        filter: &CallFilter,
+        mut visit: impl FnMut(i64),
+    ) -> Result<u64, CoreError> {
+        const SQL: &str = "
+            WITH chosen AS (
+                SELECT s.file_id, s.session_id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY f.agent, s.session_id
+                           ORDER BY s.described DESC, f.path
+                       ) AS copy_rank
+                FROM sessions s JOIN files f ON f.id = s.file_id
+                WHERE (json_array_length(?1) = 0
+                       OR f.agent IN (SELECT value FROM json_each(?1)))
+                  AND (?2 IS NULL OR s.session_id = ?2)
+            )
+            SELECT sp.at_ms
+            FROM chosen c
+            JOIN spans sp ON sp.file_id = c.file_id AND sp.session_id = c.session_id
+            WHERE c.copy_rank = 1
+              AND sp.at_ms IS NOT NULL
+              AND sp.at_ms >= COALESCE(?3, -9223372036854775808)
+              AND (?4 IS NULL OR sp.at_ms < ?4)";
+        let failed = |error| sql_error("Could not count agent messages", error);
+        let mut statement = self.connection.prepare_cached(SQL).map_err(failed)?;
+        let mut rows = statement
+            .query(params![
+                agents_json(&filter.agents)?,
+                filter.session_id,
+                filter.since_ms,
+                filter.until_ms
+            ])
+            .map_err(failed)?;
+        let mut visited = 0;
+        while let Some(row) = rows.next().map_err(failed)? {
+            cancellation::check()?;
+            visit(row.get(0).map_err(failed)?);
             visited += 1;
         }
         Ok(visited)
@@ -1514,9 +1580,9 @@ fn write_chunk<'a>(
                      input_tokens, output_tokens, cache_read_tokens,
                      cache_write_5m_tokens, cache_write_1h_tokens, reasoning_tokens,
                      first_token_ms, duration_ms, compaction, request_id, error_category,
-                     range_start, range_end)
+                     range_start, range_end, account, purpose, cancelled, tool_uses)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             )
             .map_err(write)?;
         for record in &output.calls {
@@ -1547,7 +1613,11 @@ fn write_chunk<'a>(
                 record.request_id,
                 record.error_category,
                 record.range.start,
-                record.range.end
+                record.range.end,
+                record.account,
+                record.purpose,
+                record.cancelled,
+                record.tool_uses
             ])
             .map_err(write)?;
             report.calls += 1;
@@ -1682,8 +1752,18 @@ fn validate(output: ScanOutput, start: u64, end: u64) -> Result<ScanOutput, Core
             (&call.effort, "calls[].effort"),
             (&call.provider, "calls[].provider"),
             (&call.error_category, "calls[].errorCategory"),
+            (&call.account, "calls[].account"),
+            (&call.purpose, "calls[].purpose"),
         ] {
             check_optional_label(label.as_deref(), field)?;
+        }
+        if call.cancelled && call.error_category.is_some() {
+            return Err(invalid_output(
+                "calls[] is cancelled and has an errorCategory",
+            ));
+        }
+        if call.tool_uses.is_some_and(|uses| uses > MAX_TOOL_USES) {
+            return Err(invalid_output("calls[].toolUses is out of range"));
         }
         check_tokens(&call.tokens)?;
         if call.first_token_ms.is_some_and(too_large) || call.duration_ms.is_some_and(too_large) {
@@ -1860,11 +1940,17 @@ fn call_entry(row: &Row<'_>) -> rusqlite::Result<CallEntry> {
             compaction: row.get(20)?,
             request_id: row.get(21)?,
             error_category: row.get(22)?,
+            account: row.get(25)?,
+            purpose: row.get(26)?,
+            cancelled: row.get(27)?,
+            tool_uses: row.get(28)?,
             range: ByteRange {
                 start: row.get(23)?,
                 end: row.get(24)?,
             },
         },
+        generation: row.get(29)?,
+        read_bytes: row.get(30)?,
     })
 }
 
@@ -1938,6 +2024,7 @@ mod transaction_tests {
                     today_ms: 86_400_000,
                     initial_offset: 0,
                     offsets: vec![],
+                    speeds: false,
                 },
             )
             .unwrap();

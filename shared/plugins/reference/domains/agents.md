@@ -8,13 +8,13 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 清单字段 | `agents[]`：`{id, displayName, icon?, tool, native?, acp?, terminal?, update?, latestVersion?, install?, sessionSources?, configuration?}`，每个插件最多 8 个 |
-| 能力版本 | `agents` 0；有 Agent 声明 `native`、`sessionSources`、`latestVersion` 或带 `read`、`providers` 的 `configuration` 时还需要 `backend` 0。`latestVersion`、`install`、`agents.catalog` 的 `checksLatestVersion` 与 `install`、`agents.cliVersions` 是 `agents` 0 内的补充。`configuration`、`agents.configuration`、`native.imageTypes`、提示附件、`configuration.providers` 和 `agentLibrary.read` 的筛选排序参数是 `agents` 0 内的补充，不认识它们的 Core 拒绝这样的清单、带 `attachments` 的 `agents.prompt` 和带筛选参数的 `agentLibrary.read`，也不回答 `agentProviders.*`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
+| 清单字段 | `agents[]`：`{id, displayName, icon?, tool, native?, acp?, terminal?, update?, latestVersion?, install?, sessionSources?, configuration?, usage?}`，每个插件最多 8 个 |
+| 能力版本 | `agents` 0；有 Agent 声明 `native`、`sessionSources`、`latestVersion`、带 `read`、`providers` 的 `configuration` 或带函数的 `usage` 时还需要 `backend` 0。`latestVersion`、`install`、`agents.catalog` 的 `checksLatestVersion` 与 `install`、`agents.cliVersions` 是 `agents` 0 内的补充。`usage` 声明、调用的 `account`、`purpose`、`cancelled`、`toolUses`、`agentUsage.*` 命令和用量统计的新参数也是 `agents` 0 内的补充。`configuration`、`agents.configuration`、`native.imageTypes`、提示附件、`configuration.providers` 和 `agentLibrary.read` 的筛选排序参数是 `agents` 0 内的补充，不认识它们的 Core 拒绝这样的清单、带 `attachments` 的 `agents.prompt` 和带筛选参数的 `agentLibrary.read`，也不回答 `agentProviders.*`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | API 编号 | API-45 |
 | 权限 | `agents.run`（有 Agent 就必须声明）；`agents.native`（有 `native`）；`agents.sessions.read`（有 `sessionSources`）；`agents.configuration`（有 `configuration`）；`agents.usage.read`（读用量汇总，需要后端，没有 Agent 的插件也可以声明）。多声明或少声明都会被拒绝 |
-| 激活事件 | 声明了 `native`、`sessionSources`、`latestVersion` 或带 `read`、`providers` 的 `configuration` 的 Agent 必须有 `onAgent:<id>`，其他 Agent 不能有 |
+| 激活事件 | 声明了 `native`、`sessionSources`、`latestVersion`、带 `read`、`providers` 的 `configuration` 或带 `rateLimits`、`exchangeRates` 的 `usage` 的 Agent 必须有 `onAgent:<id>`，其他 Agent 不能有 |
 | 后端启动 | 只有终端形式、且不声明 `latestVersion` 的 Agent 不需要后端 |
-| 官方 SDK | [Rust](../../sdk/rust/README.md#native-agent-sessions)、[Go](../../sdk/go/README.md#native-agent-sessions)、[Node.js](../../sdk/node/README.md#native-agent-sessions)、[Java](../../sdk/java/README.md#native-agent-sessions) 的 `main` 源码都有原生会话接口（`onAgentSessions`，Rust 是 `on_agent_sessions`）和 `agents` 宿主服务（`write`、`report`、`usage`），随各 SDK 的下一次发布提供；已发布的 SDK 版本没有。`configuration` 的 `read`、`edit`，`providers` 的 `read`、`edit` 和 `latestVersion` 都是普通插件函数，任何 SDK 版本都能注册，见各 SDK 的 Agent configuration functions 一节 |
+| 官方 SDK | [Rust](../../sdk/rust/README.md#native-agent-sessions)、[Go](../../sdk/go/README.md#native-agent-sessions)、[Node.js](../../sdk/node/README.md#native-agent-sessions)、[Java](../../sdk/java/README.md#native-agent-sessions) 的 `main` 源码都有原生会话接口（`onAgentSessions`，Rust 是 `on_agent_sessions`）和 `agents` 宿主服务（`write`、`report`、`usage`），随各 SDK 的下一次发布提供；已发布的 SDK 版本没有。`configuration` 的 `read`、`edit`，`providers` 的 `read`、`edit` 和 `latestVersion` 都是普通插件函数，任何 SDK 版本都能注册，见各 SDK 的 Agent configuration functions 一节；`usage` 的 `rateLimits`、`exchangeRates` 同样是普通插件函数 |
 | 安装审查 | 每种运行形式列成一条 `agent` 程序，声明了 `latestVersion` 的 Agent 列成一条 `agentLatestVersion` 程序（这个函数会联网），每个会话来源列成一条 `agentSessions` 程序，声明了 `configuration` 的 Agent 列成一条 `agentConfiguration` 程序，用户安装前看到 CLI 会被怎样运行、哪些目录和文件会被读取或修改 |
 | Lithe 桌面端 | 接入中，尚未声明 `agents` |
 
@@ -60,7 +60,9 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 - 用户逐个 Agent 同意后，Core 才读取 `sessionSources` 声明的目录：只读匹配 `include` 的普通文件，不跟随符号链接；后端的 `scan` 函数把新增的行变成记录，`read` 函数把记录的范围变成标题或消息。
 - Core 缓存记录，负责列表、全文搜索和统计；缓存不存正文，可以删除重建。
 - `lithe/host/agents/usage` 按小时、天、Agent 或模型汇总用户已开启记录的 Agent 的用量，并带上最近的额度窗口。它只给数字和模型名，不含对话正文、标题、会话 ID 或工作目录，适合做跨 Agent 的统计和额度面板。
-- `agentSessions.calls` 按时间倒序分页列出 `scan` 报告的每一次调用，带所属 Agent 和调用本身（模型、令牌数等），以及 Core 算出的费用、缓存命中率和速度，供用量页的请求列表和详情使用；不含正文。
+- `agentSessions.calls` 按时间倒序分页列出 `scan` 报告的每一次调用，带所属 Agent 和调用本身（模型、令牌数等），以及 Core 算出的费用、缓存命中率和速度，供用量页的请求列表和详情使用；不含正文。每行还带 `generation`、`size`，和 `call.range` 一起交给 `agentSessions.page` 就能定位到这次调用的消息；带 `context {tokens, window?, share?}` 说明这次调用的上下文占了多少：`tokens` 是提示的令牌数（输入、缓存读取和缓存写入），`window` 取自 Core 本次运行最近读到的插件模型列表里该模型的 `contextWindow`，没有就只给 `tokens`。按调用顺序画出来就是一个会话的上下文曲线。
+- 插件可以在调用上报告 `account`（发起调用的账号或组织）、`purpose`（调用的用途，比如主对话、子代理、生成标题）、`cancelled`（中途取消，取消不算失败）和 `toolUses`（响应要求的工具调用次数）。`account` 和 `purpose` 是插件自己的叫法，Core 原样分组、筛选，不解释取值。`agentSessions.stats` 和 `agentSessions.calls` 可以按 `accounts`、`purposes`、`cancelled` 筛选，也可以用 `cwds` 按工作目录整段精确筛选（`/work/atlas` 不会连带 `/work/atlas-2` 或子目录，空字符串代表没记录目录的会话），统计还可以按 `account`、`purpose` 分组或拆分；汇总多了 `cancelledCalls` 和 `toolUses`，取消的调用不计入速度和首字时间。按 `cwd` 分组时，每个目录带上和会话列表相同的 `category`，宿主可以用同一规则按项目归类。带 `overview` 的统计再加 `overview.speeds: true`，同一次读取就给出模型速度排名 `speeds`，规则和不带 `overview` 时相同。
+- `agentSessions.stats` 带 `sessions: {top?}` 时给出按会话的统计：会话数，以及每个会话的调用数、令牌数、费用和时长的平均值、p50、p90、p99 和最大值（最近秩法，每个分位数都是某个真实会话的值），和最贵的至多 50 个会话；带 `messages: true` 并按小时或天分组时给出每个时间段的消息数（插件报告的可搜索片段，复制的文件和子代理文件不重复计算）。按天分组、范围一年就能画 53 周的热力图。
 - 在终端继续一条会话：插件在 `terminal.resumeArguments` 里声明恢复参数（如 `["--resume", "${sessionID}"]`），列表里的会话带 `resumable`。宿主调用 `agentSessions.resume` 拿到参数、工作目录和按 POSIX shell 或 PowerShell 转义好的可复制命令行，再用已有的终端形式运行；需要 `agents.run`。Core 只接受由字母、数字和 `.`、`_`、`:`、`-` 组成、不以 `-` 开头的会话 ID，会话文件里的 ID 不会变成 CLI 选项或 shell 语法。
 - `agentSessions.export` 把一条会话导出为 Markdown：用户消息、回复、每次工具调用一行和时间，不含思考和工具输出；`maxBytes` 限制大小，`keep` 选择保留开头还是结尾。标题、表头和省略提示等文字全部由宿主在必填的 `labels` 里按界面语言传入，Core 不带默认文字。换一个 Agent 继续时，宿主导出（保留结尾），用 `agents.start` 启动另一个 Agent，再用第一条 `agents.prompt` 把内容发过去。
 - 子代理明细：插件的 `scan` 在请求带 `threads: true` 时报告 `threads`（子代理的线程 ID、上级线程、类型、开始时间和任务所在的范围），调用用 `threadID` 指明所属线程。`agentSessions.subagents` 把两者合起来，给出每个子代理的调用和用量；插件什么都不报告时返回空列表。Core 不认识任何 Agent 的子代理格式。
@@ -68,6 +70,19 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 - `agentSessions.search` 带 `snippets: true` 时，每个命中带 `snippet`（第一个命中词前 36 个字符到后 120 个字符，截断处加 `…`）和 `snippetMatches`（片段内命中词的 UTF-8 字节区间，多词、不分大小写、重叠合并），匹配规则与搜索索引一致；超过读取上限的命中不带片段，不报错。
 - 以上操作对 Agent 的会话文件都只读：Core 不删除、不移动、不改写它们。
 - 连续浏览正文用 `agentSessions.page`，按返回的字节边界向前或向后读取。恢复会话前先同步并固定 `readBytes`，历史与新的会话事件分别保存，避免把旧提示误当成新轮次。Core 向普通 `read` 函数传 `messageIDs: true` 时，插件可返回稳定的消息 `id` 来识别同一消息的镜像；省略或为 `false` 时不得返回 `id`，保证旧 Core 仍接受原来的结果。没有稳定标识的格式省略 `id`，不按文本去重。四语 SDK 的普通 JSON 函数处理器直接支持这个可选参数。参见 [读取样例](../../contract/v1/fixtures/agents/record-read.json)。
+
+### 用量功能：额度刷新、自定义价格、货币汇率和额度提醒
+
+Agent 的 `usage` 声明插件实现了哪些用量功能：`rateLimits`（用户要求时读取当前额度的后端函数）、`exchangeRates`（给出美元汇率的后端函数）、`customPrices`（用户可以给这个 Agent 的模型设价格）、`rateLimitAlerts`（用户可以给额度窗口设提醒）。没声明的功能，`agentUsage.*` 命令以 `agentUsage.notDeclared` 拒绝，宿主据此显示“该插件不支持这项功能”；目录里的 `usage` 只说每项是否支持，不给函数 ID。
+
+- Core 定义形状、检查插件的回答、保存用户的设置；插件实现功能。Core 不为这些功能联网，插件怎么拿到额度和汇率是插件自己的事。
+- `agentUsage.refreshRateLimits` 调用插件的 `rateLimits` 函数，回答形状和会话事件里的 `rateLimits` 相同，Core 把它存为这个 Agent 最新的额度快照。
+- `agentUsage.setPrice` 保存用户给某个模型设的价格（美元/百万令牌），这个 Agent 的调用先用它，再用价格表；没有价格表时也生效。
+- `agentUsage.refreshExchangeRates` 向插件要若干货币对美元的汇率，`agentUsage.setCurrency` 选择显示的货币。费用始终以美元给出，选了货币时统计结果带 `currency {code, perUSD, atMs}`，由宿主换算显示。
+- `agentUsage.setAlert` 给一个额度窗口设至多 4 个百分比阈值。额度快照的窗口带 `alert {thresholds, reached?}`；新的快照达到更高阈值时 Core 记 `agent.usage.alert_hit` 日志，怎么提醒用户由宿主决定。
+- 额度历史：Core 保存的每个额度快照都按窗口记一个点，同一周期内至少间隔 5 分钟，新周期必定开新点，保留 35 天、每个窗口最多 4000 个点。`agentUsage.rateLimitHistory` 按窗口和时间范围查询。
+- 设置和历史是用户数据，存在宿主在 `agentSessions.configure` 里给的 `dataDirectory`（平台应用数据目录，不是缓存目录）里的 `usage-settings.json` 和 `rate-limit-history.json`，仅所有者可读写。读不出的设置文件改名为 `usage-settings.unreadable.json` 保留。`agentSessions.forget` 删除该 Agent 的额度历史，价格和提醒保留。
+- 改设置和向插件要数据只接受用户发起的请求（`agentUsage.userActionRequired`）。命令、字段和拒绝码见[契约的 Usage features](../../contract/v1/README.md#usage-features)。
 
 ### 资源库：指令、技能、MCP 服务器与 Hooks
 
@@ -170,6 +185,7 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 | [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation) | `latestVersion` 函数、`agents.cliVersions`、版本比较、缓存、全部更新、安装区与拒绝码 |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | 启动流程、通知、宿主方法、会话事件 |
 | [Session records](../../contract/v1/README.md#session-records) | 会话来源、`scan` 与 `read` 函数、汇总和拒绝码 |
+| [Usage features](../../contract/v1/README.md#usage-features) | `usage` 声明、`agentUsage.*` 命令、插件的额度和汇率函数、设置与额度历史的存放和拒绝码 |
 | [Agent configuration](../../contract/v1/README.md#agent-configuration) | `configuration` 声明、资源库的存储、命令和筛选、`read` 与 `edit` 函数、限制和拒绝码 |
 | [MCP servers](../../contract/v1/README.md#mcp-servers) | 服务器的额外字段、值的只写规则、按声明写入、状态和从 Agent 导入 |
 | [Found items](../../contract/v1/README.md#found-items) | 只在 Agent 里的条目怎么分组、比较和导入 |
@@ -180,13 +196,13 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 | [Backups and restore](../../contract/v1/README.md#backups-and-restore) | 资源库和供应商修改前的备份、`backup` 状态、`agentProviders.restore` 与拒绝码 |
 | [Privacy and logging](../../contract/v1/README.md#privacy-and-logging) | 日志只记 ID 和元数据，不读凭据文件 |
 | [Limits of version 0](../../contract/v1/README.md#limits-of-version-0) | 不运行 ACP 客户端，只在可信本地工作区运行 |
-| [Rust Core API：Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | `agents.*`、`agentSessions.*`、`agentLibrary.*`、`agentProviders.*` 与 `agentPlans.*` 命令（Rust Core API 文档） |
+| [Rust Core API：Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | `agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*` 与 `agentPlans.*` 命令（Rust Core API 文档） |
 
 ### 示例与用例
 
 | 文件 | 内容 |
 | --- | --- |
-| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | 一个带原生会话、终端形式、更新命令、最新版本函数、安装页、一个会话来源和一份资源库配置声明的 Agent |
+| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | 一个带原生会话、终端形式、更新命令、最新版本函数、安装页、一个会话来源、一份资源库配置声明和全部用量功能的 Agent |
 | [`agents/terminal-agent.plugin.json`](../../contract/v1/fixtures/agents/terminal-agent.plugin.json) | 只有终端形式、不需要后端的 Agent |
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | 以这两个清单为基础的拒绝用例 |
 | [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | `agents.cliVersions` 怎样比较装的版本和最新版本，以及 `latestVersion` 函数的回答哪些收、哪些拒 |
@@ -201,13 +217,13 @@ A plugin can connect an agent command-line tool that the user installed and sign
 
 | Item | Value |
 | --- | --- |
-| Manifest field | `agents[]`: `{id, displayName, icon?, tool, native?, acp?, terminal?, update?, latestVersion?, install?, sessionSources?, configuration?}`, at most 8 per plugin |
-| Capability versions | `agents` 0, and also `backend` 0 when an agent declares `native`, `sessionSources`, `latestVersion` or a `configuration` with `read` or `providers`. `latestVersion`, `install`, `checksLatestVersion` and `install` in `agents.catalog`, and `agents.cliVersions` were added within `agents` 0. `configuration`, `agents.configuration`, `native.imageTypes`, prompt attachments, `configuration.providers` and the filter and sort parameters of `agentLibrary.read` were added within `agents` 0; a Core that does not know them refuses such a manifest, an `agents.prompt` with `attachments` and an `agentLibrary.read` with filters, and answers no `agentProviders.*` command. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
+| Manifest field | `agents[]`: `{id, displayName, icon?, tool, native?, acp?, terminal?, update?, latestVersion?, install?, sessionSources?, configuration?, usage?}`, at most 8 per plugin |
+| Capability versions | `agents` 0, and also `backend` 0 when an agent declares `native`, `sessionSources`, `latestVersion`, a `configuration` with `read` or `providers`. `latestVersion`, `install`, `checksLatestVersion` and `install` in `agents.catalog`, and `agents.cliVersions` were added within `agents` 0, or a `usage` with a function. The `usage` declaration, the `account`, `purpose`, `cancelled` and `toolUses` of calls, the `agentUsage.*` commands and the new statistics parameters were also added within `agents` 0. `configuration`, `agents.configuration`, `native.imageTypes`, prompt attachments, `configuration.providers` and the filter and sort parameters of `agentLibrary.read` were added within `agents` 0; a Core that does not know them refuses such a manifest, an `agents.prompt` with `attachments` and an `agentLibrary.read` with filters, and answers no `agentProviders.*` command. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | API IDs | API-45 |
 | Permissions | `agents.run` (required whenever there are agents); `agents.native` (with `native`); `agents.sessions.read` (with `sessionSources`); `agents.configuration` (with `configuration`); `agents.usage.read` (reads usage totals, needs a backend, and may be declared by a plugin without agents). Declaring one too many or one too few is refused |
-| Activation events | An agent that declares `native`, `sessionSources`, `latestVersion` or a `configuration` with `read` or `providers` needs `onAgent:<id>`; other agents may not have one |
+| Activation events | An agent that declares `native`, `sessionSources`, `latestVersion`, a `configuration` with `read` or `providers`, or a `usage` with `rateLimits` or `exchangeRates` needs `onAgent:<id>`; other agents may not have one |
 | Backend launch | A terminal-only agent that declares no `latestVersion` needs no backend |
-| Official SDKs | The [Rust](../../sdk/rust/README.md#native-agent-sessions), [Go](../../sdk/go/README.md#native-agent-sessions), [Node.js](../../sdk/node/README.md#native-agent-sessions), and [Java](../../sdk/java/README.md#native-agent-sessions) SDK sources on `main` have the native session interface (`onAgentSessions`, `on_agent_sessions` in Rust) and the `agents` host service (`write`, `report`, `usage`), shipping in each SDK's next release; released SDK versions do not. The `read` and `edit` of `configuration` and of `providers`, and `latestVersion`, are ordinary plugin functions any SDK version registers; see each SDK's Agent configuration functions section |
+| Official SDKs | The [Rust](../../sdk/rust/README.md#native-agent-sessions), [Go](../../sdk/go/README.md#native-agent-sessions), [Node.js](../../sdk/node/README.md#native-agent-sessions), and [Java](../../sdk/java/README.md#native-agent-sessions) SDK sources on `main` have the native session interface (`onAgentSessions`, `on_agent_sessions` in Rust) and the `agents` host service (`write`, `report`, `usage`), shipping in each SDK's next release; released SDK versions do not. The `read` and `edit` of `configuration` and of `providers`, and `latestVersion`, are ordinary plugin functions any SDK version registers; see each SDK's Agent configuration functions section. So are the `rateLimits` and `exchangeRates` of `usage` |
 | Install review | Each form is an `agent` program, each agent that declares `latestVersion` an `agentLatestVersion` program (the function reaches the network), each session source an `agentSessions` program, and each agent that declares `configuration` an `agentConfiguration` program, so the user sees how the CLI will run and which directories and files will be read or changed before installing |
 | Lithe desktop | Integration in progress; does not declare `agents` yet |
 
@@ -272,13 +288,28 @@ and the [shared Core/desktop fixture](../../../../rust/fixtures/agents/turn-inte
 - Core reads the directories `sessionSources` declares only after the user consents for that agent. It reads only regular files that match `include` and does not follow symbolic links. The backend's `scan` function turns new lines into records, and its `read` function turns recorded ranges into titles or messages.
 - Core caches the records and answers lists, full-text search, and statistics. The cache stores no message text and can be deleted and rebuilt.
 - `lithe/host/agents/usage` sums the usage of the agents whose records the user enabled, by hour, day, agent, or model, with the latest quota windows. It carries only numbers and model names, never conversation text, titles, session IDs, or working directories, so it suits cross-agent statistics and quota panels.
-- `agentSessions.calls` pages through every call `scan` reported, most recent first, with its agent and the call itself (model, tokens and so on), plus the cost, cache hit rate and speed Core derives, for the request list and details of a usage page. It carries no message text.
+- `agentSessions.calls` pages through every call `scan` reported, most recent first, with its agent and the call itself (model, tokens and so on), plus the cost, cache hit rate and speed Core derives, for the request list and details of a usage page. It carries no message text. Each row also gives `generation` and `size`, which with `call.range` are what `agentSessions.page` takes to open the call's messages, and `context {tokens, window?, share?}`, how full the call's context was: `tokens` is the prompt (input, cache reads and cache writes), and `window` the model's `contextWindow` from the plugin's model list Core last read in this run; without one only `tokens` is given. In call order, the rows draw a session's context curve.
+- A plugin may report on a call its `account` (the login or organization that made it), `purpose` (what it was for, such as the main conversation, a subagent or a title), `cancelled` (stopped before it finished, which is not a failure) and `toolUses` (the tool calls the response asked for). `account` and `purpose` are the plugin's own names; Core groups and filters by them as they are and never interprets them. `agentSessions.stats` and `agentSessions.calls` filter by `accounts`, `purposes` and `cancelled`, and by whole working directories with `cwds` (`/work/atlas` keeps neither `/work/atlas-2` nor a subdirectory; the empty string stands for sessions that record none), and statistics group or split by `account` and `purpose`; summaries add `cancelledCalls` and `toolUses`, and cancelled calls stay out of speeds and first-token times. Grouped by `cwd`, each directory carries the same `category` as the session list, so a host groups projects by one rule. An `overview` read with `overview.speeds: true` also answers `speeds`, the models ranked by the same rule as without `overview`, in the same read.
+- `agentSessions.stats` with `sessions: {top?}` gives figures per session: the session count, the mean, p50, p90, p99 and maximum of each session's calls, tokens, cost and duration (nearest rank, so each quantile is a real session's value), and at most 50 of the costliest sessions; with `messages: true` and hour or day grouping it gives the messages per bucket (the searchable spans the plugin reported, a copied file or a subagent's file counted once). Grouped by day over a year, that draws a 53-week heatmap.
 - To continue a session in the terminal, a plugin declares `terminal.resumeArguments` (for example `["--resume", "${sessionID}"]`), and listed sessions carry `resumable`. The host calls `agentSessions.resume` for the arguments, the working directory and a command line to copy, quoted for a POSIX shell or PowerShell, then runs them through its existing terminal form; it needs `agents.run`. Core accepts only session IDs of letters, digits, `.`, `_`, `:` and `-` that do not start with `-`, so an ID from a session file never becomes a CLI option or shell syntax.
 - `agentSessions.export` exports a session as Markdown: the user's messages, the replies, one line per tool call and their times, without thoughts or tool output. `maxBytes` bounds it and `keep` keeps the start or the end. The host passes every word it shows, such as headings, header names and the omission line, in the required `labels`, in the interface language; Core has no default text. To continue with another agent, a host exports (keeping the end), starts the other agent with `agents.start` and sends the text in its first `agents.prompt`.
 - Subagents: when the request has `threads: true`, the plugin's `scan` reports `threads` (each subagent's thread ID, parent thread, kind, start and the range of its task), and calls name their thread in `threadID`. `agentSessions.subagents` joins the two and gives each subagent's calls and usage; a plugin that reports neither gives an empty list. Core knows no agent's subagent format.
 - With `counts`, each directory group of the list carries `category`: the root of a disk or share (`root`), a temporary directory (`temporary`, by the rules of macOS, Linux and Windows alike) or a hidden folder starting with `.` below a home (`hidden`), so the host can fold them under "other folders".
 - With `snippets: true`, each hit of `agentSessions.search` carries `snippet` (36 characters before the first match to 120 after it, with `…` where cut) and `snippetMatches` (UTF-8 byte ranges of the matched words in the snippet, every word, ignoring case, overlaps merged), matched by the search index's own rules; a hit beyond the read bound has no snippet and nothing fails.
 - All of these only read the agent's session files: Core never deletes, moves or rewrites them.
+
+### Usage features: rate-limit refresh, custom prices, currency and rate-limit alerts
+
+An agent's `usage` declares the usage features its plugin implements: `rateLimits` (a backend function that reads the current rate limits when the user asks), `exchangeRates` (a backend function that gives exchange rates from US dollars), `customPrices` (the user may set prices for the agent's models) and `rateLimitAlerts` (the user may set alerts on its rate-limit windows). A feature left out is refused by the `agentUsage.*` commands with `agentUsage.notDeclared`, which the host shows as "this plugin does not support this feature"; the catalog's `usage` says only whether each is supported, without function IDs.
+
+- Core defines the shapes, checks the plugin's answers and keeps the user's settings; the plugin implements the feature. Core makes no network request for any of them: how a plugin learns rate limits and exchange rates is its own business.
+- `agentUsage.refreshRateLimits` calls the plugin's `rateLimits` function, whose answer is shaped like the `rateLimits` session event, and Core keeps it as the agent's latest snapshot.
+- `agentUsage.setPrice` keeps the price the user set for a model, in US dollars per million tokens; the agent's calls use it before the price table, and without a table too.
+- `agentUsage.refreshExchangeRates` asks the plugin for the rates of some currencies per US dollar, and `agentUsage.setCurrency` chooses the currency shown. Costs are always given in US dollars; with a currency chosen, statistics also give `currency {code, perUSD, atMs}`, and the host converts what it shows.
+- `agentUsage.setAlert` sets up to four percentage thresholds on a rate-limit window. Windows of the rate-limit snapshots carry `alert {thresholds, reached?}`; when a new snapshot reaches a higher threshold Core logs `agent.usage.alert_hit`, and the host decides how to tell the user.
+- Rate-limit history: every snapshot Core keeps adds a point per window, at least five minutes apart within a cycle, a new cycle always starting one, kept for 35 days and at most 4000 points per window. `agentUsage.rateLimitHistory` reads them by window and range.
+- The settings and history are user data: `usage-settings.json` and `rate-limit-history.json`, owner-only, in the `dataDirectory` the host gives `agentSessions.configure` (the platform's application data, not the cache directory). A settings file that cannot be read is kept as `usage-settings.unreadable.json`. `agentSessions.forget` removes the agent's rate-limit history and keeps its prices and alerts.
+- Changing a setting and asking a plugin for data run only for a request the user started (`agentUsage.userActionRequired`). Commands, fields and refusal codes are in the contract's [Usage features](../../contract/v1/README.md#usage-features).
 
 ### The library: instructions, skills, MCP servers and hooks
 
@@ -381,6 +412,7 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 | [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation) | The `latestVersion` function, `agents.cliVersions`, version comparison, the cache, update all, the install section, and refusal codes |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | Launch flow, notifications, host methods, session events |
 | [Session records](../../contract/v1/README.md#session-records) | Session sources, the `scan` and `read` functions, totals, and refusal codes |
+| [Usage features](../../contract/v1/README.md#usage-features) | The `usage` declaration, the `agentUsage.*` commands, the plugin's rate-limit and exchange-rate functions, where settings and rate-limit history are kept, and refusal codes |
 | [Agent configuration](../../contract/v1/README.md#agent-configuration) | The `configuration` declaration, the library's storage, commands and filters, the `read` and `edit` functions, limits, and refusal codes |
 | [MCP servers](../../contract/v1/README.md#mcp-servers) | A server's further fields, write-only values, writing by declaration, states, and importing from an agent |
 | [Found items](../../contract/v1/README.md#found-items) | How items only in agents are grouped, compared and imported |
@@ -391,13 +423,13 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 | [Backups and restore](../../contract/v1/README.md#backups-and-restore) | Backups before library and providers changes, the `backup` status, `agentProviders.restore` and its refusal codes |
 | [Privacy and logging](../../contract/v1/README.md#privacy-and-logging) | Logs carry only IDs and metadata; no credential file is read |
 | [Limits of version 0](../../contract/v1/README.md#limits-of-version-0) | No ACP client; trusted local workspaces only |
-| [Rust Core API: Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | The `agents.*`, `agentSessions.*`, `agentLibrary.*`, `agentProviders.*`, and `agentPlans.*` commands (Rust Core API document) |
+| [Rust Core API: Commands](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/rust-core-api.md#commands) | The `agents.*`, `agentSessions.*`, `agentUsage.*`, `agentLibrary.*`, `agentProviders.*`, and `agentPlans.*` commands (Rust Core API document) |
 
 ### Examples and cases
 
 | File | Content |
 | --- | --- |
-| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | An agent with a native session, a terminal form, an update command, a latest-version function, an install page, one session source, and a library configuration declaration |
+| [`agents/agents.plugin.json`](../../contract/v1/fixtures/agents/agents.plugin.json) | An agent with a native session, a terminal form, an update command, a latest-version function, an install page, one session source, a library configuration declaration, and every usage feature |
 | [`agents/terminal-agent.plugin.json`](../../contract/v1/fixtures/agents/terminal-agent.plugin.json) | A terminal-only agent without a backend |
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | Rejection cases built on these two manifests |
 | [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | How `agents.cliVersions` compares an installed version with the newest one, and which `latestVersion` answers it takes and refuses |

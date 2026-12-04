@@ -24,7 +24,9 @@
 //! - Logs carry plugin and agent IDs, the probe, the category, the status,
 //!   counts and codes, never an endpoint, a model, a header or a key.
 
-use super::super::{agent_paths, configurable_agent, files_param, require_user};
+use super::super::{
+    agent_paths, configurable_agent, files_param, require_user, user_action_required,
+};
 use super::headers::{self, HeaderInput};
 use super::{
     backend_unavailable, check_name, declaration, invalid_key, is_endpoint, is_environment_name,
@@ -556,7 +558,7 @@ impl super::super::Library {
         probe: Probe,
         payload: Value,
     ) -> Result<Value, CoreError> {
-        require_user()?;
+        require_user(user_action_required)?;
         // The decoder's text could quote a key or a header value.
         let request: ProbeRequest = serde_json::from_value(payload).map_err(|_| {
             refusal(

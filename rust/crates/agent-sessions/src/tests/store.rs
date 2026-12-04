@@ -675,15 +675,17 @@ fn a_rebuild_with_other_chunks_gives_the_same_records() {
     let mut whole = SessionStore::open(&dir.path().join("whole")).expect("open");
     sync_as(&mut whole, AGENT, &files);
 
-    assert_eq!(
-        calls(&incremental, &CallFilter::default()),
-        calls(&whole, &CallFilter::default())
-    );
+    // Each cache reads a file under its own generation; the records are the same.
+    let same_reading = |store: &SessionStore| {
+        let mut entries = calls(store, &CallFilter::default());
+        entries.iter_mut().for_each(|entry| entry.generation = 0);
+        entries
+    };
+    assert_eq!(same_reading(&incremental), same_reading(&whole));
     assert_eq!(
         keys(&calls(&whole, &CallFilter::default())),
         ["c1", "c2", "c3", "c4"]
     );
-    // Each cache reads a file under its own generation; the records are the same.
     let records = |store: &SessionStore| {
         let mut entries = sessions(store, every_session());
         entries.iter_mut().for_each(|entry| entry.generation = 0);
@@ -1217,6 +1219,7 @@ fn daily_overview_tracks_replaced_and_forgotten_copies() {
         today_ms: 5 * DAY,
         initial_offset: 0,
         offsets: vec![],
+        speeds: false,
     };
     let filter = CallFilter {
         agents: vec![AGENT.into()],
@@ -1326,6 +1329,7 @@ fn warm_overview_answers_from_saved_days_and_busy_writer_keeps_precise_results()
         today_ms: 3 * DAY,
         initial_offset: 0,
         offsets: vec![],
+        speeds: false,
     };
     let expected = |filter: &CallFilter| {
         let mut sums = Summarizer::new(GroupBy::All, None).detailed();
@@ -1475,6 +1479,7 @@ fn overview_reuses_only_days_with_identical_calendar_bounds() {
             today_ms: 4 * DAY - i64::from(offset) * 1000,
             initial_offset: offset,
             offsets: vec![],
+            speeds: false,
         };
         let answer = f
             .store

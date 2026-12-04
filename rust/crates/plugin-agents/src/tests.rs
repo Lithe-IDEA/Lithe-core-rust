@@ -876,3 +876,73 @@ fn install_pages_are_https_pages_and_reach_the_catalog() {
         assert!(is_page_url(url), "{url}");
     }
 }
+
+fn with_usage(usage: Value) -> Value {
+    let mut value = sample();
+    value["usage"] = usage;
+    value
+}
+
+#[test]
+fn accepts_usage_and_reports_its_features() {
+    let mut agents = [agent(with_usage(json!({
+        "rateLimits": "usage.rateLimits",
+        "customPrices": true
+    })))];
+    check(&mut agents, true).expect("usage validates");
+    let entry = catalog_entry("dev.lithe.test.agents", &agents[0], &[]);
+    assert_eq!(
+        entry["usage"],
+        json!({
+            "rateLimits": true,
+            "exchangeRates": false,
+            "customPrices": true,
+            "rateLimitAlerts": false
+        })
+    );
+    assert!(entry["usage"].get("function").is_none());
+    assert!(
+        catalog_entry("dev.lithe.test.agents", &agent(sample()), &[])
+            .get("usage")
+            .is_none()
+    );
+}
+
+#[test]
+fn usage_functions_need_a_backend_and_settings_do_not() {
+    let mut value = with_usage(json!({ "exchangeRates": "usage.exchangeRates" }));
+    value.as_object_mut().unwrap().remove("native");
+    value.as_object_mut().unwrap().remove("sessionSources");
+    assert!(agent(value.clone()).needs_backend());
+    assert_eq!(rejected_field(value.clone(), false), "agents[0]");
+
+    value["usage"] = json!({ "customPrices": true, "rateLimitAlerts": true });
+    assert!(!agent(value.clone()).needs_backend());
+    check(&mut [agent(value)], false).expect("settings alone need no backend");
+}
+
+#[test]
+fn usage_is_not_empty_and_names_functions_correctly() {
+    let cases: [(Value, &str); 4] = [
+        (json!({}), "agents[0].usage"),
+        (json!({ "customPrices": false }), "agents[0].usage"),
+        (
+            json!({ "rateLimits": "Usage.Rates" }),
+            "agents[0].usage.rateLimits",
+        ),
+        (
+            json!({ "exchangeRates": "usage.exchange-rates" }),
+            "agents[0].usage.exchangeRates",
+        ),
+    ];
+    for (usage, field) in cases {
+        assert_eq!(
+            rejected_field(with_usage(usage.clone()), true),
+            field,
+            "{usage}"
+        );
+    }
+    assert!(
+        serde_json::from_value::<AgentDeclaration>(with_usage(json!({ "clear": true }))).is_err()
+    );
+}

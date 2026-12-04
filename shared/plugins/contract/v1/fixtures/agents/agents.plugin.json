@@ -124,6 +124,12 @@
             "testConnection"
           ]
         }
+      },
+      "usage": {
+        "rateLimits": "example.usage.rateLimits",
+        "exchangeRates": "example.usage.exchangeRates",
+        "customPrices": true,
+        "rateLimitAlerts": true
       }
     }
   ],

@@ -278,6 +278,25 @@ pub enum AgentsCommand {
     /// Lists a recorded session's subagents with their calls and usage
     /// (`agentSessions.subagents`).
     RecordsSubagents,
+    /// Reads the user's usage settings (`agentUsage.read`).
+    UsageRead,
+    /// Sets or removes the user's price of one model of an agent
+    /// (`agentUsage.setPrice`).
+    UsageSetPrice,
+    /// Sets or removes alert thresholds of an agent's rate-limit window
+    /// (`agentUsage.setAlert`).
+    UsageSetAlert,
+    /// Chooses the currency costs are shown in (`agentUsage.setCurrency`).
+    UsageSetCurrency,
+    /// Asks an agent's plugin for its current rate limits
+    /// (`agentUsage.refreshRateLimits`).
+    UsageRefreshRateLimits,
+    /// Asks an agent's plugin for exchange rates from US dollars
+    /// (`agentUsage.refreshExchangeRates`).
+    UsageRefreshExchangeRates,
+    /// Reads the kept readings of an agent's rate-limit windows
+    /// (`agentUsage.rateLimitHistory`).
+    UsageRateLimitHistory,
     /// Opens the agent library directory (`agentLibrary.configure`).
     LibraryConfigure,
     /// Reads the library and what each agent's configuration holds (`agentLibrary.read`).
@@ -360,6 +379,13 @@ impl AgentsCommand {
             Self::RecordsResume => "agentSessions.resume",
             Self::RecordsExport => "agentSessions.export",
             Self::RecordsSubagents => "agentSessions.subagents",
+            Self::UsageRead => "agentUsage.read",
+            Self::UsageSetPrice => "agentUsage.setPrice",
+            Self::UsageSetAlert => "agentUsage.setAlert",
+            Self::UsageSetCurrency => "agentUsage.setCurrency",
+            Self::UsageRefreshRateLimits => "agentUsage.refreshRateLimits",
+            Self::UsageRefreshExchangeRates => "agentUsage.refreshExchangeRates",
+            Self::UsageRateLimitHistory => "agentUsage.rateLimitHistory",
             Self::LibraryConfigure => "agentLibrary.configure",
             Self::LibraryRead => "agentLibrary.read",
             Self::LibrarySave => "agentLibrary.save",
@@ -1400,6 +1426,19 @@ impl CoreCommand {
             "agentSessions.resume" => Some(Self::Agents(AgentsCommand::RecordsResume)),
             "agentSessions.export" => Some(Self::Agents(AgentsCommand::RecordsExport)),
             "agentSessions.subagents" => Some(Self::Agents(AgentsCommand::RecordsSubagents)),
+            "agentUsage.read" => Some(Self::Agents(AgentsCommand::UsageRead)),
+            "agentUsage.setPrice" => Some(Self::Agents(AgentsCommand::UsageSetPrice)),
+            "agentUsage.setAlert" => Some(Self::Agents(AgentsCommand::UsageSetAlert)),
+            "agentUsage.setCurrency" => Some(Self::Agents(AgentsCommand::UsageSetCurrency)),
+            "agentUsage.refreshRateLimits" => {
+                Some(Self::Agents(AgentsCommand::UsageRefreshRateLimits))
+            }
+            "agentUsage.refreshExchangeRates" => {
+                Some(Self::Agents(AgentsCommand::UsageRefreshExchangeRates))
+            }
+            "agentUsage.rateLimitHistory" => {
+                Some(Self::Agents(AgentsCommand::UsageRateLimitHistory))
+            }
             "agentLibrary.configure" => Some(Self::Agents(AgentsCommand::LibraryConfigure)),
             "agentLibrary.read" => Some(Self::Agents(AgentsCommand::LibraryRead)),
             "agentLibrary.save" => Some(Self::Agents(AgentsCommand::LibrarySave)),

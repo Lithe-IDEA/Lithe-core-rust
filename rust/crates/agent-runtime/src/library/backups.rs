@@ -38,8 +38,9 @@
 
 use super::{
     agent_paths, configurable_agent, digest, ensure_private_directory, leftover_kept, read_bounded,
-    real_file, refusal, remove_leftover, require_user, write_replacing, Config, Leftover, Library,
-    INSTRUCTIONS_BACKUP_ID, MAX_CONFIGURATION_FILE_BYTES, MAX_LIBRARY_FILE_BYTES,
+    real_file, refusal, remove_leftover, require_user, user_action_required, write_replacing,
+    Config, Leftover, Library, INSTRUCTIONS_BACKUP_ID, MAX_CONFIGURATION_FILE_BYTES,
+    MAX_LIBRARY_FILE_BYTES,
 };
 use crate::{log, Runtime};
 use lithe_protocol::{CoreError, ErrorCode};
@@ -460,7 +461,7 @@ impl Library {
     /// `discardLaterChanges`. Putting the instruction file back stops the
     /// agent following the library, answered as `unfollowed`.
     pub fn restore_backup(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        require_user()?;
+        require_user(user_action_required)?;
         let request: RestoreRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;

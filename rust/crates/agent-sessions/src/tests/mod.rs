@@ -6,6 +6,7 @@ mod pricing;
 mod stats;
 mod store;
 mod text;
+mod usage;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -137,6 +138,10 @@ impl SessionParser for LinesParser {
                     compaction: false,
                     request_id: None,
                     error_category: text("error"),
+                    account: text("account"),
+                    purpose: text("purpose"),
+                    cancelled: value.get("cancelled").and_then(Value::as_bool) == Some(true),
+                    tool_uses: number("toolUses"),
                     range: match value.get("badRange") {
                         Some(_) => ByteRange {
                             start: range.end + 10,

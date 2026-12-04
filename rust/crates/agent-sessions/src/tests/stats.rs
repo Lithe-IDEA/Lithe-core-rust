@@ -29,6 +29,10 @@ fn record(key: &str, at: i64) -> CallRecord {
         compaction: false,
         request_id: None,
         error_category: None,
+        account: None,
+        purpose: None,
+        cancelled: false,
+        tool_uses: None,
         range: ByteRange { start: 0, end: 1 },
     }
 }
@@ -39,6 +43,8 @@ fn entry(call: CallRecord) -> CallEntry {
         path: "/sessions/a.jsonl".to_string(),
         cwd: Some("/w".to_string()),
         call,
+        generation: 1,
+        read_bytes: 1,
     }
 }
 

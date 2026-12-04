@@ -3745,6 +3745,7 @@ rejections.
 | `install` | `{url}`: the page that explains how to install the CLI, which the host opens in the browser when the user asks. The commands that install it are the plugin's [command installers](#command-installers). |
 | `sessionSources` | Up to four [session sources](#session-records): where the CLI keeps its session files and the backend functions that parse them. |
 | `configuration` | Where the CLI keeps the instructions, skills, MCP servers and hooks the [agent library](#agent-configuration) manages, and the backend functions that read and edit its files. |
+| `usage` | `{rateLimits?, exchangeRates?, customPrices?, rateLimitAlerts?}`: the [usage features](#usage-features) the plugin implements for the agent. `rateLimits` and `exchangeRates` are backend functions; `customPrices` and `rateLimitAlerts` are `true` when the user may set prices for the agent's models or alerts on its rate-limit windows. At least one is declared; a feature left out is one the host shows as unsupported. |
 
 - A plugin declares at most eight agents; the host shows them sorted by
   `id`. Each agent declares at least one of `native`, `acp` and `terminal`.
@@ -3753,8 +3754,8 @@ rejections.
   `${sessionID}` in `terminal.resumeArguments`.
 - A function ID is dot-separated lowerCamelCase segments, as in
   [plugin functions](#plugin-functions). `native`, `sessionSources`,
-  `latestVersion` and the `read` and `edit` of `configuration` are served by
-  the plugin backend, so they need `backend`.
+  `latestVersion`, the `read` and `edit` of `configuration` and the functions
+  of `usage` are served by the plugin backend, so they need `backend`.
 - `install.url` is an `https` URL with a host, at most 2048 bytes, without a
   user or password, fragment, space or control character; a query is
   allowed.
@@ -3789,15 +3790,17 @@ A missing permission is `plugin.permission.undeclared`; a permission no
 agent needs is `plugin.manifest.invalid` (`"<permission> is declared, but no
 agent needs it."`). `agents.usage.read` is the exception, since a plugin
 without agents of its own may read the totals. Every agent that declares
-`native`, `sessionSources`, `latestVersion` or a `configuration` with `read`
-needs the activation event `onAgent:<id>`, and
+`native`, `sessionSources`, `latestVersion`, a `configuration` with `read` or
+`providers`, or a `usage` with `rateLimits` or `exchangeRates` needs the
+activation event `onAgent:<id>`, and
 the event is refused for an agent that needs no backend
 (`plugin.activation.invalid` either way): a terminal-only or
 ACP-only agent runs only its tool, and a plugin of such agents alone needs no
 `backend`. `onAgent:<id>` is one of the ways a
 [backend](#backend-lifecycle-and-workspace-contexts) starts: the host starts
 the backend before it starts a native session of the agent, syncs its
-records, reads its configuration files or checks its newest version.
+records, reads its configuration files, checks its newest version or calls a
+usage function.
 
 ### Host commands
 
@@ -3821,6 +3824,9 @@ provides: `installers` are those installers' IDs in declaration order, and
 that declares `configuration` gives `configuration: {instructions, skills,
 files, editable}`, which of them it declares and whether it declares `edit`,
 and `mayConfigure`, whether its plugin is granted `agents.configuration`.
+An agent that declares `usage` gives `usage: {rateLimits, exchangeRates,
+customPrices, rateLimitAlerts}`, each `true` when the plugin implements the
+feature, without the function IDs.
 
 | Command | Payload | Result |
 | --- | --- | --- |
@@ -4348,9 +4354,13 @@ Lithe list, search and sum them without the CLI running:
   and syncs only the agents the user enabled. Core reads the files; the
   backend sees only the lines Core hands it.
 - The host opens the cache with `agentSessions.configure {cacheDirectory,
-  userHome, environment?, pricesFile?}`. `cacheDirectory` is a writable
-  platform cache directory, never in the package or the installation. The
-  answer reports `pricedModels` or `pricesError`.
+  userHome, environment?, pricesFile?, dataDirectory?}`. `cacheDirectory` is
+  a writable platform cache directory, never in the package or the
+  installation. `dataDirectory` is a directory of the platform's application
+  data, never the cache directory, for what the user sets and the rate-limit
+  history of the [usage features](#usage-features); without it Core keeps
+  neither, and one it cannot create refuses with `agentUsage.saveFailed`.
+  The answer reports `pricedModels` or `pricesError`.
 - `agentSessions.sync {pluginID, agentID}` reads the files that changed since
   the last sync and answers the counts, `truncatedSources` and
   `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
@@ -4361,13 +4371,15 @@ Lithe list, search and sum them without the CLI running:
   sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
   groupBy, splitBy?, utcOffsetSeconds, hourAnchorMs?, models?, providers?,
-  failed?, search?, detail?}` serve the host's own views; `agent` is
+  accounts?, purposes?, cwds?, failed?, cancelled?, search?, detail?,
+  sessions?, messages?}` serve the host's own views; `agent` is
   `<pluginID>/<agentID>`, and `stats` groups by `hour`, `day`, `agent`, `model`,
-  `provider`, `modelProvider`, `session`, `cwd` or `all` (every call as one
+  `provider`, `modelProvider`, `account`, `purpose`, `session`, `cwd` or `all` (every call as one
   group, for totals that cannot be summed from other groups). Hour keys and
   alignment follow the `agents/usage` rules above. The new group names are
   the host's only: `agents/usage` still accepts the names listed above.
-  - `splitBy` (`agent`, `model`, `provider` or `modelProvider`) splits every
+  - `splitBy` (`agent`, `model`, `provider`, `modelProvider`, `account` or
+    `purpose`) splits every
     group once more, so `groupBy: "day"` with `splitBy: "model"` answers one
     summary per day and model; a summary then carries the second key in
     `split`, shaped like `key`. Without `splitBy` the summaries are as before.
@@ -4375,14 +4387,56 @@ Lithe list, search and sum them without the CLI running:
   - `models` and `providers` keep only calls whose model that answered (or
     asked for) or provider is listed; the empty string stands for calls that
     name none. `failed` keeps only failed (`true`) or successful (`false`)
-    calls. `search` keeps calls whose model, requested model, provider,
-    agent, session ID or directory contains every whitespace-separated word,
-    ignoring case. All filters must hold, and they apply to the summaries and
-    to `speeds`. At most 64 models and 64 providers, each name and the search
-    text at most 256 bytes; more refuses with `agentSessions.invalidFilter`.
+    calls. `accounts` and `purposes` keep only calls with a listed `account`
+    or `purpose`, the empty string standing for calls without one;
+    `cancelled` keeps only cancelled (`true`) or only other (`false`) calls.
+    `cwds` keeps only calls whose session's working directory is listed,
+    compared whole and byte for byte, so `/work/atlas` keeps neither
+    `/work/atlas-2` nor `/work/atlas/sub`; the empty string stands for
+    sessions that record no directory. A directory is matched as the `cwd`
+    key of a `cwd` group gives it.
+    `search` keeps calls whose model, requested model, provider, account,
+    purpose, agent, session ID or directory contains every
+    whitespace-separated word, ignoring case. All filters must hold, and they
+    apply to the summaries, to `speeds` and to `sessions`. At most 64 each of
+    models, providers, accounts, purposes and directories, each name and the
+    search text at most 256 bytes and each directory at most 4096; more
+    refuses with `agentSessions.invalidFilter`.
   - A `provider` key is `{kind: "provider", provider?}` and a `modelProvider`
-    key `{kind: "modelProvider", model?, provider?}`, each field absent for
-    calls that do not name it; the `all` key is `{kind: "all"}`.
+    key `{kind: "modelProvider", model?, provider?}`, an `account` key
+    `{kind: "account", account?}` and a `purpose` key `{kind: "purpose",
+    purpose?}`, each field absent for calls that do not name it; the `all`
+    key is `{kind: "all"}`. A `cwd` key also gives the folder `category` of
+    the session list's groups (below) when the directory is not a project
+    folder, so a host groups projects the same way in both views.
+  - `sessions: {top?}` adds `sessions`, figures per session over the calls
+    the filters keep: `count`, the sessions with at least one such call, and
+    for each of `calls`, `tokens` (input, output, cache reads and writes),
+    `uncachedTokens` (input and output), `costUSD` and `durationMs` the
+    quantiles `{sessions, mean, p50, p90, p99, max}` over the sessions that
+    have the figure. A quantile is the nearest rank: the value at rank
+    `ceil(p × n / 100)` of the `n` values sorted ascending, so each is a value
+    a real session has. A session's figures add up only its calls in the
+    range, so a session that began before `sinceMs` counts from its first
+    call inside it. `costUSD` covers the sessions with at least one priced
+    call, their unpriced calls adding nothing; `durationMs` runs from the
+    first call's start to the last call's end (its start plus `durationMs`,
+    or its start). `costliest` lists at most `top` (at most 50, default 0)
+    sessions by cost, most expensive first, ties by agent and session ID,
+    each `{agent, pluginID, agentID, sessionID, cwd?, calls, tokens, cost,
+    firstStartedAtMs, lastEndedAtMs}`. A quantile without a session is
+    absent.
+  - `messages: true` adds `messages`, `[{key, messages}]` per occupied hour
+    or day, oldest first, keyed like the summaries of that grouping and, with
+    `overview`, by its calendar. A message is a searchable span `scan`
+    reported with an `atMs`, in the file the session list gives the session
+    from, so a copied file or a subagent's file is not counted twice. The
+    agent, session and time filters apply; the call filters do not, since a
+    message is not a call. Another grouping refuses with
+    `agentSessions.invalidMessagesGroup`.
+  - With a currency the user chose, the answer also gives `currency: {code,
+    perUSD, atMs}`; every cost stays in US dollars, and the host converts
+    what it shows. See [Usage features](#usage-features).
   - `detail: true` adds to each summary `speed {calls, medianTokensPerSecond,
     lowerBound}`, the median output speed over the group's calls with a
     speed and at least 100 output tokens (the rule of `speeds`), and
@@ -4391,7 +4445,8 @@ Lithe list, search and sum them without the CLI running:
     group qualifies. Without `detail` neither is present.
   - The desktop may request an overview in one read. With `groupBy: "day"`
     or `"hour"`, `splitBy` and `detail: true`, pass
-    `overview: {todayMs, initialOffset, offsets?: [{atMs, seconds}]}`.
+    `overview: {todayMs, initialOffset, offsets?: [{atMs, seconds}],
+    speeds?}`.
     `todayMs` is today's local midnight in Unix milliseconds. Offsets are
     seconds east of UTC (strictly between −86400 and 86400). Changes have
     strictly increasing UTC instants, at most 4096. Supply the offset in effect
@@ -4400,7 +4455,11 @@ Lithe list, search and sum them without the CLI running:
     `series` (time buckets split by that same dimension), and `rateLimits`.
     All three arrays respect the same readable agents, filters and database
     snapshot. Empty arrays denote no matches. Hour alignment and exact
-    median rules are unchanged. This mode omits the separate speed ranking.
+    median rules are unchanged. The separate speed ranking is left out unless
+    `overview.speeds` is `true`; then the answer also has `speeds`, the models
+    ranked over the same calls by the rule of `speeds` without an overview,
+    so a host needs no second read for it. A directory filter or `search`
+    reads the calls of every day, since saved days keep no directory or text.
     Day buckets follow the overview calendar, including offset transitions.
     For hour buckets, `utcOffsetSeconds` supplies the alignment unless an explicit
     `hourAnchorMs` is given. Equivalent cost totals may differ in their last
@@ -4416,20 +4475,32 @@ Lithe list, search and sum them without the CLI running:
     the filters and `detail` as unknown fields and the new group names as
     `agentSessions.invalidGroup`.
 - `agentSessions.calls {agents?, sessionID?, sinceMs?, untilMs?, model?,
-  models?, providers?, failed?, search?, offset?, limit}` serves the host's
+  models?, providers?, accounts?, purposes?, cwds?, failed?, cancelled?,
+  search?, offset?, limit}` serves the host's
   request table: the calls the
   filter keeps, most recent first, `limit` 1–500 at an `offset` of at most
   50000, with `total`, how many the filter keeps. `model` matches the model
   that answered, or the one asked for when the answer did not name it;
-  `models`, `providers`, `search` follow the rules of `agentSessions.stats`
-  above (and refuse alike), and every filter given must hold;
+  `models`, `providers`, `accounts`, `purposes`, `cwds`, `cancelled` and
+  `search` follow the rules of `agentSessions.stats` above (and refuse alike), and
+  every filter given must hold;
   `failed` keeps only failed (`true`) or only successful (`false`) calls. Each
   row gives `agent`, `pluginID`, `agentID`, `path`, `cwd?` and `call`, the
   call as `scan` reported it, plus what Core derives: `cost {usd,
   approximate}` at API prices when the model is priced, `cacheHitRate` when
   the call reports a cache count, and `speed {kind: measured|atLeast,
   tokensPerSecond}` when its timing allows. `path` and `call.range` are what
-  `agentSessions.read` takes to show the call's messages. Another page or
+  `agentSessions.read` takes to show the call's messages, and `generation`
+  and `size` (the bytes of `path` the cache has read) with `call.range.start`
+  as the cursor are what `agentSessions.page` takes to open the file round
+  the call. `context {tokens, window?, share?}`, present when the call
+  reports its input, tells how full the call's context was: `tokens` is the
+  prompt (input, cache reads and cache writes); `window`, the model's
+  `contextWindow` from the last [listed models](#listed-models) Core read
+  from the agent's plugin in this run, and `share`, `tokens / window`, are
+  absent when Core has no window for the model. A host draws a session's
+  context curve from its rows in call order. A price the user set for the
+  model applies before the table's. Another page or
   limit refuses with `agentSessions.invalidPage`. It was added within
   `agents` 0; an older Core refuses it as an unknown command.
 - A listed session gives `readBytes`, how many bytes of `path` the cache has
@@ -4511,8 +4582,16 @@ state?, threads?}` and has 30 seconds. It answers:
 - `calls`: one per model call, `{key, sessionID, threadID?, startedAtMs,
   requestedModel?, model?, contextWindow?, effort?, provider?, tokens:
   {input?, output?, cacheRead?, cacheWrite5m?, cacheWrite1h?, reasoning?},
-  firstTokenMs?, durationMs?, compaction, requestID?, errorCategory?, range:
-  {start, end}}`, `key` unique in the file. A later scan of the file may
+  firstTokenMs?, durationMs?, compaction, requestID?, errorCategory?,
+  account?, purpose?, cancelled?, toolUses?, range: {start, end}}`, `key`
+  unique in the file. `account` (the login or organization that made the
+  call) and `purpose` (what it was for, such as the main conversation, a
+  subagent or a title) are labels as the agent names them, 1–256 visible
+  ASCII bytes without spaces, which Core groups and filters by and never
+  interprets.
+  `cancelled: true` marks a call stopped before it finished; it carries no
+  `errorCategory`. `toolUses`, at most 1000000, counts the tool calls the
+  response asked for. A later scan of the file may
   report a call again under its key, with a range in its own chunk, and the
   later report replaces the earlier one: a backend that learns a call's
   timing only when the turn ends reports the call again then;
@@ -4572,22 +4651,26 @@ Existing backends may ignore `messageIDs` and keep returning no IDs. This is
 a normal plugin function in all four official SDKs; no new handler or SDK
 version is required. Fixture: `fixtures/agents/record-read.json`.
 
-A summary is `{key, calls, failedCalls, compactionCalls, tokens: {input,
-output, cacheRead, cacheWrite5m, cacheWrite1h, reasoning}, cacheHitRate?,
-cost?, firstStartedAtMs, lastStartedAtMs}`. `key` is `{kind: "day", date}`,
+A summary is `{key, calls, failedCalls, compactionCalls, cancelledCalls,
+toolUses, tokens: {input, output, cacheRead, cacheWrite5m, cacheWrite1h,
+reasoning}, cacheHitRate?, cost?, firstStartedAtMs, lastStartedAtMs}`;
+`toolUses` adds up the calls that report it. `key` is `{kind: "day", date}`,
 `{kind: "agent", agent}`, `{kind: "model", model?}`, `{kind: "session",
 agent, sessionID}` or `{kind: "cwd", cwd?}`. `cost` is `{usd, basis:
 "apiPriceEquivalent", pricedCalls, unpricedCalls, approximateCalls}`: what
-the tokens would cost at the API prices of `pricesFile`, not what the user
-paid. `stats` and `usage` also answer `speeds`, the models ranked fastest
+the tokens would cost at the API prices of `pricesFile`, or at a price the
+user set for the agent's model, not what the user paid. `stats` and `usage` also answer `speeds`, the models ranked fastest
 first by the median output speed of their calls, each `{model, calls,
 medianTokensPerSecond, lowerBound}`. A call's speed is its output tokens per
 second after the first token; a call without a first-token time counts only
 with at least 1000 output tokens over at least a second, as a lower bound, and
 then `lowerBound` is true. Calls with fewer than 100 output tokens, failed
-calls and speeds above 10000 tokens per second are left out. Rate limits are
+and cancelled calls and speeds above 10000 tokens per second are left out,
+and cancelled calls stay out of the first-token average. Rate limits are
 `{atMs, windows, plan?, pluginID, agentID}`; Core keeps the latest per agent
-in `rate-limits.json` in the cache directory.
+in `rate-limits.json` in the cache directory. A window with alert
+thresholds the user set also gives `alert: {thresholds, reached?}`,
+`reached` being the highest threshold its `usedPercent` reaches.
 
 #### Search snippets
 
@@ -4767,6 +4850,90 @@ declares them only in a version that requires a host with them; it never
 asks `scan` for `threads`; and it refuses the commands as unknown. No
 operation here writes the agent's session files: Core only reads them.
 
+#### Usage features
+
+The agent's `usage` declaration names what its plugin implements; Core
+defines the shapes, checks what the plugin answers and keeps what the user
+sets. A command for a feature the declaration leaves out refuses with
+`agentUsage.notDeclared` (`not_supported`), which the host shows as "this
+plugin does not support this feature". Core makes no network request for
+any of them: how a plugin learns rate limits or exchange rates is its own
+business.
+
+| Command | Payload | Result |
+| --- | --- | --- |
+| `agentUsage.read` | `{}` | `{currency?, exchangeRates, agents}` |
+| `agentUsage.setPrice` | `{pluginID, agentID, model, price}` | `{}` |
+| `agentUsage.setAlert` | `{pluginID, agentID, window, thresholds}` | `{}` |
+| `agentUsage.setCurrency` | `{currency}` | `{}` |
+| `agentUsage.refreshRateLimits` | `{pluginID, agentID}` | `{rateLimits}` |
+| `agentUsage.refreshExchangeRates` | `{pluginID, agentID, currencies}` | `{exchangeRates}` |
+| `agentUsage.rateLimitHistory` | `{pluginID, agentID, window?, sinceMs?, untilMs?}` | `{windows}` |
+
+- A command that names an agent names an installed one
+  (`agentUsage.unknownAgent`) the user enabled to run or to read its
+  sessions (`agentUsage.notGranted`). Every command needs the
+  `dataDirectory` of `agentSessions.configure`
+  (`agentUsage.notConfigured`), except `refreshRateLimits`, whose snapshot
+  goes where any other does.
+- `setPrice`, `setAlert`, `setCurrency`, `refreshRateLimits` and
+  `refreshExchangeRates` run only for a request whose origin is the user
+  (`agentUsage.userActionRequired`).
+- **Prices** (`customPrices`). `price` is `{input, output, cacheRead?,
+  cacheWrite?, reasoning?}` in US dollars per million tokens, each 0 to
+  100000, or `null` to remove the model's price. `model` is the name calls
+  are counted under (the model that answered, or the one asked for), 1–256
+  bytes; at most 256 models per agent (`agentUsage.invalidPrice`). A price
+  applies to the agent's calls of that model whatever provider served them,
+  before the table of `pricesFile`, and without a table too; costs,
+  summaries, the daily cache and call rows change at once.
+- **Alerts** (`rateLimitAlerts`). `thresholds` is up to four percentages
+  from 1 to 100 for the window ID the agent reports, duplicates dropped;
+  `[]` removes them; at most eight windows per agent
+  (`agentUsage.invalidAlert`). The rate limits of `agentSessions.stats` and
+  `refreshRateLimits` mark each window with `alert`, and Core logs
+  `agent.usage.alert_hit` when a kept snapshot reaches a higher threshold
+  than the one before it. The host decides how to tell the user.
+- **Rate limits** (`rateLimits`). Core calls the function with `{agentID}`
+  and waits 15 seconds. It answers `{windows, plan?}` as the `rateLimits`
+  session event does; anything else is `agentUsage.invalidAnswer`. Core
+  keeps it, timed now, as the agent's latest snapshot and answers the
+  agent's entry as `agentSessions.stats` gives it.
+- **Exchange rates** (`exchangeRates`). `currencies` is 1–32 ISO 4217 codes
+  other than `USD` (`agentUsage.invalidCurrency`). Core calls the function
+  with `{agentID, base: "USD", currencies}` and waits 15 seconds; it answers
+  exactly `{rates}`, units of each currency per US dollar (above 0, at most
+  10000000) for some of the asked currencies (`agentUsage.invalidAnswer`
+  otherwise). Core keeps the last rate of each currency with the time and
+  the agent that gave it, and answers every kept rate as `{currency, perUSD,
+  atMs, pluginID, agentID}`. `setCurrency {currency}` chooses the currency
+  costs are shown in: a code with a kept rate (`agentUsage.noExchangeRate`
+  without one), or `null` or `USD` for US dollars.
+- **Rate-limit history.** Every snapshot Core keeps, from a session event,
+  a session file or `refreshRateLimits`, adds a point `{atMs, usedPercent,
+  resetsAtMs?}` per window. Within one cycle points are at least five
+  minutes apart: a closer reading replaces the last point's value and keeps
+  its time. A new cycle (the reset time moves by more than a minute, or the
+  used share drops) always starts a point, and a reading equal to the last
+  point adds none. Points older than 35 days and the oldest beyond 4000 per
+  window are dropped. `rateLimitHistory` answers `{windows: [{window,
+  label?, windowMinutes?, points}]}`, points oldest first from `sinceMs`
+  (inclusive) to `untilMs` (exclusive), only `window` when given
+  (`agentUsage.invalidRange` when the range ends before it starts).
+  `agentSessions.forget` removes the agent's history.
+- `read` answers `currency?` (absent for US dollars), `exchangeRates` and
+  `agents: [{pluginID, agentID, prices: [{model, input, output, …}],
+  alerts: [{window, thresholds}]}]` for the installed agents with any.
+- Files: `usage-settings.json` (prices, currency, rates, alerts) and
+  `rate-limit-history.json` in `dataDirectory`, owner-only, written whole
+  through a temporary file. A settings file Core cannot read is moved to
+  `usage-settings.unreadable.json` rather than overwritten. Prices and
+  alerts stay when an agent's records are forgotten.
+- Refusals of calling the plugin: `agentUsage.backendUnavailable` (its
+  backend is not running) and `agentUsage.pluginFailed` (the function
+  failed or timed out); a settings file that cannot be written is
+  `agentUsage.saveFailed`, and nothing changes.
+
 `agentSessions.*` refusals: `agentSessions.notConfigured`,
 `agentSessions.invalidDirectory`, `agentSessions.invalidEnvironment`,
 `agentSessions.unknownAgent` (always `entry_not_found`, for an `agent` key
@@ -4777,7 +4944,8 @@ under the agent's roots), `agentSessions.discoveryFailed`,
 `agentSessions.invalidScan`, `agentSessions.readFailed`,
 `agentSessions.invalidRead`, `agentSessions.invalidGroup`, `agentSessions.invalidSplit`,
 `agentSessions.invalidOverviewGroup`, `agentSessions.invalidOverviewDetail`,
-`agentSessions.invalidCalendar`, `agentSessions.unknownSession`,
+`agentSessions.invalidCalendar`, `agentSessions.invalidMessagesGroup`,
+`agentSessions.unknownSession`,
 `agentSessions.runNotGranted`, `agentSessions.toolNotFound`,
 `agentSessions.noResume`, `agentSessions.unsafeResume` and
 `agentSessions.invalidExport`.

@@ -1,7 +1,7 @@
 //! Split unusually large rows, file lists or interaction headers at the application boundary.
 //! Normal deltas take the fast path without allocating another serialized copy.
 use super::{Value, PAGE_BYTES};
-use crate::live::refusal;
+use crate::refusal;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::json;
 use std::collections::VecDeque;

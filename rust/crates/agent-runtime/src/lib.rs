@@ -10,16 +10,17 @@
 //! Core knows no agent: every agent-specific name, argument, protocol and file
 //! layout comes from a plugin manifest and its backend.
 //!
-//! The host drives the runtime with four command families. `agents.*`
+//! The host drives the runtime with six command families. `agents.*`
 //! covers the catalog of declared agents and the live sessions;
-//! `agentSessions.*` covers the local session records; `agentLibrary.*`
-//! covers Lithe's library of MCP servers, hooks, skills and instructions and
-//! applies them to the agents' own configuration (the `library` module);
-//! `agentProviders.*` reads and changes an agent's model, model providers
-//! and profiles through the same staged copy, and has the agent's plugin
-//! reach a provider over the network when the user asks for its models or a
-//! connection test; `agentPlans.*` keeps each agent's model and library
-//! switches as named plans and applies one in a single step.
+//! `agentSessions.*` covers the local session records; `agentUsage.*` covers
+//! the usage features plugins implement and the user's usage settings;
+//! `agentLibrary.*` covers Lithe's library of MCP servers, hooks, skills and
+//! instructions and applies them to the agents' own configuration (the
+//! `library` module); `agentProviders.*` reads and changes an agent's model,
+//! model providers and profiles through the same staged copy, and has the
+//! agent's plugin reach a provider over the network when the user asks for
+//! its models or a connection test; `agentPlans.*` keeps each agent's model
+//! and library switches as named plans and applies one in a single step.
 //! `agents.cliVersions` compares each CLI the host found installed with the
 //! newest version its plugin reports (the `versions` module). Backends reach
 //! it with
@@ -46,6 +47,7 @@
 mod backend;
 mod catalog;
 mod events;
+mod files;
 mod interaction;
 mod library;
 mod live;
@@ -141,6 +143,15 @@ impl Runtime {
             "agentSessions.resume" => self.records.resume(self, payload),
             "agentSessions.export" => self.records.export(self, payload),
             "agentSessions.subagents" => self.records.subagents(self, payload),
+            "agentUsage.read" => self.records.usage_read(self, payload),
+            "agentUsage.setPrice" => self.records.usage_set_price(self, payload),
+            "agentUsage.setAlert" => self.records.usage_set_alert(self, payload),
+            "agentUsage.setCurrency" => self.records.usage_set_currency(payload),
+            "agentUsage.refreshRateLimits" => self.records.usage_refresh_rate_limits(self, payload),
+            "agentUsage.refreshExchangeRates" => {
+                self.records.usage_refresh_exchange_rates(self, payload)
+            }
+            "agentUsage.rateLimitHistory" => self.records.usage_rate_limit_history(self, payload),
             "agentLibrary.configure" => self.library.configure(payload),
             "agentLibrary.read" => self.library.read(self, payload),
             "agentLibrary.save" => self.library.save(self, payload),
@@ -208,7 +219,7 @@ fn runtime() -> &'static Arc<Runtime> {
     })
 }
 
-/// Runs one `agents.*`, `agentSessions.*`, `agentLibrary.*`,
+/// Runs one `agents.*`, `agentSessions.*`, `agentUsage.*`, `agentLibrary.*`,
 /// `agentProviders.*` or `agentPlans.*` command.
 pub fn execute(command: &str, payload: Value) -> Result<Value, CoreError> {
     runtime().execute(command, payload)
@@ -223,6 +234,23 @@ pub(crate) fn decode<T: DeserializeOwned>(payload: Value) -> Result<T, CoreError
         )
         .with_details("agents.invalidPayload")
     })
+}
+
+/// A refusal whose `details` names the rule it applies, for the host to
+/// tell refusals apart by.
+pub(crate) fn refusal(code: ErrorCode, details: &'static str, message: &str) -> CoreError {
+    CoreError::new(code, message).with_details(details)
+}
+
+/// Lets through only a request the user made; any other, from a plugin or
+/// the background, gets the refusal `refused` makes. Commands that change
+/// what the user owns, or act for the user, check this first.
+pub(crate) fn require_user(refused: impl FnOnce() -> CoreError) -> Result<(), CoreError> {
+    if lithe_request_context::trace::current().source == lithe_request_context::Source::User {
+        Ok(())
+    } else {
+        Err(refused())
+    }
 }
 
 /// Milliseconds since the Unix epoch.

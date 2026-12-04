@@ -7,7 +7,9 @@
 //! The cache lives in the directory the host names, which is in the platform's
 //! Caches directory and never in the application bundle; deleting it loses
 //! nothing the agents' own files do not hold, except the last rate-limit
-//! snapshots in `rate-limits.json`.
+//! snapshots in `rate-limits.json`. What the user sets and the rate-limit
+//! history are user data and live in a data directory instead (`usage` and
+//! `history`).
 //!
 //! Two connections to the cache keep a long sync from blocking the views: the
 //! writer syncs and forgets, the reader lists, searches, reads and sums. The
@@ -21,9 +23,11 @@
 use crate::backend::BackendLink;
 use crate::catalog::{record_key, split_record_key, CatalogAgent};
 use crate::events::{check_rate_limits, RateLimits, RateWindow, MAX_RATE_WINDOWS};
-use crate::{log, now_ms, Runtime};
+use crate::{log, now_ms, refusal, Runtime};
 use lithe_agent_sessions::folder_category;
-use lithe_agent_sessions::pricing::{call_cost, PriceTable};
+use lithe_agent_sessions::pricing::{call_cost, Price, PriceTable};
+use lithe_agent_sessions::stats::messages::MessageCounter;
+use lithe_agent_sessions::stats::sessions::SessionTally;
 use lithe_agent_sessions::stats::{
     call_speed, model_name, CallSelector, GroupBy, Overview, OverviewQuery, SpeedRanker, Summarizer,
 };
@@ -38,7 +42,7 @@ use lithe_plugin_rpc::codes;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
@@ -77,7 +81,8 @@ const MAX_CALLS_PAGE: usize = 500;
 /// keeps while it walks the cache.
 const MAX_CALLS_OFFSET: usize = 50_000;
 
-/// Longest directory `agentSessions.list`'s `cwdUnder` takes, in bytes.
+/// Longest directory `agentSessions.list`'s `cwdUnder` and the `cwds` of
+/// `agentSessions.stats` and `agentSessions.calls` take, in bytes.
 const MAX_FILTER_DIRECTORY_BYTES: usize = 4096;
 
 /// Largest `rate-limits.json` Core loads.
@@ -88,9 +93,11 @@ const RATE_FILE: &str = "rate-limits.json";
 const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 
 mod export;
+pub(crate) mod history;
 mod resume;
 mod snippets;
 mod subagents;
+mod usage;
 
 /// Where the cache is and what the session roots resolve against.
 #[derive(Debug, Clone)]
@@ -104,7 +111,7 @@ struct Config {
 /// The latest rate-limit state of one agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RateSnapshot {
+pub(crate) struct RateSnapshot {
     /// When the agent reported it, in Unix milliseconds.
     at_ms: i64,
     windows: Vec<RateWindow>,
@@ -113,7 +120,7 @@ struct RateSnapshot {
 }
 
 impl RateSnapshot {
-    fn new(limits: RateLimits, at_ms: i64) -> Self {
+    pub(crate) fn new(limits: RateLimits, at_ms: i64) -> Self {
         Self {
             at_ms,
             windows: limits.windows,
@@ -141,8 +148,12 @@ pub(crate) struct Records {
     writer: Mutex<Option<SessionStore>>,
     reader: Mutex<Option<SessionStore>>,
     config: RwLock<Option<Config>>,
+    /// The table from the host's prices file.
+    table: RwLock<Option<PriceTable>>,
+    /// The table with the prices the user set; what every cost uses.
     prices: RwLock<Option<PriceTable>>,
     rate_limits: Mutex<BTreeMap<String, RateSnapshot>>,
+    usage: Mutex<usage::UsageState>,
 }
 
 fn not_configured() -> CoreError {
@@ -151,10 +162,6 @@ fn not_configured() -> CoreError {
         "The agent session cache is not configured.",
     )
     .with_details("agentSessions.notConfigured")
-}
-
-fn refusal(code: ErrorCode, details: &'static str, message: &str) -> CoreError {
-    CoreError::new(code, message).with_details(details)
 }
 
 impl Records {
@@ -194,14 +201,24 @@ impl Records {
             /// A models.dev `api.json` the host keeps, to price calls.
             #[serde(default)]
             prices_file: Option<String>,
+            /// A directory of the platform's application data for the
+            /// user's usage settings and the rate-limit history.
+            #[serde(default)]
+            data_directory: Option<String>,
         }
         let request: ConfigureRequest = crate::decode(payload)?;
         let cache_directory = PathBuf::from(&request.cache_directory);
-        if !cache_directory.is_absolute() || !Path::new(&request.user_home).is_absolute() {
+        let data_directory = request.data_directory.as_deref().map(PathBuf::from);
+        if !cache_directory.is_absolute()
+            || !Path::new(&request.user_home).is_absolute()
+            || data_directory
+                .as_deref()
+                .is_some_and(|directory| !directory.is_absolute() || directory == cache_directory)
+        {
             return Err(refusal(
                 ErrorCode::InvalidRequest,
                 "agentSessions.invalidDirectory",
-                "The cache directory and user home must be absolute paths.",
+                "The cache directory, data directory and user home must be absolute paths, and the data directory is not the cache directory.",
             ));
         }
         if request.environment.len() > 256
@@ -217,6 +234,14 @@ impl Records {
             ));
         }
 
+        // Everything that can fail is opened before anything is replaced, so
+        // a refused configure leaves the previous one in place.
+        let same_data = self.lock_usage().directory() == data_directory.as_deref();
+        let usage = match (&data_directory, same_data) {
+            (_, true) => None,
+            (Some(directory), false) => Some(usage::UsageState::open(directory)?),
+            (None, false) => Some(usage::UsageState::default()),
+        };
         let same_directory = self
             .config()
             .is_some_and(|config| config.cache_directory == cache_directory);
@@ -227,6 +252,9 @@ impl Records {
             *self.lock_reader() = Some(reader);
             *self.lock_rates() = load_rate_file(&cache_directory);
         }
+        if let Some(usage) = usage {
+            *self.lock_usage() = usage;
+        }
         *self.config.write().unwrap_or_else(PoisonError::into_inner) = Some(Config {
             cache_directory,
             user_home: request.user_home,
@@ -234,20 +262,40 @@ impl Records {
         });
 
         let mut answer = json!({});
-        match request.prices_file.as_deref().map(load_prices) {
-            None => {
-                *self.prices.write().unwrap_or_else(PoisonError::into_inner) = None;
-            }
+        let table = match request.prices_file.as_deref().map(load_prices) {
+            None => None,
             Some(Ok(table)) => {
                 answer["pricedModels"] = json!(table.len());
-                *self.prices.write().unwrap_or_else(PoisonError::into_inner) = Some(table);
+                Some(table)
             }
             Some(Err(error)) => {
-                *self.prices.write().unwrap_or_else(PoisonError::into_inner) = None;
                 answer["pricesError"] = json!(error.code);
+                None
             }
-        }
+        };
+        *self.table.write().unwrap_or_else(PoisonError::into_inner) = table;
+        let overrides = self.lock_usage().overrides();
+        self.apply_overrides(overrides);
         Ok(answer)
+    }
+
+    /// Makes the prices every cost uses: the host's table with the prices
+    /// the user set, which apply even without a table.
+    fn apply_overrides(&self, overrides: HashMap<String, HashMap<String, Price>>) {
+        let table = self
+            .table
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let prices = match table {
+            None if overrides.is_empty() => None,
+            table => {
+                let mut table = table.unwrap_or_default();
+                table.set_overrides(overrides);
+                Some(table)
+            }
+        };
+        *self.prices.write().unwrap_or_else(PoisonError::into_inner) = prices;
     }
 
     /// `agentSessions.sync`: brings the records of one agent up to date.
@@ -360,6 +408,7 @@ impl Records {
         if removed_limits {
             self.save_rate_file();
         }
+        self.forget_history(&key);
         log(
             "agent.records.removed",
             [
@@ -983,13 +1032,33 @@ impl Records {
             #[serde(default)]
             providers: Vec<String>,
             #[serde(default)]
+            accounts: Vec<String>,
+            #[serde(default)]
+            purposes: Vec<String>,
+            #[serde(default)]
+            cwds: Vec<String>,
+            #[serde(default)]
             failed: Option<bool>,
+            #[serde(default)]
+            cancelled: Option<bool>,
             #[serde(default)]
             search: Option<String>,
             #[serde(default)]
             detail: bool,
             #[serde(default)]
             overview: Option<OverviewQuery>,
+            /// Figures per session, with at most `top` costliest sessions.
+            #[serde(default)]
+            sessions: Option<SessionsQuery>,
+            /// Messages per hour or day.
+            #[serde(default)]
+            messages: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SessionsQuery {
+            #[serde(default)]
+            top: usize,
         }
         let request: StatsRequest = crate::decode(payload)?;
         let group_by = parse_group_by(
@@ -1002,7 +1071,7 @@ impl Records {
             refusal(
                 ErrorCode::InvalidRequest,
                 "agentSessions.invalidGroup",
-                "Group by hour, day, agent, model, provider, modelProvider, session, cwd or all. Only hour accepts hourAnchorMs.",
+                "Group by hour, day, agent, model, provider, modelProvider, account, purpose, session, cwd or all. Only hour accepts hourAnchorMs.",
             )
         })?;
         let split_by = request
@@ -1013,104 +1082,200 @@ impl Records {
                     refusal(
                         ErrorCode::InvalidRequest,
                         "agentSessions.invalidSplit",
-                        "Split by agent, model, provider or modelProvider.",
+                        "Split by agent, model, provider, modelProvider, account or purpose.",
                     )
                 })
             })
             .transpose()?;
         let selector = call_selector(
-            request.models,
-            request.providers,
-            request.failed,
+            CallSelector {
+                models: request.models,
+                providers: request.providers,
+                accounts: request.accounts,
+                purposes: request.purposes,
+                failed: request.failed,
+                cancelled: request.cancelled,
+                cwds: request.cwds,
+                words: Vec::new(),
+            },
             request.search.as_deref(),
         )?;
+        let messages = request
+            .messages
+            .then(|| {
+                MessageCounter::new(group_by, request.overview.as_ref()).ok_or_else(|| {
+                    refusal(
+                        ErrorCode::InvalidRequest,
+                        "agentSessions.invalidMessagesGroup",
+                        "Messages are counted by hour or day.",
+                    )
+                })
+            })
+            .transpose()?;
         let readable = allowed_agents(runtime, request.agents);
-        if let Some(calendar) = request.overview {
-            let split = split_by.ok_or_else(|| {
-                refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentSessions.invalidSplit",
-                    "An overview requires splitBy.",
-                )
-            })?;
-            if !matches!(group_by, GroupBy::Day { .. } | GroupBy::Hour { .. }) {
-                return Err(refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentSessions.invalidOverviewGroup",
-                    "An overview requires day or hour grouping.",
-                ));
+        let filter = readable.map(|agents| CallFilter {
+            agents,
+            session_id: request.session_id,
+            since_ms: request.since_ms,
+            until_ms: request.until_ms,
+        });
+        let mut answer = match &request.overview {
+            Some(calendar) => self.overview(
+                filter.as_ref(),
+                &selector,
+                group_by,
+                split_by,
+                calendar,
+                request.detail,
+            )?,
+            None => match &filter {
+                None => json!({ "summaries": [], "speeds": [] }),
+                Some(filter) => {
+                    let reader = self.lock_reader();
+                    let store = reader.as_ref().ok_or_else(not_configured)?;
+                    let (summaries, speeds) = self.summarize(
+                        store,
+                        filter,
+                        group_by,
+                        split_by,
+                        &selector,
+                        request.detail,
+                    )?;
+                    json!({ "summaries": summaries, "speeds": speeds })
+                }
+            },
+        };
+        if matches!(group_by, GroupBy::Cwd) {
+            self.add_folder_categories(&mut answer["summaries"]);
+        }
+        if let Some(query) = request.sessions {
+            answer["sessions"] = self.session_figures(filter.as_ref(), &selector, query.top)?;
+        }
+        if let Some(mut counter) = messages {
+            if let Some(filter) = &filter {
+                let reader = self.lock_reader();
+                let store = reader.as_ref().ok_or_else(not_configured)?;
+                store.for_each_message_time(filter, |at_ms| counter.add(at_ms))?;
             }
-            if !request.detail {
-                return Err(refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentSessions.invalidOverviewDetail",
-                    "An overview requires detail.",
-                ));
+            answer["messages"] =
+                serde_json::to_value(counter.finish()).unwrap_or_else(|_| json!([]));
+        }
+        answer["rateLimits"] = json!(self.rate_limit_entries(runtime));
+        if let Some(currency) = self.currency_entry() {
+            answer["currency"] = currency;
+        }
+        Ok(answer)
+    }
+
+    /// The overview of a statistics request: its summaries, groups and
+    /// series from the daily cache.
+    fn overview(
+        &self,
+        filter: Option<&CallFilter>,
+        selector: &CallSelector,
+        group_by: GroupBy,
+        split_by: Option<GroupBy>,
+        calendar: &OverviewQuery,
+        detail: bool,
+    ) -> Result<Value, CoreError> {
+        let split = split_by.ok_or_else(|| {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidSplit",
+                "An overview requires splitBy.",
+            )
+        })?;
+        if !matches!(group_by, GroupBy::Day { .. } | GroupBy::Hour { .. }) {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidOverviewGroup",
+                "An overview requires day or hour grouping.",
+            ));
+        }
+        if !detail {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidOverviewDetail",
+                "An overview requires detail.",
+            ));
+        }
+        if !calendar.valid() {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidCalendar",
+                "Supply valid offsets and chronologically ordered changes for the overview.",
+            ));
+        }
+        let result = if let Some(filter) = filter {
+            let reader = self.lock_reader();
+            let store = reader.as_ref().ok_or_else(not_configured)?;
+            let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
+            store.usage_overview(filter, selector, prices.as_ref(), group_by, split, calendar)?
+        } else {
+            Overview::default()
+        };
+        if let Some(reason) = result.cache_warning {
+            log(
+                "agent.records.usage_cache_failed",
+                [("reason", json!(reason))],
+            );
+        }
+        let mut answer = json!({
+            "summaries": result.summaries,
+            "groups": result.groups,
+            "series": result.series,
+        });
+        if calendar.speeds {
+            answer["speeds"] = json!(result.speeds);
+        }
+        Ok(answer)
+    }
+
+    /// Adds the folder category of each working directory group, as the
+    /// session list gives it.
+    fn add_folder_categories(&self, summaries: &mut Value) {
+        let home = self.config().map(|config| config.user_home);
+        for summary in summaries.as_array_mut().into_iter().flatten() {
+            let category = summary["key"]["cwd"]
+                .as_str()
+                .and_then(|cwd| folder_category(cwd, home.as_deref()));
+            if let Some(category) = category {
+                summary["key"]["category"] = json!(category);
             }
-            if !calendar.valid() {
-                return Err(refusal(
-                    ErrorCode::InvalidRequest,
-                    "agentSessions.invalidCalendar",
-                    "Supply valid offsets and chronologically ordered changes for the overview.",
-                ));
-            }
-            let result = if let Some(agents) = readable {
+        }
+    }
+
+    /// The figures per session of the calls `filter` and `selector` keep.
+    fn session_figures(
+        &self,
+        filter: Option<&CallFilter>,
+        selector: &CallSelector,
+        top: usize,
+    ) -> Result<Value, CoreError> {
+        let figures = match filter {
+            None => SessionTally::new(None).finish(top),
+            Some(filter) => {
+                // The reader before the prices, as everywhere both are held.
                 let reader = self.lock_reader();
                 let store = reader.as_ref().ok_or_else(not_configured)?;
                 let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
-                store.usage_overview(
-                    &CallFilter {
-                        agents,
-                        session_id: request.session_id,
-                        since_ms: request.since_ms,
-                        until_ms: request.until_ms,
-                    },
-                    &selector,
-                    prices.as_ref(),
-                    group_by,
-                    split,
-                    &calendar,
-                )?
-            } else {
-                Overview::default()
-            };
-            if let Some(reason) = result.cache_warning {
-                log(
-                    "agent.records.usage_cache_failed",
-                    [("reason", json!(reason))],
-                );
-            }
-            return Ok(
-                json!({"summaries": result.summaries, "groups": result.groups,
-                "series": result.series, "rateLimits": self.rate_limit_entries(runtime)}),
-            );
-        }
-        let (summaries, speeds) = match readable {
-            None => (json!([]), json!([])),
-            Some(agents) => {
-                let filter = CallFilter {
-                    agents,
-                    session_id: request.session_id,
-                    since_ms: request.since_ms,
-                    until_ms: request.until_ms,
-                };
-                let reader = self.lock_reader();
-                let store = reader.as_ref().ok_or_else(not_configured)?;
-                self.summarize(
-                    store,
-                    &filter,
-                    group_by,
-                    split_by,
-                    &selector,
-                    request.detail,
-                )?
+                let mut tally = SessionTally::new(prices.as_ref());
+                store.for_each_call(filter, |entry| {
+                    if selector.keeps(&entry) {
+                        tally.add(&entry);
+                    }
+                    Ok(())
+                })?;
+                tally.finish(top)
             }
         };
-        Ok(json!({
-            "summaries": summaries,
-            "speeds": speeds,
-            "rateLimits": self.rate_limit_entries(runtime),
-        }))
+        let mut figures = serde_json::to_value(figures).unwrap_or_else(|_| json!({}));
+        for session in figures["costliest"].as_array_mut().into_iter().flatten() {
+            if let Some(agent) = session["agent"].as_str().map(str::to_string) {
+                add_agent_ids(session, &agent);
+            }
+        }
+        Ok(figures)
     }
 
     /// `agentSessions.calls`: one page of the readable agents' calls for the
@@ -1136,7 +1301,15 @@ impl Records {
             #[serde(default)]
             providers: Vec<String>,
             #[serde(default)]
+            accounts: Vec<String>,
+            #[serde(default)]
+            purposes: Vec<String>,
+            #[serde(default)]
+            cwds: Vec<String>,
+            #[serde(default)]
             failed: Option<bool>,
+            #[serde(default)]
+            cancelled: Option<bool>,
             #[serde(default)]
             search: Option<String>,
             #[serde(default)]
@@ -1154,9 +1327,16 @@ impl Records {
         }
         // `model` is the one-model form of `models`; both must hold.
         let selector = call_selector(
-            request.models,
-            request.providers,
-            request.failed,
+            CallSelector {
+                models: request.models,
+                providers: request.providers,
+                accounts: request.accounts,
+                purposes: request.purposes,
+                failed: request.failed,
+                cancelled: request.cancelled,
+                cwds: request.cwds,
+                words: Vec::new(),
+            },
             request.search.as_deref(),
         )?;
         let Some(agents) = allowed_agents(runtime, request.agents) else {
@@ -1194,12 +1374,13 @@ impl Records {
                 Ok(())
             })?;
         }
+        let windows = ContextWindows::of(runtime, &filter.agents);
         let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
         let calls: Vec<Value> = newest
             .into_iter()
             .rev()
             .skip(request.offset)
-            .map(|entry| call_row(entry, prices.as_ref()))
+            .map(|entry| call_row(entry, prices.as_ref(), &windows))
             .collect();
         Ok(json!({ "calls": calls, "total": total }))
     }
@@ -1340,23 +1521,22 @@ impl Records {
         self.keep_rate_snapshot(key, RateSnapshot::new(limits, at_ms));
     }
 
+    /// Keeps a snapshot unless a later one is kept, and adds it to the
+    /// history.
     fn keep_rate_snapshot(&self, key: &str, snapshot: RateSnapshot) {
-        let changed = {
+        let previous = {
             let mut rates = self.lock_rates();
             match rates.get(key) {
-                Some(current) if current.at_ms > snapshot.at_ms || *current == snapshot => false,
-                _ => {
-                    rates.insert(key.to_string(), snapshot);
-                    true
-                }
+                Some(current) if current.at_ms > snapshot.at_ms || *current == snapshot => return,
+                _ => rates.insert(key.to_string(), snapshot.clone()),
             }
         };
-        if changed {
-            self.save_rate_file();
-        }
+        self.save_rate_file();
+        self.note_history(key, previous.as_ref(), &snapshot);
     }
 
-    /// The latest rate limits of the agents the user enabled.
+    /// The latest rate limits of the agents the user enabled. A window with
+    /// alert thresholds carries them and the highest one it reaches.
     fn rate_limit_entries(&self, runtime: &Runtime) -> Vec<Value> {
         let rates = self.lock_rates().clone();
         rates
@@ -1366,7 +1546,20 @@ impl Records {
                 if !agent.may_run && !agent.may_read_sessions {
                     return None;
                 }
+                let alerts = self.alerts_of(&key);
                 let mut value = serde_json::to_value(&snapshot).ok()?;
+                if let Some(windows) = value["windows"].as_array_mut() {
+                    for (window, reported) in windows.iter_mut().zip(&snapshot.windows) {
+                        let Some(thresholds) = alerts.get(&reported.id) else {
+                            continue;
+                        };
+                        let mut alert = json!({ "thresholds": thresholds });
+                        if let Some(reached) = usage::reached(thresholds, reported.used_percent) {
+                            alert["reached"] = json!(reached);
+                        }
+                        window["alert"] = alert;
+                    }
+                }
                 value["pluginID"] = json!(agent.plugin_id);
                 value["agentID"] = json!(agent.agent.id);
                 Some(value)
@@ -1507,18 +1700,64 @@ fn allowed_agents(runtime: &Runtime, requested: Option<Vec<String>>) -> Option<V
     (!agents.is_empty()).then_some(agents)
 }
 
+/// The context windows of the models the agents' plugins last listed, by
+/// agent record key, then model ID.
+pub(super) struct ContextWindows(HashMap<String, BTreeMap<String, u64>>);
+
+impl ContextWindows {
+    /// The windows of `agents`.
+    pub(super) fn of(runtime: &Runtime, agents: &[String]) -> Self {
+        Self(
+            agents
+                .iter()
+                .map(|key| (key.clone(), runtime.library.context_windows(key)))
+                .collect(),
+        )
+    }
+
+    fn get(&self, agent: &str, model: &str) -> Option<u64> {
+        self.0.get(agent)?.get(model).copied()
+    }
+}
+
+/// How full the call's context was: the prompt's tokens (input, cache reads
+/// and cache writes), and with the model's context window from its plugin's
+/// model list, the share of it they took. Absent without an input count.
+fn call_context(entry: &CallEntry, windows: &ContextWindows) -> Option<Value> {
+    let call = &entry.call;
+    let tokens = &call.tokens;
+    let prompt = [
+        tokens.input?,
+        tokens.cache_read.unwrap_or(0),
+        tokens.cache_write_5m.unwrap_or(0),
+        tokens.cache_write_1h.unwrap_or(0),
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    let mut context = json!({ "tokens": prompt });
+    if let Some(window) = model_name(call).and_then(|model| windows.get(&entry.agent, model)) {
+        context["window"] = json!(window);
+        context["share"] = json!(prompt as f64 / window as f64);
+    }
+    Some(context)
+}
+
 /// One row of `agentSessions.calls`: the call as the cache holds it, the agent
 /// split into plugin and agent IDs, and what Core derives from it. `cost` is
 /// absent without a price for the model or without the input and output
 /// counts; `cacheHitRate` is absent when the call reports no cache count.
-fn call_row(entry: CallEntry, prices: Option<&PriceTable>) -> Value {
+/// `generation` and `size` are those `agentSessions.page` takes to open the
+/// file round `call.range`.
+fn call_row(entry: CallEntry, prices: Option<&PriceTable>, windows: &ContextWindows) -> Value {
     let call = &entry.call;
     let cost = prices
         .and_then(|prices| {
-            model_name(call).and_then(|model| prices.lookup(call.provider.as_deref(), model))
+            model_name(call)
+                .and_then(|model| prices.lookup_for(&entry.agent, call.provider.as_deref(), model))
         })
         .and_then(|price| call_cost(price, &call.tokens))
         .map(|cost| json!({ "usd": cost.usd, "approximate": cost.approximate }));
+    let context = call_context(&entry, windows);
     let tokens = &call.tokens;
     let cache_hit_rate = tokens.reports_cache().then(|| {
         let read = tokens.cache_read.unwrap_or(0);
@@ -1538,7 +1777,12 @@ fn call_row(entry: CallEntry, prices: Option<&PriceTable>) -> Value {
         "agent": entry.agent,
         "path": entry.path,
         "call": call,
+        "generation": entry.generation,
+        "size": entry.read_bytes,
     });
+    if let Some(context) = context {
+        row["context"] = context;
+    }
     add_agent_ids(&mut row, &entry.agent);
     if let Some(cwd) = &entry.cwd {
         row["cwd"] = json!(cwd);
@@ -1584,6 +1828,8 @@ fn parse_group_by(
         "cwd" if host => Some(GroupBy::Cwd),
         "provider" if host => Some(GroupBy::Provider),
         "modelProvider" if host => Some(GroupBy::ModelProvider),
+        "account" if host => Some(GroupBy::Account),
+        "purpose" if host => Some(GroupBy::Purpose),
         "all" if host => Some(GroupBy::All),
         _ => None,
     }
@@ -1596,43 +1842,42 @@ fn parse_split_by(name: &str) -> Option<GroupBy> {
         "model" => Some(GroupBy::Model),
         "provider" => Some(GroupBy::Provider),
         "modelProvider" => Some(GroupBy::ModelProvider),
+        "account" => Some(GroupBy::Account),
+        "purpose" => Some(GroupBy::Purpose),
         _ => None,
     }
 }
 
-/// Most models or providers a request may filter by, and the longest name or
-/// search text.
+/// Most models, providers, accounts, purposes or directories a request may
+/// filter by, and the longest name or search text; a directory may be as long
+/// as [`MAX_FILTER_DIRECTORY_BYTES`].
 const MAX_FILTER_NAMES: usize = 64;
 const MAX_FILTER_TEXT_BYTES: usize = 256;
 
-/// The selector of a statistics or calls request, or a refusal when a filter
-/// is too long.
-fn call_selector(
-    models: Vec<String>,
-    providers: Vec<String>,
-    failed: Option<bool>,
-    search: Option<&str>,
-) -> Result<CallSelector, CoreError> {
+/// The selector of a statistics or calls request with its search words, or
+/// a refusal when a filter is too long.
+fn call_selector(selector: CallSelector, search: Option<&str>) -> Result<CallSelector, CoreError> {
     let too_long = |names: &[String]| {
         names.len() > MAX_FILTER_NAMES
             || names.iter().any(|name| name.len() > MAX_FILTER_TEXT_BYTES)
     };
-    if too_long(&models)
-        || too_long(&providers)
+    if too_long(&selector.models)
+        || too_long(&selector.providers)
+        || too_long(&selector.accounts)
+        || too_long(&selector.purposes)
+        || selector.cwds.len() > MAX_FILTER_NAMES
+        || selector
+            .cwds
+            .iter()
+            .any(|cwd| cwd.len() > MAX_FILTER_DIRECTORY_BYTES)
         || search.is_some_and(|text| text.len() > MAX_FILTER_TEXT_BYTES)
     {
         return Err(refusal(
             ErrorCode::InvalidRequest,
             "agentSessions.invalidFilter",
-            "Filter by at most 64 models and 64 providers, each name and the search text at most 256 bytes.",
+            "Filter by at most 64 each of models, providers, accounts, purposes and directories; each name and the search text at most 256 bytes, each directory at most 4096.",
         ));
     }
-    let selector = CallSelector {
-        models,
-        providers,
-        failed,
-        words: Vec::new(),
-    };
     Ok(match search {
         Some(text) => selector.with_search(text),
         None => selector,

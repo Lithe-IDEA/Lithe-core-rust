@@ -19,12 +19,14 @@
 //!
 //! Core remembers the model IDs each agent's plugin last listed, in memory
 //! ([`Catalogs`]), so a switch the user flips is checked without asking the
-//! plugin again; a plugin that writes the menu is always read again.
+//! plugin again; a plugin that writes the menu is always read again. It
+//! remembers their context windows too, which the session records use to
+//! tell how full a call's context was.
 
 use super::super::{
     agent_paths, check_name, configurable_agent, ensure_private_directory, read_bounded,
-    require_user, unreadable_file, write_failed, write_replacing, Config, Library,
-    MAX_LIBRARY_FILE_BYTES,
+    require_user, unreadable_file, user_action_required, write_failed, write_replacing, Config,
+    Library, MAX_LIBRARY_FILE_BYTES,
 };
 use super::{
     check_level_value, check_model_ids, declaration, invalid_change, log_change, not_declared,
@@ -140,22 +142,40 @@ pub(super) fn shown_view(view: &mut Value, hidden: &[String]) {
 // ---------------------------------------------------------------------------
 // The models each plugin last listed.
 
-/// The IDs of the models each agent's plugin last listed, by agent record
-/// key, from the last snapshot Core read for the agent itself (never from a
-/// staged copy). At most one list of at most `MAX_MODELS` IDs per agent the
+/// The models each agent's plugin last listed, by agent record key, from
+/// the last snapshot Core read for the agent itself (never from a staged
+/// copy). At most one list of at most `MAX_MODELS` models per agent the
 /// catalog has.
 #[derive(Default)]
-pub(in crate::library) struct Catalogs(Mutex<BTreeMap<String, Vec<String>>>);
+pub(in crate::library) struct Catalogs(Mutex<BTreeMap<String, Listed>>);
+
+/// The IDs of the models one snapshot listed, and the context windows of
+/// those that report one.
+#[derive(Default)]
+struct Listed {
+    ids: Vec<String>,
+    context_windows: BTreeMap<String, u64>,
+}
 
 impl Catalogs {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<String>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Listed>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Remembers the models a snapshot of the agent lists.
     pub(super) fn remember(&self, agent_key: &str, snapshot: &ProvidersSnapshot) {
-        self.lock()
-            .insert(agent_key.to_string(), listed_ids(snapshot));
+        let context_windows = snapshot
+            .models
+            .iter()
+            .filter_map(|model| Some((model.id.clone(), model.context_window?)))
+            .collect();
+        self.lock().insert(
+            agent_key.to_string(),
+            Listed {
+                ids: listed_ids(snapshot),
+                context_windows,
+            },
+        );
     }
 
     /// Forgets the agents not in `keys`, such as those of a removed plugin.
@@ -164,7 +184,20 @@ impl Catalogs {
     }
 
     fn get(&self, agent_key: &str) -> Option<Vec<String>> {
-        self.lock().get(agent_key).cloned()
+        self.lock().get(agent_key).map(|listed| listed.ids.clone())
+    }
+}
+
+impl Library {
+    /// The context window in tokens of each model the agent's plugin last
+    /// listed with one, by model ID; empty when Core has not read the
+    /// agent's models in this run.
+    pub(crate) fn context_windows(&self, agent_key: &str) -> BTreeMap<String, u64> {
+        self.catalogs
+            .lock()
+            .get(agent_key)
+            .map(|listed| listed.context_windows.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -298,7 +331,7 @@ impl Library {
     /// `agentProviders.showModels`: shows and hides listed models in Lithe's
     /// pickers, and in the CLI's own menu when the plugin writes it.
     pub fn show_models(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        require_user()?;
+        require_user(user_action_required)?;
         let request: ShowRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;
@@ -448,7 +481,7 @@ impl Library {
         runtime: &Runtime,
         payload: Value,
     ) -> Result<Value, CoreError> {
-        require_user()?;
+        require_user(user_action_required)?;
         let request: ApplySettingsRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;

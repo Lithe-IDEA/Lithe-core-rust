@@ -8,10 +8,14 @@
 //! - cost is what the tokens would cost at API prices ([`CostBasis`]); calls
 //!   without a price are counted apart, never as free;
 //! - speed is output tokens per second after the first token; without the
-//!   time of the first token, a long call gives a lower bound;
+//!   time of the first token, a long call gives a lower bound; failed and
+//!   cancelled calls have none;
 //! - a group's speed is the median over its calls with a speed and at least
 //!   [`MIN_RANKED_OUTPUT_TOKENS`] output tokens, like a model's rank; its
-//!   first-token time is the mean over its successful calls that report one.
+//!   first-token time is the mean over its calls that neither failed nor were
+//!   cancelled and report one;
+//! - a session's figures ([`sessions`]) add up its calls in the range, and
+//!   their quantiles are nearest-rank values over the sessions.
 
 use std::collections::BTreeMap;
 
@@ -63,6 +67,10 @@ pub enum GroupBy {
     /// By model and provider together, so one model served by two providers
     /// counts as two groups.
     ModelProvider,
+    /// By the account that made the call, as the agent names it.
+    Account,
+    /// By what the call was for, as the agent names it.
+    Purpose,
     /// All calls as one group, for totals that are not sums of other groups
     /// (a median speed, a hit rate).
     All,
@@ -122,6 +130,18 @@ pub enum GroupKey {
         /// The provider.
         #[serde(skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
+    },
+    /// An account; absent for calls that do not name one.
+    Account {
+        /// The account, as the agent names it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    /// A purpose; absent for calls that do not name one.
+    Purpose {
+        /// The purpose, as the agent names it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        purpose: Option<String>,
     },
     /// Every call.
     All,
@@ -212,6 +232,10 @@ pub struct Summary {
     pub failed_calls: u64,
     /// Calls the agent made to compact its context.
     pub compaction_calls: u64,
+    /// Calls cancelled before they finished; they are not failed calls.
+    pub cancelled_calls: u64,
+    /// Tool calls the responses asked for, over the calls that report it.
+    pub tool_uses: u64,
     /// Token totals.
     pub tokens: TokenTotals,
     /// Cache reads over all input of the calls that report cache counts, or
@@ -287,14 +311,13 @@ impl<'a> Summarizer<'a> {
 
     /// Adds a call.
     pub fn add(&mut self, entry: &CallEntry) {
-        let call = &entry.call;
         let key = group_key(self.group_by, entry);
         let split = self.split_by.map(|split_by| group_key(split_by, entry));
         let accumulator = self
             .groups
             .entry((key.clone(), split.clone()))
             .or_insert_with(|| Accumulator::new(key, split, self.prices));
-        accumulator.add(call, self.prices, self.detailed);
+        accumulator.add(entry, self.prices, self.detailed);
     }
 
     /// The groups, in order of their keys, then of their second keys.
@@ -312,6 +335,8 @@ impl Accumulator {
                 calls: 0,
                 failed_calls: 0,
                 compaction_calls: 0,
+                cancelled_calls: 0,
+                tool_uses: 0,
                 tokens: TokenTotals::default(),
                 cache_hit_rate: None,
                 cost: prices.map(|_| CostTotal {
@@ -361,6 +386,8 @@ impl Accumulator {
         dst.calls += src.calls;
         dst.failed_calls += src.failed_calls;
         dst.compaction_calls += src.compaction_calls;
+        dst.cancelled_calls += src.cancelled_calls;
+        dst.tool_uses = dst.tool_uses.saturating_add(src.tool_uses);
         dst.first_started_at_ms = dst.first_started_at_ms.min(src.first_started_at_ms);
         dst.last_started_at_ms = dst.last_started_at_ms.max(src.last_started_at_ms);
         dst.tokens.input = dst.tokens.input.saturating_add(src.tokens.input);
@@ -388,11 +415,16 @@ impl Accumulator {
         self.lower_bound |= other.lower_bound;
     }
 
-    fn add(&mut self, call: &CallRecord, prices: Option<&PriceTable>, detailed: bool) {
+    fn add(&mut self, entry: &CallEntry, prices: Option<&PriceTable>, detailed: bool) {
+        let call = &entry.call;
         let summary = &mut self.summary;
         summary.calls += 1;
         summary.failed_calls += u64::from(call.error_category.is_some());
         summary.compaction_calls += u64::from(call.compaction);
+        summary.cancelled_calls += u64::from(call.cancelled);
+        summary.tool_uses = summary
+            .tool_uses
+            .saturating_add(call.tool_uses.unwrap_or(0));
         summary.first_started_at_ms = summary.first_started_at_ms.min(call.started_at_ms);
         summary.last_started_at_ms = summary.last_started_at_ms.max(call.started_at_ms);
 
@@ -423,9 +455,7 @@ impl Accumulator {
         }
 
         if let (Some(prices), Some(cost)) = (prices, summary.cost.as_mut()) {
-            let priced = model_name(call)
-                .and_then(|model| prices.lookup(call.provider.as_deref(), model))
-                .and_then(|price| call_cost(price, tokens));
+            let priced = price_call(prices, entry);
             match priced {
                 Some(priced) => {
                     cost.usd += priced.usd;
@@ -441,12 +471,23 @@ impl Accumulator {
                 self.speeds.push(speed.tokens_per_second());
                 self.lower_bound |= matches!(speed, Speed::AtLeast(_));
             }
-            if let (None, Some(first)) = (&call.error_category, call.first_token_ms) {
+            if let (None, false, Some(first)) =
+                (&call.error_category, call.cancelled, call.first_token_ms)
+            {
                 self.first_token_total_ms += u128::from(first);
                 self.first_token_calls += 1;
             }
         }
     }
+}
+
+/// What the call of `entry` would cost at `prices`: the price the user set
+/// for its agent's model, or the table's for its provider and model.
+pub fn price_call(prices: &PriceTable, entry: &CallEntry) -> Option<crate::pricing::CallCost> {
+    let call = &entry.call;
+    model_name(call)
+        .and_then(|model| prices.lookup_for(&entry.agent, call.provider.as_deref(), model))
+        .and_then(|price| call_cost(price, &call.tokens))
 }
 
 /// Groups `entries` by `group_by`; see [`Summarizer`].
@@ -482,10 +523,10 @@ impl Speed {
     }
 }
 
-/// The speed of a call, or `None` when it failed, lacks the counts, or its
-/// timing says nothing reliable.
+/// The speed of a call, or `None` when it failed or was cancelled, lacks the
+/// counts, or its timing says nothing reliable.
 pub fn call_speed(call: &CallRecord) -> Option<Speed> {
-    if call.error_category.is_some() {
+    if call.error_category.is_some() || call.cancelled {
         return None;
     }
     let output = call.tokens.output.filter(|output| *output > 0)?;
@@ -563,14 +604,19 @@ impl SpeedRanker {
                 lower_bound,
             })
             .collect();
-        ranks.sort_by(|left, right| {
-            right
-                .median_tokens_per_second
-                .total_cmp(&left.median_tokens_per_second)
-                .then_with(|| left.model.cmp(&right.model))
-        });
+        sort_ranks(&mut ranks);
         ranks
     }
+}
+
+/// Puts a speed ranking in order: fastest first, models tying by name.
+pub(crate) fn sort_ranks(ranks: &mut [SpeedRank]) {
+    ranks.sort_by(|left, right| {
+        right
+            .median_tokens_per_second
+            .total_cmp(&left.median_tokens_per_second)
+            .then_with(|| left.model.cmp(&right.model))
+    });
 }
 
 /// The model a call is counted under: the one that answered, or the one asked
@@ -599,15 +645,9 @@ fn group_key(group_by: GroupBy, entry: &CallEntry) -> GroupKey {
         GroupBy::Day { utc_offset_seconds } => GroupKey::Day {
             date: civil_date(entry.call.started_at_ms, utc_offset_seconds),
         },
-        GroupBy::Hour { anchor_ms } => {
-            const HOUR: i64 = 3_600_000;
-            let started = entry.call.started_at_ms;
-            // Reduce both operands before subtracting so distant anchors cannot overflow.
-            let elapsed = (started.rem_euclid(HOUR) - anchor_ms.rem_euclid(HOUR)).rem_euclid(HOUR);
-            GroupKey::Hour {
-                start_ms: started.saturating_sub(elapsed),
-            }
-        }
+        GroupBy::Hour { anchor_ms } => GroupKey::Hour {
+            start_ms: hour_start(entry.call.started_at_ms, anchor_ms),
+        },
         GroupBy::Agent => GroupKey::Agent {
             agent: entry.agent.clone(),
         },
@@ -628,8 +668,23 @@ fn group_key(group_by: GroupBy, entry: &CallEntry) -> GroupKey {
             model: model_name(&entry.call).map(str::to_string),
             provider: entry.call.provider.clone(),
         },
+        GroupBy::Account => GroupKey::Account {
+            account: entry.call.account.clone(),
+        },
+        GroupBy::Purpose => GroupKey::Purpose {
+            purpose: entry.call.purpose.clone(),
+        },
         GroupBy::All => GroupKey::All,
     }
+}
+
+/// The start of the hour bucket that holds `at_ms`, for buckets aligned to
+/// `anchor_ms`.
+fn hour_start(at_ms: i64, anchor_ms: i64) -> i64 {
+    const HOUR: i64 = 3_600_000;
+    // Reduce both operands before subtracting so distant anchors cannot overflow.
+    let elapsed = (at_ms.rem_euclid(HOUR) - anchor_ms.rem_euclid(HOUR)).rem_euclid(HOUR);
+    at_ms.saturating_sub(elapsed)
 }
 
 /// Which calls a statistics request keeps beyond what the store filters by
@@ -644,8 +699,21 @@ pub struct CallSelector {
     pub providers: Vec<String>,
     /// `true` keeps only failed calls, `false` only successful ones.
     pub failed: Option<bool>,
+    /// Accounts; the empty name stands for calls that name none. Empty keeps
+    /// every account.
+    pub accounts: Vec<String>,
+    /// Purposes; the empty name stands for calls that name none. Empty keeps
+    /// every purpose.
+    pub purposes: Vec<String>,
+    /// `true` keeps only cancelled calls, `false` only the others.
+    pub cancelled: Option<bool>,
+    /// Working directories of the calls' sessions, matched exactly, so
+    /// `/work/a` keeps neither `/work/a-2` nor `/work/a/b`; the empty name
+    /// stands for sessions that record none. Empty keeps every directory.
+    pub cwds: Vec<String>,
     /// Words that must each appear, ignoring case, in the model, requested
-    /// model, provider, agent, session or directory of the call.
+    /// model, provider, account, purpose, agent, session or directory of the
+    /// call.
     pub words: Vec<String>,
 }
 
@@ -661,32 +729,50 @@ impl CallSelector {
         self.models.is_empty()
             && self.providers.is_empty()
             && self.failed.is_none()
+            && self.accounts.is_empty()
+            && self.purposes.is_empty()
+            && self.cancelled.is_none()
+            && self.cwds.is_empty()
             && self.words.is_empty()
+    }
+
+    /// Whether a call with these labels passes the selector's name filters
+    /// (models, providers, accounts, purposes) and its outcome filters.
+    pub(crate) fn keeps_labels(
+        &self,
+        model: Option<&str>,
+        provider: Option<&str>,
+        account: Option<&str>,
+        purpose: Option<&str>,
+        failed: bool,
+        cancelled: bool,
+    ) -> bool {
+        let listed = |names: &[String], value: Option<&str>| {
+            names.is_empty() || names.iter().any(|name| name == value.unwrap_or(""))
+        };
+        listed(&self.models, model)
+            && listed(&self.providers, provider)
+            && listed(&self.accounts, account)
+            && listed(&self.purposes, purpose)
+            && self.failed.is_none_or(|wanted| wanted == failed)
+            && self.cancelled.is_none_or(|wanted| wanted == cancelled)
     }
 
     /// Whether the selector keeps `entry`.
     pub fn keeps(&self, entry: &CallEntry) -> bool {
         let call = &entry.call;
-        if !self.models.is_empty()
-            && !self
-                .models
-                .iter()
-                .any(|model| model == model_name(call).unwrap_or(""))
-        {
+        if !self.keeps_labels(
+            model_name(call),
+            call.provider.as_deref(),
+            call.account.as_deref(),
+            call.purpose.as_deref(),
+            call.error_category.is_some(),
+            call.cancelled,
+        ) {
             return false;
         }
-        if !self.providers.is_empty()
-            && !self
-                .providers
-                .iter()
-                .any(|provider| provider == call.provider.as_deref().unwrap_or(""))
-        {
-            return false;
-        }
-        if self
-            .failed
-            .is_some_and(|failed| call.error_category.is_some() != failed)
-        {
+        let cwd = entry.cwd.as_deref().unwrap_or("");
+        if !self.cwds.is_empty() && !self.cwds.iter().any(|wanted| wanted == cwd) {
             return false;
         }
         if self.words.is_empty() {
@@ -696,6 +782,8 @@ impl CallSelector {
             call.model.as_deref(),
             call.requested_model.as_deref(),
             call.provider.as_deref(),
+            call.account.as_deref(),
+            call.purpose.as_deref(),
             Some(entry.agent.as_str()),
             Some(call.session_id.as_str()),
             entry.cwd.as_deref(),
@@ -746,5 +834,7 @@ pub(crate) fn civil_date(at_ms: i64, utc_offset_seconds: i32) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+pub mod messages;
 mod overview;
+pub mod sessions;
 pub use overview::{CalendarOffset, Overview, OverviewQuery};

@@ -37,6 +37,11 @@
 //!   `configuration.mcpServers` says which transports the CLI's MCP servers
 //!   connect with and which further fields it keeps, so Core writes no
 //!   field the CLI does not read.
+//! - `usage` says which usage features the plugin implements for the agent:
+//!   backend functions that read its current rate limits or exchange rates
+//!   when the user asks, and whether the user may set prices for its models
+//!   or alerts on its rate-limit windows. Core refuses a feature the plugin
+//!   leaves out.
 //!
 //! Note: the decision is recorded in .agents/notes/proposed/architecture/2026-11-25-agent-native-cli-and-local-session-records.md
 
@@ -183,6 +188,45 @@ pub struct AgentDeclaration {
     /// Where the CLI keeps the configuration Lithe's agent library manages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<ConfigurationDeclaration>,
+    /// The usage features the plugin implements for the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageDeclaration>,
+}
+
+/// The usage features a plugin implements for one agent. A feature left out
+/// is one the host shows as unsupported and Core refuses with
+/// `agentUsage.notDeclared`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageDeclaration {
+    /// Backend function that reads the agent's current rate-limit windows
+    /// when the user asks Lithe to refresh them. How it learns them is the
+    /// plugin's own business; Core makes no request for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<String>,
+    /// Backend function that answers exchange rates from US dollars, which
+    /// Lithe uses to show costs in another currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange_rates: Option<String>,
+    /// Whether the user may set per-model prices for the agent's calls,
+    /// which Core keeps and uses before the price table.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_prices: bool,
+    /// Whether the user may set alert thresholds on the agent's rate-limit
+    /// windows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rate_limit_alerts: bool,
+}
+
+impl UsageDeclaration {
+    /// Whether the declaration names a backend function.
+    pub fn has_function(&self) -> bool {
+        self.rate_limits.is_some() || self.exchange_rates.is_some()
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The configuration of an agent that Lithe's agent library reads and
@@ -305,10 +349,6 @@ pub struct ProvidersDeclaration {
     /// any other before calling the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<String>,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 impl ProvidersDeclaration {
@@ -552,8 +592,9 @@ pub struct DeclarationContext<'a> {
 
 impl AgentDeclaration {
     /// Whether Core starts the backend for this agent: a native session, a
-    /// session source, configuration files or the latest version are served
-    /// by backend functions. A terminal or ACP agent alone runs only its tool.
+    /// session source, configuration files, the latest version or a usage
+    /// function are served by backend functions. A terminal or ACP agent
+    /// alone runs only its tool.
     pub fn needs_backend(&self) -> bool {
         self.native.is_some()
             || !self.session_sources.is_empty()
@@ -561,6 +602,10 @@ impl AgentDeclaration {
             || self.configuration.as_ref().is_some_and(|configuration| {
                 configuration.read.is_some() || configuration.providers.is_some()
             })
+            || self
+                .usage
+                .as_ref()
+                .is_some_and(UsageDeclaration::has_function)
     }
 }
 
@@ -693,10 +738,13 @@ pub fn validate_declarations(
         if let Some(configuration) = &agent.configuration {
             check_configuration(configuration, &format!("{field}.configuration"))?;
         }
+        if let Some(usage) = &agent.usage {
+            check_usage(usage, &format!("{field}.usage"))?;
+        }
         if agent.needs_backend() && !context.has_backend {
             return Err(invalid(
                 field,
-                "Native sessions, session sources, configuration files and the latest version are served by the plugin backend.",
+                "Native sessions, session sources, configuration files, the latest version and usage functions are served by the plugin backend.",
             ));
         }
     }
@@ -973,6 +1021,31 @@ fn check_distinct_of(
     for (index, value) in values.iter().enumerate() {
         if !known.contains(&value.as_str()) || !seen.insert(value.as_str()) {
             return Err(invalid(format!("{field}[{index}]"), message));
+        }
+    }
+    Ok(())
+}
+
+/// Checks `usage`: at least one feature, and function IDs.
+fn check_usage(usage: &UsageDeclaration, field: &str) -> Validation<()> {
+    if !usage.has_function() && !usage.custom_prices && !usage.rate_limit_alerts {
+        return Err(invalid(
+            field,
+            "A usage declaration declares at least one feature.",
+        ));
+    }
+    for (name, function) in [
+        ("rateLimits", &usage.rate_limits),
+        ("exchangeRates", &usage.exchange_rates),
+    ] {
+        if function
+            .as_deref()
+            .is_some_and(|function| !is_function_id(function))
+        {
+            return Err(invalid(
+                format!("{field}.{name}"),
+                "A usage function ID is dot-separated lowerCamelCase segments.",
+            ));
         }
     }
     Ok(())
@@ -1270,6 +1343,14 @@ pub fn catalog_entry(plugin_id: &str, agent: &AgentDeclaration, installers: &[St
     }
     if let Some(icon) = &agent.icon {
         entry["icon"] = json!(icon);
+    }
+    if let Some(usage) = &agent.usage {
+        entry["usage"] = json!({
+            "rateLimits": usage.rate_limits.is_some(),
+            "exchangeRates": usage.exchange_rates.is_some(),
+            "customPrices": usage.custom_prices,
+            "rateLimitAlerts": usage.rate_limit_alerts,
+        });
     }
     if let Some(native) = agent.native.as_ref().filter(|n| !n.image_types.is_empty()) {
         entry["imageTypes"] = json!(native.image_types);

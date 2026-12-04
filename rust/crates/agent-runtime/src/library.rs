@@ -69,17 +69,19 @@ pub(crate) use providers::is_endpoint_for_test;
 
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;
-use crate::{log, Runtime};
+use crate::files::{
+    read_bounded, replace_file, replace_file_owner_only, sibling_temporary, ReadFailure,
+};
+use crate::{log, refusal, require_user, Runtime};
 use lithe_plugin_agents::{resolve_root, ConfigurationDeclaration, McpServerSupport};
 use lithe_protocol::{CoreError, ErrorCode};
-use lithe_request_context::Source;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use servers::{AgentServer, Blocked, Plan, Server};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
@@ -671,39 +673,6 @@ impl Snapshot {
 // ---------------------------------------------------------------------------
 // Files.
 
-/// Why a bounded read failed.
-#[derive(Debug)]
-enum ReadFailure {
-    TooLarge,
-    Io,
-}
-
-/// The bytes of the file at `path`, following links; `None` when nothing is
-/// there.
-fn read_bounded(path: &Path, max: u64) -> Result<Option<Vec<u8>>, ReadFailure> {
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(ReadFailure::Io),
-    };
-    let metadata = file.metadata().map_err(|_| ReadFailure::Io)?;
-    if !metadata.is_file() {
-        return Err(ReadFailure::Io);
-    }
-    if metadata.len() > max {
-        return Err(ReadFailure::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
-        .take(max + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ReadFailure::Io)?;
-    if bytes.len() as u64 > max {
-        return Err(ReadFailure::TooLarge);
-    }
-    Ok(Some(bytes))
-}
-
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -711,62 +680,20 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A new name next to `target` for a file that replaces it.
-fn sibling_temporary(target: &Path, purpose: &str) -> Option<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = target.parent()?;
-    let name = target.file_name()?.to_string_lossy();
-    Some(parent.join(format!(
-        ".{name}.lithe-{purpose}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )))
-}
-
-/// Replaces the file at `target` with `bytes`: a new file next to it, with
-/// the old file's permissions (owner-only for a new file), written to disk,
-/// then renamed over it. `target` is never a link; callers resolve links
-/// first.
+/// [`replace_file`] for the library: a new file left behind by a failed
+/// write is logged as a [`Leftover::Temporary`].
 fn write_replacing(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_new_file(target, bytes, fs::metadata(target).ok())
+    replace_file(target, bytes, |error| {
+        leftover_kept(Leftover::Temporary, error)
+    })
 }
 
-/// Replaces the file at `target` with `bytes` like [`write_replacing`], but
-/// owner-only whatever the old file allowed: the file holds secrets.
+/// [`replace_file_owner_only`] for the library: the library file holds
+/// secrets, so it stays owner-only whatever the old file allowed.
 fn write_owner_only(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_new_file(target, bytes, None)
-}
-
-/// Writes `bytes` to a new file next to `target` with the permissions of
-/// `existing`, owner-only without one, and renames it over `target`.
-fn write_new_file(target: &Path, bytes: &[u8], existing: Option<fs::Metadata>) -> io::Result<()> {
-    let temporary = sibling_temporary(target, "write")
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mode = existing
-            .as_ref()
-            .map_or(0o600, |metadata| metadata.permissions().mode() & 0o7777);
-        options.mode(mode);
-    }
-    let result = (|| {
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        if let Some(metadata) = &existing {
-            // The mode given to `open` is narrowed by the umask.
-            fs::set_permissions(&temporary, metadata.permissions())?;
-        }
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, target)
-    })();
-    if result.is_err() {
-        remove_leftover(&temporary, Leftover::Temporary);
-    }
-    result
+    replace_file_owner_only(target, bytes, |error| {
+        leftover_kept(Leftover::Temporary, error)
+    })
 }
 
 /// What the library leaves behind when it cannot clean up after itself,
@@ -965,7 +892,7 @@ struct SkillFile {
 fn skill_file(directory: &Path) -> Option<SkillFile> {
     let bytes = match read_bounded(&directory.join(SKILL_FILE), MAX_SKILL_FILE_BYTES) {
         Ok(Some(bytes)) => bytes,
-        Ok(None) | Err(ReadFailure::Io) => return None,
+        Ok(None) | Err(ReadFailure::Io(_)) => return None,
         // A skill too large to read for its description is still a skill.
         Err(ReadFailure::TooLarge) => {
             return Some(SkillFile {
@@ -1054,7 +981,7 @@ fn agent_skills(root: &Path, library: &Path) -> Result<Vec<AgentSkill>, ReadFail
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(ReadFailure::Io),
+        Err(error) => return Err(ReadFailure::Io(error.kind())),
     };
     let library_skills = library.join(SKILLS_DIRECTORY);
     let mut skills = Vec::new();
@@ -1140,10 +1067,6 @@ fn copy_tree(from: &Path, to: &Path, depth: usize, copied: &mut Copied) -> Resul
 // ---------------------------------------------------------------------------
 // Refusals.
 
-fn refusal(code: ErrorCode, details: &'static str, message: &str) -> CoreError {
-    CoreError::new(code, message).with_details(details)
-}
-
 fn not_configured() -> CoreError {
     refusal(
         ErrorCode::InvalidRequest,
@@ -1187,7 +1110,7 @@ fn too_large_skill() -> CoreError {
 fn read_failure(failure: ReadFailure) -> CoreError {
     match failure {
         ReadFailure::TooLarge => too_large_file(),
-        ReadFailure::Io => unreadable_file(),
+        ReadFailure::Io(_) => unreadable_file(),
     }
 }
 
@@ -1207,16 +1130,13 @@ fn invalid_change(message: &str) -> CoreError {
     )
 }
 
-fn require_user() -> Result<(), CoreError> {
-    if lithe_request_context::trace::current().source == Source::User {
-        Ok(())
-    } else {
-        Err(refusal(
-            ErrorCode::PermissionDenied,
-            "agentLibrary.userActionRequired",
-            "Only the user can change the agent library or an agent's configuration.",
-        ))
-    }
+/// The refusal of a change the user did not make, for [`require_user`].
+fn user_action_required() -> CoreError {
+    refusal(
+        ErrorCode::PermissionDenied,
+        "agentLibrary.userActionRequired",
+        "Only the user can change the agent library or an agent's configuration.",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2034,7 +1954,7 @@ impl Library {
             revision: String,
             library: Value,
         }
-        require_user()?;
+        require_user(user_action_required)?;
         let request: SaveRequest = crate::decode(payload)?;
         // The library may hold the values of environment variables and
         // headers: the refusal never carries the decoder's message, which
@@ -2111,7 +2031,7 @@ impl Library {
 
     /// `agentLibrary.apply`: one change to one agent's configuration.
     pub fn apply(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
-        require_user()?;
+        require_user(user_action_required)?;
         let request: ApplyRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;
@@ -2584,7 +2504,7 @@ impl Library {
             #[serde(default)]
             directory: Option<String>,
         }
-        require_user()?;
+        require_user(user_action_required)?;
         let request: ImportRequest = crate::decode(payload)?;
         let config = self.config()?;
         let source = match (&request.agent, &request.name, &request.directory) {
@@ -2717,7 +2637,7 @@ impl Library {
         struct RemoveRequest {
             name: String,
         }
-        require_user()?;
+        require_user(user_action_required)?;
         let request: RemoveRequest = crate::decode(payload)?;
         let config = self.config()?;
         if !is_skill_name(&request.name) {

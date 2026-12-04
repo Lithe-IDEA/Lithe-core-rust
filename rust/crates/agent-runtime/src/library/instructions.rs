@@ -379,7 +379,9 @@ fn assess(file: Option<&str>, wanted: &str, written: Option<&str>) -> Assessment
 /// The instruction file's text; a file that is not UTF-8 cannot be read.
 fn read_text(path: &Path) -> Result<Option<String>, ReadFailure> {
     read_bounded(path, MAX_INSTRUCTIONS_FILE_BYTES)?
-        .map(|bytes| String::from_utf8(bytes).map_err(|_| ReadFailure::Io))
+        .map(|bytes| {
+            String::from_utf8(bytes).map_err(|_| ReadFailure::Io(std::io::ErrorKind::InvalidData))
+        })
         .transpose()
 }
 
@@ -394,7 +396,7 @@ pub(super) fn entry(path: &Path, wanted: &str, written: Option<&str>) -> Value {
             entry["ownLines"] = json!(assessed.own_lines);
         }
         Err(ReadFailure::TooLarge) => entry["state"] = json!(State::TooLarge.token()),
-        Err(ReadFailure::Io) => entry["state"] = json!(State::Unreadable.token()),
+        Err(ReadFailure::Io(_)) => entry["state"] = json!(State::Unreadable.token()),
     }
     entry
 }

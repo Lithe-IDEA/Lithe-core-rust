@@ -121,8 +121,30 @@ pub struct CallRecord {
     /// names it (for example `rateLimited`). Never the error message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_category: Option<String>,
+    /// The account that made the request, as the agent names it, for example
+    /// a login or an organization ID. A label: Core groups and filters by it
+    /// and never interprets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// What the request was for, as the agent names it, for example the main
+    /// conversation, a subagent or a title. A label: Core groups and filters
+    /// by it and never interprets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// Whether the request was cancelled before it finished, by the user or
+    /// the agent. A cancelled request is not a failed one: it carries no
+    /// `error_category`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancelled: bool,
+    /// How many tool calls the response asked for, when the agent records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_uses: Option<u64>,
     /// The bytes of the session file that record the request.
     pub range: ByteRange,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What a session file says about a session. A parser reports it whenever

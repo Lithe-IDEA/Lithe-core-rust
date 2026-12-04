@@ -6,7 +6,7 @@
 
 use super::{
     call_read, call_row, decode_title, find_session, not_configured, readable_key, rooted_sources,
-    source_index, text_lines, Records,
+    source_index, text_lines, ContextWindows, Records,
 };
 use crate::Runtime;
 use lithe_agent_sessions::stats::{GroupBy, Summarizer};
@@ -49,7 +49,9 @@ impl Records {
         }
         let request: SubagentsRequest = crate::decode(payload)?;
         let agent = readable_key(runtime, &request.agent)?;
-        let (threads, titles) = self.subagent_records(&request.agent, &request.session_id)?;
+        let windows = ContextWindows::of(runtime, std::slice::from_ref(&request.agent));
+        let (threads, titles) =
+            self.subagent_records(&request.agent, &request.session_id, &windows)?;
         // The plugin reads the titles after the cache and prices are let go.
         let titles = read_titles(runtime, self, &agent, titles);
 
@@ -97,10 +99,13 @@ impl Records {
         &self,
         agent: &str,
         session_id: &str,
+        windows: &ContextWindows,
     ) -> Result<(BTreeMap<String, Subagent>, Vec<(String, String, Vec<u8>)>), CoreError> {
-        let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
+        // The reader before the prices, in the order every reader of both
+        // takes them.
         let reader = self.lock_reader();
         let store = reader.as_ref().ok_or_else(not_configured)?;
+        let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
         let session = find_session(store, agent, session_id)?;
         let mut threads: BTreeMap<String, Subagent> = BTreeMap::new();
         let mut titles = Vec::new();
@@ -140,7 +145,9 @@ impl Records {
             subagent.first_call_ms = subagent.first_call_ms.or(Some(entry.call.started_at_ms));
             if rows < MAX_SUBAGENT_CALL_ROWS {
                 rows += 1;
-                subagent.calls.push(call_row(entry, prices.as_ref()));
+                subagent
+                    .calls
+                    .push(call_row(entry, prices.as_ref(), windows));
             }
             Ok(())
         })?;
