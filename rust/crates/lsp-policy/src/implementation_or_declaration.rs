@@ -13,8 +13,8 @@ use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// The most implementation locations one decision accepts. Hosts cap the
-/// answer they present well below this, so more is a malformed request.
+/// The most implementation locations one decision accepts. An answer this
+/// long has other places to go, so hosts present it without asking.
 const MAX_IMPLEMENTATIONS: usize = 100;
 
 /// Zero-based line and UTF-16 column, as the host's semantic requests use.

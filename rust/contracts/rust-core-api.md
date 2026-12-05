@@ -2982,6 +2982,10 @@ On `declaration` the host asks for `definition` at the same position and applies
 location opens the declaration (several are listed); `usages` or no location
 means the gesture is on the declaration itself, so the host presents the
 original implementation answer, reporting an empty one as no implementations.
+A location counts only when the host can open it, and a failed `definition`
+request presents the original answer as well. A host whose answer holds more
+than 100 locations presents it without asking. URIs are compared as given, so
+two spellings of one file are different places and the answer is presented.
 A header that puts the supertype on a later line than the declaration's name is
 not recognised, because a location carries only the name's range. See
 `rust/fixtures/lsp/implementation-or-declaration-v1.json`.
