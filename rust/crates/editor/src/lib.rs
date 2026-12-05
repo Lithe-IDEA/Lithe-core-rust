@@ -18,6 +18,7 @@ pub mod recent;
 pub mod recovery;
 pub mod reference_location;
 pub mod text_edit_plan;
+pub mod textmate;
 
 pub use line_edit::{line_edit, LineEditRequest};
 
