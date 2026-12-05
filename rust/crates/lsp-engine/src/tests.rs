@@ -2865,28 +2865,44 @@ fn wait_events_errors_after_terminal_state_events_are_drained() {
 
 #[test]
 fn wait_events_wakes_promptly_when_cancelled() {
+    struct WaiterGuard {
+        session: Arc<RuntimeSession>,
+        waiter: Option<thread::JoinHandle<Result<Vec<LspRuntimeEvent>, CoreError>>>,
+    }
+    impl Drop for WaiterGuard {
+        fn drop(&mut self) {
+            if let Some(waiter) = self.waiter.take() {
+                let _ = self.session.stop();
+                let _ = waiter.join();
+            }
+        }
+    }
+
     let mut harness = Harness::ready();
     harness.poll();
     let session = harness.session();
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
     let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
     let operation_id = "wait-events-cancel-regression".to_string();
-    let waiter = thread::spawn({
-        let session = Arc::clone(&session);
-        let operation_id = operation_id.clone();
-        move || {
-            let _scope = lithe_protocol::cancellation::Scope::begin(Some(operation_id), None);
-            let mut signalled = false;
-            let result = session.wait_events_before_wait(Duration::from_secs(5), || {
-                if !signalled {
-                    signalled = true;
-                    let _ = entered_tx.send(());
-                }
-            });
-            let _ = done_tx.send(());
-            result
-        }
-    });
+    let mut guard = WaiterGuard {
+        session: Arc::clone(&session),
+        waiter: Some(thread::spawn({
+            let session = Arc::clone(&session);
+            let operation_id = operation_id.clone();
+            move || {
+                let _scope = lithe_protocol::cancellation::Scope::begin(Some(operation_id), None);
+                let mut signalled = false;
+                let result = session.wait_events_before_wait(Duration::from_secs(5), || {
+                    if !signalled {
+                        signalled = true;
+                        let _ = entered_tx.send(());
+                    }
+                });
+                let _ = done_tx.send(());
+                result
+            }
+        })),
+    };
 
     entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -2904,17 +2920,20 @@ fn wait_events_wakes_promptly_when_cancelled() {
         lithe_protocol::cancellation::cancel(&operation_id),
         "cancellation scope should be registered while waiter sleeps"
     );
-    if done_rx.recv_timeout(Duration::from_secs(1)).is_err() {
-        let _ = session.stop();
-        let _ = waiter.join();
-        panic!(
-            "wait_events stayed blocked after cancellation for {:?}",
-            cancelled_at.elapsed()
-        );
-    }
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or_else(|_| {
+            panic!(
+                "wait_events stayed blocked after cancellation for {:?}",
+                cancelled_at.elapsed()
+            )
+        });
 
     let elapsed = cancelled_at.elapsed();
-    let error = waiter
+    let error = guard
+        .waiter
+        .take()
+        .expect("waiter handle should still be owned")
         .join()
         .expect("waiter thread should finish cleanly")
         .expect_err("cancelled wait_events must return an error");
