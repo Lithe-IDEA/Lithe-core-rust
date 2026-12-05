@@ -10,6 +10,8 @@ use super::model::{is_root_relative, Capabilities};
 use super::requests::{self, Operation};
 use super::roots::{self, Mapping, MarkerSet};
 use super::VcsManifest;
+use lithe_platform::paths::simplify_verbatim_path;
+use lithe_platform::Platform;
 use lithe_plugin_model::{decode_payload, is_official_namespace, outcome};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
@@ -58,6 +60,14 @@ fn precedes(candidate: &Owner<'_>, current: &Owner<'_>) -> bool {
     ) < (!is_official_namespace(current.plugin_id), current.plugin_id)
 }
 
+/// Resolves symlinks for `workspace` on `platform` and strips any safe
+/// Windows verbatim prefix so detected root paths match ordinary paths.
+fn resolve_workspace_root(workspace: PathBuf, platform: Platform) -> PathBuf {
+    // Ancestors are read from the resolved location: a workspace opened
+    // through a link sits in the link target's working copy.
+    simplify_verbatim_path(workspace.canonicalize().unwrap_or(workspace), platform)
+}
+
 /// `vcs.detectRoots`: registered providers, the roots of every VCS with a
 /// provider (and of the built-in Git), ambiguous directories, and which
 /// mappings applied.
@@ -73,9 +83,7 @@ pub fn vcs_detect_roots_command<M: VcsManifest>(payload: Value) -> Result<Value,
             "The workspace root must be an absolute path.",
         ));
     }
-    // Ancestors are read from the resolved location: a workspace opened
-    // through a link sits in the link target's working copy.
-    let workspace = workspace.canonicalize().unwrap_or(workspace);
+    let workspace = resolve_workspace_root(workspace, Platform::HOST);
 
     let mut rejected = Vec::new();
     let mut manifests = Vec::new();
@@ -262,4 +270,142 @@ pub fn vcs_decode_reply_command(payload: Value) -> Result<Value, CoreError> {
         )
         .map(|result| ("result", result)),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::VcsProviderDeclaration;
+    use lithe_plugin_model::PluginManifest;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SANDBOX_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct EmptyManifest;
+
+    impl PluginManifest for EmptyManifest {
+        fn validate(_value: Value) -> Result<Self, lithe_plugin_model::PluginRejection> {
+            unreachable!("test passes no plugins")
+        }
+
+        fn id(&self) -> &str {
+            unreachable!("test passes no plugins")
+        }
+    }
+
+    impl VcsManifest for EmptyManifest {
+        fn vcs_providers(&self) -> &[VcsProviderDeclaration] {
+            unreachable!("test passes no plugins")
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let sequence = SANDBOX_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "lithe-vcs-{label}-{}-{sequence}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn resolve_workspace_root_strips_safe_windows_verbatim_prefixes() {
+        for (input, expected) in [
+            (r"\\?\C:\Users\alice\workspace", r"C:\Users\alice\workspace"),
+            (r"\\?\c:\Users\alice\workspace", r"c:\Users\alice\workspace"),
+            (r"\\?\C:\", r"C:\"),
+            (
+                r"\\?\UNC\server\share\workspace",
+                r"\\server\share\workspace",
+            ),
+            (
+                r"\\?\unc\server\share\workspace",
+                r"\\server\share\workspace",
+            ),
+            (
+                r"\\?\UNC\server.example.\share\workspace",
+                r"\\server.example.\share\workspace",
+            ),
+            ("//?/C:/Users/alice/workspace", "C:/Users/alice/workspace"),
+            (r"C:\Users\alice\workspace", r"C:\Users\alice\workspace"),
+            (r"\\server\share\workspace", r"\\server\share\workspace"),
+            ("/work/workspace", "/work/workspace"),
+        ] {
+            assert_eq!(
+                resolve_workspace_root(PathBuf::from(input), Platform::Windows),
+                PathBuf::from(expected),
+                "Windows resolution for {input}"
+            );
+            assert_eq!(
+                resolve_workspace_root(PathBuf::from(input), Platform::Unix),
+                PathBuf::from(input),
+                "Unix resolution for {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_workspace_root_preserves_unsafe_windows_verbatim_paths() {
+        for unsafe_path in [
+            r"\\?\C:\work\repo.",
+            r"\\?\C:\work\repo ",
+            r"\\?\C:\work.\repo",
+            r"\\?\UNC\server\share\repo.\src",
+            r"\\?\C:\work\CON",
+            r"\\?\C:\work\NUL.txt",
+            r"\\?\C:\work\COM1",
+            r"\\?\C:\work\..\repo",
+            r"\\?\C:\work\.",
+            r"\\?\Volume{fixture}\repo",
+            r"\\?\UNC\server",
+            r"\\.\C:\work\repo",
+        ] {
+            for platform in Platform::ALL {
+                assert_eq!(
+                    resolve_workspace_root(PathBuf::from(unsafe_path), platform),
+                    PathBuf::from(unsafe_path),
+                    "{platform:?}: {unsafe_path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn vcs_detect_roots_command_reports_roots_without_verbatim_prefix() {
+        let workspace = TempDir::new("detect-roots");
+        fs::create_dir_all(workspace.0.join(".git")).unwrap();
+
+        let outcome = vcs_detect_roots_command::<EmptyManifest>(json!({
+            "workspaceRoot": workspace.0.to_string_lossy(),
+        }))
+        .unwrap();
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+
+        let roots = outcome["detection"]["roots"].as_array().unwrap();
+        let workspace_root = roots
+            .iter()
+            .find(|root| root["id"] == "")
+            .expect("workspace git root should be detected");
+        let reported = workspace_root["path"].as_str().unwrap();
+        assert!(
+            !reported.starts_with(r"\\?\"),
+            "reported root path must not carry verbatim prefix: {reported}"
+        );
+        assert_eq!(
+            PathBuf::from(reported),
+            resolve_workspace_root(workspace.0.clone(), Platform::HOST)
+        );
+    }
 }

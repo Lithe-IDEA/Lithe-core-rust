@@ -1849,6 +1849,7 @@ name = "lithe-vcs"
 version = "0.1.0"
 dependencies = [
  "lithe-core-rules",
+ "lithe-platform",
  "lithe-plugin-model",
  "lithe-protocol",
  "serde",

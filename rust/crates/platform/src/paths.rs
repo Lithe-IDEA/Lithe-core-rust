@@ -12,7 +12,7 @@
 
 use crate::Platform;
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether `path` is `ancestor` itself or lies below it.
 ///
@@ -175,15 +175,74 @@ pub fn native_path_from_bytes(bytes: &[u8]) -> Option<&Path> {
     }
 }
 
+/// Removes a Windows verbatim prefix (`\\?\` or `\\?\UNC\`) when `path` is
+/// safe in ordinary native form on `platform`, leaving every other path
+/// unchanged.
+///
+/// Paths that require verbatim semantics—such as non-drive/non-UNC prefixes
+/// (`\\?\Volume{...}`), incomplete UNC prefixes (`\\?\UNC\server`), `.` or
+/// `..` segments under `\\?\`, or components ending with `.` / space or naming
+/// a reserved Windows device—keep their verbatim prefix so simplifying them
+/// never redirects to a sibling entry.
+pub fn simplify_verbatim_path(path: PathBuf, platform: Platform) -> PathBuf {
+    if !platform.is_windows() {
+        return path;
+    }
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let normalized = slash_separated(text, Platform::Windows);
+    let Some(verbatim) = normalized.strip_prefix("//?/") else {
+        return path;
+    };
+    let unc = verbatim
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC/"));
+    let (ordinary, prefix_len, skip) = if unc {
+        let rest = &verbatim[4..];
+        let mut parts = rest.split('/').filter(|part| !part.is_empty());
+        // UNC paths need both a server and a share name before local components.
+        if parts.next().is_none() || parts.next().is_none() {
+            return path;
+        }
+        (rest, 8, 2)
+    } else {
+        let bytes = verbatim.as_bytes();
+        let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1..3] == *b":/";
+        if !drive {
+            return path;
+        }
+        (verbatim, 4, 1)
+    };
+    let requires_verbatim = ordinary
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .skip(skip)
+        .any(|part| {
+            matches!(part, "." | "..")
+                || part.ends_with(['.', ' '])
+                || crate::names::is_reserved_device_name(part)
+        });
+    if requires_verbatim {
+        return path;
+    }
+    if unc {
+        PathBuf::from(format!(r"\\{}", &text[prefix_len..]))
+    } else {
+        PathBuf::from(&text[prefix_len..])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         invalid_entry_path, invalid_native_relative_path, invalid_portable_relative_path,
         invalid_relative_path, is_absolute_path, is_separator, join_native, native_path_from_bytes,
-        path_list_separator, relative_path_contains, slash_separated, slash_separated_path,
+        path_list_separator, relative_path_contains, simplify_verbatim_path, slash_separated,
+        slash_separated_path,
     };
     use crate::Platform;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn an_entry_path_has_one_spelling() {
@@ -381,5 +440,61 @@ mod tests {
     #[test]
     fn non_utf8_path_bytes_read_only_on_unix() {
         assert_eq!(native_path_from_bytes(b"src/\xff.rs").is_some(), cfg!(unix));
+    }
+
+    #[test]
+    fn safe_windows_verbatim_prefixes_are_stripped_only_on_windows() {
+        for (input, expected) in [
+            (r"\\?\C:\work\repo", r"C:\work\repo"),
+            (r"\\?\c:\work\repo", r"c:\work\repo"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\UNC\server\share\repo", r"\\server\share\repo"),
+            (r"\\?\unc\server\share\repo", r"\\server\share\repo"),
+            (
+                r"\\?\UNC\server.example.\share\repo",
+                r"\\server.example.\share\repo",
+            ),
+            ("//?/C:/work/repo", "C:/work/repo"),
+            (r"C:\work\repo", r"C:\work\repo"),
+            (r"\\server\share\repo", r"\\server\share\repo"),
+            ("/work/repo", "/work/repo"),
+        ] {
+            assert_eq!(
+                simplify_verbatim_path(PathBuf::from(input), Platform::Windows),
+                PathBuf::from(expected),
+                "Windows: {input}"
+            );
+            assert_eq!(
+                simplify_verbatim_path(PathBuf::from(input), Platform::Unix),
+                PathBuf::from(input),
+                "Unix: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsafe_windows_verbatim_paths_keep_their_prefix() {
+        for unsafe_path in [
+            r"\\?\C:\work\repo.",
+            r"\\?\C:\work\repo ",
+            r"\\?\C:\work.\repo",
+            r"\\?\UNC\server\share\repo.\src",
+            r"\\?\C:\work\CON",
+            r"\\?\C:\work\NUL.txt",
+            r"\\?\C:\work\COM1",
+            r"\\?\C:\work\..\repo",
+            r"\\?\C:\work\.",
+            r"\\?\Volume{fixture}\repo",
+            r"\\?\UNC\server",
+            r"\\.\C:\work\repo",
+        ] {
+            for platform in Platform::ALL {
+                assert_eq!(
+                    simplify_verbatim_path(PathBuf::from(unsafe_path), platform),
+                    PathBuf::from(unsafe_path),
+                    "{platform:?}: {unsafe_path}"
+                );
+            }
+        }
     }
 }
