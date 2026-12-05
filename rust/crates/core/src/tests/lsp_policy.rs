@@ -49,6 +49,14 @@ fn declaration_or_usages_matches_shared_fixture() {
 }
 
 #[test]
+fn implementation_or_declaration_matches_shared_fixture() {
+    run_decision_fixture(
+        "lsp.implementationOrDeclaration",
+        include_str!("../../../../fixtures/lsp/implementation-or-declaration-v1.json"),
+    );
+}
+
+#[test]
 fn navigation_target_matches_shared_fixture() {
     run_decision_fixture(
         "lsp.classifyNavigationTarget",

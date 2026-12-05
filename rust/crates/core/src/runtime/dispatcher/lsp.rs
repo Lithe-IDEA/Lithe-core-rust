@@ -42,6 +42,11 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
             payload,
             lithe_lsp_policy::declaration_or_usages::decide_command,
         ),
+        LspCommand::ImplementationOrDeclaration => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::implementation_or_declaration::decide_command,
+        ),
         LspCommand::PlainSnippet => {
             match serde_json::from_value::<lithe_text::PlainSnippetRequest>(payload).map_err(
                 |error| {

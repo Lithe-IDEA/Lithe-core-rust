@@ -956,6 +956,10 @@ pub enum LspCommand {
     /// Decides whether a go-to-declaration gesture opens the declaration or
     /// shows its usages (`lsp.declarationOrUsages`).
     DeclarationOrUsages,
+    /// Decides whether a go-to-implementation gesture shows the
+    /// implementations or falls back to the declaration
+    /// (`lsp.implementationOrDeclaration`).
+    ImplementationOrDeclaration,
     /// Reduces an LSP snippet to insertion text (`lsp.plainSnippet`).
     PlainSnippet,
     /// Provides same-document fallback completions (`lsp.builtinCompletions`).
@@ -1901,6 +1905,9 @@ impl CoreCommand {
             "lsp.documentIdentity" => Some(Self::Lsp(LspCommand::DocumentIdentity)),
             "lsp.classifyNavigationTarget" => Some(Self::Lsp(LspCommand::ClassifyNavigationTarget)),
             "lsp.declarationOrUsages" => Some(Self::Lsp(LspCommand::DeclarationOrUsages)),
+            "lsp.implementationOrDeclaration" => {
+                Some(Self::Lsp(LspCommand::ImplementationOrDeclaration))
+            }
             "editor.lineEdit" => Some(Self::Editor(EditorCommand::LineEdit)),
             "editor.copyReferenceLocation" => {
                 Some(Self::Editor(EditorCommand::CopyReferenceLocation))

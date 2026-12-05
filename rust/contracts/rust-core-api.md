@@ -788,6 +788,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.documentIdentity` | Resolve a diagnostic URI or path strictly inside its workspace |
 | `lsp.classifyNavigationTarget` | Classify a language-server jump target as workspace, external read-only or rejected |
 | `lsp.declarationOrUsages` | Decide whether a go-to-declaration gesture opens the declaration or shows its usages |
+| `lsp.implementationOrDeclaration` | Decide whether a go-to-implementation gesture shows the implementations or falls back to the declaration |
 | `editor.lineEdit` | Apply a deterministic line-level text transform and return the replacement plus selection to restore |
 | `editor.copyReferenceLocation` | Format a one-based line reference from normalized document symbols; fall back to a file path when no containing symbol exists |
 | `editor.find` | Find text or plans bounded replacements in a borrowed document |
@@ -2965,6 +2966,25 @@ asks for `references` with `includeDeclaration: false`, opens a single usage
 directly, lists several and reports none. Every gesture that goes to a
 declaration (Cmd/Ctrl+B, Cmd/Ctrl+click, F12, the editor menu) uses this
 decision. See `rust/fixtures/lsp/declaration-or-usages-v1.json`.
+
+`lsp.implementationOrDeclaration` accepts `{ uri, position, implementations }`:
+the document and zero-based `{ line, utf16Column }` of a go-to-implementation
+gesture (caret or clicked character) and the implementation answer received for
+it, each `{ uri, range }` (at most 100). It returns `{ action }`: `declaration`
+when the answer is empty, or when every location is the declaration whose header
+the gesture was made in; otherwise `implementations`. A location is that
+declaration when its `uri` equals `uri`, its range starts on the gesture's line
+and it does not contain the position (end included). This covers a class without
+subclasses and `class AA extends A` with the gesture on `A`, where presenting
+the answer would leave the caret on the same line and look like a dead shortcut.
+On `declaration` the host asks for `definition` at the same position and applies
+`lsp.declarationOrUsages` to that answer: `definitions` with at least one
+location opens the declaration (several are listed); `usages` or no location
+means the gesture is on the declaration itself, so the host presents the
+original implementation answer, reporting an empty one as no implementations.
+A header that puts the supertype on a later line than the declaration's name is
+not recognised, because a location carries only the name's range. See
+`rust/fixtures/lsp/implementation-or-declaration-v1.json`.
 
 `editor.parseNavigationInput` accepts `{ text }` and returns `{ target }`.
 `target` is null for invalid input, otherwise `{ line, column, selectsWholeLine }`
