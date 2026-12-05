@@ -1195,16 +1195,30 @@ becomes a listed repository when Git can open it: a `.git` directory needs
 the marker's directory) that exists and holds `HEAD`. A stale submodule or
 worktree pointer whose gitdir was removed is not listed, because status and
 reference loads for the whole workspace would otherwise fail for it. The default traversal
-skips dot-prefixed descendant directories and the folder names enabled plugins
-declare through `workspace.configureVisibility` (such as a build system's `target`).
-`.worktree` and `.worktrees` remain
-traversable checkout containers; the same exclusions apply inside them.
+skips dot-prefixed descendant directories, the folder names enabled plugins
+declare through `workspace.configureVisibility` (such as a build system's `target`),
+descendant directories ignored by `.gitignore` when `respectGitIgnore` is true
+(the default when omitted), and any workspace-relative directories (or path
+prefixes) listed in `excludedDirectories` or active via `workspace.configureIndexing`'s
+`manualExcludedDirectories`. `.worktree` and `.worktrees` remain
+traversable checkout containers; the same exclusions apply inside them (linked
+worktrees inside them remain discoverable unless manually excluded).
 Traversal continues below eligible discovered repositories, including ordinary
-`vendor` source checkouts. An explicitly opened root and its containing repository
-are never excluded by their names. These are automatic discovery rules, not Git
-tracking rules: `.gitignore` and file-tree visibility overrides do not configure
-repository ownership. The rules apply before repository status/reference
-aggregation on both hosts. Examples live in
+`vendor` source checkouts; nested discovered repositories evaluate their own
+`.gitignore` and submodule rules for their descendants. An explicitly opened root
+and its containing repository are never excluded by their names, `.gitignore`, or
+manual exclusions. Real tracked Git submodules (`git ls-files --stage` mode `160000`)
+of an enclosing repository remain discoverable even when matched by `.gitignore` or
+manual parent exclusions, while untracked independent repositories in those same
+directories are skipped. When an active `workspace.configureIndexing` policy is
+installed for the local workspace root, Core merges its `manualExcludedDirectories`
+into `excludedDirectories`, and when `respectGitIgnore` is omitted uses its
+`gitIgnoreEnabled` and `includedDirectories` opt-ins (manual exclusions still win
+over opt-ins). `excludedDirectories` uses `/` separators and component-prefix
+semantics (`"test"` excludes `"test"` and `"test/sub"`, not `"testing"`), matched
+case-insensitively on Windows and case-sensitively on Unix. Callers may pass
+`respectGitIgnore: false` to override `.gitignore` pruning. The rules apply before
+repository status/reference aggregation on both hosts. Examples live in
 `rust/fixtures/workspace/repository-visibility-v1.json`.
 Git metadata itself is not traversed.
 Symbolic directory links are not followed, preventing cycles and traversal

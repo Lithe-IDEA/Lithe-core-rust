@@ -245,3 +245,332 @@ fn discovery_keys_repositories_by_their_place_relative_to_the_opened_folder() {
         owned("workspace", ".", &folder_name(&enclosing))
     );
 }
+
+#[test]
+fn discovery_excludes_nested_repositories_inside_gitignored_directories() {
+    let workspace = Workspace::new();
+    let root = workspace.initialize(".");
+    workspace.initialize("ignored/child-a");
+    workspace.initialize("ignored/nested/child-b");
+    workspace.initialize("nested/ignored-dir/child-c");
+    let visible = workspace.initialize("visible");
+    fs::write(root.join(".gitignore"), "ignored/\nnested/ignored-dir/\n").unwrap();
+
+    assert_eq!(discover(&root), vec![canonical(&root), canonical(&visible)]);
+
+    // Explicit opt-out keeps scanning inside ignored directories.
+    let all: Vec<String> = data(
+        "workspace.repositories",
+        json!({"root": root, "respectGitIgnore": false}),
+    )["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(all.len(), 5, "{all:?}");
+}
+
+#[test]
+fn discovery_excludes_nested_repositories_inside_excluded_directories_and_indexing_policy() {
+    let workspace = Workspace::new();
+    let root = workspace.initialize(".");
+    let excluded_child = workspace.initialize("excluded/child-a");
+    let sibling = workspace.initialize("excluded-sibling");
+    let nested_excluded = workspace.initialize("nested/cache/child-b");
+    let visible = workspace.initialize("visible");
+
+    // Explicit excludedDirectories excludes exact subtree, not prefix-similar siblings.
+    let explicit: Vec<String> = data(
+        "workspace.repositories",
+        json!({
+            "root": root,
+            "excludedDirectories": ["excluded", "nested/cache"]
+        }),
+    )["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        explicit,
+        vec![canonical(&root), canonical(&sibling), canonical(&visible)]
+    );
+
+    // Active workspace.configureIndexing manual exclusions apply automatically to
+    // workspace.repositories and clear when the exclusion is removed.
+    struct LeaseGuard(PathBuf, u64);
+    impl Drop for LeaseGuard {
+        fn drop(&mut self) {
+            let _ = serde_json::from_str::<Value>(&execute_json(
+                &json!({
+                    "command": "workspace.releaseIndexing",
+                    "timeoutMilliseconds": 5000,
+                    "payload": {"root": self.0, "ownerId": "git-discovery-test", "revision": self.1}
+                })
+                .to_string(),
+            ));
+        }
+    }
+
+    let status = data(
+        "workspace.configureIndexing",
+        json!({
+            "root": root,
+            "ownerId": "git-discovery-test",
+            "manualExcludedDirectories": ["excluded", "nested/cache"],
+            "includedDirectories": [],
+            "gitIgnoreEnabled": true
+        }),
+    );
+    let mut lease = LeaseGuard(root.clone(), status["revision"].as_u64().unwrap());
+
+    assert_eq!(
+        discover(&root),
+        vec![canonical(&root), canonical(&sibling), canonical(&visible)]
+    );
+
+    // Explicitly opening an excluded directory as the workspace root still discovers it.
+    assert_eq!(discover(&excluded_child), vec![canonical(&excluded_child)]);
+
+    let updated = data(
+        "workspace.configureIndexing",
+        json!({
+            "root": root,
+            "ownerId": "git-discovery-test",
+            "manualExcludedDirectories": [],
+            "includedDirectories": [],
+            "gitIgnoreEnabled": true
+        }),
+    );
+    lease.1 = updated["revision"].as_u64().unwrap();
+
+    assert_eq!(
+        discover(&root),
+        vec![
+            canonical(&root),
+            canonical(&sibling),
+            canonical(&visible),
+            canonical(&excluded_child),
+            canonical(&nested_excluded),
+        ]
+    );
+}
+
+#[test]
+fn discovery_preserves_tracked_git_submodules_inside_ignored_or_excluded_directories() {
+    let workspace = Workspace::new();
+    let source = workspace.initialize("upstream-submod");
+    git(&source, &["config", "user.name", "Fixture"]);
+    git(
+        &source,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    git(&source, &["config", "commit.gpgsign", "false"]);
+    fs::write(source.join("lib.txt"), "submodule\n").unwrap();
+    git(&source, &["add", "lib.txt"]);
+    git(&source, &["commit", "-qm", "submodule initial"]);
+
+    let root = workspace.initialize("parent");
+    git(&root, &["config", "user.name", "Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    fs::write(root.join("README.md"), "parent\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-qm", "parent initial"]);
+
+    git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "deps/submod",
+        ],
+    );
+    git(&root, &["commit", "-qm", "add submodule"]);
+
+    // Add an independent nested repo inside the same parent directory.
+    let independent = workspace.initialize("parent/deps/independent");
+    let submod = root.join("deps/submod");
+
+    // 1. .gitignore hides `deps/`: independent repo is excluded, real submodule stays.
+    fs::write(root.join(".gitignore"), "deps/\n").unwrap();
+    assert_eq!(discover(&root), vec![canonical(&root), canonical(&submod)]);
+
+    // Explicitly opening the ignored nested repo directly still works.
+    assert_eq!(discover(&independent), vec![canonical(&independent)]);
+
+    // 2. Manual exclusion of `deps` (with gitignore cleared): independent repo is excluded,
+    // real submodule stays.
+    fs::write(root.join(".gitignore"), "").unwrap();
+    let excluded: Vec<String> = data(
+        "workspace.repositories",
+        json!({"root": root, "excludedDirectories": ["deps"]}),
+    )["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(excluded, vec![canonical(&root), canonical(&submod)]);
+}
+
+#[test]
+fn discovery_matches_shared_ignored_and_excluded_visibility_fixture() {
+    for case in fixture()["ignoredExclusionCases"].as_array().unwrap() {
+        let workspace = Workspace::new();
+        let source = workspace.initialize("upstream-submod");
+        git(&source, &["config", "user.name", "Fixture"]);
+        git(
+            &source,
+            &["config", "user.email", "fixture@example.invalid"],
+        );
+        git(&source, &["config", "commit.gpgsign", "false"]);
+        fs::write(source.join("lib.txt"), "submodule\n").unwrap();
+        git(&source, &["add", "lib.txt"]);
+        git(&source, &["commit", "-qm", "submodule initial"]);
+
+        let root = workspace.initialize("workspace");
+        git(&root, &["config", "user.name", "Fixture"]);
+        git(&root, &["config", "user.email", "fixture@example.invalid"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        fs::write(root.join("README.md"), "root\n").unwrap();
+        git(&root, &["add", "README.md"]);
+        git(&root, &["commit", "-qm", "root initial"]);
+
+        for submodule in case["trackedSubmodules"].as_array().unwrap() {
+            git(
+                &root,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    source.to_str().unwrap(),
+                    submodule.as_str().unwrap(),
+                ],
+            );
+        }
+        git(&root, &["commit", "-qm", "submodules"]);
+
+        for repo in case["independentRepositories"].as_array().unwrap() {
+            workspace.initialize(&format!("workspace/{}", repo.as_str().unwrap()));
+        }
+        if let Some(gitignore) = case.get("gitignore").and_then(Value::as_str) {
+            fs::write(root.join(".gitignore"), gitignore).unwrap();
+        }
+        let mut payload = json!({"root": root});
+        if let Some(excluded) = case.get("excludedDirectories") {
+            payload["excludedDirectories"] = excluded.clone();
+        }
+
+        let actual: Vec<String> = data("workspace.repositories", payload)["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap().to_owned())
+            .collect();
+        let expected: Vec<String> = case["expectedRepositoryPaths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| canonical(&root.join(path.as_str().unwrap())))
+            .collect();
+        assert_eq!(actual, expected, "{}", case["name"]);
+    }
+}
+
+#[test]
+fn discovery_respects_indexing_policy_git_ignore_toggle_and_included_directories() {
+    let workspace = Workspace::new();
+    let root = workspace.initialize(".");
+    let ignored_a = workspace.initialize("ignored/a");
+    let ignored_b = workspace.initialize("ignored/b");
+    let opted_in_nested = workspace.initialize("vendor/opted-in");
+    workspace.initialize("vendor/other-ignored");
+    fs::write(root.join(".gitignore"), "ignored/\nvendor/\n").unwrap();
+
+    struct LeaseGuard(PathBuf, u64);
+    impl Drop for LeaseGuard {
+        fn drop(&mut self) {
+            let _ = serde_json::from_str::<Value>(&execute_json(
+                &json!({
+                    "command": "workspace.releaseIndexing",
+                    "timeoutMilliseconds": 5000,
+                    "payload": {"root": self.0, "ownerId": "git-discovery-policy-test", "revision": self.1}
+                })
+                .to_string(),
+            ));
+        }
+    }
+
+    // 1. includedDirectories opts `vendor/opted-in` back in despite `.gitignore`.
+    let status = data(
+        "workspace.configureIndexing",
+        json!({
+            "root": root,
+            "ownerId": "git-discovery-policy-test",
+            "manualExcludedDirectories": [],
+            "includedDirectories": ["vendor/opted-in"],
+            "gitIgnoreEnabled": true
+        }),
+    );
+    let mut lease = LeaseGuard(root.clone(), status["revision"].as_u64().unwrap());
+    assert_eq!(
+        discover(&root),
+        vec![canonical(&root), canonical(&opted_in_nested)]
+    );
+
+    // 2. Manual exclusion still wins over includedDirectories.
+    let status = data(
+        "workspace.configureIndexing",
+        json!({
+            "root": root,
+            "ownerId": "git-discovery-policy-test",
+            "manualExcludedDirectories": ["vendor/opted-in"],
+            "includedDirectories": ["vendor/opted-in"],
+            "gitIgnoreEnabled": true
+        }),
+    );
+    lease.1 = status["revision"].as_u64().unwrap();
+    assert_eq!(discover(&root), vec![canonical(&root)]);
+
+    // 3. Disabling gitIgnoreEnabled in indexing policy lets ignored repos appear,
+    // while explicit `respectGitIgnore: true` overrides the policy back on.
+    let status = data(
+        "workspace.configureIndexing",
+        json!({
+            "root": root,
+            "ownerId": "git-discovery-policy-test",
+            "manualExcludedDirectories": ["vendor/opted-in"],
+            "includedDirectories": [],
+            "gitIgnoreEnabled": false
+        }),
+    );
+    lease.1 = status["revision"].as_u64().unwrap();
+    assert_eq!(
+        discover(&root),
+        vec![
+            canonical(&root),
+            canonical(&ignored_a),
+            canonical(&ignored_b),
+            canonical(&root.join("vendor/other-ignored")),
+        ]
+    );
+    let forced: Vec<String> = data(
+        "workspace.repositories",
+        json!({"root": root, "respectGitIgnore": true}),
+    )["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(forced, vec![canonical(&root)]);
+}

@@ -3,14 +3,42 @@
 
 use super::*;
 use lithe_platform::names::is_reserved_device_name;
-use lithe_platform::paths::{invalid_native_relative_path, slash_separated, slash_separated_path};
+use lithe_platform::paths::{
+    invalid_native_relative_path, invalid_relative_path, relative_path_contains, slash_separated,
+    slash_separated_path,
+};
 use lithe_platform::Platform;
+use std::collections::HashMap;
+
+/// Directory queued for repository discovery at one BFS depth.
+struct ScanDirectory {
+    path: PathBuf,
+    relative_workspace: String,
+    active_repo: Option<PathBuf>,
+    repo_prefix: String,
+}
+
+/// Visible child directory awaiting exclusion and `.gitignore` filtering.
+struct CandidateDirectory {
+    path: PathBuf,
+    name: String,
+    relative_workspace: String,
+    active_repo: Option<PathBuf>,
+    repo_pathspec: String,
+    in_worktree_container: bool,
+}
 
 /// Discovers Git repositories for an opened workspace using shared traversal rules.
 pub fn workspace_repositories(
     request: WorkspaceRepositoriesRequest,
 ) -> Result<WorkspaceRepositoriesResponse, CoreError> {
     let workspace_root = PathBuf::from(validate_root(&request.root)?);
+    let platform = Platform::HOST;
+    let excluded_directories =
+        normalize_relative_directories(&request.excluded_directories, platform)?;
+    let included_directories =
+        normalize_relative_directories(&request.included_directories, platform)?;
+    let respect_git_ignore = request.respect_git_ignore.unwrap_or(true);
     let max_directories = request.max_directories;
     let max_depth = request.max_depth;
     let mut discovered_repositories = HashSet::new();
@@ -20,63 +48,133 @@ pub fn workspace_repositories(
         discovered_repositories.insert(repository.clone());
     }
 
-    let mut queue = VecDeque::from([(workspace_root.clone(), 0usize)]);
+    let initial_active_repo = containing_repository
+        .clone()
+        .filter(|repo| workspace_root.starts_with(repo));
+    let initial_repo_prefix = initial_active_repo
+        .as_ref()
+        .and_then(|repo| workspace_root.strip_prefix(repo).ok())
+        .map(|relative| {
+            let prefix = slash_separated_path(relative, platform);
+            if prefix.is_empty() {
+                String::new()
+            } else {
+                format!("{prefix}/")
+            }
+        })
+        .unwrap_or_default();
+
+    let mut frontier = vec![ScanDirectory {
+        path: workspace_root.clone(),
+        relative_workspace: String::new(),
+        active_repo: initial_active_repo,
+        repo_prefix: initial_repo_prefix,
+    }];
+    let mut depth = 0usize;
     let mut visited_directories = HashSet::new();
+    let mut tracked_submodules_cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
     // Read once per scan: a plugin enabled during the scan applies from the next one.
     let hidden_directories = lithe_core_rules::visibility::default_hidden_directories();
 
-    while let Some((directory, depth)) = queue.pop_front() {
-        lithe_protocol::cancellation::check()?;
-        if visited_directories.len() >= max_directories {
+    while !frontier.is_empty() {
+        let mut candidates = Vec::new();
+        for scan_dir in frontier {
+            lithe_protocol::cancellation::check()?;
+            if visited_directories.len() >= max_directories {
+                candidates.clear();
+                break;
+            }
+
+            let canonical_directory = match canonicalize_simplified(&scan_dir.path) {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(repository_scan_error(error)),
+            };
+            if !canonical_directory.starts_with(&workspace_root) {
+                continue;
+            }
+            if !visited_directories.insert(canonical_directory.clone()) {
+                continue;
+            }
+
+            let entries = fs::read_dir(&canonical_directory).map_err(repository_scan_error)?;
+            let mut child_directories = Vec::new();
+            let mut opens_as_repository = false;
+            for entry in entries {
+                lithe_protocol::cancellation::check()?;
+                let entry = entry.map_err(repository_scan_error)?;
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == ".git" {
+                    // Only openable repositories join the workspace list; a dangling gitfile
+                    // entry must not poison status and reference loads for sibling roots.
+                    if git_entry_opens_as_repository(&entry.path()) {
+                        discovered_repositories.insert(canonical_directory.clone());
+                        opens_as_repository = true;
+                    }
+                    continue;
+                }
+                if !repository_scan_directory_is_visible(&name, &hidden_directories) {
+                    continue;
+                }
+                let file_type = entry.file_type().map_err(repository_scan_error)?;
+                if file_type.is_dir() {
+                    child_directories.push((entry.path(), name));
+                }
+            }
+            if depth >= max_depth {
+                continue;
+            }
+            child_directories.sort_by(|(left, _), (right, _)| {
+                path_sort_key(left)
+                    .cmp(&path_sort_key(right))
+                    .then_with(|| left.cmp(right))
+            });
+
+            // A discovered nested repository owns its own `.gitignore` and submodules.
+            let (child_active_repo, child_repo_prefix) = if opens_as_repository {
+                (Some(canonical_directory.clone()), String::new())
+            } else {
+                (scan_dir.active_repo, scan_dir.repo_prefix)
+            };
+            let in_worktree_container = scan_dir
+                .relative_workspace
+                .rsplit('/')
+                .next()
+                .is_some_and(is_worktree_container_name);
+            for (child_path, name) in child_directories {
+                let relative_workspace = if scan_dir.relative_workspace.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}/{}", scan_dir.relative_workspace, name)
+                };
+                let repo_pathspec = format!("{child_repo_prefix}{name}");
+                candidates.push(CandidateDirectory {
+                    path: child_path,
+                    name,
+                    relative_workspace,
+                    active_repo: child_active_repo.clone(),
+                    repo_pathspec,
+                    in_worktree_container,
+                });
+            }
+        }
+
+        if candidates.is_empty()
+            || depth >= max_depth
+            || visited_directories.len() >= max_directories
+        {
             break;
         }
-
-        let canonical_directory = match canonicalize_simplified(&directory) {
-            Ok(path) => path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(repository_scan_error(error)),
-        };
-        if !canonical_directory.starts_with(&workspace_root) {
-            continue;
-        }
-        if !visited_directories.insert(canonical_directory.clone()) {
-            continue;
-        }
-
-        let entries = fs::read_dir(&canonical_directory).map_err(repository_scan_error)?;
-        let mut child_directories = Vec::new();
-        for entry in entries {
-            lithe_protocol::cancellation::check()?;
-            let entry = entry.map_err(repository_scan_error)?;
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name == ".git" {
-                // Only openable repositories join the workspace list; a dangling gitfile
-                // entry must not poison status and reference loads for sibling roots.
-                if git_entry_opens_as_repository(&entry.path()) {
-                    discovered_repositories.insert(canonical_directory.clone());
-                }
-                continue;
-            }
-            if !repository_scan_directory_is_visible(&name, &hidden_directories) {
-                continue;
-            }
-            let file_type = entry.file_type().map_err(repository_scan_error)?;
-            if file_type.is_dir() {
-                child_directories.push(entry.path());
-            }
-        }
-        child_directories.sort_by(|left, right| {
-            path_sort_key(left)
-                .cmp(&path_sort_key(right))
-                .then_with(|| left.cmp(right))
-        });
-
-        if depth >= max_depth {
-            continue;
-        }
-        for child_directory in child_directories {
-            queue.push_back((child_directory, depth + 1));
-        }
+        frontier = filter_candidate_directories(
+            candidates,
+            &workspace_root,
+            &excluded_directories,
+            &included_directories,
+            respect_git_ignore,
+            &mut tracked_submodules_cache,
+            platform,
+        )?;
+        depth += 1;
     }
 
     let mut repositories = discovered_repositories
@@ -96,6 +194,265 @@ pub fn workspace_repositories(
             })
             .collect(),
     })
+}
+
+fn filter_candidate_directories(
+    candidates: Vec<CandidateDirectory>,
+    workspace_root: &Path,
+    excluded_directories: &[String],
+    included_directories: &[String],
+    respect_git_ignore: bool,
+    tracked_submodules_cache: &mut HashMap<PathBuf, Vec<String>>,
+    platform: Platform,
+) -> Result<Vec<ScanDirectory>, CoreError> {
+    let mut git_ignore_groups: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    for candidate in &candidates {
+        lithe_protocol::cancellation::check()?;
+        if !respect_git_ignore {
+            continue;
+        }
+        let Some(active_repo) = &candidate.active_repo else {
+            continue;
+        };
+        if is_worktree_container_name(&candidate.name)
+            || is_directory_excluded(
+                &candidate.relative_workspace,
+                excluded_directories,
+                platform,
+            )
+            || is_directory_included_or_ancestor(
+                &candidate.relative_workspace,
+                included_directories,
+                platform,
+            )
+        {
+            continue;
+        }
+        git_ignore_groups
+            .entry(active_repo.clone())
+            .or_default()
+            .push(candidate.repo_pathspec.clone());
+    }
+
+    let mut ignored_by_repo: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    let mut repos: Vec<PathBuf> = git_ignore_groups.keys().cloned().collect();
+    repos.sort();
+    for repo in repos {
+        lithe_protocol::cancellation::check()?;
+        if let Some(pathspecs) = git_ignore_groups.get(&repo) {
+            if let Some(ignored) = ignored_paths(&repo, pathspecs)? {
+                ignored_by_repo.insert(repo, ignored);
+            }
+        }
+    }
+
+    let mut next_frontier = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        lithe_protocol::cancellation::check()?;
+        let manually_excluded = is_directory_excluded(
+            &candidate.relative_workspace,
+            excluded_directories,
+            platform,
+        );
+        let git_ignored = !manually_excluded
+            && respect_git_ignore
+            && !is_worktree_container_name(&candidate.name)
+            && !is_directory_included_or_ancestor(
+                &candidate.relative_workspace,
+                included_directories,
+                platform,
+            )
+            && candidate.active_repo.as_ref().is_some_and(|repo| {
+                ignored_by_repo
+                    .get(repo)
+                    .is_some_and(|ignored| ignored.contains(&candidate.repo_pathspec))
+            });
+        // Linked worktrees placed inside `.worktree`/`.worktrees` often match an
+        // ignore pattern for that container; keep openable linked worktree checkouts.
+        let keep_linked_worktree = git_ignored
+            && candidate.in_worktree_container
+            && git_entry_opens_as_repository(&candidate.path.join(".git"));
+
+        if (manually_excluded || git_ignored) && !keep_linked_worktree {
+            let keep_for_submodule = if let Some(active_repo) = &candidate.active_repo {
+                let submodules = load_tracked_submodules(
+                    active_repo,
+                    workspace_root,
+                    tracked_submodules_cache,
+                    platform,
+                )?;
+                is_or_leads_to_submodule(&candidate.relative_workspace, submodules, platform)
+            } else {
+                false
+            };
+            if !keep_for_submodule {
+                continue;
+            }
+        }
+
+        next_frontier.push(ScanDirectory {
+            path: candidate.path,
+            relative_workspace: candidate.relative_workspace,
+            active_repo: candidate.active_repo,
+            repo_prefix: format!("{}/", candidate.repo_pathspec),
+        });
+    }
+
+    Ok(next_frontier)
+}
+
+fn normalize_relative_directories(
+    paths: &[String],
+    platform: Platform,
+) -> Result<Vec<String>, CoreError> {
+    let mut normalized = Vec::new();
+    for raw in paths {
+        let slashed = slash_separated(raw, platform);
+        if slashed.is_empty() {
+            continue;
+        }
+        if invalid_relative_path(&slashed, platform) {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid directory path in workspace repository discovery",
+            ));
+        }
+        let parts: Vec<&str> = slashed
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        let path = if parts.is_empty() {
+            ".".to_string()
+        } else {
+            parts.join("/")
+        };
+        if !normalized.contains(&path) {
+            normalized.push(path);
+        }
+    }
+    Ok(normalized)
+}
+
+fn is_directory_excluded(
+    relative_workspace_path: &str,
+    excluded_directories: &[String],
+    platform: Platform,
+) -> bool {
+    excluded_directories
+        .iter()
+        .any(|excluded| relative_path_contains(excluded, relative_workspace_path, platform))
+}
+
+fn is_directory_included_or_ancestor(
+    relative_workspace_path: &str,
+    included_directories: &[String],
+    platform: Platform,
+) -> bool {
+    included_directories.iter().any(|included| {
+        relative_path_contains(included, relative_workspace_path, platform)
+            || relative_path_contains(relative_workspace_path, included, platform)
+    })
+}
+
+fn parse_tracked_gitlinks(ls_files_stage_stdout: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for record in ls_files_stage_stdout.split('\0').filter(|r| !r.is_empty()) {
+        let Some((header, path)) = record.split_once('\t') else {
+            continue;
+        };
+        if header.split_whitespace().next() == Some("160000") && !path.is_empty() {
+            paths.push(path.to_string());
+        }
+    }
+    paths
+}
+
+fn strip_relative_prefix<'a>(path: &'a str, prefix: &str, platform: Platform) -> Option<&'a str> {
+    let mut offset = 0;
+    for prefix_part in prefix.split('/').filter(|part| !part.is_empty()) {
+        let rest = &path[offset..];
+        let slash = rest.find('/')?;
+        let (part, next_offset) = (&rest[..slash], offset + slash + 1);
+        let matches = if platform.is_windows() {
+            part.to_lowercase() == prefix_part.to_lowercase()
+        } else {
+            part == prefix_part
+        };
+        if !matches {
+            return None;
+        }
+        offset = next_offset;
+    }
+    let remainder = &path[offset..];
+    (!remainder.is_empty()).then_some(remainder)
+}
+
+fn repo_path_relative_to_workspace(
+    repo_relative_path: &str,
+    active_repo: &Path,
+    workspace_root: &Path,
+    platform: Platform,
+) -> Option<String> {
+    if active_repo == workspace_root {
+        return Some(repo_relative_path.to_string());
+    }
+    if let Ok(repo_offset) = active_repo.strip_prefix(workspace_root) {
+        let prefix = slash_separated_path(repo_offset, platform);
+        if prefix.is_empty() {
+            return Some(repo_relative_path.to_string());
+        }
+        return Some(format!("{prefix}/{repo_relative_path}"));
+    }
+    if let Ok(workspace_offset) = workspace_root.strip_prefix(active_repo) {
+        let prefix = slash_separated_path(workspace_offset, platform);
+        if prefix.is_empty() {
+            return Some(repo_relative_path.to_string());
+        }
+        return strip_relative_prefix(repo_relative_path, &prefix, platform).map(str::to_string);
+    }
+    None
+}
+
+fn load_tracked_submodules<'a>(
+    active_repo: &Path,
+    workspace_root: &Path,
+    cache: &'a mut HashMap<PathBuf, Vec<String>>,
+    platform: Platform,
+) -> Result<&'a [String], CoreError> {
+    if !cache.contains_key(active_repo) {
+        let output = execute_git_readonly(
+            &active_repo.to_string_lossy(),
+            &["ls-files".into(), "--stage".into(), "-z".into()],
+            None,
+        )?;
+        lithe_protocol::cancellation::check()?;
+        let submodules = if output.exit_code == 0 {
+            parse_tracked_gitlinks(&output.stdout)
+                .into_iter()
+                .filter_map(|rel| {
+                    repo_path_relative_to_workspace(&rel, active_repo, workspace_root, platform)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        cache.insert(active_repo.to_path_buf(), submodules);
+    }
+    Ok(cache.get(active_repo).map(Vec::as_slice).unwrap_or(&[]))
+}
+
+fn is_or_leads_to_submodule(
+    relative_workspace_path: &str,
+    tracked_submodules: &[String],
+    platform: Platform,
+) -> bool {
+    tracked_submodules
+        .iter()
+        .any(|submodule| relative_path_contains(relative_workspace_path, submodule, platform))
+}
+
+fn is_worktree_container_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".worktree") || name.eq_ignore_ascii_case(".worktrees")
 }
 
 /// Projects one discovered root onto its portable identity, role and label.
@@ -159,11 +516,10 @@ fn workspace_repository_id(repository: &Path, workspace_root: &Path) -> Option<S
 fn repository_scan_directory_is_visible(name: &str, hidden_directories: &[String]) -> bool {
     // These intentional checkout containers are hidden in the file tree but
     // remain discoverable in Git. Apply exclusions to their children as usual.
-    if name.eq_ignore_ascii_case(".worktree") || name.eq_ignore_ascii_case(".worktrees") {
+    if is_worktree_container_name(name) {
         return true;
     }
-    // Filter descendants, never the explicitly opened root or its containing
-    // repository. Git ignore rules govern tracked files, not repository ownership.
+    // Filter descendants, never the explicitly opened root or its containing repository.
     !name.starts_with('.')
         && !hidden_directories
             .iter()
@@ -597,5 +953,146 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn excluded_directories_match_case_and_separators_per_platform() {
+        use super::{
+            is_directory_excluded, is_or_leads_to_submodule, normalize_relative_directories,
+            parse_tracked_gitlinks, repo_path_relative_to_workspace,
+        };
+
+        let windows_excluded = normalize_relative_directories(
+            &[
+                "Test/".to_string(),
+                r".\Vendor\Cache\".to_string(),
+                "".to_string(),
+            ],
+            Platform::Windows,
+        )
+        .unwrap();
+        assert_eq!(windows_excluded, vec!["Test", "Vendor/Cache"]);
+
+        // Windows matches case-insensitively on component boundaries only.
+        assert!(is_directory_excluded(
+            "test",
+            &windows_excluded,
+            Platform::Windows
+        ));
+        assert!(is_directory_excluded(
+            "TEST/sub",
+            &windows_excluded,
+            Platform::Windows
+        ));
+        assert!(is_directory_excluded(
+            "vendor/cache/repo",
+            &windows_excluded,
+            Platform::Windows
+        ));
+        assert!(!is_directory_excluded(
+            "testing",
+            &windows_excluded,
+            Platform::Windows
+        ));
+        assert!(!is_directory_excluded(
+            "vendor",
+            &windows_excluded,
+            Platform::Windows
+        ));
+        assert!(!is_directory_excluded(
+            "vendor/caching",
+            &windows_excluded,
+            Platform::Windows
+        ));
+
+        // Unix keeps exact case and treats backslashes as ordinary filename characters.
+        let unix_excluded = normalize_relative_directories(
+            &["Test/".to_string(), r"Vendor\Cache".to_string()],
+            Platform::Unix,
+        )
+        .unwrap();
+        assert_eq!(unix_excluded, vec!["Test", r"Vendor\Cache"]);
+        assert!(is_directory_excluded(
+            "Test",
+            &unix_excluded,
+            Platform::Unix
+        ));
+        assert!(is_directory_excluded(
+            "Test/sub",
+            &unix_excluded,
+            Platform::Unix
+        ));
+        assert!(!is_directory_excluded(
+            "test",
+            &unix_excluded,
+            Platform::Unix
+        ));
+        assert!(!is_directory_excluded(
+            "test/sub",
+            &unix_excluded,
+            Platform::Unix
+        ));
+        assert!(!is_directory_excluded(
+            "Vendor/Cache",
+            &unix_excluded,
+            Platform::Unix
+        ));
+        assert!(is_directory_excluded(
+            r"Vendor\Cache/sub",
+            &unix_excluded,
+            Platform::Unix
+        ));
+
+        // Invalid relative directory paths are rejected on both platforms.
+        for platform in Platform::ALL {
+            for invalid in ["..", "../outside", "/abs", "a/../b"] {
+                assert!(
+                    normalize_relative_directories(&[invalid.to_string()], platform).is_err(),
+                    "{platform:?}: {invalid}"
+                );
+            }
+        }
+
+        // Submodule projection & ancestor preservation follow platform case semantics.
+        let stage_output = "100644 deadbeef 0\tREADME.md\x00160000 cafebabe 0\tpackages/app/Deps/Submod\x00160000 12345678 0\tother/sub\0";
+        let gitlinks = parse_tracked_gitlinks(stage_output);
+        assert_eq!(gitlinks, vec!["packages/app/Deps/Submod", "other/sub"]);
+
+        let mapped_win = repo_path_relative_to_workspace(
+            "packages/app/Deps/Submod",
+            Path::new("/mono"),
+            Path::new("/mono/Packages/App"),
+            Platform::Windows,
+        );
+        assert_eq!(mapped_win.as_deref(), Some("Deps/Submod"));
+        assert!(repo_path_relative_to_workspace(
+            "packages/app/Deps/Submod",
+            Path::new("/mono"),
+            Path::new("/mono/Packages/App"),
+            Platform::Unix,
+        )
+        .is_none());
+
+        let submodules = vec!["Deps/Submod".to_string()];
+        assert!(is_or_leads_to_submodule(
+            "deps",
+            &submodules,
+            Platform::Windows
+        ));
+        assert!(!is_or_leads_to_submodule(
+            "deps",
+            &submodules,
+            Platform::Unix
+        ));
+        assert!(is_or_leads_to_submodule(
+            "Deps",
+            &submodules,
+            Platform::Unix
+        ));
+        assert!(!is_or_leads_to_submodule(
+            "deps/other",
+            &submodules,
+            Platform::Windows
+        ));
     }
 }

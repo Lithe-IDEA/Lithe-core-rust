@@ -8,5 +8,21 @@
     "vendor/source"
   ],
   "expectedRepositoryPaths": [".", "visible", "vendor/source"],
-  "explicitRepositoryPaths": [".build/checkouts/SwiftTerm", ".cache/package"]
+  "explicitRepositoryPaths": [".build/checkouts/SwiftTerm", ".cache/package"],
+  "ignoredExclusionCases": [
+    {
+      "name": "nested repositories inside gitignored directory are pruned unless tracked submodule",
+      "gitignore": "ignored/\n",
+      "independentRepositories": ["ignored/child-a", "ignored/nested/child-b", "visible"],
+      "trackedSubmodules": ["ignored/submod"],
+      "expectedRepositoryPaths": [".", "visible", "ignored/submod"]
+    },
+    {
+      "name": "nested repositories inside manually excluded directory are pruned unless tracked submodule",
+      "excludedDirectories": ["excluded"],
+      "independentRepositories": ["excluded/child-a", "excluded-extra", "visible"],
+      "trackedSubmodules": ["excluded/submod"],
+      "expectedRepositoryPaths": [".", "excluded-extra", "visible", "excluded/submod"]
+    }
+  ]
 }

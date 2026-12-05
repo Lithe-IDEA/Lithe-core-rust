@@ -90,8 +90,17 @@ fn selection_change_groups_and_history_merge_match_their_shared_fixtures() {
 fn repositories_with_changes(root: &Path) -> Value {
     let mut repositories =
         data("workspace.repositories", json!({"root": root}))["repositories"].clone();
+    let known_roots: Vec<String> = repositories
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repository| repository["path"].as_str().unwrap().to_owned())
+        .collect();
     for repository in repositories.as_array_mut().unwrap() {
-        let status = data("git.status", json!({"root": repository["path"]}));
+        let status = data(
+            "git.status",
+            json!({"root": repository["path"], "repositoryRoots": known_roots}),
+        );
         repository["changes"] = status["changes"].clone();
     }
     repositories
@@ -116,7 +125,6 @@ fn discovery_and_status_pass_through_to_selection_and_change_groups() {
     git(&child, &["add", "hello.ts"]);
     git(&child, &["commit", "-qm", "child initial"]);
     fs::write(parent.0.join("parent.txt"), "parent").unwrap();
-    fs::write(parent.0.join(".gitignore"), "extras/\n").unwrap();
     fs::write(
         parent.0.join(".gitmodules"),
         "[submodule \"B\"]\npath = libs/B\nurl = ./libs/B\n",

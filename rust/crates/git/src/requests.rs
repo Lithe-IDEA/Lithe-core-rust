@@ -6,13 +6,25 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 /// Request to discover Git repositories belonging to one opened workspace.
 pub struct WorkspaceRepositoriesRequest {
-    pub(crate) root: String,
+    /// Absolute workspace root directory to scan.
+    pub root: String,
     /// Optional traversal budget; defaults to all eligible directories below the workspace.
     #[serde(default = "default_repository_scan_max_directories")]
     pub max_directories: usize,
     /// Optional traversal depth; defaults to the complete eligible workspace tree.
     #[serde(default = "default_repository_scan_max_depth")]
     pub max_depth: usize,
+    /// Workspace-relative directories (or path prefixes) to exclude from nested discovery.
+    #[serde(default)]
+    pub excluded_directories: Vec<String>,
+    /// Workspace-relative directories opted back in despite `.gitignore` rules.
+    /// Manual `excluded_directories` still take precedence over opt-ins.
+    #[serde(skip)]
+    pub included_directories: Vec<String>,
+    /// Whether `.gitignore` rules prune nested discovery. When omitted (`None`),
+    /// Core uses the active indexing policy or defaults to `true`.
+    #[serde(default)]
+    pub respect_git_ignore: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

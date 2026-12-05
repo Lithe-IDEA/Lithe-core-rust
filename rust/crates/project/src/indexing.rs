@@ -646,6 +646,38 @@ pub fn active_provider_context(root: &Path) -> Option<Arc<IndexingContext>> {
     context(root).filter(|context| !context.retired.load(Ordering::Acquire))
 }
 
+/// Active workspace indexing preferences applied to `workspace.repositories`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryDiscoveryPolicy {
+    /// Workspace-relative directories manually excluded by the user or project rules.
+    pub excluded_directories: Vec<String>,
+    /// Workspace-relative directories explicitly opted back in despite `.gitignore`.
+    pub included_directories: Vec<String>,
+    /// Whether `.gitignore` rules exclude directories by default.
+    pub respect_git_ignore: bool,
+}
+
+/// Returns the active indexing policy for `root` (canonicalized the same way
+/// [`configure`] stores policies), if a non-retired lease exists.
+pub fn repository_discovery_policy(root: &str) -> Option<RepositoryDiscoveryPolicy> {
+    if lithe_workspace::is_remote() {
+        return None;
+    }
+    {
+        let entries = policies().lock().ok()?;
+        if entries.is_empty() {
+            return None;
+        }
+    }
+    let canonical = existing_root(root).ok()?;
+    let context = active_provider_context(&canonical)?;
+    Some(RepositoryDiscoveryPolicy {
+        excluded_directories: context.policy.manual_excluded_directories.clone(),
+        included_directories: context.policy.included_directories.clone(),
+        respect_git_ignore: context.policy.git_ignore_enabled,
+    })
+}
+
 pub(crate) fn refresh(root: &Path) -> Result<(), CoreError> {
     {
         let mut entries = policies()

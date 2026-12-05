@@ -183,7 +183,7 @@ use lithe_protocol::{CoreError, ErrorCode};
 use lithe_workspace::fs;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;

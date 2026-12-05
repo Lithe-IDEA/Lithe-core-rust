@@ -235,8 +235,22 @@ pub(super) fn dispatch(
                     )
                     .with_details(error.to_string())
                 })
-                .and_then(git::workspace_repositories)
-            {
+                .and_then(|mut request| {
+                    if let Some(policy) =
+                        project::indexing::repository_discovery_policy(&request.root)
+                    {
+                        if request.respect_git_ignore.is_none() {
+                            request.respect_git_ignore = Some(policy.respect_git_ignore);
+                            request.included_directories = policy.included_directories;
+                        }
+                        for dir in policy.excluded_directories {
+                            if !request.excluded_directories.contains(&dir) {
+                                request.excluded_directories.push(dir);
+                            }
+                        }
+                    }
+                    git::workspace_repositories(request)
+                }) {
                 Ok(data) => CoreResponse::success(
                     id,
                     serde_json::to_value(data).expect("workspace repositories should encode"),
