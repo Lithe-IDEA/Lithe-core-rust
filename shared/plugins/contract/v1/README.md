@@ -9298,6 +9298,14 @@ The official SDKs live next to this contract in
 [`shared/plugins/sdk/`](../../sdk) and are released from this repository;
 they implement this contract and never define protocol.
 
+The host finishes processing a successful `initialize` response before it dispatches
+the next backend frame, including when both arrive in one read. An SDK ready hook
+runs once per successful session, after the response and buffered startup logs have
+been written. It may call negotiated host methods immediately while the SDK continues
+reading replies. No additional handshake message is required. Workspace notifications
+can overlap the hook; serialize changes to the same plugin registrations. A rejected
+handshake does not run ready hooks, and shutdown ends outstanding host requests.
+
 [`sdk/node`](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/sdk/node/README.md) is the official SDK for backends
 started through a `node` runtime launch. It implements this protocol with
 its host services, `litheBuild`, and VCS providers, so a plugin author writes

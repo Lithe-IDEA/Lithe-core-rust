@@ -9,6 +9,14 @@
 mod plugin_sdk;
 
 #[test]
+fn the_rust_sdk_queries_the_workspace_from_ready() {
+    let Some(executable) = std::env::var_os("LITHE_PLUGIN_SDK_RUST_SAMPLE") else {
+        return;
+    };
+    plugin_sdk::ready::run("rust", &executable.to_string_lossy(), &[]);
+}
+
+#[test]
 fn the_rust_sdk_registers_and_answers_color_decorations() {
     let Some(executable) = std::env::var_os("LITHE_PLUGIN_SDK_RUST_SAMPLE") else {
         return;

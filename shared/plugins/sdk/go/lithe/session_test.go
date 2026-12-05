@@ -40,6 +40,35 @@ func TestNegotiatesVersionZeroAndListsTheFunctions(t *testing.T) {
 	}
 }
 
+func TestReadyCanQueryTheHostAfterEarlyDiagnostics(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	handle := backend.Handle()
+	backend.OnInitialize(func(*lithe.Initialize) error {
+		return handle.Diagnostics().Degraded("initialize", "fixture_early")
+	})
+	done := make(chan json.RawMessage, 1)
+	backend.OnReady(func() error {
+		contexts, err := handle.Host().Workspace().ListContexts()
+		done <- contexts
+		return err
+	})
+	host := startHost(t, backend)
+	defer host.close()
+	host.request(1, "initialize", map[string]any{})
+	eq(t, at(host.next(), "error", "code"), `-32600`)
+	host.initialize([]any{0})
+	eq(t, at(host.next(), "params", "code"), `"fixture_early"`)
+	query := host.next()
+	eq(t, query["method"], `"lithe/host/workspace/listContexts"`)
+	host.reply(query, map[string]any{"revision": 17, "contexts": []any{}})
+	select {
+	case contexts := <-done:
+		eq(t, decode(contexts)["revision"], `17`)
+	case <-time.After(5 * time.Second):
+		t.Fatal("ready callback did not receive its host reply")
+	}
+}
+
 func TestAHostWithoutPluginFunctionsGetsNoFunctions(t *testing.T) {
 	host := startHost(t, echoBackend(t))
 	eq(t, at(host.initialize(nil), "capabilities"), `{"experimental": {"litheLogging": {"version": 0}}}`)

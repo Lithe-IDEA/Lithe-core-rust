@@ -205,6 +205,7 @@ stderr fallback and no plugin-owned file writer.
 | `onContextsChanged(handler)` | `lithe/host/workspace/didChangeContexts` with its `{ revision }`. |
 | `onHostNotification(method, handler)` | A `lithe/host/*` notification a later host adds. The three this SDK routes itself are reserved. |
 | `onAgentSessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |
+| `onReady(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `onInitialize(hook)`, `onShutdown(hook)` | Lifecycle hooks. `onInitialize` receives the `initialize` params and what was negotiated. |
 | `onRequest(method, handler)`, `onNotification(method, handler)` | Ordinary LSP methods. Lifecycle and `lithe/*` methods are reserved. |
 | `sendRequest`, `sendNotification` | Ordinary LSP messages to the host. `lithe/*` methods are reserved. |

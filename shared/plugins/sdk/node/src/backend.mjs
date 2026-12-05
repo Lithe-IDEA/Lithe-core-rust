@@ -98,6 +98,7 @@ class Backend {
   #agentSessions = new Map();
   #channel;
   #initializeHooks = [];
+  #readyHooks = [];
   #shutdownHooks = [];
   /** `idle` → `listening` → `initializing` → `ready` → `shuttingDown` → `exited`. */
   #phase = 'idle';
@@ -355,6 +356,12 @@ class Backend {
     return this;
   }
 
+  /** Runs once after the initialize answer and early logs. May await host requests. */
+  onReady(hook) {
+    this.#readyHooks.push(hook);
+    return this;
+  }
+
   /** Runs on `shutdown`, after running calls were cancelled. */
   onShutdown(hook) {
     this.#shutdownHooks.push(hook);
@@ -462,6 +469,7 @@ class Backend {
     if (output === process.stdout) redirectConsole(errorOutput);
 
     return new Promise((resolve) => {
+      const onOutputError = () => this.#finish(1);
       this.#finish = (code) => {
         if (this.#phase === 'exited') return;
         this.#phase = 'exited';
@@ -476,6 +484,8 @@ class Backend {
         // Sessions still open get no further notifications.
         this.#agentSessions.clear();
         input.off?.('data', onData);
+        // A write can fail just before input EOF and emit its error on the next tick.
+        if (!output.errored) output.off?.('error', onOutputError);
         resolve(code);
         exit?.(code);
       };
@@ -495,6 +505,7 @@ class Backend {
       input.on('data', onData);
       input.once('end', () => this.#finish(this.#phase === 'shuttingDown' ? 0 : 1));
       input.once('error', () => this.#finish(1));
+      output.once?.('error', onOutputError);
     });
   }
 
@@ -757,13 +768,25 @@ class Backend {
         functions: this.functionIDs.map((functionID) => ({ id: functionID })),
       };
     }
+    const early = this.#earlyDiagnostics.splice(0);
+    const ready = this.#readyHooks.length ? (error) => {
+      if (error) return;
+      for (const hook of this.#readyHooks) {
+        Promise.resolve().then(() => {
+          if (this.#phase === 'ready') return hook();
+        }).catch(failure => this.#diagnostics().terminal('notification', { code: failureKind(failure) }, 0));
+      }
+    } : undefined;
     this.#phase = 'ready';
-    this.#respond(id, {
+    const answered = this.#respond(id, {
       capabilities: { ...this.#capabilities, experimental },
       serverInfo: { name: this.#name, ...(this.#version ? { version: this.#version } : {}) },
-    });
+    }, undefined, early.length ? undefined : ready);
     this.#loggingReady = true;
-    for (const params of this.#earlyDiagnostics.splice(0)) this.#write({ jsonrpc: '2.0', method: 'lithe/log', params });
+    early.forEach((params, index) => {
+      this.#write({ jsonrpc: '2.0', method: 'lithe/log', params },
+        answered && index === early.length - 1 ? ready : undefined);
+    });
   }
 
   async #shutdown(id) {
@@ -1040,10 +1063,11 @@ class Backend {
     for (const call of this.#incoming.values()) call.controller.abort();
   }
 
-  #respond(id, result, error) {
+  #respond(id, result, error, written) {
     if (this.#phase === 'exited') return;
     try {
-      this.#write(error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result: result ?? null });
+      this.#write(error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result: result ?? null }, written);
+      return true;
     } catch (failure) {
       // A result JSON cannot encode, such as a BigInt or a cycle, must not
       // become an unhandled rejection that ends the whole session.
@@ -1052,9 +1076,9 @@ class Backend {
     }
   }
 
-  #write(message) {
+  #write(message, written) {
     if (!this.#output || this.#phase === 'exited') return;
-    this.#output.write(encodeFrame(message));
+    this.#output.write(encodeFrame(message), written);
   }
 }
 

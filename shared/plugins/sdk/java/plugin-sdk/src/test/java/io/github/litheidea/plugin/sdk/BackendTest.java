@@ -533,6 +533,29 @@ class BackendTest {
     }
 
     @Test
+    void readyCanQueryTheHostAfterEarlyDiagnostics() throws Exception {
+        Backend backend = Backend.create(null, null);
+        CompletableFuture<Object> done = new CompletableFuture<>();
+        backend.onInitialize((params, negotiated) -> backend.diagnostics().degraded("initialize", "fixture_early"));
+        backend.onReady(() -> done.complete(backend.host().workspace().listContexts()
+                .get(TestHost.WAIT_MILLIS, TimeUnit.MILLISECONDS)));
+        TestHost host = new TestHost(backend);
+        try {
+            assertNotNull(host.request("initialize", map()).get("error"));
+            Map<String, Object> answer = host.initialize();
+            Map<String, Object> query = host.waitFor(m -> "lithe/host/workspace/listContexts".equals(m.get("method")), "ready query");
+            List<Map<String, Object>> messages = host.messages();
+            assertEquals(answer, messages.get(1));
+            assertEquals("lithe/log", messages.get(2).get("method"));
+            assertEquals(query, messages.get(3));
+            host.send(map("id", query.get("id"), "result", map("revision", 17, "contexts", Collections.emptyList())));
+            assertEquals(17L, object(done.get(TestHost.WAIT_MILLIS, TimeUnit.MILLISECONDS)).get("revision"));
+        } finally {
+            host.close();
+        }
+    }
+
+    @Test
     void registeringFromAnInitializeHookJoinsTheInitialListWithoutARequest() {
         Backend backend = Backend.create(null, null).function("a.one", (params, context) -> 1);
         backend.onInitialize((params, negotiated) -> {

@@ -394,6 +394,7 @@ fallback and no plugin-owned file writer.
 | `backend.function(id, handler)` | Declares a function offered in `initialize`. |
 | `backend.view(id, handler)` | Declares a view function; see [Plugin views](#plugin-views). |
 | `backend.on_initialize(hook)` | Runs before the `initialize` answer with an `Initialize`: the host's `params()`, `functions_version()` (`Some(0)` when the host offered `litheFunctions`, otherwise `None`), `root_path()` (the plugin's `${stateDir}`), and `function(id, handler)` to add functions that depend on state found at startup. An error refuses `initialize`. |
+| `backend.on_ready(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `backend.on_shutdown(hook)` | Runs on `shutdown`, after running calls were cancelled. |
 | `backend.handle()` | A clonable `BackendHandle` for other threads. |
 | `backend.listen()` | Serves stdio until `exit` or the end of input and returns the exit code: `0` after `shutdown` and `exit`, `1` otherwise. |

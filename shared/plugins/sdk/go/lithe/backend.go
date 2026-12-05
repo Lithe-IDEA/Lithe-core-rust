@@ -240,6 +240,7 @@ type Backend struct {
 	version           string
 	hasVersion        bool
 	initializeHooks   []func(*Initialize) error
+	readyHooks        []func() error
 	shutdownHooks     []func()
 	commands          map[string]CommandHandler
 	contextsChanged   NotificationHandler
@@ -344,6 +345,12 @@ func (b *Backend) KeymapImportProvider(id string, handler KeymapImportHandler) e
 // a handler's.
 func (b *Backend) OnInitialize(hook func(*Initialize) error) {
 	b.initializeHooks = append(b.initializeHooks, hook)
+}
+
+// OnReady runs hook once on a worker after the initialize answer and early logs.
+// The hook may call negotiated host services through the backend handle.
+func (b *Backend) OnReady(hook func() error) {
+	b.readyHooks = append(b.readyHooks, hook)
 }
 
 // OnShutdown runs hook on shutdown, after running calls were cancelled.
@@ -652,6 +659,17 @@ func (b *Backend) initialize(id, params any) {
 	s.mu.Unlock()
 	for _, params := range early {
 		s.write(map[string]any{"jsonrpc": "2.0", "method": methodLog, "params": params})
+	}
+	for _, hook := range b.readyHooks {
+		s.notifyHandler(func() error {
+			s.outputMu.Lock()
+			writable := s.output != nil
+			s.outputMu.Unlock()
+			if writable && s.currentPhase() == phaseReady {
+				return hook()
+			}
+			return nil
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import {
 } from '@lithe/plugin-sdk';
 
 const backend = createBackend();
+backend.onReady(async () => { await backend.host.workspace.listContexts(); });
 const version: number | null = backend.functionsVersion;
 void version;
 

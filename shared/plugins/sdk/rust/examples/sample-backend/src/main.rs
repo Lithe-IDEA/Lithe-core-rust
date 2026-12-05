@@ -42,6 +42,15 @@ fn main() {
         .version(env!("CARGO_PKG_VERSION"))
         .toolchain_provider_version(ToolchainProviderVersion::V1);
 
+    if std::env::var_os("LITHE_SDK_TEST_READY").is_some() {
+        let handle = backend.handle();
+        backend.on_ready(move || {
+            let listed = handle.host().workspace().list_contexts()?;
+            handle.register_function("fixture.ready", move |_, _| Ok(listed.clone()))?;
+            Ok(())
+        });
+    }
+
     // Exercised only when the Core end-to-end harness offers this provider.
     backend.keymap_import_provider("fixture", |snapshot, context| {
         let files = snapshot.list_inputs(context.host())?;

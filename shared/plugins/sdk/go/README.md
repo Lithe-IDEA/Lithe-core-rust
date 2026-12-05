@@ -200,6 +200,7 @@ fallback and no plugin-owned file writer.
 | `backend.Function(id, handler)` | Declares a function offered in `initialize`. |
 | `backend.View(id, handler)` | Declares a view function; see [Plugin views](#plugin-views). |
 | `backend.OnInitialize(hook)` | Runs before the `initialize` answer with an `*Initialize`: the host's `Params()`, `FunctionsVersion()` (`0, true` when the host offered `litheFunctions`), `RootPath()` (the plugin's `${stateDir}`), and `Function(id, handler)` to add functions that depend on state found at startup. An error refuses `initialize`. |
+| `backend.OnReady(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `backend.OnShutdown(hook)` | Runs on `shutdown`, after running calls were cancelled. |
 | `backend.Handle()` | A `*BackendHandle` for other goroutines. |
 | `backend.Listen()` | Serves stdio until `exit` or the end of input and returns the exit code: `0` after `shutdown` and `exit`, `1` otherwise. |

@@ -39,6 +39,33 @@ fn negotiates_version_zero_and_lists_the_functions() {
 }
 
 #[test]
+fn ready_can_query_the_host_after_early_diagnostics() {
+    let mut backend = Backend::new("test-backend");
+    let diagnostics = backend.handle().diagnostics();
+    backend.on_initialize(move |_| {
+        diagnostics.degraded("initialize", "fixture_early", None)?;
+        Ok(())
+    });
+    let handle = backend.handle();
+    let (done, result) = mpsc::channel();
+    backend.on_ready(move || {
+        let contexts = handle.host().workspace().list_contexts()?;
+        done.send(contexts).unwrap();
+        Ok(())
+    });
+    let mut host = Host::start(backend);
+    host.request(1, "initialize", json!({}));
+    assert!(host.next()["error"].is_object());
+    host.initialize(json!([0]));
+    assert_eq!(host.next()["params"]["code"], "fixture_early");
+    let query = host.next();
+    assert_eq!(query["method"], "lithe/host/workspace/listContexts");
+    host.send(json!({"jsonrpc":"2.0","id":query["id"],"result":{"revision":17,"contexts":[]}}));
+    assert_eq!(result.recv_timeout(WAIT).unwrap()["revision"], 17);
+    host.close();
+}
+
+#[test]
 fn a_host_without_plugin_functions_gets_no_functions() {
     let mut host = Host::start(echo_backend());
     assert_eq!(

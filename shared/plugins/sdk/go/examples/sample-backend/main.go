@@ -47,6 +47,19 @@ func main() {
 	}
 	backend := lithe.NewBackend("sample-backend").Version(version)
 
+	if os.Getenv("LITHE_SDK_TEST_READY") != "" {
+		handle := backend.Handle()
+		backend.OnReady(func() error {
+			listed, err := handle.Host().Workspace().ListContexts()
+			if err != nil {
+				return err
+			}
+			return handle.RegisterFunction("fixture.ready", func(json.RawMessage, *lithe.Context) (any, error) {
+				return listed, nil
+			})
+		})
+	}
+
 	// A generic request supports new provider options without an SDK wrapper.
 	must(backend.Function("fixture.colors", func(params json.RawMessage, call *lithe.Context) (any, error) {
 		var value map[string]json.RawMessage

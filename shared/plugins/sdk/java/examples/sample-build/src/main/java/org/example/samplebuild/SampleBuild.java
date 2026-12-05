@@ -65,6 +65,12 @@ public final class SampleBuild {
             return object("bindings", java.util.Collections.singletonList(object("commandID", "find-next", "keys",
                     java.util.Collections.singletonList(object("key", "f3", "modifiers", java.util.Collections.emptyList())))));
         });
+        if (System.getenv("LITHE_SDK_TEST_READY") != null) {
+            backend.onReady(() -> {
+                Object listed = backend.host().workspace().listContexts().get();
+                backend.registerFunction("fixture.ready", (params, context) -> listed).get();
+            });
+        }
         backend.onInitialize((params, negotiated) -> {
             // `Paths.get(URI)` accepts the trailing slash a directory URI may carry.
             workspaceRoot = Paths.get(URI.create((String) params.get("rootUri"))).toAbsolutePath().normalize();

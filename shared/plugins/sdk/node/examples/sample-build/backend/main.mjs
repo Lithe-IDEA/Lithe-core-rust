@@ -38,6 +38,13 @@ backend.keymapImportProvider('fixture', async (snapshot) => {
 let workspaceRoot;
 let store;
 
+if (process.env.LITHE_SDK_TEST_READY) {
+  backend.onReady(async () => {
+    const listed = await backend.host.workspace.listContexts();
+    await backend.registerFunction('fixture.ready', () => listed);
+  });
+}
+
 backend.onInitialize(async ({ params }) => {
   // Hosts may send a directory URI with a trailing slash (macOS does);
   // `resolve` drops it so `inside` compares like paths.

@@ -985,6 +985,8 @@ export interface Backend {
   onAgentSessions(start: (start: AgentSessionStart, session: AgentSessionHandle) => AgentSession | Promise<AgentSession>): Backend;
   /** Handles a `lithe/host/*` notification a later host adds. */
   onHostNotification(method: string, handler: (params: JsonObject) => unknown): Backend;
+  /** Runs once after the initialize answer and early logs. May await host requests. */
+  onReady(hook: () => unknown): Backend;
   onInitialize(hook: (event: { params: JsonObject; negotiated: Negotiated }) => unknown): Backend;
   onShutdown(hook: () => unknown): Backend;
   sendRequest(method: string, params?: unknown): Promise<unknown>;

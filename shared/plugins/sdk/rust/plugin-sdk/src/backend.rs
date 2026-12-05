@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 type Handler = Arc<dyn Fn(Value, &Context) -> Result<Value, FunctionError> + Send + Sync>;
 type BuildHandler = Arc<dyn Fn(Value, &BuildContext) -> Result<Value, FunctionError> + Send + Sync>;
 type InitializeHook = Box<dyn FnMut(&mut Initialize) -> Result<(), FunctionError> + Send>;
+type ReadyHook = Box<dyn FnOnce() -> Result<(), FunctionError> + Send>;
 type ShutdownHook = Box<dyn FnMut() + Send>;
 type CommandHandler =
     Arc<dyn Fn(&str, Option<WorkspaceContext>) -> Result<(), FunctionError> + Send + Sync>;
@@ -163,6 +164,7 @@ pub struct Backend {
     shared: Arc<Shared>,
     version: Option<String>,
     initialize_hooks: Vec<InitializeHook>,
+    ready_hooks: Vec<ReadyHook>,
     shutdown_hooks: Vec<ShutdownHook>,
     commands: HashMap<String, CommandHandler>,
     contexts_changed: Option<NotificationHandler>,
@@ -206,6 +208,7 @@ impl Backend {
             }),
             version: None,
             initialize_hooks: Vec::new(),
+            ready_hooks: Vec::new(),
             shutdown_hooks: Vec::new(),
             commands: HashMap::new(),
             contexts_changed: None,
@@ -468,6 +471,16 @@ impl Backend {
         F: FnMut(&mut Initialize) -> Result<(), FunctionError> + Send + 'static,
     {
         self.initialize_hooks.push(Box::new(hook));
+        self
+    }
+
+    /// Runs once off the reader thread after the initialize answer and early logs.
+    /// The hook can call negotiated host services through a captured backend handle.
+    pub fn on_ready<F>(&mut self, hook: F) -> &mut Self
+    where
+        F: FnOnce() -> Result<(), FunctionError> + Send + 'static,
+    {
+        self.ready_hooks.push(Box::new(hook));
         self
     }
 
@@ -960,6 +973,15 @@ impl Backend {
         for params in early {
             self.shared
                 .write(&json!({"jsonrpc":"2.0", "method":"lithe/log", "params":params}));
+        }
+        for hook in self.ready_hooks.drain(..) {
+            let shared = Arc::clone(&self.shared);
+            self.shared.notify_handler("ready", move || {
+                if shared.phase() == Phase::Ready && lock(&shared.output).is_some() {
+                    hook()?;
+                }
+                Ok(())
+            });
         }
     }
 

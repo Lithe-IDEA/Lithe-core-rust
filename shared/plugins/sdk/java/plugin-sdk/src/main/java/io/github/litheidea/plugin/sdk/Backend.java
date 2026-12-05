@@ -159,6 +159,12 @@ public final class Backend {
         void run(Map<String, Object> params, Negotiated negotiated) throws Exception;
     }
 
+    /** Runs once after the initialize answer and buffered diagnostics. */
+    @FunctionalInterface
+    public interface ReadyHook {
+        void run() throws Exception;
+    }
+
     /** Runs on {@code shutdown}, after running calls were cancelled. */
     @FunctionalInterface
     public interface ShutdownHook {
@@ -230,6 +236,7 @@ public final class Backend {
     private final Map<String, NotificationHandler> hostNotificationHandlers = new HashMap<>();
     private final AgentSessions agentSessions = new AgentSessions(this);
     private NotificationHandler contextsHandler;
+    private final List<ReadyHook> readyHooks = new ArrayList<>();
     private final List<InitializeHook> initializeHooks = new ArrayList<>();
     private final List<ShutdownHook> shutdownHooks = new ArrayList<>();
     /** Host requests being handled, by JSON-RPC ID. */
@@ -501,6 +508,14 @@ public final class Backend {
     public Backend onInitialize(InitializeHook hook) {
         synchronized (lock) {
             initializeHooks.add(hook);
+        }
+        return this;
+    }
+
+    /** Runs off the reader thread, so a hook can wait for a negotiated host request. */
+    public Backend onReady(ReadyHook hook) {
+        synchronized (lock) {
+            readyHooks.add(hook);
         }
         return this;
     }
@@ -899,6 +914,7 @@ public final class Backend {
                 respond(id, null, toResponseError(failure, null));
                 return;
             }
+            List<ReadyHook> ready;
             synchronized (lock) {
                 // A shutdown or exit that arrived while a hook ran ended the
                 // session; finishing initialize must not reopen it.
@@ -948,11 +964,21 @@ public final class Backend {
                 Map<String, Object> result = singleton("capabilities", answered);
                 result.put("serverInfo", serverInfo);
                 phase = Phase.READY;
-                respond(id, result, null);
+                if (!respond(id, result, null)) return;
                 loggingReady = true;
                 List<Map<String, Object>> early = new ArrayList<>(earlyDiagnostics);
                 earlyDiagnostics.clear();
                 for (Map<String, Object> fact : early) logFact(fact);
+                ready = new ArrayList<>(readyHooks);
+            }
+            // Initialization already runs on the executor. Keep the reader and state lock free.
+            for (ReadyHook hook : ready) {
+                if (phase != Phase.READY || output == null) return;
+                try {
+                    hook.run();
+                } catch (Throwable failure) {
+                    diagnostics().terminal("notification", failure, System.nanoTime());
+                }
             }
         });
     }
@@ -1314,9 +1340,9 @@ public final class Backend {
         executor.shutdown();
     }
 
-    private void respond(Object id, Object result, Map<String, Object> error) {
+    private boolean respond(Object id, Object result, Map<String, Object> error) {
         if (phase == Phase.EXITED) {
-            return;
+            return false;
         }
         Map<String, Object> message = message(id, null);
         if (error != null) {
@@ -1326,12 +1352,14 @@ public final class Backend {
         }
         try {
             writeEncoded(Framing.encode(message));
+            return output != null;
         } catch (Json.JsonException failure) {
             // A result JSON cannot encode must not end the session.
             diagnostics().terminal("result-encoding", failure, System.nanoTime());
             Map<String, Object> fallback = message(id, null);
             fallback.put("error", toResponseError(failure, null));
             write(fallback);
+            return false;
         }
     }
 
@@ -1350,7 +1378,7 @@ public final class Backend {
                 stream.flush();
             } catch (IOException error) {
                 // The host closed the pipe; the input side ends the session.
-                // The closed protocol pipe leaves the host owning the terminal process fact.
+                output = null;
             }
         }
     }
