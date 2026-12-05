@@ -384,11 +384,28 @@ pub(crate) fn read_searchable_text_limit(path: &Path, limit: u64) -> Option<Stri
 /// Captures the exact bounded bytes used for a replacement preview identity.
 pub(crate) fn read_searchable_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > limit {
+    if !metadata.is_file() {
+        return None;
+    }
+    read_searchable_bytes_of_length(path, metadata.len(), limit)
+}
+
+/// [`read_searchable_text_limit`] for a regular file the caller has just found to be `length`
+/// bytes long, which is not asked for again.
+pub(crate) fn read_searchable_text_of_length(
+    path: &Path,
+    length: u64,
+    limit: u64,
+) -> Option<String> {
+    read_searchable_bytes_of_length(path, length, limit).and_then(searchable_bytes_text)
+}
+
+fn read_searchable_bytes_of_length(path: &Path, length: u64, limit: u64) -> Option<Vec<u8>> {
+    if length > limit {
         return None;
     }
     use std::io::Read;
-    let mut bytes = Vec::with_capacity(metadata.len().min(limit) as usize);
+    let mut bytes = Vec::with_capacity(length as usize);
     fs::File::open(path)
         .ok()?
         .take(limit + 1)

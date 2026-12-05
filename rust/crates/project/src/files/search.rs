@@ -293,6 +293,7 @@ pub(crate) fn search_with_index(
     if page.is_some() {
         candidates.sort_by_key(|id| index.file(*id).map(|file| file.path.as_str()));
     }
+    let folders = ScannedFolders::default();
     // The content matches of one file in line order, at most `cap` of them.
     let scan = |id: u32, cap: usize| -> Result<Vec<SearchMatch>, CoreError> {
         let mut found = Vec::new();
@@ -307,7 +308,7 @@ pub(crate) fn search_with_index(
         {
             return Ok(found);
         }
-        let Ok(file) = safe_relative_path(root, path) else {
+        let Some((file, length)) = folders.file(root, path) else {
             return Ok(found);
         };
         let text = request
@@ -317,10 +318,11 @@ pub(crate) fn search_with_index(
             .or_else(|| aliases.get(&file).copied())
             .map(str::to_owned)
             .or_else(|| {
-                read_searchable_text_limit(
-                    &file,
-                    request.max_file_bytes.unwrap_or(MAX_SEARCH_FILE_SIZE),
-                )
+                let limit = request.max_file_bytes.unwrap_or(MAX_SEARCH_FILE_SIZE);
+                match length {
+                    Some(length) => read_searchable_text_of_length(&file, length, limit),
+                    None => read_searchable_text_limit(&file, limit),
+                }
             });
         let Some(text) = text else {
             return Ok(found);
@@ -547,4 +549,127 @@ pub fn invalidate_search_index(request: SearchIndexRequest) -> Result<(), CoreEr
         .unwrap_or(requested_root);
     search_index::invalidate_root(&root);
     Ok(())
+}
+
+/// Where the folders of the files a content search reads are on disk, each looked up once.
+///
+/// A file is read at its canonical path, which must be inside the workspace. Asking the system
+/// for it once per file costs several calls per file, which is most of the time of a search
+/// that reads thousands of small files. The canonical path of a regular file is its name in the
+/// canonical path of its folder, so the folder is asked once and the file once, for what kind
+/// of entry it is and how long. A link, and anything else that is no regular file, is asked
+/// the long way.
+#[derive(Default)]
+struct ScannedFolders(std::sync::Mutex<HashMap<String, Option<PathBuf>>>);
+
+impl ScannedFolders {
+    /// The canonical path of the workspace file `path`, and its length when the file is a
+    /// regular file whose length is known. `None` when the file cannot be read or is outside
+    /// the workspace.
+    fn file(&self, root: &Path, path: &str) -> Option<(PathBuf, Option<u64>)> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let known = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(folder)
+            .cloned();
+        let canonical = match known {
+            Some(canonical) => canonical,
+            None => {
+                let canonical = if folder.is_empty() {
+                    fs::canonicalize(root)
+                        .ok()
+                        .filter(|found| found.starts_with(root))
+                } else {
+                    safe_relative_path(root, folder).ok()
+                };
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(folder.to_string(), canonical.clone());
+                canonical
+            }
+        };
+        if let Some(folder) = canonical {
+            let file = folder.join(name);
+            if let Some(metadata) = fs::symlink_metadata(&file)
+                .ok()
+                .filter(|metadata| metadata.is_file())
+            {
+                return Some((file, Some(metadata.len())));
+            }
+        }
+        safe_relative_path(root, path).ok().map(|file| (file, None))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod scanned_folders_tests {
+    use super::*;
+
+    /// A file found through its folder is the file `safe_relative_path` finds, whether it is a
+    /// regular file, a link, inside a linked folder, missing, or outside the workspace.
+    #[test]
+    fn a_file_found_through_its_folder_is_the_one_found_on_its_own() {
+        let base = crate::test_support::temporary_root("scanned-folders");
+        std::fs::create_dir_all(base.join("root/in/deep")).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        let base = base.canonicalize().unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+        let root = base.join("root");
+        std::fs::write(root.join("top.txt"), "top").unwrap();
+        std::fs::write(root.join("in/plain.txt"), "plain!").unwrap();
+        std::fs::write(root.join("in/deep/far.txt"), "").unwrap();
+        std::fs::write(base.join("outside/secret.txt"), "secret").unwrap();
+        let link = std::os::unix::fs::symlink;
+        link(root.join("in/plain.txt"), root.join("in/inside-link.txt")).unwrap();
+        link(
+            base.join("outside/secret.txt"),
+            root.join("in/outside-link.txt"),
+        )
+        .unwrap();
+        link(base.join("outside"), root.join("linked-out")).unwrap();
+        link(root.join("in/deep"), root.join("linked-in")).unwrap();
+        link(root.join("in/missing.txt"), root.join("in/broken-link.txt")).unwrap();
+
+        let folders = ScannedFolders::default();
+        for (path, length) in [
+            ("top.txt", Some(3)),
+            ("in/plain.txt", Some(6)),
+            ("in/deep/far.txt", Some(0)),
+            // A file in a linked folder is a regular file of the folder the link leads to.
+            ("linked-in/far.txt", Some(0)),
+            ("in/inside-link.txt", None),
+            ("in/outside-link.txt", None),
+            ("in/broken-link.txt", None),
+            ("in/missing.txt", None),
+            ("in/deep", None),
+            ("linked-out/secret.txt", None),
+            ("missing/file.txt", None),
+        ] {
+            // Twice: the second time the folder is known.
+            for _ in 0..2 {
+                let found = folders.file(&root, path);
+                assert_eq!(
+                    found.as_ref().map(|(file, _)| file.clone()),
+                    safe_relative_path(&root, path).ok(),
+                    "{path}"
+                );
+                assert_eq!(found.and_then(|(_, length)| length), length, "{path}");
+            }
+        }
+        assert!(folders.file(&root, "in/outside-link.txt").is_none());
+        assert!(folders.file(&root, "linked-out/secret.txt").is_none());
+        assert_eq!(
+            folders.file(&root, "linked-in/far.txt").unwrap().0,
+            root.join("in/deep/far.txt")
+        );
+    }
 }
