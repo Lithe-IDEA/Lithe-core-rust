@@ -2864,6 +2864,85 @@ fn wait_events_errors_after_terminal_state_events_are_drained() {
 }
 
 #[test]
+fn wait_events_wakes_promptly_when_cancelled() {
+    let mut harness = Harness::ready();
+    harness.poll();
+    let session = harness.session();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    let operation_id = "wait-events-cancel-regression".to_string();
+    let waiter = thread::spawn({
+        let session = Arc::clone(&session);
+        let operation_id = operation_id.clone();
+        move || {
+            let _scope = lithe_protocol::cancellation::Scope::begin(Some(operation_id), None);
+            let mut signalled = false;
+            let result = session.wait_events_before_wait(Duration::from_secs(5), || {
+                if !signalled {
+                    signalled = true;
+                    let _ = entered_tx.send(());
+                }
+            });
+            let _ = done_tx.send(());
+            result
+        }
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("waiter should reach the condvar wait");
+    // `on_wait` runs while `state` is locked; reacquiring the lock proves the
+    // waiter has entered `Condvar::wait_timeout`.
+    drop(
+        session
+            .lock_state()
+            .expect("session state lock should be acquirable while waiter sleeps"),
+    );
+
+    let cancelled_at = Instant::now();
+    assert!(
+        lithe_protocol::cancellation::cancel(&operation_id),
+        "cancellation scope should be registered while waiter sleeps"
+    );
+    if done_rx.recv_timeout(Duration::from_secs(1)).is_err() {
+        let _ = session.stop();
+        let _ = waiter.join();
+        panic!(
+            "wait_events stayed blocked after cancellation for {:?}",
+            cancelled_at.elapsed()
+        );
+    }
+
+    let elapsed = cancelled_at.elapsed();
+    let error = waiter
+        .join()
+        .expect("waiter thread should finish cleanly")
+        .expect_err("cancelled wait_events must return an error");
+    assert!(matches!(error.code, ErrorCode::Cancelled));
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "cancelled wait_events took {elapsed:?}, expected < 1s"
+    );
+}
+
+#[test]
+fn wait_events_waits_full_timeout_across_poll_slices_when_empty() {
+    let mut harness = Harness::ready();
+    harness.poll();
+    let started = Instant::now();
+    let events = harness
+        .session()
+        .wait_events(Duration::from_millis(250))
+        .expect("waiting across poll slices should succeed");
+    assert!(events.is_empty());
+    assert!(
+        started.elapsed() >= Duration::from_millis(200),
+        "wait_events returned early after {:?} instead of waiting full timeout",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn provider_debug_preparation_retains_progress() {
     let mut harness = plugin_backend(json!({"litheBuild":{"version":0}}));
     let operation = build_request(&harness, "lithe/build/prepareDebug", json!({}), None).unwrap();

@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// Caps each condvar wait inside `wait_events` so cooperative cancellation
+/// wakes a blocked caller promptly instead of waiting out a multi-second timeout.
+const WAIT_EVENTS_CANCEL_POLL_SLICE: Duration = Duration::from_millis(100);
+
 impl RuntimeSession {
     pub(crate) fn stop(&self) -> Result<(), CoreError> {
         let outbound_order = self.lock_outbound_order()?;
@@ -75,6 +79,14 @@ impl RuntimeSession {
     }
 
     pub(crate) fn wait_events(&self, timeout: Duration) -> Result<Vec<LspRuntimeEvent>, CoreError> {
+        self.wait_events_before_wait(timeout, || {})
+    }
+
+    pub(crate) fn wait_events_before_wait(
+        &self,
+        timeout: Duration,
+        mut on_wait: impl FnMut(),
+    ) -> Result<Vec<LspRuntimeEvent>, CoreError> {
         let mut state = self.lock_state()?;
         let deadline = Instant::now() + timeout;
         loop {
@@ -102,19 +114,21 @@ impl RuntimeSession {
             if remaining.is_zero() {
                 return Ok(Vec::new());
             }
-            let (guard, wait_result) =
-                self.event_signal
-                    .wait_timeout(state, remaining)
-                    .map_err(|_| {
-                        CoreError::new(
-                            ErrorCode::Unknown,
-                            "Language-server event wait lock was poisoned.",
-                        )
-                    })?;
-            state = guard;
-            if wait_result.timed_out() && state.events.is_empty() {
-                return Ok(Vec::new());
-            }
+            on_wait();
+            // Sleep in bounded slices rather than the full remaining timeout so
+            // cooperative cancellation is checked on each wake. A timed-out slice
+            // must loop back to check `remaining` rather than returning early.
+            let slice = remaining.min(WAIT_EVENTS_CANCEL_POLL_SLICE);
+            state = self
+                .event_signal
+                .wait_timeout(state, slice)
+                .map_err(|_| {
+                    CoreError::new(
+                        ErrorCode::Unknown,
+                        "Language-server event wait lock was poisoned.",
+                    )
+                })?
+                .0;
         }
     }
 
