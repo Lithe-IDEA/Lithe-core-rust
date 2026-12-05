@@ -200,9 +200,15 @@ pub fn simplify_verbatim_path(path: PathBuf, platform: Platform) -> PathBuf {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC/"));
     let (ordinary, prefix_len, skip) = if unc {
         let rest = &verbatim[4..];
-        let mut parts = rest.split('/').filter(|part| !part.is_empty());
-        // UNC paths need both a server and a share name before local components.
-        if parts.next().is_none() || parts.next().is_none() {
+        let mut parts = rest.split('/');
+        let valid_unc = parts
+            .next()
+            .is_some_and(|server| !matches!(server, "" | "." | ".."))
+            && parts
+                .next()
+                .is_some_and(|share| !matches!(share, "" | "." | ".."));
+        // UNC paths need non-empty server and share names with no leading separator.
+        if !valid_unc {
             return path;
         }
         (rest, 8, 2)
@@ -486,6 +492,9 @@ mod tests {
             r"\\?\C:\work\.",
             r"\\?\Volume{fixture}\repo",
             r"\\?\UNC\server",
+            r"\\?\UNC\\server\share",
+            "//?/UNC//server/share",
+            r"\\?\UNC\server\\share",
             r"\\.\C:\work\repo",
         ] {
             for platform in Platform::ALL {

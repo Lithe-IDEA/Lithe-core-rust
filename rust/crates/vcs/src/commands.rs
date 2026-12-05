@@ -370,6 +370,9 @@ mod tests {
             r"\\?\C:\work\.",
             r"\\?\Volume{fixture}\repo",
             r"\\?\UNC\server",
+            r"\\?\UNC\\server\share",
+            "//?/UNC//server/share",
+            r"\\?\UNC\server\\share",
             r"\\.\C:\work\repo",
         ] {
             for platform in Platform::ALL {
