@@ -1092,7 +1092,7 @@ For `workspace.listDirectories`, `rust/fixtures/workspace/directory-listing-leav
 shows the difference between an unloaded child in its parent's listing and the empty
 `children` array returned when that same directory is listed directly.
 
-`workspace.projectTree.rows` accepts `{ nodes, selection?, top?, compact? }` and returns
+`workspace.projectTree.rows` accepts `{ nodes, selection?, top?, compact?, within? }` and returns
 `{ rows, selection, selectionMoved, topRow, targets, heads?, depths? }`. `nodes` are the project tree
 nodes the host loaded with `workspace.listDirectories`, in preorder, each
 `{ path, depth, open? }`: the first is the root `{ path: "", depth: 0 }`, and every
@@ -1130,6 +1130,27 @@ folder above or inside it, so hosts set it on folders whose row shows something
 of their own, such as a module root or a marked source root, as IntelliJ IDEA
 keeps them out of compact chains. Without `compact`, `folder`, `listed` and
 `alone` are ignored and `heads` and `depths` are absent.
+
+With `within: { level }`, `nodes` are one folder that shows and what is loaded
+below it, not the whole tree, and the answer is the rows of that folder and
+below. When a folder opens, closes or is listed, no row outside it changes, so a
+host sends what is below the folder and puts the rows it gets back in the place
+of the rows it had there; a request then costs what the folder holds, not what
+the tree holds. The first node is the folder, with the `depth` it has in the
+tree, and every other node is below it as in the whole tree; `rows` and `heads`
+are positions in these `nodes`. `level` is how deep the folder's row is indented,
+which a host reads from the `depths` of its last answer, or from the folder's
+`depth` without `compact`. With `compact`, the folder must be one the folder
+above does not share its row with, the head of its chain: what is below a folder
+never changes whether the folder above shares its row, so a host that sends the
+head of the changed folder's chain gets every row that changed. The selected
+path, the marks and the anchor that are neither the folder nor below it stay as
+sent, since nothing says whether they are loaded; `topRow` counts in the answer's
+rows and is `null` for a `top` outside the folder, whose row the host knows. A
+host asks for the whole tree when the changed folder does not show, when changes
+under more than one folder are pending, and when what makes a folder `alone`
+changed. A first node whose `depth` is 0 with a path or more with none, and a
+node that is not below the first one, return `invalid_request`.
 
 `workspace.repositories.repositories` is ordered with the containing workspace
 repository first when present, then repositories under the opened workspace by

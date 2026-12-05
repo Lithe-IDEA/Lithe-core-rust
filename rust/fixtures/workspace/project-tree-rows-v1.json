@@ -1,5 +1,5 @@
 {
-  "description": "workspace.projectTree.rows: the rows of the project tree from the nodes the host loaded, in preorder with their depth and whether each folder is open, and the selection kept on a row that shows. rows are positions in nodes; topRow is the row of the node named by top while it shows. Hosts list folders, keep focus, scrolling and painting, and ask once per change of shape, never per paint. With compact, a listed folder other than the root that holds nothing but one folder shares the row of that folder; heads gives each row's first folder, which decides whether the row is open, depths how deep each row is indented, and a selection or top on a folder of a chain goes to the chain's row.",
+  "description": "workspace.projectTree.rows: the rows of the project tree from the nodes the host loaded, in preorder with their depth and whether each folder is open, and the selection kept on a row that shows. rows are positions in nodes; topRow is the row of the node named by top while it shows. Hosts list folders, keep focus, scrolling and painting, and ask once per change of shape, never per paint. With compact, a listed folder other than the root that holds nothing but one folder shares the row of that folder; heads gives each row's first folder, which decides whether the row is open, depths how deep each row is indented, and a selection or top on a folder of a chain goes to the chain's row. With within, nodes are one folder that shows and what is loaded below it, with the depths they have in the tree, and the answer is the rows of that folder and below: level is how deep its row is indented, rows and heads are positions in these nodes, and the selection, marks and anchor outside the folder stay as sent.",
   "cases": [
     {
       "name": "a row shows when every folder above it is open",
@@ -899,6 +899,167 @@
         "topRow": null,
         "targets": []
       }
+    },
+    {
+      "name": "within answers with the rows of one folder and below, and keeps the selection, marks and anchor outside it",
+      "request": {
+        "nodes": [
+          {
+            "path": "a",
+            "depth": 1,
+            "open": true
+          },
+          {
+            "path": "a/x",
+            "depth": 2
+          },
+          {
+            "path": "a/y",
+            "depth": 2
+          },
+          {
+            "path": "a/y/z",
+            "depth": 3
+          }
+        ],
+        "selection": {
+          "selected": "b",
+          "marked": [
+            "a/gone",
+            "c"
+          ],
+          "anchor": "b/far"
+        },
+        "top": "a/x",
+        "within": {
+          "level": 1
+        }
+      },
+      "response": {
+        "rows": [
+          0,
+          1,
+          2
+        ],
+        "selection": {
+          "selected": "b",
+          "marked": [
+            "c"
+          ],
+          "anchor": "b/far"
+        },
+        "selectionMoved": false,
+        "topRow": 1,
+        "targets": [
+          "c"
+        ]
+      }
+    },
+    {
+      "name": "within moves a selection a closed folder inside it hides, and a top outside it has no row",
+      "request": {
+        "nodes": [
+          {
+            "path": "a",
+            "depth": 1,
+            "open": true
+          },
+          {
+            "path": "a/y",
+            "depth": 2
+          },
+          {
+            "path": "a/y/z",
+            "depth": 3
+          }
+        ],
+        "selection": {
+          "selected": "a/y/z",
+          "anchor": "a/gone"
+        },
+        "top": "b",
+        "within": {
+          "level": 1
+        }
+      },
+      "response": {
+        "rows": [
+          0,
+          1
+        ],
+        "selection": {
+          "selected": "a/y",
+          "marked": []
+        },
+        "selectionMoved": true,
+        "topRow": null,
+        "targets": []
+      }
+    },
+    {
+      "name": "within a compact chain's head, the chain takes the level the request gives and the rows inside one more",
+      "request": {
+        "nodes": [
+          {
+            "path": "src",
+            "depth": 1,
+            "open": true,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main",
+            "depth": 2,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java",
+            "depth": 3,
+            "folder": true,
+            "listed": true
+          },
+          {
+            "path": "src/main/java/A.java",
+            "depth": 4
+          },
+          {
+            "path": "src/main/java/B.java",
+            "depth": 4
+          }
+        ],
+        "selection": {
+          "selected": "src/main"
+        },
+        "compact": true,
+        "within": {
+          "level": 1
+        }
+      },
+      "response": {
+        "rows": [
+          2,
+          3,
+          4
+        ],
+        "selection": {
+          "selected": "src/main/java",
+          "marked": []
+        },
+        "selectionMoved": true,
+        "topRow": null,
+        "targets": [],
+        "heads": [
+          0,
+          3,
+          4
+        ],
+        "depths": [
+          1,
+          2,
+          2
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1067,6 +1228,40 @@
             "kind": "folder"
           }
         ]
+      }
+    },
+    {
+      "name": "within, the first node has the depth of its path",
+      "request": {
+        "nodes": [
+          {
+            "path": "a",
+            "depth": 0,
+            "open": true
+          }
+        ],
+        "within": {
+          "level": 0
+        }
+      }
+    },
+    {
+      "name": "within, a node at the depth of the first node is not below it",
+      "request": {
+        "nodes": [
+          {
+            "path": "a",
+            "depth": 1,
+            "open": true
+          },
+          {
+            "path": "b",
+            "depth": 1
+          }
+        ],
+        "within": {
+          "level": 1
+        }
       }
     }
   ]
