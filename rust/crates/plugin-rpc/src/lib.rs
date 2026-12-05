@@ -247,10 +247,6 @@ pub const WORKSPACE_RECENT_PROJECTS_EDIT: &str = "lithe/host/workspace/recentPro
 pub const WORKSPACE_RECENT_PROJECTS_SET_CAPACITY: &str =
     "lithe/host/workspace/recentProjects.setCapacity";
 
-/// Most paths one `recentProjects.edit` request may name across all operations,
-/// the same bound the recent-projects reducer enforces.
-pub(crate) const MAX_RECENT_PROJECT_EDIT_PATHS: usize = 1024;
-
 /// Largest unpinned retention capacity a `setCapacity` request may name.
 pub(crate) const MAX_RECENT_PROJECT_CAPACITY: usize = 200;
 
