@@ -9648,7 +9648,11 @@ Supported host IDs: `tool-window`, `plugin`, `database`, `services`, `terminal`,
 `search`, `refresh`, `run`, `debug`, `settings`, `add`, `remove`, `git`, `problems`.
 These IDs are public; bundled SVG paths remain implementation details.
 
-Custom SVG and PNG icons are relative to the plugin package root:
+Custom SVG and PNG icons are relative to the plugin package root. **Prefer SVG**:
+vector SVG icons are smaller, stay crisp at every display scale, and support
+`template` theme tinting. Use PNG only with `mode: "original"` when vector SVG
+cannot faithfully represent the artwork (for example, soft multi-color blurs or
+complex raster effects):
 
 ```json
 "icon": {
