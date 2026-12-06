@@ -249,7 +249,7 @@ fn append_history(directory: &Path, key: &str, bytes: Option<&[u8]>) -> io::Resu
     #[cfg(test)]
     crate::tests::check_backup_fault("history")?;
     let history = directory.join(HISTORY_DIRECTORY);
-    let path = HistoryStamp::next().path(&history, key, bytes.is_none());
+    let path = HistoryStamp::next(&history)?.path(&history, key, bytes.is_none());
     write_private(&path, bytes.unwrap_or_default())?;
     prune_history(&history);
     Ok(path)
@@ -265,13 +265,30 @@ struct HistoryStamp {
 }
 
 impl HistoryStamp {
-    fn next() -> Self {
+    /// Keep a new entry after the retained files, even across restarts or a clock correction.
+    fn next(history: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self {
-            millis: crate::now_ms().max(0),
+        let mut millis = crate::now_ms().max(0);
+        for entry in fs::read_dir(history)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(previous) = name
+                .to_str()
+                .and_then(|name| name.split_once('-'))
+                .filter(|(prefix, _)| prefix.len() == 16)
+                .and_then(|(prefix, _)| prefix.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            if previous >= millis && entry.file_type()?.is_file() {
+                millis = previous + 1;
+            }
+        }
+        Ok(Self {
+            millis,
             pid: std::process::id(),
             sequence: NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000,
-        }
+        })
     }
 
     fn path(&self, history: &Path, key: &str, absent: bool) -> PathBuf {
@@ -579,7 +596,7 @@ fn save_restore_history(
     } else {
         // A missing entry may never have been published, or other files' edits may have
         // evicted it. Give this overwrite a new slot in the agent's shared history.
-        let stamp = HistoryStamp::next();
+        let stamp = HistoryStamp::next(&history).map_err(|_| RestoreRefusal::Failed("history"))?;
         let cursor = Cursor {
             target: target.cursor_key.clone(),
             previous: target.current.clone(),

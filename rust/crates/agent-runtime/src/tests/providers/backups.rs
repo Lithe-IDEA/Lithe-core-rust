@@ -369,6 +369,52 @@ fn restore_preserves_a_replacement_directory_at_the_same_path() {
 }
 
 #[test]
+fn restore_and_subsequent_edits_keep_history_after_clock_rollback() {
+    let test = ProvidersTest::new(
+        "restore after clock rollback",
+        PROVIDER_GRANTS,
+        ALL_OPERATIONS,
+    );
+    test.write_config(sample_config());
+    let original = fs::read(test.config_file()).unwrap();
+    for n in 0..20 {
+        assert!(test.apply(json!({"op":"setModel", "model":format!("record-{n}")})));
+    }
+    let overwritten = fs::read(test.config_file()).unwrap();
+    let before = test.history();
+
+    // Move the existing entries one day ahead without changing the host clock or their order.
+    let history = test.agent_backups().join("history");
+    let mut names: Vec<_> = fs::read_dir(&history)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    let tomorrow = crate::now_ms() + 86_400_000;
+    for (n, name) in names.iter().enumerate() {
+        let (_, suffix) = name.to_str().unwrap().split_once('-').unwrap();
+        let millis = tomorrow + n as i64;
+        fs::rename(
+            history.join(name),
+            history.join(format!("{millis:016}-{suffix}")),
+        )
+        .unwrap();
+    }
+
+    test.restore(None);
+    assert_eq!(fs::read(test.config_file()).unwrap(), original);
+    assert_eq!(
+        test.history(),
+        [&before[1..], std::slice::from_ref(&overwritten)].concat()
+    );
+    assert!(test.apply(json!({"op":"setModel", "model":"after-restore"})));
+    assert_eq!(
+        test.history(),
+        [&before[2..], &[overwritten, original]].concat()
+    );
+}
+
+#[test]
 fn retry_after_cursor_failure_consumes_one_history_slot() {
     let test = ProvidersTest::new("retry full history", PROVIDER_GRANTS, ALL_OPERATIONS);
     test.write_config(sample_config());
