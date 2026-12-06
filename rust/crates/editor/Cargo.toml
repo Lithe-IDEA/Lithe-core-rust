@@ -6,6 +6,7 @@ license = "Apache-2.0"
 description = "Deterministic editor commands: line edits and comment tokens, find, text edit plans, navigation input and history, preferences, recent files and recovery decisions"
 
 [dependencies]
+ferroni = { version = "=2.9.1", default-features = false }
 comrak = { version = "0.54.0", default-features = false, features = ["shortcodes"] }
 html5ever = "0.39.0"
 lithe-protocol = { path = "../protocol" }
