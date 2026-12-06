@@ -2349,6 +2349,12 @@ fn chunk_lines(offset: u64, bytes: &[u8]) -> Vec<Value> {
 }
 
 impl SessionParser for PluginParser<'_> {
+    fn parser_version(&self, path: &Path) -> u32 {
+        self.route(path)
+            .and_then(|route| route.source.parser_version)
+            .map_or(0, |version| version.get())
+    }
+
     fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
         let Some(route) = self.route(chunk.path) else {
             return Err(CoreError::new(

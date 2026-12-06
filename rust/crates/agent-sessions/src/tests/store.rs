@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{append, call_line, session_line, text_line, LinesParser, TempDir};
 use crate::ingest::ChunkLimits;
-use crate::model::ByteRange;
+use crate::model::{ByteRange, ScanChunk, ScanOutput, SessionParser};
 use crate::store::{
     database_file_name, CallEntry, CallFilter, SearchHit, SearchQuery, SessionCounts, SessionEntry,
     SessionFilter, SessionGroup, SessionOrder, SessionStore, SyncReport, ThreadEntry,
@@ -323,6 +323,191 @@ fn unlisted_deleted_and_removed_files_lose_their_records() {
     // A removed agent's files are read from the start when it comes back.
     let report = fixture.sync(&[a]);
     assert_eq!((report.files_read, report.files_restarted), (1, 0));
+}
+
+#[test]
+fn a_parser_upgrade_resumes_at_the_last_committed_chunk_after_reopen() {
+    let mut fixture = Fixture::new("parser-retry");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file("a.jsonl");
+    let files = std::slice::from_ref(&path);
+    let first = session_line("s", "/work", 1);
+    let second = call_line("new-call", 2, "sample", 5, 6);
+    append(&path, &first);
+    fixture.sync(files);
+    append(&path, &second);
+
+    let mut parser = LinesParser {
+        version: 1,
+        fail_on: Some("session"),
+        ..Default::default()
+    };
+    let report = fixture.store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!((report.files_restarted, report.files_failed), (1, 1));
+    parser.fail_on = Some("new-call");
+    let report = fixture.store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!(
+        (report.files_restarted, report.sessions, report.files_failed),
+        (0, 1, 1)
+    );
+    drop(fixture.store);
+    let mut store = SessionStore::open(&fixture.dir.path().join("cache")).unwrap();
+    parser.fail_on = None;
+    let report = store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!(
+        (report.files_restarted, report.bytes_read),
+        (0, second.len() as u64)
+    );
+    assert_eq!(keys(&calls(&store, &CallFilter::default())), ["new-call"]);
+    assert_eq!(
+        store
+            .sync_agent(AGENT, files, &mut parser)
+            .unwrap()
+            .files_unchanged,
+        1
+    );
+    // An older, unversioned parser must rebuild even if the file has not changed.
+    assert_eq!(sync_as(&mut store, AGENT, files).bytes_read, size(&path));
+}
+
+#[test]
+fn two_writers_do_not_publish_the_same_search_span() {
+    struct Interleaved(SessionStore, LinesParser);
+    impl SessionParser for Interleaved {
+        fn parser_version(&self, _: &Path) -> u32 {
+            1
+        }
+
+        fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, lithe_protocol::CoreError> {
+            self.0.sync_agent(
+                AGENT,
+                &[chunk.path.to_owned()],
+                &mut LinesParser {
+                    version: 1,
+                    ..Default::default()
+                },
+            )?;
+            self.1.scan(chunk)
+        }
+    }
+
+    let mut fixture = Fixture::new("overlapping-revision");
+    let file = fixture.file("a.jsonl");
+    append(
+        &file,
+        &(session_line("s", "/work", 1) + &text_line(2, "unique")),
+    );
+    let files = std::slice::from_ref(&file);
+    fixture.sync(files);
+    let other = SessionStore::open(&fixture.dir.path().join("cache")).unwrap();
+    let mut parser = Interleaved(other, LinesParser::default());
+    fixture.store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!(fixture.search("unique").len(), 1);
+    assert_eq!(
+        fixture
+            .store
+            .sync_agent(AGENT, files, &mut parser)
+            .unwrap()
+            .files_unchanged,
+        1
+    );
+}
+
+#[test]
+fn legacy_cursor_writes_cannot_relabel_results_after_rollback() {
+    use crate::ingest::{fingerprint, plan, Cursor, FileStamp, Plan};
+
+    let mut fixture = Fixture::new("legacy-rollback");
+    let path = fixture.file("a.jsonl");
+    append(
+        &path,
+        &(session_line("s", "/work", 1) + &call_line("a", 2, "modern", 1, 2)),
+    );
+    let files = std::slice::from_ref(&path);
+    let mut parser = LinesParser {
+        version: 1,
+        ..Default::default()
+    };
+    fixture.store.sync_agent(AGENT, files, &mut parser).unwrap();
+    let cache = fixture.dir.path().join("cache");
+    drop(fixture.store);
+    let legacy = rusqlite::Connection::open(cache.join(database_file_name())).unwrap();
+    // Read only the columns known to v6. Even before an append the old host must restart.
+    let (offset, hash, modified_ms): (u64, Vec<u8>, Option<i64>) = legacy
+        .query_row(
+            "SELECT cursor_offset, fingerprint, stamp_modified_ms FROM files",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert!(modified_ms.is_none());
+    let mut file = fs::File::open(&path).unwrap();
+    let cursor = Cursor {
+        offset,
+        fingerprint: hash,
+        stamp: None,
+    };
+    let stamp = FileStamp::of(&file.metadata().unwrap());
+    assert_eq!(
+        plan(&mut file, stamp, Some(&cursor)).unwrap(),
+        Plan::FromStart
+    );
+    append(&path, &call_line("b", 3, "modern", 1, 2));
+    let stamp = FileStamp::of(&file.metadata().unwrap());
+    // Simulate the legacy scan committing its output and ordinary fingerprint.
+    let tx = legacy.unchecked_transaction().unwrap();
+    tx.execute("UPDATE calls SET model = 'legacy'", []).unwrap();
+    tx.execute("INSERT INTO calls(file_id, call_key, session_id, started_at_ms, model, compaction, cancelled, range_start, range_end)
+        SELECT file_id, 'b', session_id, 3, 'legacy', 0, 0, ?1, ?2 FROM calls WHERE call_key = 'a'",
+        rusqlite::params![offset, stamp.size]).unwrap();
+    tx.execute(
+        "UPDATE files SET cursor_offset = ?1, fingerprint = ?2,
+                stamp_size = ?1, stamp_modified_ms = ?3",
+        rusqlite::params![
+            stamp.size,
+            fingerprint(&mut file, stamp.size).unwrap(),
+            stamp.modified_ms
+        ],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(legacy);
+    let mut store = SessionStore::open(&cache).unwrap();
+    assert_eq!(
+        store
+            .sync_agent(AGENT, files, &mut parser)
+            .unwrap()
+            .files_restarted,
+        1
+    );
+    let rows = calls(&store, &CallFilter::default());
+    assert_eq!(keys(&rows), ["a", "b"]);
+    assert!(rows
+        .iter()
+        .all(|entry| entry.call.model.as_deref() == Some("modern")));
+}
+
+#[test]
+fn an_existing_cache_gains_parser_versions_without_losing_records() {
+    let mut fixture = Fixture::new("parser-migration");
+    let path = fixture.file("history.jsonl");
+    append(
+        &path,
+        &(session_line("s", "/work", 1) + &call_line("cached", 2, "m", 3, 4)),
+    );
+    let files = std::slice::from_ref(&path);
+    fixture.sync(files);
+    let cache = fixture.dir.path().join("cache");
+    drop(fixture.store);
+    rusqlite::Connection::open(cache.join(database_file_name()))
+        .unwrap()
+        .execute_batch("ALTER TABLE files DROP COLUMN parser_version; ALTER TABLE files DROP COLUMN parser_fingerprint; ALTER TABLE files DROP COLUMN parser_modified_ms")
+        .unwrap();
+    for _ in 0..2 {
+        let mut store = SessionStore::open(&cache).unwrap();
+        assert_eq!(sync_as(&mut store, AGENT, files).files_unchanged, 1);
+        assert_eq!(keys(&calls(&store, &CallFilter::default())), ["cached"]);
+    }
 }
 
 #[test]

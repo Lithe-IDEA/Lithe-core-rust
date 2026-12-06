@@ -61,11 +61,17 @@ impl Drop for TempDir {
 pub(crate) struct LinesParser {
     /// Fails any chunk that contains this text.
     pub(crate) fail_on: Option<&'static str>,
+    /// Revision this parser advertises for its files.
+    pub(crate) version: u32,
     /// Chunks scanned.
     pub(crate) chunks: u64,
 }
 
 impl SessionParser for LinesParser {
+    fn parser_version(&self, _path: &Path) -> u32 {
+        self.version
+    }
+
     fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
         self.chunks += 1;
         let mut session = chunk

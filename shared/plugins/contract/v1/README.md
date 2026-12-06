@@ -4343,6 +4343,7 @@ Lithe list, search and sum them without the CLI running:
 | Field | Meaning |
 | --- | --- |
 | `id` | Source ID, as an agent ID; unique in the agent. |
+| `parserVersion` | Optional integer from 1 to 4294967295. Increment it when the shape or meaning of scan results changes. Keep it for performance-only changes. Omission uses legacy revision 0. |
 | `roots` | 1–4 candidates. Each starts with `${userHome}` or `${env:NAME}` (`NAME` is 1–64 uppercase ASCII letters, digits and `_`, not starting with a digit) and continues with relative segments without `.`, `..`, `$`, `\` or NUL. The first candidate whose variable resolves to a nonempty value is the root. |
 | `include` | 1–16 root-relative glob patterns without `..`. Only matching regular files are read; symbolic links are not followed. |
 | `format` | `jsonLines`: one JSON value per line. |
@@ -4361,8 +4362,14 @@ Lithe list, search and sum them without the CLI running:
   history of the [usage features](#usage-features); without it Core keeps
   neither, and one it cannot create refuses with `agentUsage.saveFailed`.
   The answer reports `pricedModels` or `pricesError`.
-- `agentSessions.sync {pluginID, agentID}` reads the files that changed since
-  the last sync and answers the counts, `truncatedSources` and
+- Core caches the parser revision with each file. When the selected source's revision changes
+  (including a downgrade), the next sync reads that file from the start. After interruption
+  it resumes at the last committed chunk. Other sources keep their cached records.
+  A host that predates parser revisions re-scans a versioned file with its legacy parser.
+  A subsequent version-aware host recognizes that legacy write and refreshes the file.
+  Older hosts reject manifests containing `parserVersion`. Release a supporting host first.
+- `agentSessions.sync {pluginID, agentID}` reads files whose contents or parser revision
+  changed since the last sync and answers the counts, `truncatedSources` and
   `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
   longer than 16 MiB is skipped. `agentSessions.forget {pluginID, agentID}`
   drops the agent's records and answers `{files}`.

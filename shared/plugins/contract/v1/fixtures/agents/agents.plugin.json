@@ -58,6 +58,7 @@
       "sessionSources": [
         {
           "id": "projects",
+          "parserVersion": 1,
           "roots": [
             "${env:EXAMPLE_HOME}/sessions",
             "${userHome}/.example/sessions"

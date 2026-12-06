@@ -181,12 +181,13 @@ fn write_records(harness: &Harness, name: &str, records: &[Value]) -> PathBuf {
     path
 }
 
-fn sync(harness: &Harness) {
+fn sync(harness: &Harness) -> Value {
     let report = harness.run(
         "agentSessions.sync",
         json!({ "pluginID": PLUGIN, "agentID": AGENT }),
     );
     assert_eq!(report["filesFailed"], 0, "{report}");
+    report
 }
 
 fn session_row(harness: &Harness, session_id: &str) -> Value {
@@ -210,6 +211,60 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> 
         }
     }
     files
+}
+
+#[test]
+fn a_new_parser_revision_refreshes_only_its_routed_files() {
+    let harness = Harness::new("parser-revision", ALL_GRANTS);
+    let mut manifest = resumable_manifest();
+    let sources = manifest["agents"][0]["sessionSources"]
+        .as_array_mut()
+        .unwrap();
+    let mut archive = sources[0].clone();
+    archive["id"] = json!("archive");
+    archive["roots"] = json!(["${userHome}/archive"]);
+    sources.push(archive);
+    configure(&harness, manifest.clone(), ALL_GRANTS);
+    write_records(
+        &harness,
+        "sample.jsonl",
+        &[
+            json!({ "type": "session", "id": "s1", "cwd": "/work", "at": 1 }),
+            json!({ "type": "thread", "session": "s1", "id": "t1", "task": "Review", "at": 2 }),
+            json!({ "type": "call", "session": "s1", "key": "c", "thread": "t1", "input": 42, "at": 3 }),
+        ],
+    );
+    let archive_dir = harness.dir.path().join("home/archive");
+    fs::create_dir(&archive_dir).unwrap();
+    fs::write(archive_dir.join("sample.jsonl"), "{}\n").unwrap();
+    harness.link.set_answer(|function, params| {
+        let mut result = session_backend(function, params)?;
+        if function == "sessions.scan" {
+            result.as_object_mut().unwrap().remove("threads");
+            for call in result["calls"].as_array_mut().unwrap() {
+                call["tokens"]["input"] = json!(1);
+            }
+        }
+        Ok(result)
+    });
+    assert_eq!(sync(&harness)["filesRead"], 2);
+
+    // Whole JSON numbers emitted in decimal notation pass the manifest entry point.
+    manifest["agents"][0]["sessionSources"][0]["parserVersion"] = json!(1.0);
+    configure(&harness, manifest, ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let report = sync(&harness);
+    assert_eq!(report["filesRestarted"], 1);
+    assert_eq!(report["filesUnchanged"], 1);
+    let answer = harness.run(
+        "agentSessions.subagents",
+        json!({ "agent": AGENT_KEY, "sessionID": "s1" }),
+    );
+    let thread = &answer["subagents"][0];
+    assert_eq!(thread["title"], "Review");
+    assert_eq!(thread["usage"]["tokens"]["input"], 42);
+    assert_eq!(thread["usage"]["calls"], 1);
+    assert_eq!(sync(&harness)["filesUnchanged"], 2);
 }
 
 #[test]
