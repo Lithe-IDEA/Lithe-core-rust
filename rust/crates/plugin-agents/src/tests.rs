@@ -139,14 +139,20 @@ fn parser_version_is_optional_and_positive() {
         value["sessionSources"][0]["parserVersion"] = invalid;
         assert!(serde_json::from_value::<AgentDeclaration>(value.clone()).is_err());
     }
-    value["sessionSources"][0]["parserVersion"] = json!(2);
-    assert_eq!(
-        agent(value).session_sources[0]
-            .parser_version
-            .unwrap()
-            .get(),
-        2
-    );
+    for (literal, version) in [
+        ("2", 2),
+        ("1.0", 1),
+        ("2e1", 20),
+        ("4294967295.0", u32::MAX),
+    ] {
+        value["sessionSources"][0]["parserVersion"] = serde_json::from_str(literal).unwrap();
+        let mut declaration = agent(value.clone());
+        check(std::slice::from_mut(&mut declaration), true).unwrap();
+        assert_eq!(
+            declaration.session_sources[0].parser_version.unwrap().get(),
+            version
+        );
+    }
 }
 
 #[test]

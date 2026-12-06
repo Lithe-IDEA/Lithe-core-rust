@@ -249,7 +249,8 @@ fn a_new_parser_revision_refreshes_only_its_routed_files() {
     });
     assert_eq!(sync(&harness)["filesRead"], 2);
 
-    manifest["agents"][0]["sessionSources"][0]["parserVersion"] = json!(1);
+    // Whole JSON numbers emitted in decimal notation pass the manifest entry point.
+    manifest["agents"][0]["sessionSources"][0]["parserVersion"] = json!(1.0);
     configure(&harness, manifest, ALL_GRANTS);
     harness.link.set_answer(session_backend);
     let report = sync(&harness);

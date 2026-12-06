@@ -4365,6 +4365,8 @@ Lithe list, search and sum them without the CLI running:
 - Core caches the parser revision with each file. When the selected source's revision changes
   (including a downgrade), the next sync reads that file from the start. After interruption
   it resumes at the last committed chunk. Other sources keep their cached records.
+  A host that predates parser revisions re-scans a versioned file with its legacy parser.
+  A subsequent version-aware host recognizes that legacy write and refreshes the file.
   Older hosts reject manifests containing `parserVersion`. Release a supporting host first.
 - `agentSessions.sync {pluginID, agentID}` reads files whose contents or parser revision
   changed since the last sync and answers the counts, `truncatedSources` and

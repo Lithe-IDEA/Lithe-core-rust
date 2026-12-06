@@ -778,7 +778,13 @@ pub struct SessionSourceDeclaration {
 fn deserialize_parser_version<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<std::num::NonZeroU32>, D::Error> {
-    std::num::NonZeroU32::deserialize(deserializer).map(Some)
+    let number = f64::deserialize(deserializer)?;
+    if number.fract() != 0.0 || !(1.0..=f64::from(u32::MAX)).contains(&number) {
+        return Err(serde::de::Error::custom(
+            "expected a positive 32-bit integer",
+        ));
+    }
+    Ok(std::num::NonZeroU32::new(number as u32))
 }
 
 /// What the rest of the manifest offers the agents.
