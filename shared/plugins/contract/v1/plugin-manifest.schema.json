@@ -2083,11 +2083,13 @@
           ]
         },
         "path": {
+          "description": "Package-relative icon path (.svg or .png). Prefer SVG for crisp scaling, smaller size, and template tinting; use PNG only when vector SVG cannot express the artwork.",
           "type": "string",
           "maxLength": 256,
           "pattern": "^(?!/)(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))[^:\\\\]+\\.(svg|png)$"
         },
         "darkPath": {
+          "description": "Optional dark-theme package-relative icon path (.svg or .png). Prefer SVG; use PNG only when vector SVG cannot express the artwork.",
           "type": "string",
           "maxLength": 256,
           "pattern": "^(?!/)(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))[^:\\\\]+\\.(svg|png)$"
