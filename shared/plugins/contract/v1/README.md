@@ -7011,8 +7011,10 @@ into the history.
   has been committed it is `agentProviders.restoreFailed` (log stage `targetChanged`).
   The host rereads the backup and asks for overwrite confirmation for the remaining files.
   Completed files stay restored. After the cause is removed, a retry resumes from the on-disk
-  record and protects subsequent external changes. Returning an originally absent file to
-  absence also removes empty parent directories identifiable as created by this backup cycle.
+  record and protects subsequent external changes. A retry reuses its history entry if the
+  agent's history still contains it. Otherwise Core saves the current bytes in a fresh
+  entry before overwriting the target. Returning an originally absent file to absence also
+  removes empty parent directories identifiable as created by this backup cycle.
   Older records lack directory receipts and retain the directories.
 - Before it puts the instruction file back, Core forgets what it last wrote
   there and turns the agent's `enabled` off in the library, so the next

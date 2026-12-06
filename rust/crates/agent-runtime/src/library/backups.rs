@@ -554,18 +554,31 @@ fn save_restore_history(
     target: &Target,
     current: Option<&[u8]>,
 ) -> Result<(), RestoreRefusal> {
-    let matching = cursor.filter(|c| c.target == target.cursor_key && c.previous == target.current);
-    let stamp = if let Some(cursor) = matching {
-        let Some(stamp) = cursor.history else {
-            return Ok(());
+    let history = directory.join(HISTORY_DIRECTORY);
+    let key = file_key(&target.id);
+    let history_path = |stamp: HistoryStamp| stamp.path(&history, &key, current.is_none());
+    let expected = current.unwrap_or_default();
+    let retained =
+        match cursor.filter(|c| c.target == target.cursor_key && c.previous == target.current) {
+            Some(cursor) => {
+                let Some(stamp) = cursor.history else {
+                    return Ok(());
+                };
+                let path = history_path(stamp);
+                read_bounded(&path, MAX_CONFIGURATION_FILE_BYTES)
+                    .map_err(|_| RestoreRefusal::Failed("history"))?
+                    .map(|saved| (path, saved != expected))
+            }
+            // The target already contains the baseline and its previous contents were saved
+            // before it was replaced. Saving the baseline here would destroy that history.
+            None if target.already_restored => return Ok(()),
+            None => None,
         };
-        stamp
+    let (path, needs_write) = if let Some(entry) = retained {
+        entry
     } else {
-        // The target already contains the baseline and its previous contents were saved
-        // before it was replaced. Saving the baseline here would destroy that history.
-        if target.already_restored {
-            return Ok(());
-        }
+        // A missing entry may never have been published, or other files' edits may have
+        // evicted it. Give this overwrite a new slot in the agent's shared history.
         let stamp = HistoryStamp::next();
         let cursor = Cursor {
             target: target.cursor_key.clone(),
@@ -579,20 +592,19 @@ fn save_restore_history(
             &serde_json::to_vec(&cursor).expect("cursor serializes"),
         )
         .map_err(|_| RestoreRefusal::Failed("cursor"))?;
-        stamp
+        (history_path(stamp), true)
     };
-    let history = directory.join(HISTORY_DIRECTORY);
-    let path = stamp.path(&history, &file_key(&target.id), current.is_none());
-    let expected = current.unwrap_or_default();
-    let saved = read_bounded(&path, MAX_CONFIGURATION_FILE_BYTES)
-        .map_err(|_| RestoreRefusal::Failed("history"))?;
-    if saved.as_deref() != Some(expected) {
+    if needs_write {
         #[cfg(test)]
         crate::tests::check_backup_fault("history")
             .map_err(|_| RestoreRefusal::Failed("history"))?;
         super::write_owner_only(&path, expected).map_err(|_| RestoreRefusal::Failed("history"))?;
     }
     prune_history(&history);
+    // Even if the clock moved backwards, never overwrite a target whose snapshot was pruned.
+    if !path.is_file() {
+        return Err(RestoreRefusal::Failed("history"));
+    }
     #[cfg(test)]
     crate::tests::check_backup_fault("afterHistory")
         .map_err(|_| RestoreRefusal::Failed("history"))?;

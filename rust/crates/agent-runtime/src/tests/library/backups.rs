@@ -584,6 +584,43 @@ fn unavailable_instruction_root_does_not_block_other_files_or_stop_following() {
 }
 
 #[test]
+fn restore_retry_keeps_instructions_after_other_edits_fill_history() {
+    for stage in ["history", "afterHistory"] {
+        let test = LibraryTest::with_manifest(
+            "retry after model changes",
+            CONFIGURATION_GRANTS,
+            shared_file_manifest(),
+        );
+        let instructions = test.instructions_file();
+        fs::write(&instructions, b"original instructions").unwrap();
+        test.save(full_library("Shared rule."));
+        let overwritten = fs::read(&instructions).unwrap();
+        crate::tests::BACKUP_FAULT.set(Some((stage, 0)));
+        assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+        assert_eq!(fs::read(&instructions).unwrap(), overwritten);
+
+        let history = || {
+            fs::read_dir(test.backup_directory().join("history"))
+                .unwrap()
+                .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        for n in 0..20 {
+            assert!(test.set_model(&format!("model-{n}")));
+        }
+        assert!(!history().contains(&overwritten));
+        test.restore(None);
+        assert_eq!(fs::read(&instructions).unwrap(), b"original instructions");
+        let kept = history();
+        assert_eq!(kept.len(), 20);
+        assert!(
+            kept.contains(&overwritten),
+            "lost instructions after {stage}"
+        );
+    }
+}
+
+#[test]
 fn late_edit_after_first_restore_keeps_the_remaining_file_for_confirmation() {
     let test = LibraryTest::new("late restore edit", CONFIGURATION_GRANTS);
     fs::write(test.config_file(), ORIGINAL_CONFIG).unwrap();
