@@ -39,7 +39,7 @@
 //!   newest [`MAX_HISTORY`] per agent.
 //! - Every directory is owner-only and every file is created owner-only. The
 //!   bytes may hold secrets: they are never logged, sent to a plugin or
-//!   answered; answers carry only a time and booleans.
+//!   answered; restore answers identify unresolved entries only by backup ID.
 //!
 //! A backup is written before the file is replaced and taken back when the
 //! file cannot be written, so a change either has its backup or did not
@@ -62,10 +62,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+mod directories;
+
 const BACKUPS_DIRECTORY: &str = "backups";
 /// The skill directory a reinstall replaced, in the skill's backups.
 const REPLACED_DIRECTORY: &str = "replaced";
 const RECORD_FILE: &str = "record.json";
+const RESTORE_CURSOR: &str = "restore-cursor.json";
 const BASELINE_DIRECTORY: &str = "baseline";
 const HISTORY_DIRECTORY: &str = "history";
 /// Suffix of a history entry that stands for a file that did not exist.
@@ -122,12 +125,12 @@ pub(super) struct Status {
 }
 
 impl Status {
-    /// The `backup` field of an agent in either read: a time and a boolean,
-    /// never anything the files hold.
+    /// Both reads expose the backup time, conflict status and restore capability.
     pub(super) fn answer(self) -> Value {
         json!({
             "savedAtMs": self.saved_at_ms,
             "modifiedSince": self.modified_since,
+            "canSkipUnresolved": true,
         })
     }
 }
@@ -199,6 +202,8 @@ fn load(directory: &Path) -> Option<Record> {
 }
 
 fn store(directory: &Path, record: &Record) -> io::Result<()> {
+    #[cfg(test)]
+    crate::tests::check_backup_fault("record")?;
     if record.files.is_empty() {
         return match fs::remove_file(directory.join(RECORD_FILE)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -237,20 +242,62 @@ fn prepare(config: &Config, directory: &Path) -> Result<(), BackupFailed> {
 /// Keeps `bytes` (none for a file that did not exist) as a new history entry
 /// and drops the oldest beyond [`MAX_HISTORY`]. Entry names sort by time.
 fn keep_history(directory: &Path, file_id: &str, bytes: Option<&[u8]>) -> io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+    append_history(directory, &file_key(file_id), bytes)
+}
+
+fn append_history(directory: &Path, key: &str, bytes: Option<&[u8]>) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    crate::tests::check_backup_fault("history")?;
     let history = directory.join(HISTORY_DIRECTORY);
-    let name = format!(
-        "{:016}-{:010}-{:06}-{}{}",
-        crate::now_ms().max(0),
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000,
-        file_key(file_id),
-        if bytes.is_none() { ABSENT_SUFFIX } else { "" }
-    );
-    let path = history.join(name);
+    let path = HistoryStamp::next(&history)?.path(&history, key, bytes.is_none());
     write_private(&path, bytes.unwrap_or_default())?;
     prune_history(&history);
     Ok(path)
+}
+
+/// Numeric parts of one history filename, in chronological order. Persisting these
+/// in the restore cursor reserves a slot without trusting a path read from disk.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct HistoryStamp {
+    millis: i64,
+    pid: u32,
+    sequence: u64,
+}
+
+impl HistoryStamp {
+    /// Keep a new entry after the retained files, even across restarts or a clock correction.
+    fn next(history: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut millis = crate::now_ms().max(0);
+        for entry in fs::read_dir(history)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(previous) = name
+                .to_str()
+                .and_then(|name| name.split_once('-'))
+                .filter(|(prefix, _)| prefix.len() == 16)
+                .and_then(|(prefix, _)| prefix.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            if previous >= millis && entry.file_type()?.is_file() {
+                millis = previous + 1;
+            }
+        }
+        Ok(Self {
+            millis,
+            pid: std::process::id(),
+            sequence: NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000,
+        })
+    }
+
+    fn path(&self, history: &Path, key: &str, absent: bool) -> PathBuf {
+        let suffix = if absent { ABSENT_SUFFIX } else { "" };
+        history.join(format!(
+            "{:016}-{:010}-{:06}-{key}{suffix}",
+            self.millis, self.pid, self.sequence
+        ))
+    }
 }
 
 fn prune_history(history: &Path) {
@@ -294,6 +341,15 @@ pub(super) fn take(
     let directory = agent_directory(config, agent_key);
     prepare(config, &directory)?;
     let previous = load(&directory);
+    if previous.is_none() {
+        // A previous process can exit after retiring its last record and before clearing these.
+        for metadata in [directories::RECEIPTS, RESTORE_CURSOR] {
+            match fs::remove_file(directory.join(metadata)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(BackupFailed),
+                _ => (),
+            }
+        }
+    }
     let mut record = previous.clone().unwrap_or_default();
     let mut baseline = None;
     if !record.files.contains_key(file_id) {
@@ -342,6 +398,13 @@ pub(super) fn take(
     })
 }
 
+impl Taken {
+    /// Writes the backed-up target and tracks any parent directories this write creates.
+    pub(super) fn write(&self, target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+        directories::write(&self.directory, target, bytes).map_err(|_| write_failed())
+    }
+}
+
 /// Takes back a backup whose file could not be written.
 pub(super) fn undo(taken: Taken) {
     if let Err(error) = store(&taken.directory, &taken.previous.unwrap_or_default()) {
@@ -355,14 +418,27 @@ pub(super) fn undo(taken: Taken) {
 
 /// Whether the file at `path` differs from what Lithe last left there. A
 /// file that cannot be read counts as changed.
-fn modified(path: &Path, file: &FileRecord) -> bool {
-    match real_file(path)
-        .ok()
-        .and_then(|real| read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).ok())
-    {
-        Some(current) => !file.left(current.as_deref()),
-        None => true,
+fn modified(
+    directory: &Path,
+    id: &str,
+    path: &Path,
+    file: &FileRecord,
+    cursor: Option<&Cursor>,
+) -> bool {
+    let Ok(real) = real_file(path) else {
+        return true;
+    };
+    let Ok(current) = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES) else {
+        return true;
+    };
+    if file.left(current.as_deref()) {
+        return false;
     }
+    // A target already put back by an interrupted restore needs no overwrite permission.
+    !cursor.is_some_and(|c| {
+        c.target == cursor_key(id, file, &real)
+            && baseline(directory, id, file).is_ok_and(|original| original == current)
+    })
 }
 
 /// The agent's backup as both reads report it, if it has one. `path_of`
@@ -372,12 +448,14 @@ pub(super) fn status(
     agent_key: &str,
     path_of: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Option<Status> {
-    let record = load(&agent_directory(config, agent_key))?;
+    let directory = agent_directory(config, agent_key);
+    let record = load(&directory)?;
+    // Without a usable progress cursor, reads keep treating external differences as conflicts.
+    let cursor = read_cursor(&directory).unwrap_or_default();
     let saved_at_ms = record.files.values().map(|file| file.saved_at_ms).min()?;
-    let modified_since = record
-        .files
-        .iter()
-        .any(|(id, file)| path_of(id).is_none_or(|path| modified(&path, file)));
+    let modified_since = record.files.iter().any(|(id, file)| {
+        path_of(id).is_some_and(|path| modified(&directory, id, &path, file, cursor.as_ref()))
+    });
     Some(Status {
         saved_at_ms,
         modified_since,
@@ -388,82 +466,275 @@ pub(super) fn status(
 pub(super) enum RestoreRefusal {
     NoBackup,
     ChangedSinceApply,
-    Failed,
+    Failed(&'static str),
 }
 
-/// Puts each backed-up file back as its baseline holds it, removing a file
-/// that did not exist, then forgets the backup. A file something else
-/// changed since Lithe's last write is put back only with `discard`. Each
-/// file's current bytes are kept in history first. `path_of` turns a backup
-/// ID into the file's path. Once every check passed and before the first
-/// file is written, `before_write` gets the backup IDs about to be put
-/// back; when it fails, nothing is written. Answers how many files were
-/// restored.
-pub(super) fn restore(
+/// A cursor binds the saved history to this exact backup and resolved target. If committing
+/// record.json fails after the target was restored, a fresh process can finish without writing
+/// the target or taking history a second time.
+#[derive(Deserialize, Serialize)]
+struct Cursor {
+    target: String,
+    /// Digest of the bytes already saved to history, or the absent-file sentinel.
+    previous: String,
+    /// Older cursors were written only after history was saved.
+    history: Option<HistoryStamp>,
+}
+
+fn read_cursor(directory: &Path) -> Result<Option<Cursor>, RestoreRefusal> {
+    read_bounded(&directory.join(RESTORE_CURSOR), MAX_LIBRARY_FILE_BYTES)
+        .map_err(|_| RestoreRefusal::Failed("cursor"))?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()
+        .map_err(|_| RestoreRefusal::Failed("cursor"))
+}
+
+fn content_key(bytes: Option<&[u8]>) -> String {
+    bytes.map_or_else(|| REMOVED.to_string(), digest)
+}
+
+fn cursor_key(id: &str, file: &FileRecord, real: &Path) -> String {
+    let mut bytes = serde_json::to_vec(&(id, file)).expect("file records serialize");
+    bytes.extend_from_slice(real.as_os_str().as_encoded_bytes());
+    digest(&bytes)
+}
+
+fn baseline(
+    directory: &Path,
+    id: &str,
+    file: &FileRecord,
+) -> Result<Option<Vec<u8>>, RestoreRefusal> {
+    if !file.existed {
+        return Ok(None);
+    }
+    read_bounded(
+        &directory.join(BASELINE_DIRECTORY).join(file_key(id)),
+        MAX_CONFIGURATION_FILE_BYTES,
+    )
+    .map_err(|_| RestoreRefusal::Failed("baseline"))?
+    .map(Some)
+    .ok_or(RestoreRefusal::Failed("baseline"))
+}
+
+// A failed final record commit leaves all skipped baselines active. Recognize a previously
+// archived copy by this baseline's identity so retrying does not evict unrelated history.
+fn archive(directory: &Path, id: &str, file: &FileRecord) -> Result<(), RestoreRefusal> {
+    let contents = baseline(directory, id, file)?;
+    let identity = serde_json::to_vec(&(id, file, content_key(contents.as_deref())))
+        .expect("record serializes");
+    let key = format!("skipped-{}", digest(&identity));
+    let suffix = format!(
+        "-{key}{}",
+        if contents.is_none() {
+            ABSENT_SUFFIX
+        } else {
+            ""
+        }
+    );
+    let failed = |_| RestoreRefusal::Failed("archive");
+    for entry in fs::read_dir(directory.join(HISTORY_DIRECTORY)).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if entry.file_name().to_string_lossy().ends_with(&suffix) {
+            let bytes = contents.as_deref().unwrap_or_default();
+            if read_bounded(&entry.path(), MAX_CONFIGURATION_FILE_BYTES)
+                .map_err(|_| RestoreRefusal::Failed("archive"))?
+                .as_deref()
+                != Some(bytes)
+            {
+                write_replacing(&entry.path(), bytes).map_err(failed)?;
+            }
+            return Ok(());
+        }
+    }
+    append_history(directory, &key, contents.as_deref()).map_err(failed)?;
+    Ok(())
+}
+
+struct Restored {
+    count: usize,
+    skipped: Vec<String>,
+}
+
+struct Target {
+    id: String,
+    path: PathBuf,
+    current: String,
+    cursor_key: String,
+    already_restored: bool,
+}
+
+/// Reserve the exact history slot before publishing or pruning. A retry can finish
+/// publishing the same bytes, even when the previous process stopped between these writes.
+fn save_restore_history(
+    directory: &Path,
+    cursor: Option<&Cursor>,
+    target: &Target,
+    current: Option<&[u8]>,
+) -> Result<(), RestoreRefusal> {
+    let history = directory.join(HISTORY_DIRECTORY);
+    let key = file_key(&target.id);
+    let history_path = |stamp: HistoryStamp| stamp.path(&history, &key, current.is_none());
+    let expected = current.unwrap_or_default();
+    let retained =
+        match cursor.filter(|c| c.target == target.cursor_key && c.previous == target.current) {
+            Some(cursor) => {
+                let Some(stamp) = cursor.history else {
+                    return Ok(());
+                };
+                let path = history_path(stamp);
+                read_bounded(&path, MAX_CONFIGURATION_FILE_BYTES)
+                    .map_err(|_| RestoreRefusal::Failed("history"))?
+                    .map(|saved| (path, saved != expected))
+            }
+            // The target already contains the baseline and its previous contents were saved
+            // before it was replaced. Saving the baseline here would destroy that history.
+            None if target.already_restored => return Ok(()),
+            None => None,
+        };
+    let (path, needs_write) = if let Some(entry) = retained {
+        entry
+    } else {
+        // A missing entry may never have been published, or other files' edits may have
+        // evicted it. Give this overwrite a new slot in the agent's shared history.
+        let stamp = HistoryStamp::next(&history).map_err(|_| RestoreRefusal::Failed("history"))?;
+        let cursor = Cursor {
+            target: target.cursor_key.clone(),
+            previous: target.current.clone(),
+            history: Some(stamp),
+        };
+        #[cfg(test)]
+        crate::tests::check_backup_fault("cursor").map_err(|_| RestoreRefusal::Failed("cursor"))?;
+        write_replacing(
+            &directory.join(RESTORE_CURSOR),
+            &serde_json::to_vec(&cursor).expect("cursor serializes"),
+        )
+        .map_err(|_| RestoreRefusal::Failed("cursor"))?;
+        (history_path(stamp), true)
+    };
+    if needs_write {
+        #[cfg(test)]
+        crate::tests::check_backup_fault("history")
+            .map_err(|_| RestoreRefusal::Failed("history"))?;
+        super::write_owner_only(&path, expected).map_err(|_| RestoreRefusal::Failed("history"))?;
+    }
+    prune_history(&history);
+    // Even if the clock moved backwards, never overwrite a target whose snapshot was pruned.
+    if !path.is_file() {
+        return Err(RestoreRefusal::Failed("history"));
+    }
+    #[cfg(test)]
+    crate::tests::check_backup_fault("afterHistory")
+        .map_err(|_| RestoreRefusal::Failed("history"))?;
+    Ok(())
+}
+
+/// Preflights the entire batch, then commits each completed file before unlinking its baseline.
+fn restore(
     config: &Config,
     agent_key: &str,
     path_of: &dyn Fn(&str) -> Option<PathBuf>,
     discard: bool,
-    before_write: impl FnOnce(&[&str]) -> Result<(), CoreError>,
-) -> Result<usize, RestoreRefusal> {
+    skip_unresolved: bool,
+    mut before_write: impl FnMut(&str) -> Result<(), CoreError>,
+) -> Result<Restored, RestoreRefusal> {
     let directory = agent_directory(config, agent_key);
-    let record = load(&directory).ok_or(RestoreRefusal::NoBackup)?;
-    let mut targets = Vec::with_capacity(record.files.len());
+    let mut record = load(&directory).ok_or(RestoreRefusal::NoBackup)?;
+    let cursor_file = directory.join(RESTORE_CURSOR);
+    let cursor = read_cursor(&directory)?;
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
     for (id, file) in &record.files {
-        let path = path_of(id).ok_or(RestoreRefusal::Failed)?;
-        let real = real_file(&path).map_err(|_| RestoreRefusal::Failed)?;
+        let Some(path) = path_of(id) else {
+            if !skip_unresolved {
+                return Err(RestoreRefusal::Failed("resolve"));
+            }
+            skipped.push(id.clone());
+            continue;
+        };
+        let real = real_file(&path).map_err(|_| RestoreRefusal::Failed("resolve"))?;
         let current = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES)
-            .map_err(|_| RestoreRefusal::Failed)?;
-        if !discard && !file.left(current.as_deref()) {
+            .map_err(|_| RestoreRefusal::Failed("read"))?;
+        let original = baseline(&directory, id, file)?;
+        let key = cursor_key(id, file, &real);
+        let resuming = cursor.as_ref().filter(|c| c.target == key);
+        let already_restored = resuming.is_some() && current == original;
+        if !discard && !already_restored && !file.left(current.as_deref()) {
             return Err(RestoreRefusal::ChangedSinceApply);
         }
-        let baseline = if file.existed {
-            let path = directory.join(BASELINE_DIRECTORY).join(file_key(id));
-            Some(
-                read_bounded(&path, MAX_CONFIGURATION_FILE_BYTES)
-                    .ok()
-                    .flatten()
-                    .ok_or(RestoreRefusal::Failed)?,
-            )
-        } else {
-            None
-        };
-        targets.push((id.clone(), real, current, baseline));
+        let current_key = content_key(current.as_deref());
+        targets.push(Target {
+            id: id.clone(),
+            path: real,
+            current: current_key,
+            cursor_key: key,
+            already_restored,
+        });
     }
-    prepare(config, &directory).map_err(|_| RestoreRefusal::Failed)?;
-    let restoring: Vec<&str> = targets.iter().map(|(id, ..)| id.as_str()).collect();
-    before_write(&restoring).map_err(|_| RestoreRefusal::Failed)?;
-    let mut remaining = record.clone();
-    for (id, real, current, baseline) in &targets {
-        keep_history(&directory, id, current.as_deref()).map_err(|_| RestoreRefusal::Failed)?;
-        let put_back = match baseline {
-            // A document file Lithe removed may have been its directory's
-            // last, and the directory removed since.
-            Some(bytes) => real
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| write_replacing(real, bytes)),
-            None => match fs::remove_file(real) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            },
-        };
-        if put_back.is_err() {
-            // Files already put back are no longer backed up; the rest are.
-            if let Err(error) = store(&directory, &remaining) {
-                leftover_kept(Leftover::BackupRecord, &error);
-            }
-            return Err(RestoreRefusal::Failed);
+    prepare(config, &directory).map_err(|_| RestoreRefusal::Failed("prepare"))?;
+    for (completed, target) in targets.iter().enumerate() {
+        let id = &target.id;
+        let real = &target.path;
+        let current = read_bounded(real, MAX_CONFIGURATION_FILE_BYTES)
+            .map_err(|_| RestoreRefusal::Failed("read"))?;
+        if content_key(current.as_deref()) != target.current {
+            return Err(if completed == 0 {
+                RestoreRefusal::ChangedSinceApply
+            } else {
+                RestoreRefusal::Failed("targetChanged")
+            });
         }
-        remaining.files.remove(id);
-        // A file that did not exist has no baseline to remove.
+        let original = baseline(&directory, id, &record.files[id])?;
+        save_restore_history(&directory, cursor.as_ref(), target, current.as_deref())?;
+        // A retry may find the original bytes even if the previous instruction-state write
+        // failed. Finish that idempotent step before retiring its record.
+        before_write(id).map_err(|_| RestoreRefusal::Failed("instructions"))?;
+        if !target.already_restored {
+            match original {
+                Some(bytes) => {
+                    if let Some(parent) = real.parent() {
+                        fs::create_dir_all(parent).map_err(|_| RestoreRefusal::Failed("write"))?;
+                    }
+                    write_replacing(real, &bytes).map_err(|_| RestoreRefusal::Failed("write"))?;
+                }
+                None => match fs::remove_file(real) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(RestoreRefusal::Failed("write"))
+                    }
+                    _ => (),
+                },
+            }
+        }
+        if !record.files[id].existed {
+            directories::clean(&directory, real)
+                .map_err(|_| RestoreRefusal::Failed("directory"))?;
+        }
+        record.files.remove(id);
+        store(&directory, &record).map_err(|_| RestoreRefusal::Failed("record"))?;
         remove_leftover(
             &directory.join(BASELINE_DIRECTORY).join(file_key(id)),
             Leftover::Backup,
         );
+        remove_leftover(&cursor_file, Leftover::Backup);
     }
-    store(&directory, &remaining).map_err(|_| RestoreRefusal::Failed)?;
-    Ok(targets.len())
+    // Commit skipped IDs together, so a failed archive can be retried with the whole report.
+    if !skipped.is_empty() {
+        for id in &skipped {
+            archive(&directory, id, &record.files[id])?;
+        }
+        record.files.clear();
+        store(&directory, &record).map_err(|_| RestoreRefusal::Failed("record"))?;
+        for id in &skipped {
+            remove_leftover(
+                &directory.join(BASELINE_DIRECTORY).join(file_key(id)),
+                Leftover::Backup,
+            );
+        }
+    }
+    remove_leftover(&directory.join(directories::RECEIPTS), Leftover::Backup);
+    Ok(Restored {
+        count: targets.len(),
+        skipped,
+    })
 }
 
 /// The refusal a [`RestoreRefusal`] answers with.
@@ -479,7 +750,7 @@ pub(super) fn restore_error(refusal_kind: &RestoreRefusal) -> CoreError {
             "agentProviders.changedSinceApply",
             "The configuration file changed after Lithe's last change; restoring would discard that.",
         ),
-        RestoreRefusal::Failed => restore_failed(),
+        RestoreRefusal::Failed(_) => restore_failed(),
     }
 }
 
@@ -555,10 +826,12 @@ struct RestoreRequest {
     agent: String,
     #[serde(default)]
     discard_later_changes: bool,
+    #[serde(default)]
+    skip_unresolved: bool,
 }
 
 impl Library {
-    /// `agentProviders.restore`: puts back every file of the agent's
+    /// `agentProviders.restore` puts back the resolvable files of the agent's
     /// configuration Core backed up, as it was before Lithe's first change
     /// since the last restore, whichever command changed it. Any agent that
     /// declares configuration takes it, with or without providers. Refuses
@@ -572,6 +845,7 @@ impl Library {
         let agent = configurable_agent(runtime, &request.agent)?;
         let key = agent.record_key();
         let mut unfollowed = false;
+        let mut stage = "preflight";
         let outcome = (|| {
             let config = self.config()?;
             let configuration = agent
@@ -590,6 +864,7 @@ impl Library {
                 &key,
                 &|id| paths.backup_path(id),
                 request.discard_later_changes,
+                request.skip_unresolved,
                 |restoring| {
                     // Lithe's text leaves the instruction file, so Core stops
                     // claiming what the file holds before it is put back,
@@ -597,7 +872,7 @@ impl Library {
                     // save would otherwise write the block into the restored
                     // file again and undo the restore.
                     match &instructions {
-                        Some(id) if restoring.contains(&id.as_str()) => {
+                        Some(id) if restoring == id => {
                             Self::forget_written_instructions(&config, &key)?;
                             unfollowed = self.stop_following(&config, &key)?;
                             Ok(())
@@ -606,7 +881,12 @@ impl Library {
                     }
                 },
             )
-            .map_err(|refused| restore_error(&refused))
+            .map_err(|refused| {
+                if let RestoreRefusal::Failed(at) = refused {
+                    stage = at;
+                }
+                restore_error(&refused)
+            })
         })();
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &outcome {
@@ -615,7 +895,8 @@ impl Library {
                 [
                     ("plugin", json!(agent.plugin_id)),
                     ("agent", json!(agent.agent.id)),
-                    ("files", json!(files)),
+                    ("files", json!(files.count)),
+                    ("skipped", json!(files.skipped.len())),
                     ("discarded", json!(request.discard_later_changes)),
                     ("unfollowed", json!(unfollowed)),
                     ("duration_ms", json!(duration_ms)),
@@ -633,10 +914,18 @@ impl Library {
                             .as_deref()
                             .unwrap_or("agentProviders.restoreFailed")),
                     ),
+                    ("stage", json!(stage)),
                     ("duration_ms", json!(duration_ms)),
                 ],
             ),
         }
-        outcome.map(|_| json!({ "restored": true, "unfollowed": unfollowed }))
+        outcome.map(|result| {
+            let mut answer = json!({ "restored": result.count > 0, "unfollowed": unfollowed });
+            if request.skip_unresolved {
+                answer["restoredCount"] = json!(result.count);
+                answer["skippedBackupIds"] = json!(result.skipped);
+            }
+            answer
+        })
     }
 }
