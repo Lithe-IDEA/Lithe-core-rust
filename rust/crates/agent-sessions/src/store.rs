@@ -102,6 +102,7 @@ CREATE TABLE files (
     agent TEXT NOT NULL,
     path TEXT NOT NULL,
     cursor_offset INTEGER NOT NULL,
+    parser_version INTEGER NOT NULL DEFAULT 0,
     stamp_size INTEGER,
     stamp_modified_ms INTEGER,
     fingerprint BLOB NOT NULL,
@@ -271,11 +272,11 @@ pub struct SessionStore {
 pub struct SyncReport {
     /// Distinct files the sync was given.
     pub files_listed: u64,
-    /// Files with the size and modification time of their last full read.
+    /// Files with the parser revision, size and modification time of their last full read.
     pub files_unchanged: u64,
     /// Files read, from the start or from where the last sync stopped.
     pub files_read: u64,
-    /// Files that had changed and were read again from the start.
+    /// Files read again from the start after a file or parser revision change.
     pub files_restarted: u64,
     /// Files no longer listed or no longer on disk, whose records were dropped.
     pub files_removed: u64,
@@ -586,6 +587,7 @@ impl From<CoreError> for SyncFailure {
 /// A file the cache has read, as its row holds it.
 struct KnownFile {
     id: i64,
+    parser_version: u32,
     cursor: Cursor,
     state: Option<serde_json::Value>,
 }
@@ -1110,8 +1112,12 @@ impl SessionStore {
             .into());
         }
         let stamp = FileStamp::of(&metadata);
-        let plan = ingest::plan(&mut file, stamp, known.as_ref().map(|known| &known.cursor))
-            .map_err(ingest::read_failed)?;
+        let parser_version = parser.parser_version(path);
+        let cursor = known
+            .as_ref()
+            .filter(|known| known.parser_version == parser_version)
+            .map(|known| &known.cursor);
+        let plan = ingest::plan(&mut file, stamp, cursor).map_err(ingest::read_failed)?;
         let (file_id, start, mut state) = match (plan, known) {
             (Plan::Unchanged, _) => {
                 report.files_unchanged += 1;
@@ -1122,7 +1128,13 @@ impl SessionStore {
                 let empty = ingest::fingerprint(&mut file, 0).map_err(ingest::read_failed)?;
                 let restarted = known.is_some();
                 let id = self
-                    .restart_file(agent, path_text, known.map(|known| known.id), &empty)
+                    .restart_file(
+                        agent,
+                        path_text,
+                        known.map(|known| known.id),
+                        &empty,
+                        parser_version,
+                    )
                     .map_err(SyncFailure::Abort)?;
                 if restarted {
                     report.files_restarted += 1;
@@ -1199,6 +1211,7 @@ impl SessionStore {
         path: &str,
         known_id: Option<i64>,
         empty_fingerprint: &[u8],
+        parser_version: u32,
     ) -> Result<i64, CoreError> {
         let transaction = self.transaction()?;
         let id = match known_id {
@@ -1207,8 +1220,8 @@ impl SessionStore {
                 update_cursor(&transaction, id, 0, empty_fingerprint, None, None)?;
                 transaction
                     .execute(
-                        &format!("UPDATE files SET generation = {NEW_GENERATION} WHERE id = ?1"),
-                        [id],
+                        &format!("UPDATE files SET generation = {NEW_GENERATION}, parser_version = ?2 WHERE id = ?1"),
+                        params![id, parser_version],
                     )
                     .map_err(|error| sql_error("Could not write the agent session cache", error))?;
                 id
@@ -1216,10 +1229,10 @@ impl SessionStore {
             None => transaction
                 .query_row(
                     &format!(
-                        "INSERT INTO files (agent, path, cursor_offset, fingerprint, generation)
-                         VALUES (?1, ?2, 0, ?3, {NEW_GENERATION}) RETURNING id"
+                        "INSERT INTO files (agent, path, cursor_offset, fingerprint, generation, parser_version)
+                         VALUES (?1, ?2, 0, ?3, {NEW_GENERATION}, ?4) RETURNING id"
                     ),
-                    params![agent, path, empty_fingerprint],
+                    params![agent, path, empty_fingerprint, parser_version],
                     |row| row.get(0),
                 )
                 .map_err(|error| sql_error("Could not write the agent session cache", error))?,
@@ -1304,7 +1317,7 @@ impl SessionStore {
         let row = self
             .connection
             .query_row(
-                "SELECT id, cursor_offset, stamp_size, stamp_modified_ms, fingerprint, state
+                "SELECT id, cursor_offset, stamp_size, stamp_modified_ms, fingerprint, state, parser_version
                  FROM files WHERE agent = ?1 AND path = ?2",
                 params![agent, path],
                 |row| {
@@ -1320,12 +1333,13 @@ impl SessionStore {
                             fingerprint: row.get(4)?,
                         },
                         row.get::<_, Option<String>>(5)?,
+                        row.get::<_, u32>(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(|error| sql_error("Could not read the agent session cache", error))?;
-        let Some((id, cursor, state)) = row else {
+        let Some((id, cursor, state, parser_version)) = row else {
             return Ok(None);
         };
         let state = match state {
@@ -1334,7 +1348,12 @@ impl SessionStore {
             })?),
             None => None,
         };
-        Ok(Some(KnownFile { id, cursor, state }))
+        Ok(Some(KnownFile {
+            id,
+            cursor,
+            state,
+            parser_version,
+        }))
     }
 
     fn transaction(&mut self) -> Result<Transaction<'_>, CoreError> {
@@ -1359,12 +1378,9 @@ impl SyncReport {
 }
 
 fn open_database(path: &Path) -> Result<Connection, OpenFailure> {
-    let connection = Connection::open(path).map_err(open_failure)?;
+    let mut connection = Connection::open(path).map_err(open_failure)?;
     connection
         .busy_timeout(BUSY_TIMEOUT)
-        .map_err(open_failure)?;
-    let version: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(open_failure)?;
     connection
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
@@ -1372,20 +1388,44 @@ fn open_database(path: &Path) -> Result<Connection, OpenFailure> {
     connection
         .pragma_update(None, "synchronous", "NORMAL")
         .map_err(open_failure)?;
-    match version {
-        SCHEMA_VERSION => Ok(connection),
-        0 => {
-            // The schema and its version are written in one transaction, so
-            // a cache without the version has none of the tables either.
-            connection
-                .execute_batch(&format!(
-                    "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))
-                .map_err(|_| OpenFailure::Rebuild)?;
-            Ok(connection)
-        }
-        _ => Err(OpenFailure::Rebuild),
+    // A current cache opens without a writer lock, including during another sync.
+    let current = |db: &Connection| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version) = ?1
+             AND EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'parser_version')",
+            [SCHEMA_VERSION],
+            |row| row.get(0),
+        )
+    };
+    if current(&connection).map_err(open_failure)? {
+        return Ok(connection);
     }
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(open_failure)?;
+    // Read again under the writer lock: another opener may have just migrated the cache.
+    let version: u32 = tx
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(open_failure)?;
+    match version {
+        0 => {
+            // Version zero with existing cache tables is a damaged initialization.
+            tx.execute_batch(SCHEMA).map_err(|_| OpenFailure::Rebuild)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(open_failure)?;
+        }
+        SCHEMA_VERSION => {
+            if !current(&tx).map_err(open_failure)? {
+                tx.execute_batch(
+                    "ALTER TABLE files ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0",
+                )
+                .map_err(open_failure)?;
+            }
+        }
+        _ => return Err(OpenFailure::Rebuild),
+    }
+    tx.commit().map_err(open_failure)?;
+    Ok(connection)
 }
 
 fn open_failure(error: rusqlite::Error) -> OpenFailure {

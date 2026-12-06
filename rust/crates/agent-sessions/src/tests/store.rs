@@ -326,6 +326,74 @@ fn unlisted_deleted_and_removed_files_lose_their_records() {
 }
 
 #[test]
+fn a_parser_upgrade_resumes_at_the_last_committed_chunk_after_reopen() {
+    let mut fixture = Fixture::new("parser-retry");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file("a.jsonl");
+    let files = std::slice::from_ref(&path);
+    let first = session_line("s", "/work", 1);
+    let second = call_line("new-call", 2, "sample", 5, 6);
+    append(&path, &first);
+    fixture.sync(files);
+    append(&path, &second);
+
+    let mut parser = LinesParser {
+        version: 1,
+        fail_on: Some("session"),
+        ..Default::default()
+    };
+    let report = fixture.store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!((report.files_restarted, report.files_failed), (1, 1));
+    parser.fail_on = Some("new-call");
+    let report = fixture.store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!(
+        (report.files_restarted, report.sessions, report.files_failed),
+        (0, 1, 1)
+    );
+    drop(fixture.store);
+    let mut store = SessionStore::open(&fixture.dir.path().join("cache")).unwrap();
+    parser.fail_on = None;
+    let report = store.sync_agent(AGENT, files, &mut parser).unwrap();
+    assert_eq!(
+        (report.files_restarted, report.bytes_read),
+        (0, second.len() as u64)
+    );
+    assert_eq!(keys(&calls(&store, &CallFilter::default())), ["new-call"]);
+    assert_eq!(
+        store
+            .sync_agent(AGENT, files, &mut parser)
+            .unwrap()
+            .files_unchanged,
+        1
+    );
+    // An older, unversioned parser must rebuild even if the file has not changed.
+    assert_eq!(sync_as(&mut store, AGENT, files).bytes_read, size(&path));
+}
+
+#[test]
+fn an_existing_cache_gains_parser_versions_without_losing_records() {
+    let mut fixture = Fixture::new("parser-migration");
+    let path = fixture.file("history.jsonl");
+    append(
+        &path,
+        &(session_line("s", "/work", 1) + &call_line("cached", 2, "m", 3, 4)),
+    );
+    let files = std::slice::from_ref(&path);
+    fixture.sync(files);
+    let cache = fixture.dir.path().join("cache");
+    drop(fixture.store);
+    rusqlite::Connection::open(cache.join(database_file_name()))
+        .unwrap()
+        .execute_batch("ALTER TABLE files DROP COLUMN parser_version")
+        .unwrap();
+    for _ in 0..2 {
+        let mut store = SessionStore::open(&cache).unwrap();
+        assert_eq!(sync_as(&mut store, AGENT, files).files_unchanged, 1);
+        assert_eq!(keys(&calls(&store, &CallFilter::default())), ["cached"]);
+    }
+}
+
+#[test]
 fn a_failed_chunk_is_offered_again() {
     let mut fixture = Fixture::new("retry");
     fixture.store.limits = LINE_CHUNKS;

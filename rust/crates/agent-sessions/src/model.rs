@@ -290,6 +290,11 @@ pub struct ScanOutput {
 /// A parser must give the same records for a file however its lines are split
 /// into chunks: an incremental read and a rebuild from scratch then agree.
 pub trait SessionParser {
+    /// Revision of the scan output for this file. Zero denotes an unversioned source.
+    fn parser_version(&self, _path: &Path) -> u32 {
+        0
+    }
+
     /// Derives the records of one chunk. An error stops reading the file
     /// without moving its cursor, so the same chunk is offered again by the
     /// next sync.
