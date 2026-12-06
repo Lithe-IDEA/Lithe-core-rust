@@ -505,7 +505,7 @@ mod platform {
     pub struct Group {
         job: OwnedHandle,
         limits: JOB_OBJECT_LIMIT,
-        stopping: Mutex<Option<io::Result<job_members::Members>>>,
+        stopping: Mutex<job_members::Members>,
     }
     impl Group {
         pub fn new(child: &Child, allow_breakaway: bool) -> io::Result<Self> {
@@ -559,10 +559,9 @@ mod platform {
             let mut stopping = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
             // A successful bulk kill can clear the job's accounting before its members'
             // process handles signal. Keep their identities across kill and dispose.
-            stopping.get_or_insert_with(|| {
+            stopping.observe_before_kill(job, || {
                 // Reject new job members during shutdown. ActiveProcessLimit is zero.
-                self.set_limits(self.limits | JOB_OBJECT_LIMIT_ACTIVE_PROCESS)?;
-                job_members::Members::capture(job)
+                self.set_limits(self.limits | JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
             });
             // SAFETY: the job handle is owned by this group. Always signal it, even if
             // observation of a member failed.
@@ -573,13 +572,8 @@ mod platform {
         }
         pub fn has_live_processes(&self) -> io::Result<bool> {
             let mut stopping = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(capture) = stopping.as_mut() {
-                let members = capture
-                    .as_mut()
-                    .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-                if members.any_running()? {
-                    return Ok(true);
-                }
+            if stopping.any_running()? {
+                return Ok(true);
             }
             // SAFETY: the job handle is open and the buffer matches the class.
             unsafe {
