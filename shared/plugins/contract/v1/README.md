@@ -6991,10 +6991,9 @@ plugin is granted (`agentLibrary.notGranted`), whether or not it declares
 file that did not exist, and forgets the baselines; what it replaces goes
 into the history.
 
-- It refuses when there is no backup (`agentProviders.noBackup`) and, unless
-  `discardLaterChanges` is `true`, when a file changed after Lithe's last
-  write (`agentProviders.changedSinceApply`); a refused restore writes
-  nothing.
+- With no backup, Core returns `agentProviders.noBackup`. If the batch check finds a
+  file changed after Lithe's last write, Core returns `agentProviders.changedSinceApply`
+  unless `discardLaterChanges` is `true`. Both refusals leave all targets untouched.
 - A read advertises extended restore support through `backup.canSkipUnresolved: true`.
   An unresolved ID alone does not set `modifiedSince`. A host using an older Core omits
   `skipUnresolved` when the capability is absent. An older Core rejects the unknown request
@@ -7007,6 +7006,10 @@ into the history.
   `restored` is false when all were skipped. An unresolved instruction ID leaves following on.
   The answer never contains paths or configuration bytes.
 - File access, history, archive or record commit failures give `agentProviders.restoreFailed`.
+  If a target changes after the batch check, Core leaves it untouched. Before any target
+  has been committed this is `agentProviders.changedSinceApply`. After an earlier target
+  has been committed it is `agentProviders.restoreFailed` (log stage `targetChanged`).
+  The host rereads the backup and asks for overwrite confirmation for the remaining files.
   Completed files stay restored. After the cause is removed, a retry resumes from the on-disk
   record and protects subsequent external changes. Returning an originally absent file to
   absence also removes empty parent directories identifiable as created by this backup cycle.

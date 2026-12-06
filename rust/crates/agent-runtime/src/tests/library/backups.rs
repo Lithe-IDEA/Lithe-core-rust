@@ -582,3 +582,38 @@ fn unavailable_instruction_root_does_not_block_other_files_or_stop_following() {
         .map(|e| fs::read(e.unwrap().path()).unwrap())
         .any(|bytes| bytes == b"original instruction"));
 }
+
+#[test]
+fn late_edit_after_first_restore_keeps_the_remaining_file_for_confirmation() {
+    let test = LibraryTest::new("late restore edit", CONFIGURATION_GRANTS);
+    fs::write(test.config_file(), ORIGINAL_CONFIG).unwrap();
+    fs::write(test.instructions_file(), b"original instructions").unwrap();
+    test.save(full_library("shared rule"));
+    test.apply(json!({"category":"mcpServers","op":"put","name":"docs"}));
+
+    // The CLI edits the second target while Core commits the first one.
+    let path = test.config_file();
+    let external = br#"{"keep":2}"#;
+    crate::tests::ON_RECORD_STORE.set(Some(Box::new(move || fs::write(path, external).unwrap())));
+    let (reason, events) = capture::run(false, || test.restore_refused(None));
+    assert_eq!(reason, "agentProviders.restoreFailed");
+    let failure = events
+        .iter()
+        .find(|event| event.event == "agent.providers.restore_failed")
+        .unwrap();
+    assert_eq!(failure.fields["stage"], "targetChanged");
+    assert_eq!(
+        fs::read(test.instructions_file()).unwrap(),
+        b"original instructions"
+    );
+    assert_eq!(fs::read(test.config_file()).unwrap(), external);
+    assert_eq!(test.backup().unwrap()["modifiedSince"], true);
+    fs::write(test.instructions_file(), b"new notes").unwrap();
+    assert_eq!(
+        test.restore_refused(None),
+        "agentProviders.changedSinceApply"
+    );
+    test.restore(Some(true));
+    assert_eq!(fs::read(test.instructions_file()).unwrap(), b"new notes");
+    assert_eq!(fs::read(test.config_file()).unwrap(), ORIGINAL_CONFIG);
+}

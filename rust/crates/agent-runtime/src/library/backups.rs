@@ -248,20 +248,39 @@ fn keep_history(directory: &Path, file_id: &str, bytes: Option<&[u8]>) -> io::Re
 fn append_history(directory: &Path, key: &str, bytes: Option<&[u8]>) -> io::Result<PathBuf> {
     #[cfg(test)]
     crate::tests::check_backup_fault("history")?;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let history = directory.join(HISTORY_DIRECTORY);
-    let name = format!(
-        "{:016}-{:010}-{:06}-{}{}",
-        crate::now_ms().max(0),
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000,
-        key,
-        if bytes.is_none() { ABSENT_SUFFIX } else { "" }
-    );
-    let path = history.join(name);
+    let path = HistoryStamp::next().path(&history, key, bytes.is_none());
     write_private(&path, bytes.unwrap_or_default())?;
     prune_history(&history);
     Ok(path)
+}
+
+/// Numeric parts of one history filename, in chronological order. Persisting these
+/// in the restore cursor reserves a slot without trusting a path read from disk.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct HistoryStamp {
+    millis: i64,
+    pid: u32,
+    sequence: u64,
+}
+
+impl HistoryStamp {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self {
+            millis: crate::now_ms().max(0),
+            pid: std::process::id(),
+            sequence: NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000,
+        }
+    }
+
+    fn path(&self, history: &Path, key: &str, absent: bool) -> PathBuf {
+        let suffix = if absent { ABSENT_SUFFIX } else { "" };
+        history.join(format!(
+            "{:016}-{:010}-{:06}-{key}{suffix}",
+            self.millis, self.pid, self.sequence
+        ))
+    }
 }
 
 fn prune_history(history: &Path) {
@@ -441,6 +460,8 @@ struct Cursor {
     target: String,
     /// Digest of the bytes already saved to history, or the absent-file sentinel.
     previous: String,
+    /// Older cursors were written only after history was saved.
+    history: Option<HistoryStamp>,
 }
 
 fn read_cursor(directory: &Path) -> Result<Option<Cursor>, RestoreRefusal> {
@@ -523,7 +544,59 @@ struct Target {
     current: String,
     cursor_key: String,
     already_restored: bool,
-    history_saved: bool,
+}
+
+/// Reserve the exact history slot before publishing or pruning. A retry can finish
+/// publishing the same bytes, even when the previous process stopped between these writes.
+fn save_restore_history(
+    directory: &Path,
+    cursor: Option<&Cursor>,
+    target: &Target,
+    current: Option<&[u8]>,
+) -> Result<(), RestoreRefusal> {
+    let matching = cursor.filter(|c| c.target == target.cursor_key && c.previous == target.current);
+    let stamp = if let Some(cursor) = matching {
+        let Some(stamp) = cursor.history else {
+            return Ok(());
+        };
+        stamp
+    } else {
+        // The target already contains the baseline and its previous contents were saved
+        // before it was replaced. Saving the baseline here would destroy that history.
+        if target.already_restored {
+            return Ok(());
+        }
+        let stamp = HistoryStamp::next();
+        let cursor = Cursor {
+            target: target.cursor_key.clone(),
+            previous: target.current.clone(),
+            history: Some(stamp),
+        };
+        #[cfg(test)]
+        crate::tests::check_backup_fault("cursor").map_err(|_| RestoreRefusal::Failed("cursor"))?;
+        write_replacing(
+            &directory.join(RESTORE_CURSOR),
+            &serde_json::to_vec(&cursor).expect("cursor serializes"),
+        )
+        .map_err(|_| RestoreRefusal::Failed("cursor"))?;
+        stamp
+    };
+    let history = directory.join(HISTORY_DIRECTORY);
+    let path = stamp.path(&history, &file_key(&target.id), current.is_none());
+    let expected = current.unwrap_or_default();
+    let saved = read_bounded(&path, MAX_CONFIGURATION_FILE_BYTES)
+        .map_err(|_| RestoreRefusal::Failed("history"))?;
+    if saved.as_deref() != Some(expected) {
+        #[cfg(test)]
+        crate::tests::check_backup_fault("history")
+            .map_err(|_| RestoreRefusal::Failed("history"))?;
+        super::write_owner_only(&path, expected).map_err(|_| RestoreRefusal::Failed("history"))?;
+    }
+    prune_history(&history);
+    #[cfg(test)]
+    crate::tests::check_backup_fault("afterHistory")
+        .map_err(|_| RestoreRefusal::Failed("history"))?;
+    Ok(())
 }
 
 /// Preflights the entire batch, then commits each completed file before unlinking its baseline.
@@ -560,39 +633,29 @@ fn restore(
             return Err(RestoreRefusal::ChangedSinceApply);
         }
         let current_key = content_key(current.as_deref());
-        let history_saved = resuming.is_some_and(|c| c.previous == current_key);
         targets.push(Target {
             id: id.clone(),
             path: real,
             current: current_key,
             cursor_key: key,
             already_restored,
-            history_saved,
         });
     }
     prepare(config, &directory).map_err(|_| RestoreRefusal::Failed("prepare"))?;
-    for target in &targets {
+    for (completed, target) in targets.iter().enumerate() {
         let id = &target.id;
         let real = &target.path;
         let current = read_bounded(real, MAX_CONFIGURATION_FILE_BYTES)
             .map_err(|_| RestoreRefusal::Failed("read"))?;
         if content_key(current.as_deref()) != target.current {
-            return Err(RestoreRefusal::ChangedSinceApply);
+            return Err(if completed == 0 {
+                RestoreRefusal::ChangedSinceApply
+            } else {
+                RestoreRefusal::Failed("targetChanged")
+            });
         }
         let original = baseline(&directory, id, &record.files[id])?;
-        if !target.already_restored && !target.history_saved {
-            keep_history(&directory, id, current.as_deref())
-                .map_err(|_| RestoreRefusal::Failed("history"))?;
-            let cursor = Cursor {
-                target: target.cursor_key.clone(),
-                previous: target.current.clone(),
-            };
-            write_replacing(
-                &cursor_file,
-                &serde_json::to_vec(&cursor).expect("cursor serializes"),
-            )
-            .map_err(|_| RestoreRefusal::Failed("cursor"))?;
-        }
+        save_restore_history(&directory, cursor.as_ref(), target, current.as_deref())?;
         // A retry may find the original bytes even if the previous instruction-state write
         // failed. Finish that idempotent step before retiring its record.
         before_write(id).map_err(|_| RestoreRefusal::Failed("instructions"))?;

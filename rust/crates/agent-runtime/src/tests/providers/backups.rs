@@ -367,3 +367,35 @@ fn restore_preserves_a_replacement_directory_at_the_same_path() {
     assert!(parent.is_dir());
     assert!(test.home.join("moved/config.json").is_file());
 }
+
+#[test]
+fn retry_after_cursor_failure_consumes_one_history_slot() {
+    let test = ProvidersTest::new("retry full history", PROVIDER_GRANTS, ALL_OPERATIONS);
+    test.write_config(sample_config());
+    for n in 0..20 {
+        assert!(test.apply(json!({"op":"setModel", "model":format!("record-{n}")})));
+    }
+    let before = test.history();
+    let current = fs::read(test.config_file()).unwrap();
+    assert_eq!(before.len(), 20);
+    for stage in ["cursor", "history"] {
+        crate::tests::BACKUP_FAULT.set(Some((stage, 0)));
+        assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+        assert_eq!(test.history(), before, "no eviction before publication");
+    }
+    crate::tests::BACKUP_FAULT.set(Some(("afterHistory", 0)));
+    assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+    assert_eq!(fs::read(test.config_file()).unwrap(), current);
+    let expected = [&before[1..], &[current][..]].concat();
+    assert_eq!(test.history(), expected);
+    // An incomplete entry must be repaired under its reserved name.
+    let published = fs::read_dir(test.agent_backups().join("history"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .max()
+        .unwrap();
+    fs::write(&published, b"partial").unwrap();
+    test.restore(None);
+    assert_eq!(test.history(), expected);
+    assert_eq!(fs::read(published).unwrap(), *expected.last().unwrap());
+}
