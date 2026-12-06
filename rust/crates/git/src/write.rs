@@ -112,48 +112,11 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         "unstage" => return unstage_paths(&root, &request.paths),
         "discard" => {
             let paths = validate_paths(&request.paths)?;
-            let literal_paths = [("GIT_LITERAL_PATHSPECS".to_string(), "1".to_string())];
-            let restore_arguments = ["restore", "--worktree", "--"]
-                .into_iter()
-                .map(String::from)
-                .chain(paths.clone())
-                .collect::<Vec<_>>();
-            let restore = execute_git_with_environment(
-                &root,
-                &restore_arguments,
-                None,
-                false,
-                &literal_paths,
-            )?;
-            if restore.exit_code == 0 {
-                return Ok(restore);
-            }
-            let mut status_arguments = vec![
-                "status".to_string(),
-                "--porcelain".to_string(),
-                "--".to_string(),
-            ];
-            status_arguments.extend(paths.clone());
-            let status =
-                execute_git_with_environment(&root, &status_arguments, None, true, &literal_paths)?;
-            let is_untracked = status.exit_code == 0
-                && status
-                    .output
-                    .lines()
-                    .any(|line| line.starts_with("??") || line.starts_with("!!"));
-            if !is_untracked {
-                return Ok(restore);
-            }
-            arguments = ["clean", "-f", "-d", "--"]
-                .into_iter()
-                .map(String::from)
-                .chain(paths)
-                .collect();
-            return execute_git_with_environment(&root, &arguments, None, false, &literal_paths);
+            return discard_paths(&root, &paths, false);
         }
         "discardAll" => {
             let paths = validate_paths(&request.paths)?;
-            return discard_all(&root, &paths);
+            return discard_paths(&root, &paths, true);
         }
         "stageAll" => arguments = vec!["add".into(), "--all".into()],
         "commit" => {
@@ -644,10 +607,15 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
     execute_git(&root, &arguments, None)
 }
 
-/// Discards both index and working-tree content for an explicitly confirmed rollback.
-/// The normal `discard` operation deliberately preserves staged content, while
-/// this explicit operation is destructive for the whole path.
-fn discard_all(root: &str, paths: &[String]) -> Result<GitCommandResponse, CoreError> {
+/// Discards working-tree changes, and optionally staged index changes when
+/// `include_staged` is true (`discardAll`), while cleaning untracked paths.
+/// Partitioning tracked and untracked paths first keeps mixed selections
+/// accurate and stays within Windows command-line length limits.
+fn discard_paths(
+    root: &str,
+    paths: &[String],
+    include_staged: bool,
+) -> Result<GitCommandResponse, CoreError> {
     let mut tracked = Vec::new();
     let mut untracked = Vec::new();
     let mut tracked_paths = HashSet::new();
@@ -683,7 +651,7 @@ fn discard_all(root: &str, paths: &[String]) -> Result<GitCommandResponse, CoreE
     for path in paths {
         // A summarized untracked directory (`dir/`) is reported file by file.
         // A staged deletion can coexist with an untracked disk copy at the
-        // same path. Restore HEAD rather than cleaning that retained copy.
+        // same path. Restore rather than cleaning that retained copy.
         let is_untracked = !tracked_paths.contains(path.as_str())
             && (untracked_paths.contains(path.as_str())
                 || (path.ends_with('/')
@@ -698,14 +666,16 @@ fn discard_all(root: &str, paths: &[String]) -> Result<GitCommandResponse, CoreE
     }
 
     if !tracked.is_empty() {
-        let arguments = vec![
-            "restore".to_string(),
-            "--source=HEAD".to_string(),
-            "--staged".to_string(),
+        let mut arguments = vec!["restore".to_string()];
+        if include_staged {
+            arguments.push("--source=HEAD".to_string());
+            arguments.push("--staged".to_string());
+        }
+        arguments.extend([
             "--worktree".to_string(),
             "--pathspec-from-file=-".to_string(),
             "--pathspec-file-nul".to_string(),
-        ];
+        ]);
         // Passing pathspecs over stdin avoids the Windows command-line limit for
         // large source-control selections and preserves unusual path characters.
         let pathspec_input = tracked

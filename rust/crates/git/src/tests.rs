@@ -1017,3 +1017,90 @@ fn pathspec_batches_stay_within_the_budget_and_keep_every_path() {
     );
     assert!(pathspec_batches(&[], 8).is_empty());
 }
+
+#[test]
+fn validated_branch_name_rejects_leading_dash_before_invoking_git() {
+    // Rejecting leading dashes before spawning `git check-ref-format` prevents
+    // option injection even when the target path is not a Git repository.
+    let missing_root = std::env::temp_dir().join("lithe-nonexistent-branch-validation-root");
+    let root = missing_root.to_string_lossy().into_owned();
+    for invalid in ["--normalize", "--allow-onelevel", "-bad", "-"] {
+        let error = super::references::validated_branch_name(&root, Some(invalid)).unwrap_err();
+        assert!(
+            matches!(error.code, ErrorCode::InvalidRequest),
+            "{invalid:?}: {error:?}"
+        );
+        assert!(
+            error.details.is_none(),
+            "{invalid:?} should fail before invoking git: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn discard_mixed_tracked_and_untracked_paths_restores_tracked_and_removes_untracked() {
+    struct Repository(std::path::PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = Repository(std::env::temp_dir().join(format!(
+        "lithe-discard-mixed-{}-{}",
+        std::process::id(),
+        super::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    std::fs::create_dir_all(&repository.0).unwrap();
+    let root = repository.0.to_string_lossy().into_owned();
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+
+    let run = |args: &[&str]| {
+        let out = super::command(super::GitCommandRequest {
+            root: root.clone(),
+            arguments: args.iter().map(|arg| (*arg).to_string()).collect(),
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "git {args:?} failed: {}", out.output);
+    };
+
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(repository.0.join("tracked.txt"), "initial\n").unwrap();
+    std::fs::write(repository.0.join("plain.txt"), "v1\n").unwrap();
+    run(&["add", "tracked.txt", "plain.txt"]);
+    run(&["commit", "-q", "-m", "initial"]);
+
+    // Stage a newer change on tracked.txt, then edit the worktree again so
+    // `discard` must restore the staged content rather than HEAD.
+    std::fs::write(repository.0.join("tracked.txt"), "staged\n").unwrap();
+    run(&["add", "tracked.txt"]);
+    std::fs::write(repository.0.join("tracked.txt"), "unstaged\n").unwrap();
+    std::fs::write(repository.0.join("plain.txt"), "v2\n").unwrap();
+    std::fs::write(repository.0.join("untracked.txt"), "temp\n").unwrap();
+
+    let response = crate::test_request(serde_json::json!({
+        "root": root.clone(),
+        "operation": "discard",
+        "paths": ["tracked.txt", "plain.txt", "untracked.txt"],
+    }))
+    .and_then(super::write)
+    .unwrap();
+    assert_eq!(response.exit_code, 0, "discard failed: {}", response.output);
+    assert_eq!(
+        std::fs::read_to_string(repository.0.join("tracked.txt")).unwrap(),
+        "staged\n",
+        "discard should restore tracked.txt to its staged content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repository.0.join("plain.txt")).unwrap(),
+        "v1\n",
+        "discard should restore plain.txt to its clean content"
+    );
+    assert!(
+        !repository.0.join("untracked.txt").exists(),
+        "discard should remove untracked.txt"
+    );
+}
