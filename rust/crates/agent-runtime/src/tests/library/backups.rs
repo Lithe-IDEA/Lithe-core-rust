@@ -163,6 +163,29 @@ impl LibraryTest {
 }
 
 #[test]
+fn retry_after_history_failure_preserves_the_completed_file() {
+    let test = LibraryTest::new("retry restore history", CONFIGURATION_GRANTS);
+    fs::write(test.config_file(), ORIGINAL_CONFIG).unwrap();
+    fs::write(test.instructions_file(), b"original instructions").unwrap();
+    test.save(full_library("shared rule"));
+    test.apply(json!({"category":"mcpServers","op":"put","name":"docs"}));
+    crate::tests::BACKUP_FAULT.set(Some(("history", 1)));
+    assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+    assert_eq!(
+        fs::read(test.instructions_file()).unwrap(),
+        b"original instructions"
+    );
+    fs::write(test.instructions_file(), b"user edited after interruption").unwrap();
+    test.restore(None);
+    assert_eq!(fs::read(test.config_file()).unwrap(), ORIGINAL_CONFIG);
+    assert_eq!(
+        fs::read(test.instructions_file()).unwrap(),
+        b"user edited after interruption"
+    );
+    assert!(test.backup().is_none());
+}
+
+#[test]
 fn library_changes_back_up_each_file_once_and_restore_puts_them_back() {
     let test = LibraryTest::new("library backup", CONFIGURATION_GRANTS);
     let config = test.config_file();
@@ -183,8 +206,8 @@ fn library_changes_back_up_each_file_once_and_restore_puts_them_back() {
     assert_eq!(backup["modifiedSince"], false);
     assert_eq!(
         backup.as_object().unwrap().len(),
-        2,
-        "only a time and a boolean"
+        3,
+        "only backup status and restore capabilities"
     );
     let saved_at = backup["savedAtMs"].as_i64().unwrap();
     assert!(saved_at >= before);
@@ -496,4 +519,66 @@ fn a_file_the_library_cannot_remove_is_logged_by_its_kind_alone() {
     let logged = serde_json::to_string(&failed[0].fields).unwrap();
     assert!(!logged.contains("secret-name"), "no path is logged");
     assert!(directory.exists(), "what Core cannot remove stays");
+}
+
+#[test]
+fn unavailable_instruction_root_does_not_block_other_files_or_stop_following() {
+    let test = LibraryTest::new("backup missing instruction root", CONFIGURATION_GRANTS);
+    fs::write(test.config_file(), ORIGINAL_CONFIG).unwrap();
+    fs::write(test.instructions_file(), b"original instruction").unwrap();
+    test.save(full_library("shared rule"));
+    test.apply(json!({"category":"mcpServers","op":"put","name":"docs"}));
+    let before = fs::read(test.instructions_file()).unwrap();
+    let mut manifest = configuration_manifest();
+    manifest["agents"][0]["configuration"]["instructions"]["roots"] =
+        json!(["${env:LITHE_TEST_UNSET}/instructions"]);
+    test.harness.run(
+        "agents.configure",
+        json!({"plugins":[{"manifest":manifest,"grantedPermissions":CONFIGURATION_GRANTS}]}),
+    );
+    let payload = json!({"agent": AGENT_KEY, "skipUnresolved":true});
+    assert_eq!(test.backup().unwrap()["modifiedSince"], false);
+    fs::write(test.config_file(), b"external").unwrap();
+    assert_eq!(
+        test.harness
+            .refused("agentProviders.restore", payload.clone()),
+        "agentProviders.changedSinceApply"
+    );
+    assert_eq!(test.baselines().len(), 2);
+    let mut confirmed = payload;
+    confirmed["discardLaterChanges"] = json!(true);
+    let (result, events) = capture::run(false, || {
+        test.harness.run("agentProviders.restore", confirmed)
+    });
+    let applied = events
+        .iter()
+        .find(|event| event.event == "agent.providers.restore_applied")
+        .unwrap();
+    assert_eq!(applied.fields["files"], json!(1));
+    assert_eq!(applied.fields["skipped"], json!(1));
+    let fields = serde_json::to_string(&applied.fields).unwrap();
+    for private in [
+        "lithe:instructions",
+        "original instruction",
+        &path_text(&test.home),
+    ] {
+        assert!(!fields.contains(private));
+    }
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/agents/configuration-restore-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(result, fixture["mixed"]);
+    assert_eq!(fs::read(test.config_file()).unwrap(), ORIGINAL_CONFIG);
+    assert_eq!(fs::read(test.instructions_file()).unwrap(), before);
+    assert!(
+        test.read()["library"]["instructions"]["agents"][AGENT_KEY]["enabled"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(test.backup().is_none());
+    let history = fs::read_dir(test.backup_directory().join("history")).unwrap();
+    assert!(history
+        .map(|e| fs::read(e.unwrap().path()).unwrap())
+        .any(|bytes| bytes == b"original instruction"));
 }

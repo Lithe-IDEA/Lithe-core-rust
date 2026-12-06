@@ -2,7 +2,7 @@
 //! on the host's file system.
 
 use crate::support::TempDir;
-use lithe_platform::entries::{create_symlink, rename_no_replace};
+use lithe_platform::entries::{create_symlink, directory_id, rename_no_replace};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -90,8 +90,24 @@ fn a_symlink_to_a_directory_lists_the_directory() {
         Err(error) => panic!("link: {error}"),
     }
     assert!(fs::metadata(&link).expect("followed").is_dir());
+    assert_eq!(directory_id(&link).unwrap(), None);
     assert_eq!(
         fs::read_to_string(link.join("inner.txt")).expect("through link"),
         "inner"
     );
+}
+
+#[test]
+fn directory_identity_follows_a_rename_and_distinguishes_a_replacement() {
+    let temp = TempDir::new("lithe directory identity");
+    let first = temp.path().join("original");
+    let moved = temp.path().join("moved");
+    fs::create_dir(&first).unwrap();
+    let original_id = directory_id(&first)
+        .unwrap()
+        .expect("local directory identity");
+    fs::rename(&first, &moved).unwrap();
+    fs::create_dir(&first).unwrap();
+    assert_eq!(directory_id(&moved).unwrap(), Some(original_id));
+    assert_ne!(directory_id(&first).unwrap(), Some(original_id));
 }

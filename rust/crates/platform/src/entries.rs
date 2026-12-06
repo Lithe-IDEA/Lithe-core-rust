@@ -154,3 +154,40 @@ fn windows_link_target(target: &Path) -> PathBuf {
         None => target.to_path_buf(),
     }
 }
+
+/// Returns a directory's volume and object identifiers for comparison across opens.
+/// A link, junction, non-directory or filesystem without a usable identifier gives none.
+#[cfg(unix)]
+pub fn directory_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(path)?;
+    Ok((metadata.is_dir() && metadata.ino() != 0).then(|| (metadata.dev(), metadata.ino())))
+}
+
+/// Returns the directory's volume and file index, opening reparse points themselves so a
+/// junction cannot claim the identity of its target.
+#[cfg(windows)]
+pub fn directory_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
+    };
+    let directory = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the handle remains open for the call and the output has the requested layout.
+    if unsafe { GetFileInformationByHandle(directory.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful GetFileInformationByHandle initialized the structure.
+    let info = unsafe { info.assume_init() };
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((index != 0
+        && info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            == FILE_ATTRIBUTE_DIRECTORY)
+        .then_some((u64::from(info.dwVolumeSerialNumber), index)))
+}
