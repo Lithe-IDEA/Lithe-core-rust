@@ -1,6 +1,10 @@
 package io.github.litheidea.plugin.sdk;
 
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /** The host methods of one native agent session. */
@@ -34,5 +38,15 @@ public final class AgentSessionHandle {
     /** Sends {@code lithe/host/agents/report}: 1-256 session events, applied together. */
     public CompletableFuture<Void> report(List<?> events) {
         return host.agents().report(id, events);
+    }
+
+    /** Requires start.composerItems(); an empty list clears. Uses invalidParams/limitExceeded errors. */
+    public CompletableFuture<Void> reportComposerItems(List<AgentComposerItem> items) {
+        List<Map<String, Object>> values = new ArrayList<>();
+        for (AgentComposerItem item : items) values.add(item.toMap());
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("kind", "composerItems");
+        event.put("items", values);
+        return report(Collections.singletonList(event));
     }
 }

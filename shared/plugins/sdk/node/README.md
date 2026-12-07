@@ -606,6 +606,19 @@ session ID when the user resumes one) and `toolCommands` (whether Core takes
 `backend.host.agents` offers the same `write` and `report` for any session
 ID, and `usage(params)` for usage totals.
 
+`start.composerItems` defaults to false on an older host. Only when true,
+call `await session.reportComposerItems(items)`; `[]` clears the entire list.
+`AgentComposerItem` has `kind` (`command`, `skill`, `mcp`), `id`, `name`,
+optional `description`, `argumentHint` and an opaque `source` display label.
+Optional `promptReferences(turn, text, attachments, references)` and
+`steerReferences(turn, input, text, attachments, references)` receive typed
+`AgentReference[]`; without them the SDK delegates to the existing prompt,
+attachment and steer handlers. Never log reference IDs/names or prompt text.
+Bounds (512 candidates, 64 references, UTF-8 byte limits), gating and atomic
+refusals are in the [composer contract](../../contract/v1/README.md#composer-items-and-prompt-references).
+Existing `HostError` mapping preserves `plugin.host.invalidParams` (`-32602`)
+and `plugin.host.limitExceeded` (`-32014`).
+
 A prompt with attachments, the files, folders and images the user picked,
 pasted or dropped, reaches the optional `promptAttachments(turn, text,
 attachments)` instead of `prompt`, in the user's order; `text` may then be

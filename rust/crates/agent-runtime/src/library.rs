@@ -1760,6 +1760,92 @@ struct ApplyRequest {
 }
 
 impl Library {
+    /// Reads only the selected agent's enabled configuration for a first prompt.
+    /// This has the same grant and bounded-file rules as the library view.
+    pub(crate) fn composer_items(
+        &self,
+        runtime: &Runtime,
+        key: &str,
+    ) -> Result<Vec<crate::composer::Item>, CoreError> {
+        use crate::composer::{Item, Kind as ComposerKind};
+        let agent = runtime.catalog.find_key(key).ok_or_else(|| {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agents.unknownAgent",
+                "The agent is not configured.",
+            )
+        })?;
+        if !agent.may_configure || agent.agent.configuration.is_none() {
+            return Ok(Vec::new());
+        }
+        let Some(config) = self
+            .config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(Vec::new());
+        };
+        let (library, _) = self.load(&config)?;
+        let state = Self::load_state(&config);
+        let view = self.view(runtime, &config, &library, &state, &agent);
+        let mut items = Vec::new();
+        let mut add = |kind, name: &str, description: Option<&str>| {
+            let item = Item {
+                id: name.into(),
+                kind,
+                name: name.into(),
+                description: description.map(|s| {
+                    let mut end = s.len().min(1024);
+                    while !s.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    s[..end].into()
+                }),
+                argument_hint: None,
+                source: Some("library".into()),
+            };
+            if item.valid()
+                && !items
+                    .iter()
+                    .any(|i: &Item| i.kind == kind && i.id == item.id)
+            {
+                items.push(item);
+            }
+        };
+        if let Some(skills) = &view.skills {
+            for skill in skills {
+                add(
+                    ComposerKind::Skill,
+                    &skill.name,
+                    skill.description.as_deref(),
+                );
+            }
+        }
+        if let Some(snapshot) = &view.snapshot {
+            for skill in &snapshot.skills {
+                add(
+                    ComposerKind::Skill,
+                    &skill.name,
+                    skill.description.as_deref(),
+                );
+            }
+            for command in snapshot.documents(Kind::Commands) {
+                add(
+                    ComposerKind::Command,
+                    &command.name,
+                    command.description.as_deref(),
+                );
+            }
+            for server in &snapshot.mcp_servers {
+                if server.enabled != Some(false) {
+                    add(ComposerKind::Mcp, &server.name, None);
+                }
+            }
+        }
+        Ok(items)
+    }
+
     fn config(&self) -> Result<Config, CoreError> {
         self.config
             .read()

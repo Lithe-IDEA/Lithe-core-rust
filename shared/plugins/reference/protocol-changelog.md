@@ -18,6 +18,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| 本 PR（待创建、待合入） | 待创建 PR 后登记作者 | API-45 | `agents` 0 内的补充 | `agents/didStart` 新增可选 `composerItems: true`，`agents/report` 新增不带轮次的 `composerItems` 全量替换候选事件（最多 512 项），`agents/didPrompt` 新增可选 `references`（最多 64 项，空时省略）。Core 新增 `agents.composerAnalyze`、`agents.composerSuggest`、`agents.composerReconcile`：统一 UTF-8 字节位置的 `/`、`$`、`¥`、`@` 触发规则、候选匹配与高亮、冷启动资源库回退、插入文本和引用核对；会话已报告空列表也不回退。新增桌面错误 `agents.tooManyReferences`、`agents.invalidReferences`、`agents.invalidComposerText`、`agents.invalidComposerCursor`、`agents.invalidComposerLimit`，插件报告复用 `plugin.host.invalidParams`（-32602）和 `plugin.host.limitExceeded`（-32014），未分配新 RPC 编号。四语 SDK、schema、夹具与中英文参考同改，失败复用现有统一日志并禁止记录正文和候选/引用 ID、名称；API-45、`agents`、`litheFunctions`、`pluginAPIVersion`、`schemaVersion` 均不升版，实际首发宿主版本待发布时登记。 |
 | [#291](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/291)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 会话来源可声明 `parserVersion`。版本变化后，Core 重扫该来源的文件，中断后从已提交的游标继续。 |
 | [#290](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/290)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 宿主恢复配置支持断点重试。读取备份时声明可跳过失效项，用户恢复命令返回实际恢复数和跳过 ID，并清理本轮创建的空目录。 重试复用同一份历史。已恢复部分文件后遇到外部修改，返回 `agentProviders.restoreFailed`，剩余文件保留到下次确认。 |
 | [#289](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/289)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | — | `backend` 0 | 明确初始化应答先于下一条宿主请求处理。四语 SDK 增加一次性就绪回调，沿用现有消息和权限。 |
@@ -226,14 +227,17 @@
 | API-45 | `agents/report` | 0（事件新增 `configOptions`） | 2026-11-28 | [#220](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/220) |
 | API-45 | `agents/report` | 0（交互能力、提问/撤回、回答交付与立即补充确认；封闭失败分类；停止中抑制当前轮次问题，保留整批结束） | 2026-12-01 | [#239](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/239) |
 | API-45 | `agents/report` | 0（`toolCall` 新增 `command`，仅在 `didStart` 带 `toolCommands` 时发送） | 2026-12-01 | [#246](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/246) |
+| API-45 | `agents/report` | 0（新增 `composerItems` 全量候选事件） | 待合入 | 本 PR（待创建） |
 | API-45 | `agents/usage` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/usage` | 0（回答新增 `speeds`） | 2026-11-28 | [#217](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/217) |
 | API-45 | `agents/didStart`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/didStart`（通知） | 0（新增 `toolCommands: true`） | 2026-12-01 | [#246](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/246) |
+| API-45 | `agents/didStart`（通知） | 0（新增可选 `composerItems: true`） | 待合入 | 本 PR（待创建） |
 | API-45 | `agents/didOutput`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/didPrompt`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/didPrompt`（通知） | 0（有附件时带 `attachments`） | 2026-11-28 | [#224](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/224) |
 | API-45 | `agents/didPrompt`（通知） | 0（`mode: "steer"`、`input` 保留当前轮次身份） | 2026-12-01 | [#239](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/239) |
+| API-45 | `agents/didPrompt`（通知） | 0（新增可选 `references`，空时省略） | 待合入 | 本 PR（待创建） |
 | API-45 | `agents/didCancel`（通知） | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/didCancel`（通知） | 0（停止后暂停队列，等待真实轮次结束；主动取消不记错误终态） | 2026-12-01 | [#239](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/239) |
 | API-45 | `agents/didAnswerQuestion`（通知） | 0（`turn`、`request`、`answers`、`cancelled`，SDK 确认交付） | 2026-12-01 | [#239](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/239) |

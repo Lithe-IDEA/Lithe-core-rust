@@ -652,6 +652,7 @@ class Backend {
           cwd: typeof params.cwd === 'string' ? params.cwd : '',
           resume: typeof params.resume === 'string' ? params.resume : null,
           toolCommands: params.toolCommands === true,
+          composerItems: params.composerItems === true,
         }, handle))
         .then((handler) => {
           if (!isObject(handler)) throw new TypeError('An agent session start returned no handler.');
@@ -1158,6 +1159,8 @@ function agentSessionHandle(session, host) {
     write: (lines, options) => host.agents.write(session, lines, options),
     /** `lithe/host/agents/report`: 1-256 session events, applied together. */
     report: (events, options) => host.agents.report(session, events, options),
+    /** Replace the session's composer catalog; requires `start.composerItems`. */
+    reportComposerItems: (items, options) => host.agents.report(session, [{ kind: 'composerItems', items }], options),
   });
 }
 
@@ -1200,13 +1203,16 @@ async function deliverAgentNotification(handler, method, params, turn) {
     case AGENT_NOTIFICATIONS.didOutput:
       return handler.output(Array.isArray(params.lines) ? params.lines.map(text) : []);
     case AGENT_NOTIFICATIONS.didPrompt: {
+      const references = Array.isArray(params.references) ? params.references.map((r) => ({ kind: text(r.kind), id: text(r.id), name: text(r.name) })) : [];
       const attachments = Array.isArray(params.attachments)
         ? params.attachments.map((fields) => promptAttachment(fields, text))
         : [];
       if (params.mode === 'steer') {
+        if (typeof handler.steerReferences === 'function') return handler.steerReferences(turn, text(params.input), text(params.text), attachments, references);
         if (typeof handler.steer !== 'function') throw new Error('agent_steering_unsupported');
         return handler.steer(turn, text(params.input), text(params.text), attachments);
       }
+      if (typeof handler.promptReferences === 'function') return handler.promptReferences(turn, text(params.text), attachments, references);
       if (attachments.length === 0) return handler.prompt(turn, text(params.text));
       if (typeof handler.promptAttachments === 'function') {
         return handler.promptAttachments(turn, text(params.text), attachments);

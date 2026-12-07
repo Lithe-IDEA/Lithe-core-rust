@@ -803,6 +803,21 @@ Core takes `command` on `execute` tool calls; send it only when true). `cancel`,
 `set_config_option` and `exited` have empty defaults. `handle.host().agents()` offers the same `write` and `report`
 for any session ID, and `usage(params)` for usage totals.
 
+`AgentSessionStart.composer_items` defaults to false on an older host. Only
+when true, call `session.report_composer_items(&[AgentComposerItem { ... }])`;
+an empty slice clears the session's entire candidate list. Items use
+`AgentComposerKind::{Command, Skill, Mcp}` and optional description,
+argument hint and opaque source label. Override
+`prompt_references(turn, text, attachments, Vec<AgentReference>)` and
+`steer_references(turn, input, text, attachments, Vec<AgentReference>)` to
+translate tracked selections into the CLI's own protocol. Defaults delegate
+to the existing prompt/attachment and steer handlers. References retain kind,
+opaque ID and name; do not log them or prompt text. Bounds (512 candidates,
+64 references, UTF-8 byte limits), capability gating and atomic rejections
+are in the [composer contract](../../contract/v1/README.md#composer-items-and-prompt-references).
+Report errors preserve `plugin.host.invalidParams` (`-32602`) or
+`plugin.host.limitExceeded` (`-32014`) through the existing `HostError` mapping.
+
 A prompt with attachments, the files, folders and images the user picked,
 pasted or dropped, reaches `prompt_attachments(turn, text, attachments)`
 instead of `prompt`, in the user's order; `text` may then be empty. Core

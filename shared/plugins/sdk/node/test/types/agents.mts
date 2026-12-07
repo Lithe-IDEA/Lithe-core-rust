@@ -5,6 +5,8 @@ import {
   HOST_METHODS,
   textWithLinks,
   type AgentAttachment,
+  type AgentComposerItem,
+  type AgentReference,
   type AgentSession,
   type AgentSessionHandle,
   type AgentSessionStart,
@@ -20,6 +22,14 @@ backend.onAgentSessions((start: AgentSessionStart, session: AgentSessionHandle):
   void resume;
   const toolCommands: boolean = start.toolCommands;
   void toolCommands;
+  const composerItems: boolean = start.composerItems;
+  if (composerItems) {
+    const items: AgentComposerItem[] = [{
+      kind: 'skill', id: 'example', name: 'example', description: 'Example skill',
+      argumentHint: 'topic', source: 'project',
+    }];
+    void session.reportComposerItems(items);
+  }
   return {
     async output(lines: string[]) {
       for (const line of lines) {
@@ -37,6 +47,12 @@ backend.onAgentSessions((start: AgentSessionStart, session: AgentSessionHandle):
       const link: string = files.length > 0 ? attachmentLink(files[0]) : '';
       void link;
       await session.write([JSON.stringify({ type: 'user', turn, text: textWithLinks(text, files), images })]);
+    },
+    async promptReferences(turn: number, text: string, attachments: AgentAttachment[], references: AgentReference[]) {
+      await session.write([JSON.stringify({ turn, text, attachments, references })]);
+    },
+    async steerReferences(turn: number, input: string, text: string, attachments: AgentAttachment[], references: AgentReference[]) {
+      await session.write([JSON.stringify({ turn, input, text, attachments, references })]);
     },
     async decidePermission(turn: number, permission: string, option: string) {
       await session.write([JSON.stringify({ turn, permission, option })]);
@@ -57,3 +73,6 @@ void backend.host.agents.usage({ groupBy: 'hour', hourAnchorMs: 1 });
 void backend.host.agents.usage({ groupBy: 'session' });
 // @ts-expect-error a handler answers prompts.
 backend.onAgentSessions(() => ({ output() {}, decidePermission() {} }));
+// @ts-expect-error only command, skill and mcp references are supported.
+const fileReference: AgentReference = { kind: 'file', id: 'example', name: 'example' };
+void fileReference;

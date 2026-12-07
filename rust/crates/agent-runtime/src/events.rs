@@ -78,6 +78,7 @@ pub(crate) enum SessionEvent {
     TurnEnded(TurnEnded),
     Notice(Notice),
     ConfigOptions(ConfigOptions),
+    ComposerItems(crate::composer::Items),
     InteractionCapabilities(crate::interaction::Capabilities),
     QuestionRequested(crate::interaction::QuestionRequest),
     QuestionClosed(crate::interaction::QuestionClosed),
@@ -403,6 +404,8 @@ pub(crate) struct TurnState {
     pub agent_session_id: Option<String>,
     /// The settings the backend last reported: ID to the values it may take.
     pub config: BTreeMap<String, Vec<String>>,
+    /// None until the CLI reports; Some(empty) is an authoritative clear.
+    pub composer_items: Option<std::sync::Arc<Vec<crate::composer::Item>>>,
     /// User collaboration state; queued bodies are shared across atomic report checks.
     pub interaction: crate::interaction::Interaction,
 }
@@ -450,6 +453,9 @@ impl TurnState {
     }
 
     fn apply_one(&mut self, event: &SessionEvent) -> Result<(), (&'static str, String)> {
+        if let SessionEvent::ComposerItems(items) = event {
+            items.check()?;
+        }
         check_bounds(event).map_err(|problem| (INVALID_PARAMS, problem))?;
         match event {
             SessionEvent::Session(info) => {
@@ -540,6 +546,9 @@ impl TurnState {
                 }
             }
             SessionEvent::RateLimits(_) | SessionEvent::Notice(_) => {}
+            SessionEvent::ComposerItems(items) => {
+                self.composer_items = Some(std::sync::Arc::new(items.items.clone()));
+            }
             SessionEvent::ConfigOptions(options) => {
                 self.config = options
                     .config_options
@@ -702,6 +711,7 @@ fn check_bounds(event: &SessionEvent) -> Result<(), String> {
             optional_label(&notice.code, "code")?;
         }
         SessionEvent::ConfigOptions(options) => check_config_options(options)?,
+        SessionEvent::ComposerItems(_) => {}
         SessionEvent::InteractionCapabilities(_) => {}
         SessionEvent::QuestionRequested(request) => request.check_bounds()?,
         SessionEvent::QuestionAnswered(request) => label(&request.request, "request")?,

@@ -144,13 +144,16 @@ pub(crate) struct Input {
     pub id: String,
     pub text: String,
     pub attachments: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<crate::composer::Reference>,
     #[serde(skip)]
     pub turn: u64,
 }
 
 impl Input {
     pub fn bytes(&self) -> usize {
-        self.text.len()
+        crate::composer::reference_bytes(&self.references)
+            + self.text.len()
             + self
                 .attachments
                 .iter()
@@ -311,6 +314,9 @@ pub(crate) fn send_prompt(
     let mut params = json!({"session":session.id, "turn":input.turn, "text":input.text});
     if !input.attachments.is_empty() {
         params["attachments"] = json!(input.attachments);
+    }
+    if !input.references.is_empty() {
+        params["references"] = json!(input.references);
     }
     if mode == "steer" {
         params["mode"] = json!("steer");

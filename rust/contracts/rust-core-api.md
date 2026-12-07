@@ -483,7 +483,10 @@ or removing a command fails until the table changes in the same commit.
 | `agents.cliVersions` | Compare each named agent's installed CLI version with the newest one its plugin's `latestVersion` function reported, kept in memory per installation; `check` is `cached` (ask no plugin), `ifStale` (ask once an answer is six hours old, 15 minutes after a failure) or `now` (user requests only); answers each agent's `latest`, `comparison`, `updateAvailable` and `checkFailed`, and `updates`, the update commands of the agents behind, which the host runs in its terminal |
 | `agents.sessions` | List the live agent sessions |
 | `agents.start` | Start a native agent session the user asked for |
-| `agents.prompt` | Send, queue or steer the user's prompt and attachments, retaining queued or unconfirmed input until its outcome |
+| `agents.prompt` | Send, queue or steer the user's prompt, attachments and optional composer references, retaining queued or unconfirmed input until its outcome |
+| `agents.composerAnalyze` | Detect a command, resource or file trigger at a UTF-8 byte cursor and return its full replacement range |
+| `agents.composerSuggest` | Resolve live CLI candidates or enabled agent library fallback, with deterministic fuzzy ranking, highlights and insertion text |
+| `agents.composerReconcile` | Remove deleted composer selections and deduplicate references in their original order |
 | `agents.cancel` | Mark the current turn stopping and pause the queue until a real turn-end event |
 | `agents.updateQueue` | Remove a queued input or resume the user's paused FIFO |
 | `agents.respondQuestion` | Validate and reserve an answer or cancellation to a pending structured question |
@@ -9414,6 +9417,71 @@ with `invalid_request`. This hot path is excluded from request tracing; its text
 may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
 
+## Agent composer rules
+
+These application commands belong to API-45; they add no plugin method or
+version. They share the [plugin composer contract](../../shared/plugins/contract/v1/README.md#composer-items-and-prompt-references)
+and [schema definitions](../../shared/plugins/contract/v1/agent-composer.schema.json).
+All objects are strictly decoded, all string bounds are UTF-8 bytes, and no
+draft, prompt, item ID/name or reference ID/name enters diagnostics.
+
+| Command | Payload | Result |
+| --- | --- | --- |
+| `agents.composerAnalyze` | `{text, cursor}` | `{active, triggerKind, replaceStart, replaceEnd, query}` |
+| `agents.composerSuggest` | `{text, cursor, session?, agent?, limit?}` | `{analysis, source, items}` |
+| `agents.composerReconcile` | `{text, references: [{kind, id, name}]}` | `{references}` |
+
+Text is at most 1 MiB. Cursor and all returned positions/spans use UTF-8
+byte offsets, end exclusive. Cursor is in `0..=text.len()` on a character
+boundary. The token ending at the cursor must begin at start-of-text or
+after Unicode whitespace. Its first character selects `/` → `command`,
+`$` or `¥` → `resource`, `@` → `file`; its query cannot include whitespace.
+`replaceStart` includes the marker; `replaceEnd` includes the token suffix
+after the cursor. An inactive result has null `triggerKind`, an empty query,
+and both positions at cursor. URLs and email addresses with embedded markers
+are inactive. File suggestions are left to the existing native file picker;
+Core returns its analysis with `source: "none"` and no candidate items.
+
+Suggestion `source` is `session` after the session's first `composerItems`
+report, including an empty list. Until then, an agent catalog key selects
+fallback through the existing agent library reader, configuration permission
+and bounded files: enabled command documents, skills and MCP servers already
+in the agent. A session supplies its agent key; an explicit different `agent`
+is rejected. Unconfigured/ungranted library yields an empty list; no session
+or agent yields `source: "none"`. No command body, secret server setting or
+concrete CLI knowledge crosses this API. Fallback items use their name as
+opaque ID and `source: "library"`; reported IDs replace them when available.
+
+Only commands match `/`; skills and MCP match `$`/`¥`. Results use Unicode
+lowercase for prefix, substring, then ordered subsequence matching. Ranking
+ties sort by lowercase name, original name, kind, then ID. Every item adds
+`matchSpans: [[start, end], ...]` into the original name's UTF-8 bytes,
+merging adjacent spans, and `insertText`. Commands insert `/<name> `;
+resources always insert `$<name> `, including from `¥`. `limit` is 1–50,
+default 50. Replace the returned analysis range with that insertion and track
+its `{kind, id, name}` without implementing another parser in the desktop.
+
+`agents.prompt` accepts optional `references` with at most 64 entries. `kind`
+is `command`, `skill` or `mcp`, ID is 1–256 bytes, name 1–128 bytes without
+leading `/`/`$`, whitespace or controls. Both prompt and reconcile apply the
+same rule: retain a reference only while its complete whitespace-delimited
+`/<name>` or `$<name>` token exists in the final text, compare case-sensitively,
+then deduplicate `(kind, id)` in original selection order. Punctuation belongs
+to the token. References survive every queue/steer/recovery path and count in
+input byte budgets. Empty references are omitted from backend `didPrompt` and
+existing payloads remain unchanged. The prompt still requires a user action.
+
+Malformed/unknown fields use `agents.invalidPayload`. Excess references use
+`agents.tooManyReferences`, invalid IDs/names `agents.invalidReferences`;
+text, cursor and limit errors use `agents.invalidComposerText`,
+`agents.invalidComposerCursor`, `agents.invalidComposerLimit`. All are
+`invalid_request` with the stable string in `details`; no side effects occur.
+Session/agent lookup reuses `agents.unknownSession`/`agents.unknownAgent`.
+Correct the request before retrying. Successful reads are omitted from
+per-keystroke request traces; refusals retain the method, stable reason and
+operation association with safe messages. Shared executable fixture:
+[`composer-v1.json`](../fixtures/agents/composer-v1.json).
+
 ### Recorded conversation windows
 
 #### Agent conversation projection
@@ -9470,6 +9538,11 @@ prompt or a mismatch in its serial, text or attachments returns `agents.retryUna
 A prompt whose original UTF-8 text exceeds the retention limit is ineligible for retry.
 On process exit, `header.exit.stderrTail` carries the bounded CLI diagnostic tail.
 Draft text, pending paste operations and native request progress remain local.
+
+The live header carries `composerItems` once reported, including `[]` after
+clear; before the first report it is absent and on exit it is null. User
+rows with selected prompt tokens carry optional `references`, also retained
+for retry. They count toward row retention and chunk budgets.
 
 Read responses fit a 512 KiB payload budget. If a header, file list or row
 would exceed it, the response carries `frame`, `chunk` and `nextByte`. Join

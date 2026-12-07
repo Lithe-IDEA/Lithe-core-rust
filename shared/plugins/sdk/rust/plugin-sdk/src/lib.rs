@@ -57,8 +57,8 @@ mod vcs;
 pub mod view;
 
 pub use agents::{
-    text_with_links, AgentAttachment, AgentQuestionAnswer, AgentSession, AgentSessionHandle,
-    AgentSessionStart, Agents,
+    text_with_links, AgentAttachment, AgentComposerItem, AgentComposerKind, AgentQuestionAnswer,
+    AgentReference, AgentSession, AgentSessionHandle, AgentSessionStart, Agents,
 };
 pub use backend::{
     Backend, BackendHandle, Caller, Cancellation, Context, Initialize, KeymapImportRequest,

@@ -70,6 +70,25 @@ func (r *recorder) Prompt(turn uint64, text string) error {
 	return nil
 }
 
+func (r *recorder) PromptReferences(turn uint64, text string, attachments []lithe.AgentAttachment, references []lithe.AgentReference) error {
+	if len(references) != 0 {
+		r.record("promptReferences", turn, text, []any{}, references)
+		return nil
+	}
+	if len(attachments) == 0 {
+		return r.Prompt(turn, text)
+	}
+	return r.PromptAttachments(turn, text, attachments)
+}
+
+func (r *recorder) SteerReferences(turn uint64, input, text string, attachments []lithe.AgentAttachment, references []lithe.AgentReference) error {
+	if len(references) != 0 {
+		r.record("steerReferences", turn, input, text, []any{}, references)
+		return nil
+	}
+	return r.Steer(turn, input, text, attachments)
+}
+
 func (r *recorder) PromptAttachments(turn uint64, text string, attachments []lithe.AgentAttachment) error {
 	shown := make([]map[string]any, len(attachments))
 	for at, attachment := range attachments {
@@ -136,8 +155,22 @@ func recordingBackend(t *testing.T, calls chan<- []any) *lithe.Backend {
 		r := &recorder{session: start.Session, calls: calls, otherExited: otherExited}
 		r.record("start", map[string]any{
 			"session": start.Session, "agentID": start.AgentID, "cwd": start.Cwd, "resume": start.Resume,
-			"toolCommands": start.ToolCommands,
+			"toolCommands":  start.ToolCommands,
+			"composerItems": start.ComposerItems,
 		})
+		if start.AgentID == "composer" {
+			raw := at(agentsFixture(t), "composer", "reports").([]any)[0]
+			var events []struct {
+				Items []lithe.AgentComposerItem `json:"items"`
+			}
+			must(t, json.Unmarshal([]byte(encode(t, at(raw, "events"))), &events))
+			if err := session.ReportComposerItems(events[0].Items); err != nil {
+				return nil, err
+			}
+			if err := session.ReportComposerItems(nil); err != nil {
+				return nil, err
+			}
+		}
 		if start.AgentID == "plain" {
 			return plain{r}, nil
 		}
@@ -333,4 +366,63 @@ func TestCollaborationRoutesSteeringAndConfirmsQuestionDelivery(t *testing.T) {
 	if failures := failureCodes(t, host); len(failures) != 0 {
 		t.Fatalf("steering failure must be diagnosed by Core only: %v", failures)
 	}
+}
+
+func TestComposerCapabilityReferencesAndTypedReports(t *testing.T) {
+	part := at(agentsFixture(t), "composer")
+	calls := make(chan []any, 64)
+	host := startHost(t, recordingBackend(t, calls))
+	host.initialize([]any{0})
+	sendAll(host, at(part, "notifications"))
+	for _, expected := range at(part, "reports").([]any) {
+		for {
+			report := host.next()
+			if report["method"] != "lithe/host/agents/report" {
+				continue
+			}
+			eq(t, report["params"], encode(t, expected))
+			host.reply(report, map[string]any{})
+			break
+		}
+	}
+	expected := at(part, "calls")
+	eq(t, callsBySession(t, calls, callCount(expected)), encode(t, expected))
+	host.close()
+	if failures := failureCodes(t, host); len(failures) != 0 {
+		t.Fatal(failures)
+	}
+}
+
+func TestComposerReportsPreserveReusedHostErrorCodesAndNumbers(t *testing.T) {
+	refusals := at(agentsFixture(t), "composer", "refusals").([]any)
+	backend := lithe.NewBackend("agents-test")
+	received := make(chan error, len(refusals))
+	backend.OnAgentSessions(func(start lithe.AgentSessionStart, session *lithe.AgentSessionHandle) (lithe.AgentSession, error) {
+		for range refusals {
+			received <- session.ReportComposerItems(nil)
+		}
+		return &recorder{session: start.Session, calls: make(chan []any, 1)}, nil
+	})
+	host := startHost(t, backend)
+	host.initialize([]any{0})
+	host.notify("lithe/host/agents/didStart", at(agentsFixture(t), "composer", "notifications").([]any)[0].(map[string]any)["params"])
+	for _, wire := range refusals {
+		var report map[string]any
+		for {
+			report = host.next()
+			if report["method"] == "lithe/host/agents/report" {
+				break
+			}
+		}
+		eq(t, at(report, "params", "events"), `[{"kind":"composerItems","items":[]}]`)
+		host.refuse(report, wire)
+		err := within(t, received)
+		var sdkErr *lithe.SdkError
+		if !errors.As(err, &sdkErr) {
+			t.Fatalf("expected SDK error, got %v", err)
+		}
+		eq(t, sdkErr.Code(), encode(t, at(wire, "data", "code")))
+		eq(t, rpcCode(t, sdkErr), encode(t, at(wire, "code")))
+	}
+	host.close()
 }

@@ -7,13 +7,15 @@ public final class AgentSessionStart {
     private final String cwd;
     private final String resume;
     private final boolean toolCommands;
+    private final boolean composerItems;
 
-    AgentSessionStart(String session, String agentId, String cwd, String resume, boolean toolCommands) {
+    AgentSessionStart(String session, String agentId, String cwd, String resume, boolean toolCommands, boolean composerItems) {
         this.session = session;
         this.agentId = agentId;
         this.cwd = cwd;
         this.resume = resume;
         this.toolCommands = toolCommands;
+        this.composerItems = composerItems;
     }
 
     /** Core's ID of the session, such as {@code agent-1}. */
@@ -43,5 +45,10 @@ public final class AgentSessionStart {
      */
     public boolean toolCommands() {
         return toolCommands;
+    }
+
+    /** The host accepts composerItems reports and forwards prompt references. */
+    public boolean composerItems() {
+        return composerItems;
     }
 }

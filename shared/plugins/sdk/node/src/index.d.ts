@@ -1014,6 +1014,25 @@ export interface AgentSessionStart {
    * is true; older hosts reject the field.
    */
   toolCommands: boolean;
+  /** The host accepts composerItems reports and forwards prompt references. */
+  composerItems: boolean;
+}
+
+export type AgentComposerKind = 'command' | 'skill' | 'mcp';
+
+/** A selected composer token. IDs are opaque and must not be logged. */
+export interface AgentReference {
+  kind: AgentComposerKind;
+  id: string;
+  name: string;
+}
+
+/** A CLI-owned candidate. All string limits in the contract are UTF-8 bytes. */
+export interface AgentComposerItem extends AgentReference {
+  description?: string;
+  argumentHint?: string;
+  /** Opaque display label, not a trust assertion or an enum. */
+  source?: string;
 }
 
 /**
@@ -1080,8 +1099,12 @@ export interface AgentSession {
    * turn.
    */
   promptAttachments?(turn: number, text: string, attachments: AgentAttachment[]): unknown;
+  /** Receives selected tokens; without it, the existing prompt handlers run. */
+  promptReferences?(turn: number, text: string, attachments: AgentAttachment[], references: AgentReference[]): unknown;
   /** Supplements the active turn; report inputResolved after the CLI acknowledges it. */
   steer?(turn: number, input: string, text: string, attachments: AgentAttachment[]): unknown;
+  /** Receives selected tokens for steering; defaults to the existing steer handler. */
+  steerReferences?(turn: number, input: string, text: string, attachments: AgentAttachment[], references: AgentReference[]): unknown;
   /** Answers or cancels a structured question. */
   answerQuestion?(turn: number, request: string, answers: AgentQuestionAnswer[], cancelled: boolean): unknown;
   /** The user cancelled `turn`. */
@@ -1104,6 +1127,8 @@ export interface AgentSessionHandle {
   readonly host: Host;
   write(lines: string[], options?: HostRequestOptions): Promise<void>;
   report(events: AgentSessionEvent[], options?: HostRequestOptions): Promise<void>;
+  /** Requires start.composerItems; [] clears. Host errors use invalidParams/limitExceeded. */
+  reportComposerItems(items: AgentComposerItem[], options?: HostRequestOptions): Promise<void>;
 }
 
 /** A session event, as the contract README's Native sessions lists them, such as `{ kind: 'turnEnded', turn, reason }`. */

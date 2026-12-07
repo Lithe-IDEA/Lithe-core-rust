@@ -98,6 +98,8 @@ struct Row {
     text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    references: Vec<crate::composer::Reference>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     supplement: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -143,6 +145,11 @@ impl Row {
                     + d.old_text.as_deref().unwrap_or_default().len()
             })
             + self.attachments.iter().map(|s| s.len() + 16).sum::<usize>()
+            + self
+                .references
+                .iter()
+                .map(|r| r.id.len() + r.name.len() + 32)
+                .sum::<usize>()
     }
 
     fn key(&self) -> Option<(bool, u8, String)> {
@@ -500,6 +507,10 @@ impl Projection {
                             .map(|v| text(v, "path").into())
                             .collect(),
                         supplement: kind == "inputResolved",
+                        references: content
+                            .get("references")
+                            .and_then(|r| serde_json::from_value(r.clone()).ok())
+                            .unwrap_or_default(),
                         ..Row::default()
                     };
                     row.set_text(text(content, "text"));
@@ -601,6 +612,7 @@ impl Projection {
             }
             "plan" => h["plan"] = e["entries"].clone(),
             "configOptions" => h["configOptions"] = e["configOptions"].clone(),
+            "composerItems" => h["composerItems"] = e["items"].clone(),
             "usage" => {
                 let mut usage = e.clone();
                 if text(e, "model").is_empty() {
@@ -617,6 +629,7 @@ impl Projection {
                 h["activeTurn"] = 0.into();
                 h["pending"] = Value::Null;
                 h["configOptions"] = Value::Null;
+                h["composerItems"] = Value::Null;
                 h["interaction"] = Value::Null;
                 h["canPrompt"] = false.into();
             }

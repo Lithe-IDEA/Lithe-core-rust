@@ -253,6 +253,9 @@ impl Live {
                     entry["agentSessionID"] = json!(id);
                 }
                 entry["interaction"] = turns.interaction.projection(turns.active_turn);
+                if let Some(items) = &turns.composer_items {
+                    entry["composerItems"] = json!(&**items);
+                }
                 entry
             })
             .collect();
@@ -368,10 +371,10 @@ impl Live {
         }
         let mut events = Vec::with_capacity(raw.len());
         for (index, event) in raw.iter().enumerate() {
-            let event: SessionEvent = serde_json::from_value(event.clone()).map_err(|error| {
+            let event: SessionEvent = serde_json::from_value(event.clone()).map_err(|_| {
                 refuse(
                     codes::HOST_INVALID_PARAMS,
-                    format!("Event {index} of the report is malformed: {error}"),
+                    format!("Event {index} of the report is malformed."),
                 )
             })?;
             events.push(event);
@@ -692,6 +695,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     // Older hosts reject unknown `toolCall` fields, so a backend sends a
     // tool call's `command` only after Core says here that it takes one.
     started["toolCommands"] = true.into();
+    started["composerItems"] = true.into();
     if link.notify(&backend, AGENTS_DID_START, started).is_err() {
         runtime.live.queue.views.release(&id);
         runtime.live.lock().remove(&id);
@@ -1132,6 +1136,8 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         text: String,
         #[serde(default)]
         attachments: Vec<AttachmentRequest>,
+        #[serde(default)]
+        references: Vec<crate::composer::Reference>,
         #[serde(default = "default_input_mode")]
         mode: String,
         #[serde(rename = "expectedTurn", default)]
@@ -1147,8 +1153,10 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
     struct AttachmentRequest {
         path: String,
     }
-    let request: PromptRequest = crate::decode(payload)?;
+    let request: PromptRequest = crate::composer::decode(payload)?;
     require_user(|| user_action_required("prompt"))?;
+    crate::composer::check_references(&request.references)?;
+    let references = crate::composer::reconcile(&request.text, request.references);
     if request.text.len() > MAX_PROMPT_BYTES
         || (request.text.trim().is_empty() && request.attachments.is_empty())
     {
@@ -1242,7 +1250,8 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
             "Send a running-turn input or queue this prompt.",
         ));
     }
-    let bytes = request.text.len()
+    let bytes = crate::composer::reference_bytes(&references)
+        + request.text.len()
         + attachments
             .iter()
             .map(|v| v.to_string().len())
@@ -1271,6 +1280,7 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
         },
         text: request.text,
         attachments,
+        references,
         turn,
     });
     let (ack, receiver) = mpsc::sync_channel(1);

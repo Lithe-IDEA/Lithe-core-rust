@@ -17,7 +17,8 @@
           "agentID": "example",
           "cwd": "/work/orders",
           "resume": "previous-session",
-          "toolCommands": true
+          "toolCommands": true,
+          "composerItems": true
         }
       },
       {
@@ -135,7 +136,8 @@
             "agentID": "example",
             "cwd": "/work/orders",
             "resume": null,
-            "toolCommands": false
+            "toolCommands": false,
+            "composerItems": false
           }
         ],
         [
@@ -204,7 +206,8 @@
             "agentID": "example",
             "cwd": "/work/orders",
             "resume": "previous-session",
-            "toolCommands": true
+            "toolCommands": true,
+            "composerItems": true
           }
         ],
         [
@@ -388,7 +391,8 @@
             "agentID": "example",
             "cwd": "/work/orders",
             "resume": null,
-            "toolCommands": false
+            "toolCommands": false,
+            "composerItems": false
           }
         ],
         [
@@ -414,7 +418,8 @@
             "agentID": "plain",
             "cwd": "/work/orders",
             "resume": null,
-            "toolCommands": false
+            "toolCommands": false,
+            "composerItems": false
           }
         ],
         [
@@ -666,7 +671,8 @@
             "agentID": "example",
             "cwd": "/work/orders",
             "resume": null,
-            "toolCommands": false
+            "toolCommands": false,
+            "composerItems": false
           }
         ],
         [
@@ -727,6 +733,174 @@
             "accepted": true
           }
         ]
+      }
+    ]
+  },
+  "composer": {
+    "notifications": [
+      {
+        "method": "lithe/host/agents/didStart",
+        "params": {
+          "session": "agent-7",
+          "agentID": "composer",
+          "cwd": "/work/orders",
+          "composerItems": true
+        }
+      },
+      {
+        "method": "lithe/host/agents/didPrompt",
+        "params": {
+          "session": "agent-7",
+          "turn": 1,
+          "text": "$review /fix",
+          "references": [
+            {
+              "kind": "skill",
+              "id": "opaque-review",
+              "name": "review"
+            },
+            {
+              "kind": "command",
+              "id": "opaque-fix",
+              "name": "fix"
+            }
+          ]
+        }
+      },
+      {
+        "method": "lithe/host/agents/didPrompt",
+        "params": {
+          "session": "agent-7",
+          "turn": 1,
+          "mode": "steer",
+          "input": "input-3",
+          "text": "$review /fix",
+          "references": [
+            {
+              "kind": "skill",
+              "id": "opaque-review",
+              "name": "review"
+            },
+            {
+              "kind": "command",
+              "id": "opaque-fix",
+              "name": "fix"
+            }
+          ]
+        }
+      },
+      {
+        "method": "lithe/host/agents/didExit",
+        "params": {
+          "session": "agent-7",
+          "exitCode": 0
+        }
+      }
+    ],
+    "calls": {
+      "agent-7": [
+        [
+          "start",
+          {
+            "session": "agent-7",
+            "agentID": "composer",
+            "cwd": "/work/orders",
+            "resume": null,
+            "toolCommands": false,
+            "composerItems": true
+          }
+        ],
+        [
+          "promptReferences",
+          1,
+          "$review /fix",
+          [],
+          [
+            {
+              "kind": "skill",
+              "id": "opaque-review",
+              "name": "review"
+            },
+            {
+              "kind": "command",
+              "id": "opaque-fix",
+              "name": "fix"
+            }
+          ]
+        ],
+        [
+          "steerReferences",
+          1,
+          "input-3",
+          "$review /fix",
+          [],
+          [
+            {
+              "kind": "skill",
+              "id": "opaque-review",
+              "name": "review"
+            },
+            {
+              "kind": "command",
+              "id": "opaque-fix",
+              "name": "fix"
+            }
+          ]
+        ],
+        [
+          "exited",
+          0
+        ]
+      ]
+    },
+    "reports": [
+      {
+        "session": "agent-7",
+        "events": [
+          {
+            "kind": "composerItems",
+            "items": [
+              {
+                "kind": "skill",
+                "id": "opaque-review",
+                "name": "review",
+                "description": "Review changes",
+                "argumentHint": "[path]",
+                "source": "project"
+              },
+              {
+                "kind": "command",
+                "id": "opaque-fix",
+                "name": "fix"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "session": "agent-7",
+        "events": [
+          {
+            "kind": "composerItems",
+            "items": []
+          }
+        ]
+      }
+    ],
+    "refusals": [
+      {
+        "code": -32602,
+        "message": "Invalid composer items.",
+        "data": {
+          "code": "plugin.host.invalidParams"
+        }
+      },
+      {
+        "code": -32014,
+        "message": "Too many composer items.",
+        "data": {
+          "code": "plugin.host.limitExceeded"
+        }
       }
     ]
   }

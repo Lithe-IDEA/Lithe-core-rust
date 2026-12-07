@@ -40,6 +40,19 @@ public interface AgentSession {
     default void steer(long turn, String input, String text, List<AgentAttachment> attachments) throws Exception {
         throw new UnsupportedOperationException("agent_steering_unsupported");
     }
+
+    /** Receives selected tokens, preserving the existing prompt fallback by default. */
+    default void promptReferences(long turn, String text, List<AgentAttachment> attachments,
+            List<AgentReference> references) throws Exception {
+        if (attachments.isEmpty()) prompt(turn, text);
+        else promptAttachments(turn, text, attachments);
+    }
+
+    /** Receives steering references, preserving the existing steer handler by default. */
+    default void steerReferences(long turn, String input, String text, List<AgentAttachment> attachments,
+            List<AgentReference> references) throws Exception {
+        steer(turn, input, text, attachments);
+    }
     /** Answers or cancels a structured question reported by this session. */
     default void answerQuestion(long turn, String request, List<AgentQuestionAnswer> answers, boolean cancelled) throws Exception {
         throw new UnsupportedOperationException("agent_questions_unsupported");

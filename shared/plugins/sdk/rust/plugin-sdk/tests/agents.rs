@@ -5,8 +5,8 @@ mod common;
 
 use common::{Host, WAIT};
 use lithe_plugin_sdk::{
-    AgentAttachment, AgentQuestionAnswer, AgentSession, AgentSessionHandle, AgentSessionStart,
-    Backend, FunctionError,
+    AgentAttachment, AgentComposerItem, AgentQuestionAnswer, AgentReference, AgentSession,
+    AgentSessionHandle, AgentSessionStart, Backend, FunctionError,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +60,51 @@ impl Recorder {
 }
 
 impl AgentSession for Recorder {
+    fn prompt_references(
+        &mut self,
+        turn: u64,
+        text: String,
+        attachments: Vec<AgentAttachment>,
+        references: Vec<AgentReference>,
+    ) -> Result<(), FunctionError> {
+        if !references.is_empty() {
+            self.record(json!([
+                "promptReferences",
+                turn,
+                text,
+                attachments.iter().map(shown).collect::<Vec<_>>(),
+                references
+            ]));
+            Ok(())
+        } else if attachments.is_empty() {
+            self.prompt(turn, text)
+        } else {
+            self.prompt_attachments(turn, text, attachments)
+        }
+    }
+
+    fn steer_references(
+        &mut self,
+        turn: u64,
+        input: String,
+        text: String,
+        attachments: Vec<AgentAttachment>,
+        references: Vec<AgentReference>,
+    ) -> Result<(), FunctionError> {
+        if !references.is_empty() {
+            self.record(json!([
+                "steerReferences",
+                turn,
+                input,
+                text,
+                attachments.iter().map(shown).collect::<Vec<_>>(),
+                references
+            ]));
+            Ok(())
+        } else {
+            self.steer(turn, input, text, attachments)
+        }
+    }
     fn output(&mut self, lines: Vec<String>) -> Result<(), FunctionError> {
         if self.session == "agent-1" && lines.iter().any(|line| line == "one") {
             self.other_exited.wait();
@@ -209,8 +254,18 @@ fn recording_backend(calls: mpsc::Sender<Value>) -> Backend {
                     "cwd": start.cwd,
                     "resume": start.resume,
                     "toolCommands": start.tool_commands,
+                    "composerItems": start.composer_items,
                 }
             ]));
+            if start.agent_id == "composer" {
+                let case = fixture();
+                let items: Vec<AgentComposerItem> = serde_json::from_value(
+                    case["composer"]["reports"][0]["events"][0]["items"].clone(),
+                )
+                .unwrap();
+                session.report_composer_items(&items).unwrap();
+                session.report_composer_items(&[]).unwrap();
+            }
             if start.agent_id == "plain" {
                 return Ok(Box::new(Plain(recorder)));
             }
@@ -218,6 +273,52 @@ fn recording_backend(calls: mpsc::Sender<Value>) -> Backend {
         },
     );
     backend
+}
+
+#[test]
+fn composer_reports_preserve_reused_host_error_codes_and_numbers() {
+    let refusals = fixture()["composer"]["refusals"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let attempts = refusals.len();
+    let (received, errors) = mpsc::channel();
+    let (calls, _) = mpsc::channel();
+    let mut backend = Backend::new("agents-test");
+    backend.on_agent_sessions(move |_: AgentSessionStart, session: AgentSessionHandle| {
+        for _ in 0..attempts {
+            received
+                .send(session.report_composer_items(&[]).unwrap_err())
+                .unwrap();
+        }
+        Ok(Box::new(Recorder {
+            session: session.id().into(),
+            calls: calls.clone(),
+            other_exited: Gate::default(),
+        }))
+    });
+    let mut host = started(backend);
+    host.notify(
+        "lithe/host/agents/didStart",
+        fixture()["composer"]["notifications"][0]["params"].clone(),
+    );
+    for wire in refusals {
+        let report = loop {
+            let frame = host.next();
+            if frame["method"] == "lithe/host/agents/report" {
+                break frame;
+            }
+        };
+        assert_eq!(
+            report["params"]["events"],
+            json!([{"kind":"composerItems","items":[]}])
+        );
+        host.send(json!({"jsonrpc":"2.0", "id":report["id"], "error":wire}));
+        let error = errors.recv_timeout(WAIT).unwrap();
+        assert_eq!(error.code(), wire["data"]["code"].as_str().unwrap());
+        assert_eq!(error.rpc_code(), wire["code"].as_i64());
+    }
+    host.close();
 }
 
 fn started(backend: Backend) -> Host {
@@ -414,4 +515,27 @@ fn collaboration_routes_steering_and_confirms_question_delivery() {
         failure_codes(&frames).is_empty(),
         "steering failure belongs to Core's inputResolved handler"
     );
+}
+
+#[test]
+fn composer_capability_references_and_typed_reports_match_the_contract() {
+    let f = fixture();
+    let case = &f["composer"];
+    let (sender, receiver) = mpsc::channel();
+    let mut host = started(recording_backend(sender));
+    send_all(&mut host, &case["notifications"]);
+    for expected in case["reports"].as_array().unwrap() {
+        let report = loop {
+            let frame = host.next();
+            if frame["method"] == "lithe/host/agents/report" {
+                break frame;
+            }
+        };
+        assert_eq!(&report["params"], expected);
+        host.send(json!({"jsonrpc":"2.0","id":report["id"],"result":{}}));
+    }
+    let expected = expected_calls(&case["calls"]);
+    assert_eq!(calls_by_session(&receiver, count(&expected)), expected);
+    let (_, frames) = host.finish();
+    assert!(failure_codes(&frames).is_empty());
 }

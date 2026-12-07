@@ -77,7 +77,12 @@ impl Request {
 
     /// Records the terminal event for the response the host will receive.
     pub(crate) fn finish(&self, response: &CoreResponse) {
-        if self.hot || token(&self.method).is_none() {
+        // Composer reads run per keystroke: only refusals need a terminal trace.
+        let composer_failure = matches!(
+            self.method.as_str(),
+            "agents.composerAnalyze" | "agents.composerSuggest" | "agents.composerReconcile"
+        ) && response.error.is_some();
+        if (self.hot && !composer_failure) || token(&self.method).is_none() {
             return;
         }
         let cancelled = response
@@ -114,7 +119,28 @@ impl Request {
         }
         match &response.error {
             Some(error) if !cancelled => {
-                let code = serde_json::to_value(&error.code).expect("Core error codes encode");
+                // Only closed composer reason codes may replace the broad category;
+                // never copy arbitrary details containing draft or reference data.
+                let composer_code = (composer_failure || self.method == "agents.prompt")
+                    .then_some(error.details.as_deref())
+                    .flatten()
+                    .filter(|code| {
+                        matches!(
+                            *code,
+                            "agents.invalidPayload"
+                                | "agents.unknownAgent"
+                                | "agents.unknownSession"
+                                | "agents.tooManyReferences"
+                                | "agents.invalidReferences"
+                                | "agents.invalidComposerText"
+                                | "agents.invalidComposerCursor"
+                                | "agents.invalidComposerLimit"
+                        )
+                    });
+                let code = composer_code.map_or_else(
+                    || serde_json::to_value(&error.code).expect("Core error codes encode"),
+                    |code| json!(code),
+                );
                 fields.insert(
                     "error".into(),
                     json!(lithe_request_context::events::redact(&error.message)),
@@ -141,7 +167,8 @@ impl Drop for Request {
 
 /// Methods called per keystroke, per frame, per poll tick or per watcher batch.
 /// Tracing them would bury user operations and fill the Core queue, so they
-/// record nothing; add every new high-frequency method here.
+/// omit routine traces; composer refusals retain a terminal trace. Add every
+/// new high-frequency method here.
 pub(crate) fn is_hot(method: &str) -> bool {
     // The logging system must never trace its own drain, query or encode calls.
     method == "core.ping"
@@ -175,6 +202,9 @@ pub(crate) fn is_hot(method: &str) -> bool {
         || matches!(
             method,
             "search.actions"
+                | "agents.composerAnalyze"
+                | "agents.composerSuggest"
+                | "agents.composerReconcile"
                 | "workspace.search"
                 | "workspace.searchEverywhere"
                 | "workspace.searchPresentation"

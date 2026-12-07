@@ -1012,7 +1012,8 @@ fn native_session_relays_the_cli_and_checks_reports_against_turns() {
             "agentID": AGENT,
             "cwd": path_text(&harness.work),
             "session": session,
-            "toolCommands": true
+            "toolCommands": true,
+            "composerItems": true
         })
     );
     let started = harness.next_event(&session, "started");
@@ -2526,6 +2527,7 @@ fn recovery_capacity_refuses_new_steering_before_delivery_until_a_draft_is_ackno
     for index in 0..64 {
         let input = crate::interaction::Input {
             id: format!("reserved-{index}"),
+            references: vec![],
             text: "retained".into(),
             attachments: vec![],
             turn: 1,
@@ -2562,6 +2564,7 @@ fn recovery_capacity_refuses_new_steering_before_delivery_until_a_draft_is_ackno
         "closed-session",
         &crate::interaction::Input {
             id: "next".into(),
+            references: vec![],
             text: "retained".into(),
             attachments: vec![],
             turn: 1
@@ -2588,6 +2591,7 @@ fn chunk_lines_keep_byte_offsets_and_text_lines_drop_line_breaks() {
     assert!(crate::records::text_lines_for_test(b"").is_empty());
 }
 
+mod composer;
 mod files;
 mod library;
 mod providers;

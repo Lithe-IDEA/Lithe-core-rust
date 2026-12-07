@@ -4139,9 +4139,9 @@ Notifications Core sends (the host may not send them):
 
 | Notification | Params |
 | --- | --- |
-| `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?, toolCommands?}` |
+| `lithe/host/agents/didStart` | `{session, agentID, cwd, resume?, toolCommands?, composerItems?}` |
 | `lithe/host/agents/didOutput` | `{session, lines}` |
-| `lithe/host/agents/didPrompt` | `{session, turn, text, attachments?, mode?: "steer", input?}`; `mode` and `input` occur together only for running-turn input |
+| `lithe/host/agents/didPrompt` | `{session, turn, text, attachments?, references?, mode?: "steer", input?}`; `mode` and `input` occur together only for running-turn input |
 | `lithe/host/agents/didCancel` | `{session, turn}` |
 | `lithe/host/agents/didAnswerQuestion` | `{session, turn, request, answers: [{question, options, text}], cancelled}` |
 | `lithe/host/agents/didDecidePermission` | `{session, turn, permission, option}` |
@@ -4152,6 +4152,11 @@ Notifications Core sends (the host may not send them):
   `toolCall` events (see below). A backend sends `command` only to a session
   whose `didStart` said so; Core revisions without it reject the field and
   refuse the whole report.
+- `didStart` carries `composerItems: true` when Core accepts the
+  `composerItems` event and can send `didPrompt.references`. Omitted or false
+  means unsupported. A backend reports composer items only after this flag;
+  it otherwise keeps its original text-only command handling. See
+  [Composer items and prompt references](#composer-items-and-prompt-references).
 - `didOutput` carries at most 64 lines or 4 MiB per notification, in order.
   A line longer than 16 MiB is dropped and the host receives the event
   `outputLineDropped`; a notification the backend does not take ends the
@@ -4240,6 +4245,7 @@ Session events (`report`'s `events[]`, each tagged by `kind`):
 | `turnEnded` | `turn, reason` (`completed`, `cancelled`, `maxTokens`, `maxTurns`, `refused`, `failed`), `message?` |
 | `notice` | `level` (`info`, `warning`, `error`), `text, code?` |
 | `configOptions` | `configOptions`: at most 16 `{id, name, description?, category?, currentValue, options}`, `category` one of `model`, `thoughtLevel`, `mode`, `options` 1–128 `{value, name, description?}` |
+| `composerItems` | `items`: at most 512 `{id, kind: "command" \| "skill" \| "mcp", name, description?, argumentHint?, source?}`; no turn; replaces the previous list, including an empty list |
 | `interactionCapabilities` | `steering?, questions?`, both default false; replaces the session's supported interactions |
 | `questionRequested` | `turn, request, questions`: 1–8 `{id, title, text, options?, multiple?, allowText?}`, `options` at most 16 `{id, label, description?}` |
 | `questionClosed` | `turn, request`: withdraws a pending question batch |
@@ -4320,7 +4326,7 @@ report; reserved answer delivery confirmations keep their normal validation.
 Core also emits `interactionState {activeTurn, canPrompt, canSteer, canQueue,
 canStop, stopping, paused, queue, questions, steering, answering}` when an
 interaction changes, not for token deltas. `activeTurn` is 0 when idle;
-`queue` and `steering` carry `{id, text, attachments}` (`steering` is null
+`queue` and `steering` carry `{id, text, attachments, references?}` (`steering` is null
 when absent), `questions` carries pending request objects, and `answering`
 lists request IDs awaiting delivery confirmation. `agents.sessions` includes
 the same projection as `interaction` for each live session. The host renders
@@ -4334,6 +4340,122 @@ one returns to the draft, once. A turn ending or session exiting before
 acknowledgement restores this input. `interactionFailed {method, code}`
 reports asynchronous transport failures. Content never enters diagnostics.
 Shared application fixture: [`turn-interaction-v1.json`](../../../../rust/fixtures/agents/turn-interaction-v1.json).
+
+### Composer items and prompt references
+
+These are compatible additions within API-45, `agents` 0 and
+`litheFunctions` 0. `pluginAPIVersion` and `schemaVersion` remain 0. No new
+permission or plugin method is introduced: reporting still needs
+`agents.native`, applies only to the backend's own live session, and follows
+the existing atomic report rules. Older Core revisions reject the unknown
+event; the backend must wait for `didStart.composerItems: true`. Matching
+Core and SDK sources provide this extension before its first desktop
+release; the first released host version has not been assigned.
+
+The backend may report `{kind: "composerItems", items: [...]}` immediately
+after startup or at any later point, without an active turn. Every report
+replaces the session's complete list; `items: []` withdraws all candidates.
+There is no `turn` field. Core retains this state for the live session and
+publishes the event through `agents.waitEvents`, the `composerItems` field of
+`agents.sessions`, and the conversation projection header. Before any report
+the field is absent; after an empty report it is an empty array. It is
+cleared on exit and is not written to the recorded-session cache.
+
+| Item field | Rule (all string lengths are UTF-8 bytes) |
+| --- | --- |
+| `id` | Required, 1–256 bytes; opaque; unique per `kind` within the report. The same ID may occur in different kinds. |
+| `kind` | Required, exactly `command`, `skill` or `mcp`. |
+| `name` | Required, 1–128 bytes, no leading `/` or `$`, no Unicode whitespace or control character. Used literally as the insertion token. |
+| `description` | Optional string, 0–1024 bytes. |
+| `argumentHint` | Optional string, 0–256 bytes, for display only; not appended automatically. |
+| `source` | Optional string, 0–64 bytes; an **opaque display label**, not an enum or a trust assertion. Examples are `builtin`, `user`, `project`, `plugin`, `mcp` and Core's fallback label `library`. |
+
+Unknown fields, missing required fields, explicit nulls, wrong types, invalid
+names, byte lengths or repeated `(kind, id)` pairs are
+`plugin.host.invalidParams` (JSON-RPC `-32602`). More than 512 items is
+`plugin.host.limitExceeded` (`-32014`). Neither refusal applies any event in
+the batch. Error messages may identify the event index and failed rule,
+never an item ID, name or other payload text. Existing permission, session
+ownership and turn checks keep their existing codes. Correct the payload
+before retrying; blindly retrying an unchanged invalid report cannot succeed.
+
+The desktop calls Core's `agents.composerAnalyze {text, cursor}` and
+`agents.composerSuggest {text, cursor, session?, agent?, limit?}` rather than
+implementing trigger parsing or matching in its platform layer. `cursor`,
+`replaceStart`, `replaceEnd` and `matchSpans` are **UTF-8 byte offsets** (end
+exclusive). Text is at most 1 MiB; cursor must be a character boundary in
+`0..=text.len()`. At the start of a whitespace-delimited token, `/` selects
+commands, `$` or Chinese Shift+4 `¥` selects skills and MCP, and `@` selects
+files. A marker embedded in another token, such as an email address or URL,
+is inactive. The query runs from the marker to the cursor without whitespace;
+replacement includes the complete token, including any suffix after the
+cursor. File discovery stays with the host's existing file picker; suggestion
+returns no candidates for `@`.
+
+For commands and resources, a live session's most recent reported list is
+authoritative, including an empty one. Before the first report, or before a
+session starts, an `agent` catalog key enables fallback to that agent's
+enabled commands, skills and MCP servers through the existing agent library
+reader, its configuration grant and bounded files. With a session, Core
+derives the agent key; if both are supplied they must agree. No library
+configuration or no configuration grant yields no candidates. Fallback reads
+configuration only and starts no agent process or conversation. It never
+invents built-in commands or reads command bodies for matching.
+
+Suggestions return `analysis`, `source` (`session`, `library` or `none`),
+and `items`. Each item adds `matchSpans: [[start, end], ...]` in its name and
+`insertText`. Matching uses Unicode lowercase, ranked prefix before
+substring before ordered subsequence, then lowercase name, original name,
+kind and ID for stable ties. The limit defaults to 50 and is 1–50.
+`command` inserts `/<name> `; both `skill` and `mcp` insert `$<name> `,
+including when the user typed `¥`. The desktop replaces the returned byte
+range and tracks `{kind, id, name}` for each selection.
+
+`agents.prompt` accepts optional `references: [{kind, id, name}]` for every
+input mode. At most 64 references are accepted, with the same kind, ID and
+name rules as above; unknown fields and explicit nulls are invalid. Core
+reconciles them against the final text before any dispatch or queue change:
+the complete whitespace-delimited token `/<name>` for a command or `$<name>`
+for a skill/MCP must still exist. Token comparison is case-sensitive;
+punctuation attached to it is part of that token. Deleted tokens are removed,
+duplicates by `(kind, id)` are removed, and selection order is preserved.
+`agents.composerReconcile {text, references}` exposes the same pure rule and
+returns `{references}`. References identify selections, not authorization or
+proof that an item is still present in a changing CLI catalog.
+
+Core forwards only a nonempty reconciled `references` array in
+`lithe/host/agents/didPrompt`; omission or an empty desktop array preserves
+the old wire payload. The array survives queuing, steering, rejected-input
+recovery and user rows in the conversation projection. Its serialized bytes
+count toward the existing input budgets. SDK reference handlers receive
+both attachments and references and default to the existing prompt/steer
+handlers, so existing backends continue receiving the text unchanged.
+
+| Desktop refusal | Trigger; no input is dispatched or queued |
+| --- | --- |
+| `agents.invalidPayload` | Wrong types, unknown fields, missing required values or unknown kind. |
+| `agents.tooManyReferences` | More than 64 references (checked before reconciliation). |
+| `agents.invalidReferences` | An empty/oversized ID or an invalid/oversized name. |
+| `agents.invalidComposerText` | A composer command receives more than 1 MiB of text. |
+| `agents.invalidComposerCursor` | Cursor is outside text or splits a UTF-8 character. |
+| `agents.invalidComposerLimit` | Limit is outside 1–50. |
+
+These desktop refusals use Core `invalid_request`, not new JSON-RPC business
+numbers. `agents.unknownSession` and `agents.unknownAgent` retain their existing
+meaning. Invalid requests can be retried after correction; existing prompt
+transport/recovery behavior is unchanged. Composer reads and reconciliation
+have no write side effects. Existing request-boundary failure traces, report
+rejections and library-read diagnostics retain API, validated plugin/agent
+identity, stable code and operation association; successful per-keystroke
+reads are not logged. Draft/prompt text and reference or item IDs/names never
+enter diagnostics, including on malformed enum values.
+
+Schema: [`agent-composer.schema.json`](agent-composer.schema.json) (byte limits,
+Unicode whitespace/control rules, cursor boundaries and per-kind uniqueness
+are also enforced by Core). Shared rule fixture:
+[`composer-v1.json`](../../../../rust/fixtures/agents/composer-v1.json).
+The four SDKs share the composer section of
+[`native-session.json`](fixtures/agents/native-session.json).
 
 ### Session records
 

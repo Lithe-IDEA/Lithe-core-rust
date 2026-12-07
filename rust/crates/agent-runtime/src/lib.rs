@@ -46,6 +46,7 @@
 
 mod backend;
 mod catalog;
+mod composer;
 mod events;
 mod files;
 mod interaction;
@@ -119,6 +120,9 @@ impl Runtime {
             "agents.sessions" => Ok(self.live.list()),
             "agents.start" => live::start(self, payload),
             "agents.prompt" => live::prompt(self, payload),
+            "agents.composerAnalyze" => composer::analyze_command(payload),
+            "agents.composerSuggest" => composer::suggest(self, payload),
+            "agents.composerReconcile" => composer::reconcile_command(payload),
             "agents.cancel" => live::cancel(self, payload),
             "agents.updateQueue" => interaction::update_queue(self, payload),
             "agents.respondQuestion" => interaction::respond_question(self, payload),

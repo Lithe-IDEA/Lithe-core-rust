@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -74,8 +75,33 @@ class AgentsTest {
                 }
                 String id = start.session();
                 record(id, "start", map("session", id, "agentID", start.agentId(), "cwd", start.cwd(),
-                        "resume", start.resume(), "toolCommands", start.toolCommands()));
+                        "resume", start.resume(), "toolCommands", start.toolCommands(), "composerItems", start.composerItems()));
+                if (start.agentId().equals("composer")) {
+                    List<AgentComposerItem> items = new ArrayList<>();
+                    Map<String, Object> first = object(list(object(FIXTURE.get("composer")).get("reports")).get(0));
+                    for (Object raw : list(object(list(first.get("events")).get(0)).get("items"))) {
+                        Map<String, Object> item = object(raw);
+                        items.add(new AgentComposerItem((String)item.get("kind"), (String)item.get("id"),
+                                (String)item.get("name"), (String)item.get("description"),
+                                (String)item.get("argumentHint"), (String)item.get("source")));
+                    }
+                    session.reportComposerItems(items).join();
+                    session.reportComposerItems(Collections.emptyList()).join();
+                }
                 AgentSession recorded = new AgentSession() {
+                    @Override
+                    public void promptReferences(long turn, String text, List<AgentAttachment> attachments,
+                            List<AgentReference> references) throws Exception {
+                        if (references.isEmpty()) AgentSession.super.promptReferences(turn, text, attachments, references);
+                        else record(id, "promptReferences", turn, text, Collections.emptyList(), shownReferences(references));
+                    }
+
+                    @Override
+                    public void steerReferences(long turn, String input, String text, List<AgentAttachment> attachments,
+                            List<AgentReference> references) throws Exception {
+                        if (references.isEmpty()) AgentSession.super.steerReferences(turn, input, text, attachments, references);
+                        else record(id, "steerReferences", turn, input, text, Collections.emptyList(), shownReferences(references));
+                    }
                     @Override
                     public void output(List<String> lines) {
                         if (id.equals("agent-1") && lines.contains("one")) {
@@ -240,6 +266,47 @@ class AgentsTest {
     }
 
     @Test
+    void typedComposerReportsPreserveReusedHostErrorCodesAndNumbers() {
+        List<Object> refusals = list(object(FIXTURE.get("composer")).get("refusals"));
+        CompletableFuture<List<HostError>> received = new CompletableFuture<>();
+        Backend backend = Backend.create("agents-test", null);
+        backend.onAgentSessions((start, handle) -> {
+            List<HostError> errors = new ArrayList<>();
+            for (Object ignored : refusals) {
+                try {
+                    handle.reportComposerItems(Collections.emptyList()).join();
+                } catch (CompletionException error) {
+                    errors.add((HostError) error.getCause());
+                }
+            }
+            received.complete(errors);
+            return new AgentSession() {
+                @Override public void output(List<String> lines) {}
+                @Override public void prompt(long turn, String text) {}
+                @Override public void decidePermission(long turn, String permission, String option) {}
+            };
+        });
+        TestHost host = session(backend);
+        host.notify("lithe/host/agents/didStart", object(list(object(FIXTURE.get("composer")).get("notifications")).get(0)).get("params"));
+        Set<Object> answered = new HashSet<>();
+        for (Object wire : refusals) {
+            Map<String, Object> report = host.waitFor(message -> "lithe/host/agents/report".equals(message.get("method"))
+                    && !answered.contains(message.get("id")), "composer refusal");
+            answered.add(report.get("id"));
+            assertEquals(Collections.singletonList(map("kind", "composerItems", "items", Collections.emptyList())), object(report.get("params")).get("events"));
+            host.send(map("id", report.get("id"), "error", wire));
+        }
+        List<HostError> errors = Fixtures.await(received, "composer refusals to propagate");
+        assertEquals(refusals.size(), errors.size());
+        for (int index = 0; index < refusals.size(); index++) {
+            Map<String, Object> wire = object(refusals.get(index));
+            assertEquals(object(wire.get("data")).get("code"), errors.get(index).code());
+            assertEquals(((Number) wire.get("code")).intValue(), errors.get(index).rpcCode().intValue());
+        }
+        host.close();
+    }
+
+    @Test
     void eachAgentSessionGetsItsNotificationsInOrderFromStartToExit() {
         Recorder recorder = new Recorder();
         TestHost host = session(recorder.backend);
@@ -349,5 +416,30 @@ class AgentsTest {
         // The reader logs both before it reads the end of the input.
         assertEquals(1, host.close());
         assertEquals(Collections.singletonList("agent_unhandled"), failureCodes(host));
+    }
+
+    private static List<Map<String, Object>> shownReferences(List<AgentReference> references) {
+        List<Map<String, Object>> shown = new ArrayList<>();
+        for (AgentReference reference : references) shown.add(reference.toMap());
+        return shown;
+    }
+
+    @Test
+    void composerCapabilityReferencesAndTypedReports() {
+        Recorder recorder = new Recorder();
+        TestHost host = session(recorder.backend);
+        Map<String, Object> part = object(FIXTURE.get("composer"));
+        sendAll(host, part.get("notifications"));
+        Set<Object> answered = new HashSet<>();
+        for (Object expected : list(part.get("reports"))) {
+            Map<String, Object> report = host.waitFor(message -> "lithe/host/agents/report".equals(message.get("method"))
+                    && !answered.contains(message.get("id")), "composer catalog");
+            answered.add(report.get("id"));
+            assertEquals(expected, report.get("params"));
+            host.send(map("id", report.get("id"), "result", map()));
+        }
+        assertEquals(part.get("calls"), recorder.bySession(count(part.get("calls"))));
+        host.close();
+        assertEquals(Collections.emptyList(), failureCodes(host));
     }
 }

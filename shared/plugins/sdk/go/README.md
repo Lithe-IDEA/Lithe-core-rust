@@ -625,6 +625,20 @@ true). Embed
 the same `Write` and `Report` for any session ID, and `Usage(params)` for
 usage totals.
 
+`AgentSessionStart.ComposerItems` defaults to false on an older host. Only
+when true, call `session.ReportComposerItems([]lithe.AgentComposerItem{...})`;
+an empty or nil slice clears the entire list. Items have `Kind` (`command`,
+`skill`, `mcp`), `ID`, `Name`, optional `Description`, `ArgumentHint` and an
+opaque `Source` display label. Implement optional
+`AgentReferencePrompter.PromptReferences(turn, text, attachments, references)`
+and `AgentReferenceSteerer.SteerReferences(turn, input, text, attachments, references)`
+for `[]lithe.AgentReference`; existing interfaces are unchanged and remain
+the fallback. Do not log reference IDs/names or prompt text. Bounds (512
+candidates, 64 references, UTF-8 byte limits), gating and atomic refusals are
+in the [composer contract](../../contract/v1/README.md#composer-items-and-prompt-references).
+Existing `HostError` mapping preserves `plugin.host.invalidParams` (`-32602`)
+and `plugin.host.limitExceeded` (`-32014`).
+
 A prompt with attachments, the files, folders and images the user picked,
 pasted or dropped, reaches `PromptAttachments(turn, text, attachments)` of a
 handler that implements `AgentAttachmentPrompter`, in the user's order; `text`

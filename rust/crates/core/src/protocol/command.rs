@@ -238,6 +238,12 @@ pub enum AgentsCommand {
     Start,
     /// Sends the user's prompt to a live session (`agents.prompt`).
     Prompt,
+    /// Detects a composer trigger using UTF-8 byte offsets (`agents.composerAnalyze`).
+    ComposerAnalyze,
+    /// Resolves and ranks live or enabled-library candidates (`agents.composerSuggest`).
+    ComposerSuggest,
+    /// Removes deleted and repeated prompt selections (`agents.composerReconcile`).
+    ComposerReconcile,
     /// Asks the backend to cancel the turn in progress (`agents.cancel`).
     Cancel,
     /// Answers a pending permission request (`agents.respondPermission`).
@@ -387,6 +393,9 @@ impl AgentsCommand {
             Self::Sessions => "agents.sessions",
             Self::Start => "agents.start",
             Self::Prompt => "agents.prompt",
+            Self::ComposerAnalyze => "agents.composerAnalyze",
+            Self::ComposerSuggest => "agents.composerSuggest",
+            Self::ComposerReconcile => "agents.composerReconcile",
             Self::Cancel => "agents.cancel",
             Self::RespondPermission => "agents.respondPermission",
             Self::UpdateQueue => "agents.updateQueue",
@@ -1446,6 +1455,9 @@ impl CoreCommand {
             "agents.sessions" => Some(Self::Agents(AgentsCommand::Sessions)),
             "agents.start" => Some(Self::Agents(AgentsCommand::Start)),
             "agents.prompt" => Some(Self::Agents(AgentsCommand::Prompt)),
+            "agents.composerAnalyze" => Some(Self::Agents(AgentsCommand::ComposerAnalyze)),
+            "agents.composerSuggest" => Some(Self::Agents(AgentsCommand::ComposerSuggest)),
+            "agents.composerReconcile" => Some(Self::Agents(AgentsCommand::ComposerReconcile)),
             "agents.cancel" => Some(Self::Agents(AgentsCommand::Cancel)),
             "agents.respondPermission" => Some(Self::Agents(AgentsCommand::RespondPermission)),
             "agents.updateQueue" => Some(Self::Agents(AgentsCommand::UpdateQueue)),

@@ -275,6 +275,24 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
         }
     }
 
+    // The SDKs' native-session fixture carries both a populated replacement
+    // and an empty clear, checked against the same schema plugins consume.
+    let agents = read_json(&fixtures.join("agents").join("native-session.json"));
+    for (index, report) in agents["composer"]["reports"]
+        .as_array()
+        .expect("composer reports")
+        .iter()
+        .enumerate()
+    {
+        for event in report["events"].as_array().expect("composer events") {
+            documents.push((
+                "agent-composer.schema.json",
+                format!("agents/native-session.json composer report {index}"),
+                event.clone(),
+            ));
+        }
+    }
+
     let mut validators: BTreeMap<&str, Validator> = BTreeMap::new();
     let mut failures = Vec::new();
     for (schema_name, label, document) in &documents {
@@ -294,4 +312,59 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn composer_schema_checks_references_capability_and_shared_rule_fixtures() {
+    let document = read_json(&contract_dir().join("agent-composer.schema.json"));
+    let definition = |name: &str| {
+        let mut document = document.clone();
+        document["$ref"] = json!(format!("#/$defs/{name}"));
+        jsonschema::draft202012::new(&document).expect("composer definition compiles")
+    };
+    let fixture = read_json(&contract_dir().join("fixtures/agents/native-session.json"));
+    let did_start = definition("didStart");
+    let references = definition("references");
+    for notification in fixture["composer"]["notifications"].as_array().unwrap() {
+        match notification["method"].as_str().unwrap() {
+            "lithe/host/agents/didStart" => {
+                assert!(did_start.is_valid(&notification["params"]));
+            }
+            "lithe/host/agents/didPrompt" => {
+                assert!(references.is_valid(&notification["params"]["references"]));
+            }
+            _ => {}
+        }
+    }
+    let rules = read_json(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agents/composer-v1.json"),
+    );
+    let analyze = definition("analyzeRequest");
+    let analysis = definition("analysis");
+    for case in rules["analyze"].as_array().unwrap() {
+        assert!(analyze.is_valid(&case["request"]));
+        assert!(analysis.is_valid(&case["expected"]));
+    }
+    let reconcile = definition("reconcileRequest");
+    for case in rules["reconcile"].as_array().unwrap() {
+        assert!(reconcile.is_valid(&case["request"]));
+    }
+    let report = schema("agent-composer.schema.json");
+    for invalid in [
+        json!({"kind":"composerItems","turn":0,"items":[]}),
+        json!({"kind":"composerItems","items":[{"kind":"file","id":"x","name":"x"}]}),
+        json!({"kind":"composerItems","items":[{"kind":"skill","id":"x","name":"/x"}]}),
+        json!({"kind":"composerItems","items":[{"kind":"skill","id":"x","name":"x","source":null}]}),
+        json!({"kind":"composerItems","items":vec![json!({"kind":"skill","id":"x","name":"x"});513]}),
+    ] {
+        assert!(!report.is_valid(&invalid), "{invalid}");
+    }
+    assert!(!references.is_valid(&json!(vec![
+        json!({"kind":"skill","id":"x","name":"x"});
+        65
+    ])));
+    let suggest = definition("suggestRequest");
+    assert!(suggest.is_valid(&json!({"text":"¥review","cursor":8,"limit":50})));
+    assert!(!suggest.is_valid(&json!({"text":"/","cursor":1,"limit":51})));
+    assert!(!suggest.is_valid(&json!({"text":"/","cursor":1,"session":null})));
 }

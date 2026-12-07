@@ -49,11 +49,19 @@
 
 Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮，`queue` 排到下一轮，`steer` 携带 `expectedTurn` 补充当前轮。插件先根据 CLI 的真实能力报告 `interactionCapabilities`；没有报告的能力默认关闭。立即补充必须等 CLI 确认后报告 `inputResolved`，拒绝时由 Core 把原输入交回宿主草稿，不把一次普通写入当作接收成功。
 
-队列是 Core 内存中的 FIFO，最多 8 条、正文与附件元数据合计 4 MiB。成功结束自动推进，失败或停止保留并暂停；用户用 `agents.updateQueue` 移除或继续。`agents.cancel` 先进入 stopping，等真实 `turnEnded`，停止与完成竞争时仍保持队列暂停。宿主直接显示 Core 的 `interactionState`，不在界面维护第二套可用性规则。
+队列是 Core 内存中的 FIFO，最多 8 条、正文、附件元数据与非空引用的序列化内容合计 4 MiB。成功结束自动推进，失败或停止保留并暂停；用户用 `agents.updateQueue` 移除或继续。`agents.cancel` 先进入 stopping，等真实 `turnEnded`，停止与完成竞争时仍保持队列暂停。宿主直接显示 Core 的 `interactionState`，不在界面维护第二套可用性规则。
 
 支持提问的插件用 `questionRequested` 报告普通文本问题及不透明选项 ID，最多 8 批、每批 8 题、每题 16 选项。`agents.respondQuestion` 校验单选、多选、允许的文字及取消操作，然后通过 `didAnswerQuestion` 发给插件。四语 SDK 在处理器真正交付后报告 `questionAnswered`，失败保留请求和用户草稿供重试；插件不要重复确认。秘密输入不得转成普通文本提问。
 
 本次扩展仍是 API-45 / `agents` 0 / `litheFunctions` 0。插件不能仅凭能力版本 0 推断宿主支持这些交互。字段、失败分类与日志归属见[正式契约](../../contract/v1/README.md#native-sessions)。四语 SDK 读取[同一组通知用例](../../contract/v1/fixtures/agents/native-session.json)，Core 和宿主读取[同一组应用交互用例](../../../../rust/fixtures/agents/turn-interaction-v1.json)。
+
+### 输入触发、候选和引用
+
+宿主在 `didStart` 带 `composerItems: true` 时，插件才可通过 `agents/report` 报告不带 `turn` 的 `composerItems`：每次整份替换，最多 512 项，空列表清除。项的 `kind` 为 `command`、`skill` 或 `mcp`，`id` 在同类中唯一，`source` 是最多 64 字节的不透明显示标签，不是固定枚举。省略能力标志表示旧宿主不支持，不能单凭 `agents` 0 推断。
+
+桌面调用 Core 的 `agents.composerAnalyze {text, cursor}` 检测词首的 `/`、`$` 或 `¥`、`@`，分别得到 `command`、`resource`、`file`；词首只能在正文开头或空白后。`cursor`、替换区间和匹配高亮均为 UTF-8 字节偏移。`agents.composerSuggest {text, cursor, session?, agent?, limit?}` 在 Core 内匹配并排序，默认及最多返回 50 项。CLI 已报告的列表具有权威性，空列表也不回退；会话未开始或尚未报告时，按所选 Agent 回退到资源库中该 Agent 已启用的命令、技能和 MCP。命令插入 `/<name> `，技能及 MCP 始终插入 `$<name> `，`¥` 只作触发符。文件候选由宿主提供，触发检测仍由 Core 完成。
+
+`agents.prompt` 可带最多 64 个 `{kind, id, name}` 引用，Core 校验后按最终正文的完整空白分隔 token 保留、按 `(kind, id)` 去重并保持顺序，非空时转发到 `didPrompt.references`；队列、补充和草稿恢复都保留它。宿主也可调用纯规则 `agents.composerReconcile {text, references}`。四语 SDK 提供候选报告和引用回调，默认仍调用已有提示处理器。无效报告复用 `plugin.host.invalidParams` / `plugin.host.limitExceeded`，整批不生效；Core 的输入错误码、字节限制、降级和隐私规则见[契约](../../contract/v1/README.md#composer-items-and-prompt-references)。失败复用现有统一日志，记录操作和稳定错误码，不记录草稿、候选或引用的 ID、名称；每次按键成功不写日志。本补充保持 API-45、`agents` 0、`pluginAPIVersion: 0`、`schemaVersion: 0`。
 
 ### 会话记录与用量
 
@@ -265,6 +273,7 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 | [Host commands](../../contract/v1/README.md#host-commands) | 宿主调用的 `agents.*` 命令和事件队列 |
 | [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation) | `latestVersion` 函数、`agents.cliVersions`、版本比较、缓存、全部更新、安装区与拒绝码 |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | 启动流程、通知、宿主方法、会话事件 |
+| [Composer items and prompt references](../../contract/v1/README.md#composer-items-and-prompt-references) | 候选报告、输入触发、冷启动回退、匹配、引用和错误码 |
 | [Session records](../../contract/v1/README.md#session-records) | 会话来源、`scan` 与 `read` 函数、汇总和拒绝码 |
 | [Usage features](../../contract/v1/README.md#usage-features) | `usage` 声明、`agentUsage.*` 命令、插件的额度和汇率函数、设置与额度历史的存放和拒绝码 |
 | [Agent configuration](../../contract/v1/README.md#agent-configuration) | `configuration` 声明、资源库的存储、命令和筛选、`read` 与 `edit` 函数、限制和拒绝码 |
@@ -291,6 +300,7 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | 以这两个清单为基础的拒绝用例 |
 | [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | `agents.cliVersions` 怎样比较装的版本和最新版本，以及 `latestVersion` 函数的回答哪些收、哪些拒 |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | 原生会话通知和每个会话的处理器依次收到的调用、启动或提示失败时报告的 `turnEnded`、`agents` 宿主方法的请求；四个 SDK 的测试都用它 |
+| [`agent-composer.schema.json`](../../contract/v1/agent-composer.schema.json) / [`composer-v1.json`](../../../../rust/fixtures/agents/composer-v1.json) | 候选与引用 schema，以及 Core 触发、UTF-8 字节位置、替换和引用核对用例 |
 | [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json) | 会话目录分组 `category` 的用例：macOS、Linux 和 Windows 三种路径形式的根目录、临时目录和隐藏文件夹 |
 
 ---
@@ -347,8 +357,8 @@ whose absent flags default to false. It reports `inputResolved` only after
 the CLI accepts or rejects steering; refusal returns the retained content
 to the host draft.
 
-Core's in-memory FIFO holds eight inputs and 4 MiB of text plus attachment
-metadata. Completed turns advance it; failure and stop pause and retain it.
+Core's in-memory FIFO holds eight inputs and 4 MiB of text, attachment
+metadata and serialized nonempty references. Completed turns advance it; failure and stop pause and retain it.
 The user removes or resumes entries with `agents.updateQueue`. Cancel marks
 stopping until a real `turnEnded`; a racing completion cannot resume the
 queue. Hosts render Core's `interactionState` action flags.
@@ -365,6 +375,14 @@ Capability 0 alone does not establish that a host supports these
 interactions. See the [contract](../../contract/v1/README.md#native-sessions),
 the [four-SDK notification fixture](../../contract/v1/fixtures/agents/native-session.json),
 and the [shared Core/desktop fixture](../../../../rust/fixtures/agents/turn-interaction-v1.json).
+
+### Composer triggers, candidates and references
+
+Only after `didStart.composerItems: true` may a plugin send an unturned `composerItems` event through `agents/report`. Each event replaces the entire list, with at most 512 items; an empty list clears it. Item `kind` is `command`, `skill` or `mcp`, IDs are unique per kind, and `source` is an opaque display label of at most 64 bytes, not an enum. A missing capability flag means unsupported; `agents` 0 alone does not establish support.
+
+The desktop calls Core's `agents.composerAnalyze {text, cursor}` to detect `/`, `$` or `¥`, and `@` at a token's start, only at the start of text or after whitespace, returning `command`, `resource` or `file`. Cursor, replacement ranges and match spans use UTF-8 byte offsets. `agents.composerSuggest {text, cursor, session?, agent?, limit?}` matches and ranks in Core, returning at most 50 items (also the default). A CLI-reported list is authoritative, including an empty list. Before a session or its first report, Core can use the selected agent's enabled commands, skills and MCP servers from the library. Commands insert `/<name> `; skills and MCP always insert `$<name> `, even after `¥`. The host supplies file candidates; Core still detects their trigger.
+
+`agents.prompt` may carry at most 64 `{kind, id, name}` references. Core validates them, keeps only complete whitespace-delimited tokens present in the final text, deduplicates `(kind, id)` in selection order, and forwards nonempty `didPrompt.references`. Queueing, steering and draft recovery retain them. A host can also call the pure `agents.composerReconcile {text, references}` rule. All four SDKs expose candidate reports and reference callbacks whose defaults call existing prompt handlers. Invalid reports reuse `plugin.host.invalidParams` / `plugin.host.limitExceeded` and apply nothing in the batch. See the [contract](../../contract/v1/README.md#composer-items-and-prompt-references) for Core error codes, byte limits, fallback and privacy. Existing unified failure logs keep operation and stable error codes, never draft text or item/reference IDs or names; successful keystroke calls are not logged. This addition keeps API-45, `agents` 0, `pluginAPIVersion: 0` and `schemaVersion: 0`.
 
 ### Session records and usage
 
@@ -575,6 +593,7 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 | [Host commands](../../contract/v1/README.md#host-commands) | The `agents.*` commands the host calls and the event queue |
 | [CLI versions and installation](../../contract/v1/README.md#cli-versions-and-installation) | The `latestVersion` function, `agents.cliVersions`, version comparison, the cache, update all, the install section, and refusal codes |
 | [Native sessions](../../contract/v1/README.md#native-sessions) | Launch flow, notifications, host methods, session events |
+| [Composer items and prompt references](../../contract/v1/README.md#composer-items-and-prompt-references) | Candidate reports, triggers, cold-start fallback, matching, references and error codes |
 | [Session records](../../contract/v1/README.md#session-records) | Session sources, the `scan` and `read` functions, totals, and refusal codes |
 | [Usage features](../../contract/v1/README.md#usage-features) | The `usage` declaration, the `agentUsage.*` commands, the plugin's rate-limit and exchange-rate functions, where settings and rate-limit history are kept, and refusal codes |
 | [Agent configuration](../../contract/v1/README.md#agent-configuration) | The `configuration` declaration, the library's storage, commands and filters, the `read` and `edit` functions, limits, and refusal codes |
@@ -601,6 +620,7 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | Rejection cases built on these two manifests |
 | [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | How `agents.cliVersions` compares an installed version with the newest one, and which `latestVersion` answers it takes and refuses |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | Native-session notifications with the calls each session's handler receives, the `turnEnded` reports of failed starts and prompts, and the `agents` host method requests; all four SDKs test against it |
+| [`agent-composer.schema.json`](../../contract/v1/agent-composer.schema.json) / [`composer-v1.json`](../../../../rust/fixtures/agents/composer-v1.json) | Candidate/reference schema and Core cases for triggers, UTF-8 byte offsets, replacement and reference reconciliation |
 | [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json) | Cases of the `category` of a session directory group: roots, temporary directories and hidden folders in macOS, Linux and Windows path forms |
 
 ### 停止竞争和事件恢复

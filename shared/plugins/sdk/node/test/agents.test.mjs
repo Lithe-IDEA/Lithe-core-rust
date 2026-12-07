@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createBackend } from '../src/index.mjs';
+import { createBackend, HostError } from '../src/index.mjs';
 import { gate, TestHost, withTimeout } from './harness.mjs';
 
 const fixture = JSON.parse(
@@ -30,6 +30,10 @@ function recordingBackend() {
       for (const waiter of waiters.splice(0)) waiter();
     };
     record('start', { ...start });
+    if (start.agentID === 'composer') {
+      await session.reportComposerItems(fixture.composer.reports[0].events[0].items);
+      await session.reportComposerItems([]);
+    }
     const handler = {
       async output(lines) {
         if (start.session === 'agent-1' && lines.includes('one')) {
@@ -43,6 +47,17 @@ function recordingBackend() {
       },
       promptAttachments(turn, text, attachments) {
         record('prompt', turn, text, attachments);
+      },
+      promptReferences(turn, text, attachments, references) {
+        if (references.length) record('promptReferences', turn, text, attachments, references);
+        else if (attachments.length) {
+          if (handler.promptAttachments) return handler.promptAttachments(turn, text, attachments);
+          return handler.prompt(turn, text);
+        } else return handler.prompt(turn, text);
+      },
+      steerReferences(turn, input, text, attachments, references) {
+        if (references.length) record('steerReferences', turn, input, text, attachments, references);
+        else return handler.steer(turn, input, text, attachments);
       },
       steer(turn, input, text, attachments) {
         record('steer',turn,input,text,attachments);
@@ -65,7 +80,10 @@ function recordingBackend() {
     };
     // Agent plain has no attachment handling of its own: the SDK's default
     // turns file links into prompt text.
-    if (start.agentID === 'plain') delete handler.promptAttachments;
+    if (start.agentID === 'plain') {
+      delete handler.promptAttachments;
+      delete handler.promptReferences;
+    }
     return handler;
   });
 
@@ -193,4 +211,52 @@ test('collaboration routes steering and confirms question delivery', async () =>
   assert.deepEqual(await bySession(count(part.calls)), part.calls);
   assert.equal(await host.close(), 1);
   assert.deepEqual(failureCodes(host), []);
+});
+
+test('composer capability, references and typed reports match the contract', async () => {
+  const { backend, bySession } = recordingBackend();
+  const host = new TestHost(backend);
+  await host.initialize();
+  const part = fixture.composer;
+  sendAll(host, part.notifications);
+  const answered = new Set();
+  for (const expected of part.reports) {
+    const report = await host.waitFor(message => message.method === 'lithe/host/agents/report' && !answered.has(message.id), 'composer catalog');
+    answered.add(report.id);
+    assert.deepEqual(report.params, expected);
+    host.send({ id: report.id, result: {} });
+  }
+  assert.deepEqual(await bySession(count(part.calls)), part.calls);
+  await host.close();
+  assert.deepEqual(failureCodes(host), []);
+});
+
+test('typed composer reports preserve reused host error codes and numbers', async () => {
+  const backend = createBackend({ name: 'agents-test' });
+  const received = [];
+  const finished = gate();
+  backend.onAgentSessions(async (start, session) => {
+    for (const wire of fixture.composer.refusals) {
+      try { await session.reportComposerItems([]); }
+      catch (error) {
+        assert.ok(error instanceof HostError);
+        received.push({ code: error.code, rpcCode: error.rpcCode });
+      }
+    }
+    finished.open();
+    return { prompt() {}, output() {}, decidePermission() {} };
+  });
+  const host = new TestHost(backend);
+  await host.initialize();
+  host.notify('lithe/host/agents/didStart', fixture.composer.notifications[0].params);
+  const answered = new Set();
+  for (const wire of fixture.composer.refusals) {
+    const report = await host.waitFor(message => message.method === 'lithe/host/agents/report' && !answered.has(message.id), 'composer refusal');
+    answered.add(report.id);
+    assert.deepEqual(report.params.events, [{ kind: 'composerItems', items: [] }]);
+    host.send({ id: report.id, error: wire });
+  }
+  await withTimeout(finished.opened, 'composer refusals to propagate');
+  assert.deepEqual(received, fixture.composer.refusals.map(wire => ({ code: wire.data.code, rpcCode: wire.code })));
+  await host.close();
 });

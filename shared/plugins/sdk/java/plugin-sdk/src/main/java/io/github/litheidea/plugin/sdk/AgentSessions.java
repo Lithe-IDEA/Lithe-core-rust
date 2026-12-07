@@ -74,7 +74,7 @@ final class AgentSessions {
             Object resume = params.get("resume");
             AgentSessionStart started = new AgentSessionStart(session, string(params, "agentID"),
                     string(params, "cwd"), resume instanceof String ? (String) resume : null,
-                    Boolean.TRUE.equals(params.get("toolCommands")));
+                    Boolean.TRUE.equals(params.get("toolCommands")), Boolean.TRUE.equals(params.get("composerItems")));
             Worker queue = worker;
             executor.execute(() -> run(registered, started, queue));
             return;
@@ -180,14 +180,10 @@ final class AgentSessions {
                 return;
             case Protocol.HOST_AGENTS_DID_PROMPT:
                 if (notice.mode.equals("steer")) {
-                    handler.steer(notice.turn, notice.input, notice.text, notice.attachments);
+                    handler.steerReferences(notice.turn, notice.input, notice.text, notice.attachments, notice.references);
                     return;
                 }
-                if (notice.attachments.isEmpty()) {
-                    handler.prompt(notice.turn, notice.text);
-                } else {
-                    handler.promptAttachments(notice.turn, notice.text, notice.attachments);
-                }
+                handler.promptReferences(notice.turn, notice.text, notice.attachments, notice.references);
                 return;
             case Protocol.HOST_AGENTS_DID_ANSWER_QUESTION:
                 handler.answerQuestion(notice.turn, notice.request, notice.answers, notice.cancelled);
@@ -268,6 +264,15 @@ final class AgentSessions {
                 turn instanceof Long && (Long) turn >= 0 ? (Long) turn : 0L,
                 string(params, "text"), Collections.unmodifiableList(attachments), string(params, "permission"),
                 string(params, "option"), string(params, "value"), exit instanceof Long ? (Long) exit : null);
+        List<AgentReference> references = new ArrayList<>();
+        if (params.get("references") instanceof List) {
+            for (Object rawReference : (List<?>) params.get("references")) {
+                if (!(rawReference instanceof Map)) continue;
+                @SuppressWarnings("unchecked") Map<String, Object> fields = (Map<String, Object>) rawReference;
+                references.add(new AgentReference(string(fields, "kind"), string(fields, "id"), string(fields, "name")));
+            }
+        }
+        result.references = Collections.unmodifiableList(references);
         result.mode = string(params,"mode"); result.input = string(params,"input");
         result.request = string(params,"request"); result.answers = Collections.unmodifiableList(answers);
         result.cancelled = Boolean.TRUE.equals(params.get("cancelled"));
@@ -286,6 +291,7 @@ final class AgentSessions {
 
         String mode = "", input = "", request = "";
         List<AgentQuestionAnswer> answers = Collections.emptyList();
+        List<AgentReference> references = Collections.emptyList();
         boolean cancelled;
         final String method;
         final List<String> lines;

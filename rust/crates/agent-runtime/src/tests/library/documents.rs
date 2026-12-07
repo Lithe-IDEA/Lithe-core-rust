@@ -192,6 +192,61 @@ fn a_subagent_is_written_switched_and_removed_through_its_file() {
 }
 
 #[test]
+fn composer_cold_start_uses_only_the_selected_agents_enabled_items() {
+    let test = LibraryTest::with_manifest("composer-library", CONFIGURATION_GRANTS, declared());
+    test.save(json!({"commands":[{"name":"unused","body":"not enabled"}]}));
+    write_document(
+        &test,
+        "commands",
+        "check.json",
+        br#"{"name":"check","description":"Check changes","body":"Do it"}"#,
+    );
+    let skills = test.home.join(".sample/skills/on");
+    fs::create_dir_all(&skills).unwrap();
+    fs::write(
+        skills.join("SKILL.md"),
+        "---\nname: on\ndescription: Active skill\n---\n\nBody",
+    )
+    .unwrap();
+    fs::write(test.home.join(".sample/config.json"),serde_json::to_vec(&json!({"servers":{"enabled":{"transport":"stdio","command":"sample","enabled":true},"disabled":{"transport":"stdio","command":"sample","enabled":false}}})).unwrap()).unwrap();
+    let h = &test.harness;
+    let commands = h.run(
+        "agents.composerSuggest",
+        json!({"agent":AGENT_KEY,"text":"/","cursor":1}),
+    );
+    assert_eq!(commands["source"], "library");
+    assert_eq!(commands["items"].as_array().unwrap().len(), 1);
+    assert_eq!(commands["items"][0]["insertText"], "/check ");
+    let resources = h.run(
+        "agents.composerSuggest",
+        json!({"agent":AGENT_KEY,"text":"¥","cursor":2}),
+    );
+    let names: Vec<_> = resources["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["enabled", "on", "provided-skill"]);
+    let session = h.start();
+    assert_eq!(
+        h.run(
+            "agents.composerSuggest",
+            json!({"session":session,"text":"/","cursor":1})
+        )["items"],
+        commands["items"]
+    );
+    h.report(&session, json!([{"kind":"composerItems","items":[]}]))
+        .unwrap();
+    let empty = h.run(
+        "agents.composerSuggest",
+        json!({"session":session,"text":"/","cursor":1}),
+    );
+    assert_eq!(empty["source"], "session");
+    assert_eq!(empty["items"], json!([]));
+}
+
+#[test]
 fn a_put_writes_over_no_file_that_holds_something_else() {
     let test = LibraryTest::with_manifest("library file taken", CONFIGURATION_GRANTS, declared());
     test.save(json!({ "subagents": [reviewer()] }));

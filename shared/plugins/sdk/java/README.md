@@ -593,6 +593,19 @@ it only when true). `cancel`,
 `setConfigOption` and `exited` have empty defaults. `host().agents()` offers the same `write` and
 `report` for any session ID, and `usage(params)` for usage totals.
 
+`start.composerItems()` defaults to false on an older host. Only when true,
+call `session.reportComposerItems(List<AgentComposerItem>)`; an empty list
+clears all candidates. Items have kind (`command`, `skill`, `mcp`), ID, name,
+optional description, argument hint and an opaque source display label.
+Override default `promptReferences(turn, text, attachments, List<AgentReference>)`
+and `steerReferences(turn, input, text, attachments, List<AgentReference>)`
+to translate selections for the CLI. Defaults delegate to existing prompt,
+attachment and steer handlers. Never log reference IDs/names or prompt text.
+Bounds (512 candidates, 64 references, UTF-8 byte limits), gating and atomic
+refusals are in the [composer contract](../../contract/v1/README.md#composer-items-and-prompt-references).
+Existing `HostError` mapping preserves `plugin.host.invalidParams` (`-32602`)
+and `plugin.host.limitExceeded` (`-32014`) through the returned future.
+
 A prompt with attachments, the files, folders and images the user picked,
 pasted or dropped, reaches `promptAttachments(turn, text, attachments)`
 instead of `prompt`, in the user's order; `text` may then be empty. Core

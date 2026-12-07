@@ -38,6 +38,41 @@ pub struct AgentSessionStart {
     /// `command` (and a `title` saying what the command is for) only when this
     /// is true; older hosts reject the field.
     pub tool_commands: bool,
+    /// Whether Core accepts composerItems reports and forwards prompt references.
+    pub composer_items: bool,
+}
+
+/// Kind of a composer item or prompt reference (API-45, agents 0).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentComposerKind {
+    Command,
+    Skill,
+    Mcp,
+}
+
+/// A selected composer token. The ID stays opaque; never include it in logs.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct AgentReference {
+    pub kind: AgentComposerKind,
+    pub id: String,
+    pub name: String,
+}
+
+/// A CLI-reported candidate. All length limits are UTF-8 bytes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentComposerItem {
+    pub id: String,
+    pub kind: AgentComposerKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    /// Opaque display label, not a trust assertion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// One attachment of a prompt, the way an ACP client sends prompt content:
@@ -111,6 +146,32 @@ pub struct AgentQuestionAnswer {
 /// reports delivery so Core can retain a failed answer for retry. Other
 /// failures are logged without ending the turn.
 pub trait AgentSession: Send {
+    /// Receives selections with a prompt, including queued prompts. The default
+    /// preserves existing attachment and text handling.
+    fn prompt_references(
+        &mut self,
+        turn: u64,
+        text: String,
+        attachments: Vec<AgentAttachment>,
+        _references: Vec<AgentReference>,
+    ) -> Result<(), FunctionError> {
+        if attachments.is_empty() {
+            self.prompt(turn, text)
+        } else {
+            self.prompt_attachments(turn, text, attachments)
+        }
+    }
+    /// Receives selections with a running-turn input. The default delegates to steer.
+    fn steer_references(
+        &mut self,
+        turn: u64,
+        input: String,
+        text: String,
+        attachments: Vec<AgentAttachment>,
+        _references: Vec<AgentReference>,
+    ) -> Result<(), FunctionError> {
+        self.steer(turn, input, text, attachments)
+    }
     /// Lines the CLI wrote to standard output, without line breaks.
     fn output(&mut self, lines: Vec<String>) -> Result<(), FunctionError>;
     /// The user's prompt for `turn`; write what the CLI expects.
@@ -204,6 +265,13 @@ impl AgentSessionHandle {
     pub fn report(&self, events: &[Value]) -> Result<(), SdkError> {
         self.host.agents().report(&self.id, events)
     }
+
+    /// Replaces the session's candidates; an empty list clears them. Call only
+    /// when AgentSessionStart.composer_items is true. Core validates atomically
+    /// and returns plugin.host.invalidParams or plugin.host.limitExceeded.
+    pub fn report_composer_items(&self, items: &[AgentComposerItem]) -> Result<(), SdkError> {
+        self.report(&[json!({"kind":"composerItems", "items":items})])
+    }
 }
 
 /// The host's `agents` service. Core answers it; each method needs its own
@@ -259,8 +327,14 @@ pub(crate) type AgentFactory = Arc<
 /// One notification for a session's worker.
 enum Notice {
     Output(Vec<String>),
-    Prompt(u64, String, Vec<AgentAttachment>),
-    Steer(u64, String, String, Vec<AgentAttachment>),
+    Prompt(u64, String, Vec<AgentAttachment>, Vec<AgentReference>),
+    Steer(
+        u64,
+        String,
+        String,
+        Vec<AgentAttachment>,
+        Vec<AgentReference>,
+    ),
     Answer(u64, String, Vec<AgentQuestionAnswer>, bool),
     Cancel(u64),
     Decide(u64, String, String),
@@ -311,6 +385,7 @@ impl AgentWorkers {
                 cwd: text(&params["cwd"]),
                 resume: params["resume"].as_str().map(str::to_string),
                 tool_commands: params["toolCommands"] == true,
+                composer_items: params["composerItems"] == true,
             };
             let (sender, receiver) = mpsc::channel();
             let spawned = {
@@ -336,6 +411,8 @@ impl AgentWorkers {
                     .unwrap_or_default(),
             ),
             methods::AGENTS_DID_PROMPT => {
+                let references =
+                    serde_json::from_value(params["references"].clone()).unwrap_or_default();
                 let attachments = params["attachments"]
                     .as_array()
                     .map(|attachments| {
@@ -357,9 +434,15 @@ impl AgentWorkers {
                         text(&params["input"]),
                         text(&params["text"]),
                         attachments,
+                        references,
                     )
                 } else {
-                    Notice::Prompt(turn(&params["turn"]), text(&params["text"]), attachments)
+                    Notice::Prompt(
+                        turn(&params["turn"]),
+                        text(&params["text"]),
+                        attachments,
+                        references,
+                    )
                 }
             }
             methods::AGENTS_DID_ANSWER_QUESTION => Notice::Answer(
@@ -499,14 +582,11 @@ fn report_interaction(shared: &Shared, handle: &AgentSessionHandle, event: Value
 fn deliver(handler: &mut dyn AgentSession, notice: Notice) -> Result<(), FunctionError> {
     match notice {
         Notice::Output(lines) => handler.output(lines),
-        Notice::Prompt(turn, text, attachments) if attachments.is_empty() => {
-            handler.prompt(turn, text)
+        Notice::Prompt(turn, text, attachments, references) => {
+            handler.prompt_references(turn, text, attachments, references)
         }
-        Notice::Prompt(turn, text, attachments) => {
-            handler.prompt_attachments(turn, text, attachments)
-        }
-        Notice::Steer(turn, input, text, attachments) => {
-            handler.steer(turn, input, text, attachments)
+        Notice::Steer(turn, input, text, attachments, references) => {
+            handler.steer_references(turn, input, text, attachments, references)
         }
         Notice::Answer(turn, request, answers, cancelled) => {
             handler.answer_question(turn, request, answers, cancelled)

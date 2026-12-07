@@ -5,6 +5,7 @@ mod build_model_tree;
 mod build_project_options;
 mod build_runtime_versions;
 mod build_systems;
+mod composer_commands;
 mod core_request_traces;
 mod declarative_plugins;
 mod diagnostics_dispatch;

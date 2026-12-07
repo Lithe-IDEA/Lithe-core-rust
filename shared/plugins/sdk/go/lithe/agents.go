@@ -58,6 +58,36 @@ type AgentSessionStart struct {
 	// backend sends ToolCall command (and a title saying what the command is
 	// for) only when this is true; older hosts reject the field.
 	ToolCommands bool
+	// ComposerItems says Core accepts candidates and forwards prompt references.
+	ComposerItems bool
+}
+
+// AgentReference is a selected composer token. IDs are opaque and never logged.
+type AgentReference struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AgentComposerItem is a command, skill or mcp candidate; limits are UTF-8 bytes.
+// Source is an opaque display label, not a trust assertion.
+type AgentComposerItem struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	ArgumentHint string `json:"argumentHint,omitempty"`
+	Source       string `json:"source,omitempty"`
+}
+
+// AgentReferencePrompter optionally receives prompt selections with attachments.
+type AgentReferencePrompter interface {
+	PromptReferences(turn uint64, text string, attachments []AgentAttachment, references []AgentReference) error
+}
+
+// AgentReferenceSteerer optionally receives selections with a running-turn input.
+type AgentReferenceSteerer interface {
+	SteerReferences(turn uint64, input, text string, attachments []AgentAttachment, references []AgentReference) error
 }
 
 // AgentSession is the plugin's translation of one native session. Every
@@ -203,6 +233,16 @@ func (s *AgentSessionHandle) Report(events []any) error {
 	return s.host.Agents().Report(s.id, events)
 }
 
+// ReportComposerItems replaces the candidates, including an empty clear. Call
+// only when ComposerItems is true. Core returns plugin.host.invalidParams or
+// plugin.host.limitExceeded before applying an invalid report.
+func (s *AgentSessionHandle) ReportComposerItems(items []AgentComposerItem) error {
+	if items == nil {
+		items = []AgentComposerItem{}
+	}
+	return s.Report([]any{map[string]any{"kind": "composerItems", "items": items}})
+}
+
 // Agents is the host's agents service. Core answers it; each method needs
 // its own grant: Write and Report agents.native, Usage agents.usage.read.
 type Agents struct{ host *Host }
@@ -258,6 +298,7 @@ type agentNotice struct {
 	turn                 uint64
 	text                 string
 	attachments          []AgentAttachment
+	references           []AgentReference
 	permission           string
 	option               string
 	value                string
@@ -345,6 +386,7 @@ func (b *Backend) routeAgentNotification(method string, params map[string]any) {
 		start.AgentID, _ = params["agentID"].(string)
 		start.Cwd, _ = params["cwd"].(string)
 		start.ToolCommands = params["toolCommands"] == true
+		start.ComposerItems = params["composerItems"] == true
 		if resume, ok := params["resume"].(string); ok {
 			start.Resume = &resume
 		}
@@ -365,6 +407,16 @@ func (b *Backend) routeAgentNotification(method string, params map[string]any) {
 	notice.input, _ = params["input"].(string)
 	notice.request, _ = params["request"].(string)
 	notice.cancelled, _ = params["cancelled"].(bool)
+	if references, ok := params["references"].([]any); ok {
+		for _, raw := range references {
+			fields, _ := raw.(map[string]any)
+			var reference AgentReference
+			reference.Kind, _ = fields["kind"].(string)
+			reference.ID, _ = fields["id"].(string)
+			reference.Name, _ = fields["name"].(string)
+			notice.references = append(notice.references, reference)
+		}
+	}
 	if answers, ok := params["answers"].([]any); ok {
 		for _, raw := range answers {
 			fields, _ := raw.(map[string]any)
@@ -512,10 +564,16 @@ func deliverAgentNotice(handler AgentSession, notice agentNotice) (err error) {
 		return handler.Output(notice.lines)
 	case methodAgentsDidPrompt:
 		if notice.mode == "steer" {
+			if handler, ok := handler.(AgentReferenceSteerer); ok {
+				return handler.SteerReferences(notice.turn, notice.input, notice.text, notice.attachments, notice.references)
+			}
 			if handler, ok := handler.(AgentSteerer); ok {
 				return handler.Steer(notice.turn, notice.input, notice.text, notice.attachments)
 			}
 			return errors.New("agent_steering_unsupported")
+		}
+		if handler, ok := handler.(AgentReferencePrompter); ok {
+			return handler.PromptReferences(notice.turn, notice.text, notice.attachments, notice.references)
 		}
 		if len(notice.attachments) == 0 {
 			return handler.Prompt(notice.turn, notice.text)
