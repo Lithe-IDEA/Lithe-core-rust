@@ -244,6 +244,7 @@ pub(crate) fn execute_git_with_environment(
             || !authentication_failed
             || !transfer
             || !execution_policy::current().interactive
+            || lithe_workspace::is_remote()
             || attempt.prompt_unanswered
             || round == 2
         {
@@ -339,14 +340,33 @@ fn capture_git_attempt(
     environment: &[(String, String)],
     visible: bool,
 ) -> Result<GitAttempt, CoreError> {
-    validate_windows_git_path(Path::new(root)).map_err(git_path_error)?;
+    capture_git_attempt_at(
+        Path::new(root),
+        arguments,
+        input,
+        disable_optional_locks,
+        environment,
+        visible,
+    )
+}
+
+fn capture_git_attempt_at(
+    directory: &Path,
+    arguments: &[String],
+    input: Option<String>,
+    disable_optional_locks: bool,
+    environment: &[(String, String)],
+    visible: bool,
+) -> Result<GitAttempt, CoreError> {
+    validate_windows_git_path(directory).map_err(git_path_error)?;
     lithe_protocol::cancellation::check()?;
     // Refuse before the trace: in safe mode no Git starts, so there is nothing to record.
     // The process builders refuse too, for paths that do not pass through here.
     execution_policy::require_project_code()?;
-    let mut trace = command_trace::Trace::begin(root, arguments, visible);
+    let display_root = directory.to_string_lossy();
+    let mut trace = command_trace::Trace::begin(&display_root, arguments, visible);
     let result = match remote_process::capture(
-        root,
+        &display_root,
         arguments,
         input.as_deref(),
         disable_optional_locks,
@@ -360,7 +380,8 @@ fn capture_git_attempt(
             prompt_unanswered: false,
         }),
         None => capture_local_git_process(
-            root,
+            directory,
+            &display_root,
             arguments,
             input,
             disable_optional_locks,
@@ -373,7 +394,9 @@ fn capture_git_attempt(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_local_git_process(
+    directory: &Path,
     root: &str,
     arguments: &[String],
     input: Option<String>,
@@ -402,7 +425,7 @@ fn capture_local_git_process(
     }
     process
         .args(arguments)
-        .current_dir(root)
+        .current_dir(directory)
         .envs(environment.iter().map(|(key, value)| (key, value)));
     if disable_optional_locks {
         process.env("GIT_OPTIONAL_LOCKS", "0");
@@ -651,15 +674,9 @@ pub(crate) fn run_git(directory: &Path, arguments: &[&str]) -> Result<GitProcess
     // Status and path discovery are read-only from Lithe's point of view. Git
     // may otherwise refresh its optional index data while answering a query,
     // which emits `.git/index` events into the native watcher and can trigger
-    // another status refresh. Routing through `capture_git_process` keeps
-    // local and remote invocations under the same host cancellation, output
-    // cap, environment, and process-group cleanup guarantees.
-    capture_git_process(
-        &directory.to_string_lossy(),
-        &arguments,
-        None,
-        true,
-        &[],
-        false,
-    )
+    // another status refresh. Routing through `capture_git_attempt_at` keeps
+    // raw OS path bytes intact for local symlinks while sharing the host
+    // cancellation, output cap, environment, and process-group guarantees.
+    capture_git_attempt_at(directory, &arguments, None, true, &[], false)
+        .map(|attempt| attempt.output)
 }
