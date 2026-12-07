@@ -510,3 +510,36 @@ fn document_edits_are_checked_raced_and_restored() {
     test.restore(None);
     assert_eq!(read_document(&removed)["body"], "Ship mine.");
 }
+
+#[test]
+fn interrupted_restore_of_sibling_rules_retains_pending_files_and_removes_only_empty_parents() {
+    let mut manifest = declared();
+    manifest["agents"][0]["configuration"]["rules"]["roots"] =
+        json!(["${userHome}/.sample/new/nested"]);
+    let test =
+        LibraryTest::with_manifest("restore sibling documents", CONFIGURATION_GRANTS, manifest);
+    test.save(
+        json!({"rules":[{"name":"a","body":"A"},{"name":"b","body":"B"},{"name":"c","body":"C"}]}),
+    );
+    for name in ["a", "b", "c"] {
+        assert!(test.apply(change("rules", "put", name)));
+    }
+    let root = test.home.join(".sample");
+    let nested = root.join("new/nested");
+    crate::tests::BACKUP_FAULT.set(Some(("history", 1)));
+    assert_eq!(
+        test.harness
+            .refused("agentProviders.restore", json!({"agent":AGENT_KEY})),
+        "agentProviders.restoreFailed"
+    );
+    assert!(!nested.join("a.json").exists());
+    assert!(nested.join("b.json").is_file());
+    assert!(nested.join("c.json").is_file());
+    let result = test.harness.run(
+        "agentProviders.restore",
+        json!({"agent":AGENT_KEY, "skipUnresolved":true}),
+    );
+    assert_eq!(result["restoredCount"], 2);
+    assert!(!root.join("new").exists());
+    assert!(root.is_dir());
+}

@@ -207,49 +207,49 @@ fn a_check_runs_only_for_the_user_and_a_complete_library_server() {
 #[test]
 fn a_server_is_checked_once_at_a_time() {
     let test = LibraryTest::new("library check busy", CONFIGURATION_GRANTS);
-    // The first check must still be waiting when the second asks, however
-    // slow the machine: its server never answers within the test.
-    let mut library = checked_library(&test);
-    library["mcpServers"][0]["startupTimeoutSeconds"] = json!(120);
-    test.save(library);
+    test.save(checked_library(&test));
     let mut script = Script::serving(Vec::new());
     script.initialize = Reply::Silent;
     let launcher = use_script(&test, script);
     let runtime = test.harness.runtime.clone();
-    // The first check starts the server and waits for its answer.
-    let first = std::thread::spawn(move || {
-        let previous = trace::replace(trace::Context {
-            op: None,
-            source: Source::User,
+    let answer = std::thread::scope(|scope| {
+        let (done, finished) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let previous = trace::replace(trace::Context {
+                op: None,
+                source: Source::User,
+            });
+            let answer = runtime.execute(
+                "agentLibrary.checkServer",
+                json!({ "server": "local-tools" }),
+            );
+            trace::replace(previous);
+            let _ = done.send(answer);
         });
-        let answer = runtime.execute(
-            "agentLibrary.checkServer",
-            json!({ "server": "local-tools" }),
+        // The server has an open input and a pending request before we try a second check.
+        assert!(
+            launcher.wait_received("initialize", WAIT),
+            "the server receives the first check's initialize request"
         );
-        trace::replace(previous);
-        answer
+        assert_eq!(
+            test.harness.refused(
+                "agentLibrary.checkServer",
+                json!({ "server": "local-tools" })
+            ),
+            "agentLibrary.checkBusy"
+        );
+        assert_eq!(
+            check(&test, json!({ "server": "remote" }))["result"],
+            "unsupported"
+        );
+        launcher.hang_up();
+        finished
+            .recv_timeout(WAIT)
+            .expect("the first check ends after hangup")
+            .unwrap()
     });
-    assert!(
-        launcher.wait_launched(WAIT),
-        "the first check starts the server"
-    );
-    // A second check of the same server is refused while the first runs.
-    assert_eq!(
-        test.harness.refused(
-            "agentLibrary.checkServer",
-            json!({ "server": "local-tools" })
-        ),
-        "agentLibrary.checkBusy"
-    );
-    // Another server is not held up.
-    assert_eq!(
-        check(&test, json!({ "server": "remote" }))["result"],
-        "unsupported"
-    );
-    // The server goes away; the first check ends and frees the server.
-    launcher.hang_up();
-    let answer = first.join().expect("the first check ends").unwrap();
     assert_eq!(answer["result"], "exited");
+    assert_eq!(answer["step"], "initialize");
     assert!(launcher.disposed());
     let mut script = Script::serving(Vec::new());
     script.initialize = Reply::Error(-1);

@@ -872,6 +872,12 @@
         "id": {
           "$ref": "#/$defs/agentID"
         },
+        "parserVersion": {
+          "description": "Revision of this source's scan output. Change it when cached records must be re-parsed.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
         "roots": {
           "description": "Root candidates; the first whose variable resolves is the root. Each starts with ${userHome} or ${env:NAME} (NAME: uppercase letters, digits and _, not starting with a digit) and continues with relative segments without . or ..",
           "type": "array",

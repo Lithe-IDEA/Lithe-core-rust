@@ -102,6 +102,9 @@ CREATE TABLE files (
     agent TEXT NOT NULL,
     path TEXT NOT NULL,
     cursor_offset INTEGER NOT NULL,
+    parser_version INTEGER NOT NULL DEFAULT 0,
+    parser_fingerprint BLOB,
+    parser_modified_ms INTEGER,
     stamp_size INTEGER,
     stamp_modified_ms INTEGER,
     fingerprint BLOB NOT NULL,
@@ -271,11 +274,11 @@ pub struct SessionStore {
 pub struct SyncReport {
     /// Distinct files the sync was given.
     pub files_listed: u64,
-    /// Files with the size and modification time of their last full read.
+    /// Files with the parser revision, size and modification time of their last full read.
     pub files_unchanged: u64,
     /// Files read, from the start or from where the last sync stopped.
     pub files_read: u64,
-    /// Files that had changed and were read again from the start.
+    /// Files read again from the start after a file or parser revision change.
     pub files_restarted: u64,
     /// Files no longer listed or no longer on disk, whose records were dropped.
     pub files_removed: u64,
@@ -573,6 +576,8 @@ pub struct SearchHit {
 enum SyncFailure {
     /// The file could not be read or parsed; the sync goes on with the next.
     File(CoreError),
+    /// Another writer committed first. Its checkpoint is authoritative for the next sync.
+    Superseded,
     /// The cache could not be written, or the operation was cancelled.
     Abort(CoreError),
 }
@@ -586,6 +591,8 @@ impl From<CoreError> for SyncFailure {
 /// A file the cache has read, as its row holds it.
 struct KnownFile {
     id: i64,
+    parser_version: u32,
+    generation: i64,
     cursor: Cursor,
     state: Option<serde_json::Value>,
 }
@@ -674,7 +681,7 @@ impl SessionStore {
         for (text, path) in listed {
             cancellation::check()?;
             match self.sync_file(agent, text, path, parser, &mut report) {
-                Ok(()) => {}
+                Ok(()) | Err(SyncFailure::Superseded) => {}
                 Err(SyncFailure::File(error)) => report.record_failure(path, error.code),
                 Err(SyncFailure::Abort(error)) => return Err(error),
             }
@@ -1091,6 +1098,13 @@ impl SessionStore {
                 // Deleted after it was listed: the same as not listed.
                 if let Some(known) = known {
                     let transaction = self.transaction().map_err(SyncFailure::Abort)?;
+                    check_checkpoint(
+                        &transaction,
+                        known.id,
+                        known.generation,
+                        known.cursor.offset,
+                        known.cursor.stamp,
+                    )?;
                     forget_file(&transaction, known.id).map_err(SyncFailure::Abort)?;
                     commit(transaction).map_err(SyncFailure::Abort)?;
                     report.files_removed += 1;
@@ -1110,24 +1124,33 @@ impl SessionStore {
             .into());
         }
         let stamp = FileStamp::of(&metadata);
-        let plan = ingest::plan(&mut file, stamp, known.as_ref().map(|known| &known.cursor))
-            .map_err(ingest::read_failed)?;
-        let (file_id, start, mut state) = match (plan, known) {
+        let parser_version = parser.parser_version(path);
+        let cursor = known
+            .as_ref()
+            .filter(|known| known.parser_version == parser_version)
+            .map(|known| &known.cursor);
+        let plan = ingest::plan(&mut file, stamp, cursor).map_err(ingest::read_failed)?;
+        let (file_id, generation, start, mut state, mut committed_stamp) = match (plan, known) {
             (Plan::Unchanged, _) => {
                 report.files_unchanged += 1;
                 return Ok(());
             }
-            (Plan::Append { offset }, Some(known)) => (known.id, offset, known.state),
+            (Plan::Append { offset }, Some(known)) => (
+                known.id,
+                known.generation,
+                offset,
+                known.state,
+                known.cursor.stamp,
+            ),
             (_, known) => {
                 let empty = ingest::fingerprint(&mut file, 0).map_err(ingest::read_failed)?;
                 let restarted = known.is_some();
-                let id = self
-                    .restart_file(agent, path_text, known.map(|known| known.id), &empty)
-                    .map_err(SyncFailure::Abort)?;
+                let (id, generation) =
+                    self.restart_file(agent, path_text, known.as_ref(), &empty, parser_version)?;
                 if restarted {
                     report.files_restarted += 1;
                 }
-                (id, 0, None)
+                (id, generation, 0, None, None)
             }
         };
         report.files_read += 1;
@@ -1142,6 +1165,7 @@ impl SessionStore {
         let limit = stamp.size - start;
         let limits = self.limits;
         let connection = &mut self.connection;
+        let mut committed_offset = start;
         let progress = ingest::read_lines(&mut reader, start, limit, limits, |offset, bytes| {
             cancellation::check().map_err(SyncFailure::Abort)?;
             let output = parser.scan(ScanChunk {
@@ -1154,19 +1178,26 @@ impl SessionStore {
             let output = validate(output, offset, end)?;
             let fingerprint = ingest::fingerprint(&mut file, end).map_err(ingest::read_failed)?;
             let state_json = state_json(output.state.as_ref())?;
-            write_chunk(connection, file_id, &output, report)
-                .and_then(|transaction| {
-                    update_cursor(
-                        &transaction,
-                        file_id,
-                        end,
-                        &fingerprint,
-                        state_json.as_deref(),
-                        None,
-                    )?;
-                    commit(transaction)
-                })
-                .map_err(SyncFailure::Abort)?;
+            let tx = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|error| {
+                    SyncFailure::Abort(sql_error("Could not write the agent session cache", error))
+                })?;
+            check_checkpoint(&tx, file_id, generation, committed_offset, committed_stamp)?;
+            write_chunk(&tx, file_id, &output, report).map_err(SyncFailure::Abort)?;
+            update_cursor(
+                &tx,
+                file_id,
+                end,
+                &fingerprint,
+                state_json.as_deref(),
+                None,
+                parser_version,
+            )
+            .map_err(SyncFailure::Abort)?;
+            commit(tx).map_err(SyncFailure::Abort)?;
+            committed_offset = end;
+            committed_stamp = None;
             state = output.state;
             Ok::<(), SyncFailure>(())
         })?;
@@ -1180,6 +1211,13 @@ impl SessionStore {
             ingest::fingerprint(&mut file, progress.end).map_err(ingest::read_failed)?;
         let state_json = state_json(state.as_ref())?;
         let transaction = self.transaction().map_err(SyncFailure::Abort)?;
+        check_checkpoint(
+            &transaction,
+            file_id,
+            generation,
+            committed_offset,
+            committed_stamp,
+        )?;
         update_cursor(
             &transaction,
             file_id,
@@ -1187,6 +1225,7 @@ impl SessionStore {
             &fingerprint,
             state_json.as_deref(),
             finished,
+            parser_version,
         )
         .map_err(SyncFailure::Abort)?;
         commit(transaction).map_err(SyncFailure::Abort)
@@ -1197,35 +1236,44 @@ impl SessionStore {
         &mut self,
         agent: &str,
         path: &str,
-        known_id: Option<i64>,
+        known: Option<&KnownFile>,
         empty_fingerprint: &[u8],
-    ) -> Result<i64, CoreError> {
-        let transaction = self.transaction()?;
-        let id = match known_id {
-            Some(id) => {
-                clear_file(&transaction, id)?;
-                update_cursor(&transaction, id, 0, empty_fingerprint, None, None)?;
-                transaction
-                    .execute(
-                        &format!("UPDATE files SET generation = {NEW_GENERATION} WHERE id = ?1"),
-                        [id],
-                    )
-                    .map_err(|error| sql_error("Could not write the agent session cache", error))?;
-                id
-            }
-            None => transaction
-                .query_row(
-                    &format!(
-                        "INSERT INTO files (agent, path, cursor_offset, fingerprint, generation)
-                         VALUES (?1, ?2, 0, ?3, {NEW_GENERATION}) RETURNING id"
-                    ),
-                    params![agent, path, empty_fingerprint],
-                    |row| row.get(0),
-                )
-                .map_err(|error| sql_error("Could not write the agent session cache", error))?,
+        parser_version: u32,
+    ) -> Result<(i64, i64), SyncFailure> {
+        let tx = self.transaction().map_err(SyncFailure::Abort)?;
+        let write =
+            |error| SyncFailure::Abort(sql_error("Could not write the agent session cache", error));
+        let (id, generation) = if let Some(known) = known {
+            check_checkpoint(
+                &tx,
+                known.id,
+                known.generation,
+                known.cursor.offset,
+                known.cursor.stamp,
+            )?;
+            clear_file(&tx, known.id).map_err(SyncFailure::Abort)?;
+            let generation = tx.query_row(
+                &format!("UPDATE files SET generation = {NEW_GENERATION} WHERE id = ?1 RETURNING generation"),
+                [known.id], |row| row.get(0)).map_err(write)?;
+            (known.id, generation)
+        } else {
+            tx.query_row(
+                &format!(
+                    "INSERT INTO files (agent, path, cursor_offset, fingerprint, generation)
+                 VALUES (?1, ?2, 0, ?3, {NEW_GENERATION}) ON CONFLICT(agent, path) DO NOTHING
+                 RETURNING id, generation"
+                ),
+                params![agent, path, empty_fingerprint],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(write)?
+            .ok_or(SyncFailure::Superseded)?
         };
-        commit(transaction)?;
-        Ok(id)
+        update_cursor(&tx, id, 0, empty_fingerprint, None, None, parser_version)
+            .map_err(SyncFailure::Abort)?;
+        commit(tx).map_err(SyncFailure::Abort)?;
+        Ok((id, generation))
     }
 
     fn known_files(&self, agent: &str) -> Result<Vec<(i64, String)>, CoreError> {
@@ -1304,7 +1352,10 @@ impl SessionStore {
         let row = self
             .connection
             .query_row(
-                "SELECT id, cursor_offset, stamp_size, stamp_modified_ms, fingerprint, state
+                "SELECT id, cursor_offset, stamp_size,
+                        CASE WHEN length(fingerprint) = 0 THEN parser_modified_ms ELSE stamp_modified_ms END,
+                        CASE WHEN length(fingerprint) = 0 THEN parser_fingerprint ELSE fingerprint END,
+                        state, CASE WHEN length(fingerprint) = 0 THEN parser_version ELSE 0 END, generation
                  FROM files WHERE agent = ?1 AND path = ?2",
                 params![agent, path],
                 |row| {
@@ -1320,12 +1371,14 @@ impl SessionStore {
                             fingerprint: row.get(4)?,
                         },
                         row.get::<_, Option<String>>(5)?,
+                        row.get::<_, u32>(6)?,
+                        row.get::<_, i64>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(|error| sql_error("Could not read the agent session cache", error))?;
-        let Some((id, cursor, state)) = row else {
+        let Some((id, cursor, state, parser_version, generation)) = row else {
             return Ok(None);
         };
         let state = match state {
@@ -1334,7 +1387,13 @@ impl SessionStore {
             })?),
             None => None,
         };
-        Ok(Some(KnownFile { id, cursor, state }))
+        Ok(Some(KnownFile {
+            id,
+            cursor,
+            state,
+            parser_version,
+            generation,
+        }))
     }
 
     fn transaction(&mut self) -> Result<Transaction<'_>, CoreError> {
@@ -1359,12 +1418,9 @@ impl SyncReport {
 }
 
 fn open_database(path: &Path) -> Result<Connection, OpenFailure> {
-    let connection = Connection::open(path).map_err(open_failure)?;
+    let mut connection = Connection::open(path).map_err(open_failure)?;
     connection
         .busy_timeout(BUSY_TIMEOUT)
-        .map_err(open_failure)?;
-    let version: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(open_failure)?;
     connection
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
@@ -1372,20 +1428,54 @@ fn open_database(path: &Path) -> Result<Connection, OpenFailure> {
     connection
         .pragma_update(None, "synchronous", "NORMAL")
         .map_err(open_failure)?;
-    match version {
-        SCHEMA_VERSION => Ok(connection),
-        0 => {
-            // The schema and its version are written in one transaction, so
-            // a cache without the version has none of the tables either.
-            connection
-                .execute_batch(&format!(
-                    "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))
-                .map_err(|_| OpenFailure::Rebuild)?;
-            Ok(connection)
-        }
-        _ => Err(OpenFailure::Rebuild),
+    // A current cache opens without a writer lock, including during another sync.
+    let current = |db: &Connection| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version) = ?1
+             AND EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'parser_fingerprint')",
+            [SCHEMA_VERSION],
+            |row| row.get(0),
+        )
+    };
+    if current(&connection).map_err(open_failure)? {
+        return Ok(connection);
     }
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(open_failure)?;
+    // Read again under the writer lock: another opener may have just migrated the cache.
+    let version: u32 = tx
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(open_failure)?;
+    match version {
+        0 => {
+            // Version zero with existing cache tables is a damaged initialization.
+            tx.execute_batch(SCHEMA).map_err(|_| OpenFailure::Rebuild)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(open_failure)?;
+        }
+        SCHEMA_VERSION => {
+            if !current(&tx).map_err(open_failure)? {
+                let has_revision: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'parser_version')",
+                    [], |row| row.get(0)).map_err(open_failure)?;
+                if !has_revision {
+                    tx.execute_batch(
+                        "ALTER TABLE files ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0",
+                    )
+                    .map_err(open_failure)?;
+                }
+                tx.execute_batch(
+                    "ALTER TABLE files ADD COLUMN parser_fingerprint BLOB;
+                                  ALTER TABLE files ADD COLUMN parser_modified_ms INTEGER;",
+                )
+                .map_err(open_failure)?;
+            }
+        }
+        _ => return Err(OpenFailure::Rebuild),
+    }
+    tx.commit().map_err(open_failure)?;
+    Ok(connection)
 }
 
 fn open_failure(error: rusqlite::Error) -> OpenFailure {
@@ -1493,6 +1583,30 @@ fn clear_file(transaction: &Transaction<'_>, file_id: i64) -> Result<(), CoreErr
     Ok(())
 }
 
+/// A backend scan runs outside SQLite. Check the file identity and last committed offset
+/// while holding the writer lock before publishing any part of its result.
+fn check_checkpoint(
+    tx: &Transaction<'_>,
+    id: i64,
+    generation: i64,
+    offset: u64,
+    stamp: Option<FileStamp>,
+) -> Result<(), SyncFailure> {
+    let matches: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE id = ?1 AND generation = ?2 AND cursor_offset = ?3
+           AND stamp_size IS ?4 AND (CASE WHEN length(fingerprint) = 0 THEN parser_modified_ms ELSE stamp_modified_ms END) IS ?5)",
+        params![id, generation, offset, stamp.map(|s| s.size), stamp.map(|s| s.modified_ms)], |row| row.get(0))
+        .map_err(|error| SyncFailure::Abort(sql_error("Could not read the agent session cache", error)))?;
+    if matches {
+        Ok(())
+    } else {
+        Err(SyncFailure::Superseded)
+    }
+}
+
+/// A legacy host sees no completed stamp and an invalid (empty) SHA-256 for a versioned
+/// cursor. Its first sync rebuilds the file. Its ordinary fingerprint then identifies all
+/// subsequent output as unversioned, even though that host cannot clear the newer columns.
 fn update_cursor(
     transaction: &Transaction<'_>,
     file_id: i64,
@@ -1500,11 +1614,15 @@ fn update_cursor(
     fingerprint: &[u8],
     state: Option<&str>,
     stamp: Option<FileStamp>,
+    parser_version: u32,
 ) -> Result<(), CoreError> {
     transaction
         .prepare_cached(
-            "UPDATE files SET cursor_offset = ?2, fingerprint = ?3, state = ?4,
-                              stamp_size = ?5, stamp_modified_ms = ?6
+            "UPDATE files SET cursor_offset = ?2, state = ?4, stamp_size = ?5, parser_version = ?7,
+                              fingerprint = CASE WHEN ?7 = 0 THEN ?3 ELSE x'' END,
+                              stamp_modified_ms = CASE WHEN ?7 = 0 THEN ?6 END,
+                              parser_fingerprint = CASE WHEN ?7 <> 0 THEN ?3 END,
+                              parser_modified_ms = CASE WHEN ?7 <> 0 THEN ?6 END
              WHERE id = ?1",
         )
         .and_then(|mut statement| {
@@ -1514,7 +1632,8 @@ fn update_cursor(
                 fingerprint,
                 state,
                 stamp.map(|stamp| stamp.size),
-                stamp.map(|stamp| stamp.modified_ms)
+                stamp.map(|stamp| stamp.modified_ms),
+                parser_version
             ])
         })
         .map_err(|error| sql_error("Could not write the agent session cache", error))?;
@@ -1523,15 +1642,14 @@ fn update_cursor(
 
 /// Writes the records of one chunk in a transaction the caller commits
 /// together with the file's cursor.
-fn write_chunk<'a>(
-    connection: &'a mut Connection,
+fn write_chunk(
+    transaction: &Transaction<'_>,
     file_id: i64,
     output: &ScanOutput,
     report: &mut SyncReport,
-) -> Result<Transaction<'a>, CoreError> {
+) -> Result<(), CoreError> {
     let write =
         |error: rusqlite::Error| sql_error("Could not write the agent session cache", error);
-    let transaction = connection.transaction().map_err(write)?;
     {
         let mut describe = transaction
             .prepare_cached(
@@ -1692,7 +1810,7 @@ fn write_chunk<'a>(
             report.spans += 1;
         }
     }
-    Ok(transaction)
+    Ok(())
 }
 
 /// The part of a span's text that is indexed, cut at a character boundary.

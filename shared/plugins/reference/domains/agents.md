@@ -57,6 +57,8 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 
 ### 会话记录与用量
 
+每个会话来源可声明 `parserVersion`。调整扫描结果的字段或含义时递增，单纯提升性能时保持原值。下次同步时，Core 按新版本重读该来源的文件。请在支持此字段的宿主发布后再发布含该字段的插件。
+
 - 用户逐个 Agent 同意后，Core 才读取 `sessionSources` 声明的目录：只读匹配 `include` 的普通文件，不跟随符号链接；后端的 `scan` 函数把新增的行变成记录，`read` 函数把记录的范围变成标题或消息。
 - Core 缓存记录，负责列表、全文搜索和统计；缓存不存正文，可以删除重建。
 - `lithe/host/agents/usage` 按小时、天、Agent 或模型汇总用户已开启记录的 Agent 的用量，并带上最近的额度窗口。它只给数字和模型名，不含对话正文、标题、会话 ID 或工作目录，适合做跨 Agent 的统计和额度面板。
@@ -365,6 +367,8 @@ the [four-SDK notification fixture](../../contract/v1/fixtures/agents/native-ses
 and the [shared Core/desktop fixture](../../../../rust/fixtures/agents/turn-interaction-v1.json).
 
 ### Session records and usage
+
+Each session source may declare `parserVersion`. Increment it for changes to the fields or meaning of scan results. Keep it for performance-only changes. Core re-reads that source's files on the next sync. Release a supporting host before publishing a plugin with this manifest field.
 
 - Core reads the directories `sessionSources` declares only after the user consents for that agent. It reads only regular files that match `include` and does not follow symbolic links. The backend's `scan` function turns new lines into records, and its `read` function turns recorded ranges into titles or messages.
 - Core caches the records and answers lists, full-text search, and statistics. The cache stores no message text and can be deleted and rebuilt.

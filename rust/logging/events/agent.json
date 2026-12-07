@@ -817,6 +817,11 @@
           "required": true,
           "description": "Configuration files put back"
         },
+        "skipped": {
+          "type": "int",
+          "required": true,
+          "description": "Number of unresolved backup IDs archived without touching any target"
+        },
         "discarded": {
           "type": "bool",
           "required": true,
@@ -851,6 +856,11 @@
           "type": "id",
           "required": true,
           "description": "Agent ID the plugin declares"
+        },
+        "stage": {
+          "type": "token",
+          "required": true,
+          "description": "Restore stage that stopped the operation"
         },
         "reason": {
           "type": "token",

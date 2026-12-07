@@ -4343,6 +4343,7 @@ Lithe list, search and sum them without the CLI running:
 | Field | Meaning |
 | --- | --- |
 | `id` | Source ID, as an agent ID; unique in the agent. |
+| `parserVersion` | Optional integer from 1 to 4294967295. Increment it when the shape or meaning of scan results changes. Keep it for performance-only changes. Omission uses legacy revision 0. |
 | `roots` | 1–4 candidates. Each starts with `${userHome}` or `${env:NAME}` (`NAME` is 1–64 uppercase ASCII letters, digits and `_`, not starting with a digit) and continues with relative segments without `.`, `..`, `$`, `\` or NUL. The first candidate whose variable resolves to a nonempty value is the root. |
 | `include` | 1–16 root-relative glob patterns without `..`. Only matching regular files are read; symbolic links are not followed. |
 | `format` | `jsonLines`: one JSON value per line. |
@@ -4361,8 +4362,14 @@ Lithe list, search and sum them without the CLI running:
   history of the [usage features](#usage-features); without it Core keeps
   neither, and one it cannot create refuses with `agentUsage.saveFailed`.
   The answer reports `pricedModels` or `pricesError`.
-- `agentSessions.sync {pluginID, agentID}` reads the files that changed since
-  the last sync and answers the counts, `truncatedSources` and
+- Core caches the parser revision with each file. When the selected source's revision changes
+  (including a downgrade), the next sync reads that file from the start. After interruption
+  it resumes at the last committed chunk. Other sources keep their cached records.
+  A host that predates parser revisions re-scans a versioned file with its legacy parser.
+  A subsequent version-aware host recognizes that legacy write and refreshes the file.
+  Older hosts reject manifests containing `parserVersion`. Release a supporting host first.
+- `agentSessions.sync {pluginID, agentID}` reads files whose contents or parser revision
+  changed since the last sync and answers the counts, `truncatedSources` and
   `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
   longer than 16 MiB is skipped. `agentSessions.forget {pluginID, agentID}`
   drops the agent's records and answers `{files}`.
@@ -6238,7 +6245,7 @@ presets or addresses of their own.
 | --- | --- | --- |
 | `agentProviders.read` | `{agent?}` | `{agents}` |
 | `agentProviders.apply` | `{agent, change}` | `{changed, replaced?}` |
-| `agentProviders.restore` | `{agent, discardLaterChanges?}` | `{restored: true, unfollowed}` |
+| `agentProviders.restore` | `{agent, discardLaterChanges?, skipUnresolved?}` | `{restored, unfollowed, restoredCount?, skippedBackupIds?}` |
 | `agentProviders.showModels` | `{agent, show?, hide?}` | `{changed}` |
 | `agentProviders.readModelSettings` | `{agent}` | `{settings}` |
 | `agentProviders.applyModelSettings` | `{agent, settings}` | `{changed, replaced?}` |
@@ -6977,13 +6984,13 @@ plugin or the host, or names it in an error.
 
 While Core keeps a backup of an agent's files, `agentLibrary.read` and,
 for an agent that declares `providers`, `agentProviders.read` give the
-agent the same `backup: {savedAtMs, modifiedSince}`: when the oldest
+agent the same `backup: {savedAtMs, modifiedSince, canSkipUnresolved?}`: when the oldest
 baseline was kept, in milliseconds since the epoch, and whether a
 backed-up file now differs from what Lithe last wrote (a file that is gone
 or cannot be read counts as changed). Without a backup, neither gives
 `backup`.
 
-`agentProviders.restore {agent, discardLaterChanges?}` runs only for a
+`agentProviders.restore {agent, discardLaterChanges?, skipUnresolved?}` runs only for a
 request whose origin is the user (`agentLibrary.userActionRequired`), for an
 agent that declares `configuration` (`agentLibrary.unknownAgent`) and whose
 plugin is granted (`agentLibrary.notGranted`), whether or not it declares
@@ -6991,12 +6998,31 @@ plugin is granted (`agentLibrary.notGranted`), whether or not it declares
 file that did not exist, and forgets the baselines; what it replaces goes
 into the history.
 
-- It refuses when there is no backup (`agentProviders.noBackup`) and, unless
-  `discardLaterChanges` is `true`, when a file changed after Lithe's last
-  write (`agentProviders.changedSinceApply`); a refused restore writes
-  nothing.
-- A restore that cannot be written is `agentProviders.restoreFailed`; files
-  it already put back stay put back.
+- With no backup, Core returns `agentProviders.noBackup`. If the batch check finds a
+  file changed after Lithe's last write, Core returns `agentProviders.changedSinceApply`
+  unless `discardLaterChanges` is `true`. Both refusals leave all targets untouched.
+- A read advertises extended restore support through `backup.canSkipUnresolved: true`.
+  An unresolved ID alone does not set `modifiedSince`. A host using an older Core omits
+  `skipUnresolved` when the capability is absent. An older Core rejects the unknown request
+  field before writing. Without the opt-in a missing target refuses the batch before writing
+  and the success shape remains `{restored: true, unfollowed}`.
+- With `skipUnresolved: true`, Core restores resolvable targets and moves the unresolved
+  baselines (including absence markers) into the agent's local history, under the same
+  20-entry limit. Only after these entries are archived does it retire them from the active
+  backup. The answer additionally gives `restoredCount` and `skippedBackupIds` ordered by ID.
+  `restored` is false when all were skipped. An unresolved instruction ID leaves following on.
+  The answer never contains paths or configuration bytes.
+- File access, history, archive or record commit failures give `agentProviders.restoreFailed`.
+  If a target changes after the batch check, Core leaves it untouched. Before any target
+  has been committed this is `agentProviders.changedSinceApply`. After an earlier target
+  has been committed it is `agentProviders.restoreFailed` (log stage `targetChanged`).
+  The host rereads the backup and asks for overwrite confirmation for the remaining files.
+  Completed files stay restored. After the cause is removed, a retry resumes from the on-disk
+  record and protects subsequent external changes. A retry reuses its history entry if the
+  agent's history still contains it. Otherwise Core saves the current bytes in a fresh
+  entry before overwriting the target. Returning an originally absent file to absence also
+  removes empty parent directories identifiable as created by this backup cycle.
+  Older records lack directory receipts and retain the directories.
 - Before it puts the instruction file back, Core forgets what it last wrote
   there and turns the agent's `enabled` off in the library, so the next
   save does not write the block into the restored file again.

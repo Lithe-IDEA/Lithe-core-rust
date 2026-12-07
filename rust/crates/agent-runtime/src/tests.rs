@@ -32,6 +32,28 @@ const AGENT: &str = "sample";
 const AGENT_KEY: &str = "dev.lithe.test.agents/sample";
 const BACKEND: &str = "backend-1";
 const WAIT: Duration = Duration::from_secs(5);
+thread_local! {
+    static ON_RECORD_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BACKUP_FAULT: std::cell::Cell<Option<(&'static str, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn check_backup_fault(stage: &str) -> std::io::Result<()> {
+    if stage == "record" {
+        if let Some(edit) = ON_RECORD_STORE.take() {
+            edit();
+        }
+    }
+    if let Some((expected, remaining)) = BACKUP_FAULT.get() {
+        if expected == stage {
+            if remaining == 0 {
+                BACKUP_FAULT.set(None);
+                return Err(std::io::Error::other("injected backup write failure"));
+            }
+            BACKUP_FAULT.set(Some((expected, remaining - 1)));
+        }
+    }
+    Ok(())
+}
 const ALL_GRANTS: &[&str] = &[
     "agents.native",
     "agents.run",

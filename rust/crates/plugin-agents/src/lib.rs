@@ -755,6 +755,13 @@ pub enum SessionFormat {
 pub struct SessionSourceDeclaration {
     /// The source's ID, unique within the agent.
     pub id: String,
+    /// Revision of this source's scan output. Omitted by legacy plugins.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_parser_version"
+    )]
+    pub parser_version: Option<std::num::NonZeroU32>,
     /// Root candidates. The first one whose variables all resolve is used.
     pub roots: Vec<String>,
     /// Root-relative glob patterns of the files to read.
@@ -765,6 +772,19 @@ pub struct SessionSourceDeclaration {
     pub scan: String,
     /// Backend function that turns a byte range of one file into messages.
     pub read: String,
+}
+
+// A missing revision is allowed, but an explicit value must be a positive integer.
+fn deserialize_parser_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::num::NonZeroU32>, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    if number.fract() != 0.0 || !(1.0..=f64::from(u32::MAX)).contains(&number) {
+        return Err(serde::de::Error::custom(
+            "expected a positive 32-bit integer",
+        ));
+    }
+    Ok(std::num::NonZeroU32::new(number as u32))
 }
 
 /// What the rest of the manifest offers the agents.

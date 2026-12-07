@@ -63,8 +63,8 @@ fn apply_keeps_the_original_once_and_restore_puts_it_back() {
     assert!(saved_at >= before);
     assert_eq!(
         backup.as_object().unwrap().len(),
-        2,
-        "only a time and a boolean"
+        3,
+        "only backup status and restore capabilities"
     );
     let baseline_directory = test.agent_backups().join("baseline");
     let baselines: Vec<PathBuf> = fs::read_dir(&baseline_directory)
@@ -135,16 +135,64 @@ fn restoring_a_file_that_did_not_exist_removes_it() {
     let test = ProvidersTest::new("providers backup absent", PROVIDER_GRANTS, ALL_OPERATIONS);
     let file = test.config_file();
     assert!(!file.exists());
+    fs::remove_dir(file.parent().unwrap()).unwrap();
     assert!(test.apply(json!({ "op": "setModel", "model": "alpha-small" })));
     assert!(file.exists());
     assert_eq!(test.read()["backup"]["modifiedSince"], false);
     test.restore(None);
     assert!(!file.exists(), "the file Lithe created is removed");
+    assert!(
+        !file.parent().unwrap().exists(),
+        "remove the empty directory created for this file"
+    );
     assert_eq!(
         test.restore_refused(None),
         "agentProviders.noBackup",
         "nothing is left to restore"
     );
+}
+
+#[test]
+fn a_removed_declaration_is_reported_without_writing_its_file() {
+    let test = ProvidersTest::new("backup skip", PROVIDER_GRANTS, ALL_OPERATIONS);
+    assert!(test.apply(json!({ "op": "setModel", "model": "new-model" })));
+    let file = test.config_file();
+    let contents = fs::read(&file).unwrap();
+    let record = test.agent_backups().join("record.json");
+    let mut saved = read_json(&record);
+    let entry = saved["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("main")
+        .unwrap();
+    saved["files"]["former"] = entry;
+    fs::write(&record, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+    assert_eq!(test.read()["backup"]["modifiedSince"], false);
+    let request = json!({"agent": AGENT_KEY, "skipUnresolved": true});
+    for stage in ["history", "record"] {
+        crate::tests::BACKUP_FAULT.set(Some((stage, 0)));
+        assert_eq!(
+            test.harness
+                .refused("agentProviders.restore", request.clone()),
+            "agentProviders.restoreFailed"
+        );
+        assert!(test.read().get("backup").is_some());
+    }
+    let history = test.history();
+    let result = test.harness.run("agentProviders.restore", request);
+    assert_eq!(
+        test.history(),
+        history,
+        "a second archive reuses the retained original"
+    );
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/agents/configuration-restore-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(result, fixture["allSkipped"]);
+    assert_eq!(fs::read(file).unwrap(), contents);
+    assert!(test.read().get("backup").is_none());
 }
 
 #[test]
@@ -244,4 +292,156 @@ fn history_keeps_only_the_newest_entries() {
     assert!(history
         .iter()
         .all(|entry| !String::from_utf8_lossy(entry).contains("\"model-0\"")));
+}
+
+#[test]
+fn retry_after_record_commit_failure_reuses_saved_history_and_checks_external_edits() {
+    for external in [false, true] {
+        let test = ProvidersTest::new("backup retry after commit", PROVIDER_GRANTS, ALL_OPERATIONS);
+        test.write_config(sample_config());
+        let original = fs::read(test.config_file()).unwrap();
+        assert!(test.apply(json!({"op":"setModel","model":"changed"})));
+        crate::tests::BACKUP_FAULT.set(Some(("record", 0)));
+        assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+        assert_eq!(fs::read(test.config_file()).unwrap(), original);
+        let history = test.history();
+        // A fresh runtime opens the original on-disk record and progress cursor.
+        let next = ProvidersTest::new("backup reopened", PROVIDER_GRANTS, ALL_OPERATIONS);
+        next.harness.run(
+            "agentLibrary.configure",
+            json!({"directory":path_text(&test.library), "userHome":path_text(&test.home)}),
+        );
+        assert_eq!(next.read()["backup"]["modifiedSince"], false);
+        if external {
+            fs::write(test.config_file(), br#"{"model":"edited while closed"}"#).unwrap();
+            assert_eq!(next.read()["backup"]["modifiedSince"], true);
+            assert_eq!(
+                next.restore_refused(None),
+                "agentProviders.changedSinceApply"
+            );
+            next.restore(Some(true));
+            assert!(test
+                .history()
+                .contains(&br#"{"model":"edited while closed"}"#.to_vec()));
+        } else {
+            next.restore(None);
+            assert_eq!(history, test.history());
+        }
+        assert_eq!(fs::read(test.config_file()).unwrap(), original);
+        assert!(next.read().get("backup").is_none());
+    }
+}
+
+#[test]
+fn restoring_an_absent_file_keeps_an_existing_or_newly_populated_parent() {
+    for existing in [true, false] {
+        let test = ProvidersTest::new("backup keep directory", PROVIDER_GRANTS, ALL_OPERATIONS);
+        let file = test.config_file();
+        let parent = file.parent().unwrap();
+        if !existing {
+            fs::remove_dir(parent).unwrap();
+        }
+        assert!(test.apply(json!({"op":"setModel","model":"new"})));
+        if !existing {
+            fs::write(parent.join("user.txt"), b"mine").unwrap();
+        }
+        test.restore(None);
+        assert!(parent.is_dir());
+        assert!(!file.exists());
+        if !existing {
+            assert_eq!(fs::read(parent.join("user.txt")).unwrap(), b"mine");
+        }
+    }
+}
+
+#[test]
+fn restore_preserves_a_replacement_directory_at_the_same_path() {
+    let test = ProvidersTest::new("replaced directory", PROVIDER_GRANTS, ALL_OPERATIONS);
+    let file = test.config_file();
+    let parent = file.parent().unwrap();
+    fs::remove_dir(parent).unwrap();
+    assert!(test.apply(json!({"op":"setModel","model":"changed"})));
+    fs::rename(parent, test.home.join("moved")).unwrap();
+    fs::create_dir(parent).unwrap();
+    test.restore(Some(true));
+    assert!(parent.is_dir());
+    assert!(test.home.join("moved/config.json").is_file());
+}
+
+#[test]
+fn restore_and_subsequent_edits_keep_history_after_clock_rollback() {
+    let test = ProvidersTest::new(
+        "restore after clock rollback",
+        PROVIDER_GRANTS,
+        ALL_OPERATIONS,
+    );
+    test.write_config(sample_config());
+    let original = fs::read(test.config_file()).unwrap();
+    for n in 0..20 {
+        assert!(test.apply(json!({"op":"setModel", "model":format!("record-{n}")})));
+    }
+    let overwritten = fs::read(test.config_file()).unwrap();
+    let before = test.history();
+
+    // Move the existing entries one day ahead without changing the host clock or their order.
+    let history = test.agent_backups().join("history");
+    let mut names: Vec<_> = fs::read_dir(&history)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    let tomorrow = crate::now_ms() + 86_400_000;
+    for (n, name) in names.iter().enumerate() {
+        let (_, suffix) = name.to_str().unwrap().split_once('-').unwrap();
+        let millis = tomorrow + n as i64;
+        fs::rename(
+            history.join(name),
+            history.join(format!("{millis:016}-{suffix}")),
+        )
+        .unwrap();
+    }
+
+    test.restore(None);
+    assert_eq!(fs::read(test.config_file()).unwrap(), original);
+    assert_eq!(
+        test.history(),
+        [&before[1..], std::slice::from_ref(&overwritten)].concat()
+    );
+    assert!(test.apply(json!({"op":"setModel", "model":"after-restore"})));
+    assert_eq!(
+        test.history(),
+        [&before[2..], &[overwritten, original]].concat()
+    );
+}
+
+#[test]
+fn retry_after_cursor_failure_consumes_one_history_slot() {
+    let test = ProvidersTest::new("retry full history", PROVIDER_GRANTS, ALL_OPERATIONS);
+    test.write_config(sample_config());
+    for n in 0..20 {
+        assert!(test.apply(json!({"op":"setModel", "model":format!("record-{n}")})));
+    }
+    let before = test.history();
+    let current = fs::read(test.config_file()).unwrap();
+    assert_eq!(before.len(), 20);
+    for stage in ["cursor", "history"] {
+        crate::tests::BACKUP_FAULT.set(Some((stage, 0)));
+        assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+        assert_eq!(test.history(), before, "no eviction before publication");
+    }
+    crate::tests::BACKUP_FAULT.set(Some(("afterHistory", 0)));
+    assert_eq!(test.restore_refused(None), "agentProviders.restoreFailed");
+    assert_eq!(fs::read(test.config_file()).unwrap(), current);
+    let expected = [&before[1..], &[current][..]].concat();
+    assert_eq!(test.history(), expected);
+    // An incomplete entry must be repaired under its reserved name.
+    let published = fs::read_dir(test.agent_backups().join("history"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .max()
+        .unwrap();
+    fs::write(&published, b"partial").unwrap();
+    test.restore(None);
+    assert_eq!(test.history(), expected);
+    assert_eq!(fs::read(published).unwrap(), *expected.last().unwrap());
 }

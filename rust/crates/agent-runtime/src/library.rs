@@ -2798,10 +2798,7 @@ impl Library {
                 Some(&edited),
             )
             .map_err(backup.failed)?;
-            let written = real
-                .parent()
-                .map_or(Ok(()), ensure_directory)
-                .and_then(|()| write_replacing(&real, &edited).map_err(|_| write_failed()));
+            let written = taken.write(&real, &edited);
             if let Err(error) = written {
                 backups::undo(taken);
                 return Err(error);

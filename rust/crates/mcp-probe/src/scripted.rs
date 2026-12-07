@@ -124,10 +124,14 @@ impl ScriptedLauncher {
         self.state.lock()
     }
 
-    /// Waits at most `timeout` until the server was launched; whether it
-    /// was.
-    pub fn wait_launched(&self, timeout: Duration) -> bool {
-        self.state.wait(timeout, |state| !state.launched.is_empty())
+    /// Waits at most `timeout` for the server to read a message with this method.
+    pub fn wait_received(&self, method: &str, timeout: Duration) -> bool {
+        self.state.wait(timeout, |state| {
+            state
+                .received
+                .iter()
+                .any(|message| message["method"] == method)
+        })
     }
 
     /// Closes the server's input, as a client that went away: a server that

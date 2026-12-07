@@ -10,6 +10,8 @@ pub mod failure_log;
 
 pub mod authentication;
 pub mod configuration;
+#[cfg(windows)]
+mod job_members;
 pub mod private_directory;
 
 use std::fs::{File, OpenOptions};
@@ -325,8 +327,8 @@ impl ProcessTree {
     /// `timeout`. On Unix a root that its owner has not reaped yet still
     /// counts, so the owner must keep waiting on its `Child` concurrently.
     pub fn terminate(&self, timeout: Duration) -> io::Result<()> {
-        self.group.kill()?;
         let deadline = Instant::now() + timeout;
+        self.group.kill()?;
         loop {
             if !self.group.has_live_processes()? {
                 return Ok(());
@@ -469,7 +471,11 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use std::os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    };
+    use std::sync::Mutex;
     use windows_sys::Win32::{
         Foundation::*,
         System::{Diagnostics::ToolHelp::*, JobObjects::*, Pipes::PeekNamedPipe, Threading::*},
@@ -508,11 +514,11 @@ mod platform {
         let count = buffer.len().min(available as usize);
         reader.read(&mut buffer[..count])
     }
-    pub struct Group(HANDLE);
-    // SAFETY: a Job Object handle may be used and closed from any thread; the
-    // group is its only owner and closes it exactly once in `Drop`.
-    unsafe impl Send for Group {}
-    unsafe impl Sync for Group {}
+    pub struct Group {
+        job: OwnedHandle,
+        limits: JOB_OBJECT_LIMIT,
+        stopping: Mutex<job_members::Members>,
+    }
     impl Group {
         pub fn new(child: &Child, allow_breakaway: bool) -> io::Result<Self> {
             unsafe {
@@ -520,46 +526,72 @@ mod platform {
                 if handle.is_null() {
                     return Err(io::Error::last_os_error());
                 }
-                let group = Self(handle);
-                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                    | if allow_breakaway {
-                        JOB_OBJECT_LIMIT_BREAKAWAY_OK
-                    } else {
-                        0
-                    };
-                if SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of_val(&info) as u32,
-                ) == 0
-                    || AssignProcessToJobObject(handle, child.as_raw_handle()) == 0
-                {
+                let group = Self {
+                    job: OwnedHandle::from_raw_handle(handle),
+                    limits: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                        | if allow_breakaway {
+                            JOB_OBJECT_LIMIT_BREAKAWAY_OK
+                        } else {
+                            0
+                        },
+                    stopping: Default::default(),
+                };
+                group.set_limits(group.limits)?;
+                if AssignProcessToJobObject(handle, child.as_raw_handle()) == 0 {
                     return Err(io::Error::last_os_error());
                 }
                 resume_child(child.id())?;
                 Ok(group)
             }
         }
+        fn set_limits(&self, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
+            // SAFETY: the job is owned; the initialized structure matches the information class.
+            unsafe {
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = flags;
+                if SetInformationJobObject(
+                    self.job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of_val(&info) as u32,
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        }
         pub fn terminate(&self, _force: bool) {
             unsafe {
-                TerminateJobObject(self.0, 1);
+                TerminateJobObject(self.job.as_raw_handle(), 1);
             }
         }
         pub fn kill(&self) -> io::Result<()> {
-            // SAFETY: the job handle is owned by this group and still open.
-            if unsafe { TerminateJobObject(self.0, 1) } == 0 {
+            let job = self.job.as_raw_handle();
+            let mut stopping = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
+            // A successful bulk kill can clear the job's accounting before its members'
+            // process handles signal. Keep their identities across kill and dispose.
+            stopping.observe_before_kill(job, || {
+                // Reject new job members during shutdown. ActiveProcessLimit is zero.
+                self.set_limits(self.limits | JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+            });
+            // SAFETY: the job handle is owned by this group. Always signal it, even if
+            // observation of a member failed.
+            if unsafe { TerminateJobObject(job, 1) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         }
         pub fn has_live_processes(&self) -> io::Result<bool> {
+            let mut stopping = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
+            if stopping.any_running()? {
+                return Ok(true);
+            }
             // SAFETY: the job handle is open and the buffer matches the class.
             unsafe {
                 let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
                 if QueryInformationJobObject(
-                    self.0,
+                    self.job.as_raw_handle(),
                     JobObjectBasicAccountingInformation,
                     &mut info as *mut _ as *mut _,
                     std::mem::size_of_val(&info) as u32,
@@ -604,13 +636,6 @@ mod platform {
                 io::ErrorKind::NotFound,
                 "Could not resume the owned Git process",
             ))
-        }
-    }
-    impl Drop for Group {
-        fn drop(&mut self) {
-            unsafe {
-                CloseHandle(self.0);
-            }
         }
     }
 }

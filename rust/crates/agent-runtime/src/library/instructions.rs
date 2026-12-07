@@ -17,11 +17,11 @@
 //! throughout, and becomes a block of its own.
 
 use super::{
-    agent_paths, backups, check_name, digest, ensure_directory, invalid_change, invalid_library,
-    is_item_id, not_granted, read_bounded, read_failure, real_file, refusal, revision_changed,
-    too_large_file, unknown_item, write_failed, write_replacing, AgentPaths, Change, Config,
-    InstructionSet, Instructions, Library, LibraryData, ReadFailure, StateFile,
-    INSTRUCTIONS_BACKUP_ID, MAX_INSTRUCTIONS_FILE_BYTES,
+    agent_paths, backups, check_name, digest, invalid_change, invalid_library, is_item_id,
+    not_granted, read_bounded, read_failure, real_file, refusal, revision_changed, too_large_file,
+    unknown_item, write_replacing, AgentPaths, Change, Config, InstructionSet, Instructions,
+    Library, LibraryData, ReadFailure, StateFile, INSTRUCTIONS_BACKUP_ID,
+    MAX_INSTRUCTIONS_FILE_BYTES,
 };
 use crate::catalog::CatalogAgent;
 use crate::{log, Runtime};
@@ -610,10 +610,7 @@ impl Library {
             Some(next.as_bytes()),
         )
         .map_err(backups::BackupFailed::library)?;
-        let written = real
-            .parent()
-            .map_or(Ok(()), ensure_directory)
-            .and_then(|()| write_replacing(real, next.as_bytes()).map_err(|_| write_failed()));
+        let written = taken.write(real, next.as_bytes());
         if let Err(error) = written {
             backups::undo(taken);
             return Err(error);
