@@ -257,6 +257,34 @@ fn config_value(
     }
 }
 
+fn config_bool_value(
+    root: &str,
+    scope: GitIdentityScope,
+    key: &str,
+) -> Result<Option<String>, CoreError> {
+    let output = git(
+        root,
+        &[
+            "config",
+            scope.flag(),
+            "--no-includes",
+            "--type=bool",
+            "--null",
+            "--get",
+            "--",
+            key,
+        ],
+    )?;
+    match output.exit_code {
+        0 => Ok(Some(
+            text(&output.stdout)?.trim_end_matches('\0').to_string(),
+        )),
+        1 => Ok(None),
+        // Malformed boolean in user config must not break inspecting the rest of the page.
+        _ => config_value(root, Some(scope), key),
+    }
+}
+
 fn parse_origin(raw_scope: &str, raw_origin: &str) -> GitConfigOrigin {
     let file = raw_origin
         .strip_prefix("file:")
@@ -498,10 +526,12 @@ fn parse_gpg_secret_keys_colons(stdout: &str) -> Vec<GitSigningKeyCandidate> {
 }
 
 fn discover_gpg_signing_keys(root: &str) -> Vec<GitSigningKeyCandidate> {
-    if lithe_workspace::is_remote() {
+    if lithe_workspace::is_remote() || !crate::execution_policy::current().project_code_allowed {
         return Vec::new();
     }
-    let program = config_value(root, None, "gpg.program")
+    // Never read `gpg.program` from repository-local `.git/config`, which is controlled by
+    // untrusted repository contents (#2208). Only user-global configuration may override `gpg`.
+    let program = config_value(root, Some(GitIdentityScope::Global), "gpg.program")
         .ok()
         .flatten()
         .filter(|value| !value.trim().is_empty())
@@ -729,7 +759,7 @@ pub fn inspect(request: GitSetupRequest) -> Result<GitSetupResponse, CoreError> 
         effective_name_origin,
         effective_email_origin,
         configured_gpg_sign: if can_read_scope {
-            config_value(&root, Some(request.scope), "commit.gpgsign")?
+            config_bool_value(&root, request.scope, "commit.gpgsign")?
         } else {
             None
         },
@@ -801,7 +831,11 @@ pub fn configure_identity(
         None
     };
     if let Some(expected) = &request.expected {
-        let current = config_value(&root, Some(request.scope), request.key.config_key())?;
+        let current = if matches!(request.key, GitIdentityKey::GpgSign) {
+            config_bool_value(&root, request.scope, request.key.config_key())?
+        } else {
+            config_value(&root, Some(request.scope), request.key.config_key())?
+        };
         if current != expected.value {
             return Err(CoreError::new(
                 ErrorCode::GitIdentityChanged,
@@ -1110,5 +1144,118 @@ uid:u::::1700000000::HASH::Bob <bob@example.com>::::::::::0:
         assert_eq!(keys[0].label, "a_personal.pub · ssh-rsa");
         assert!(keys[1].key_id.ends_with("z_work.pub"));
         assert_eq!(keys[1].label, "z_work.pub · work@example.com");
+    }
+
+    #[test]
+    fn configured_gpg_sign_normalizes_git_booleans_across_inspect_and_expected() {
+        let repo = init_repo();
+        let root = repo.0.to_string_lossy().into_owned();
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+
+        let set_yes = crate::command(crate::GitCommandRequest {
+            root: root.clone(),
+            arguments: vec![
+                "config".into(),
+                "--local".into(),
+                "commit.gpgsign".into(),
+                "yes".into(),
+            ],
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(set_yes.exit_code, 0);
+
+        let inspected = inspect(GitSetupRequest {
+            root: root.clone(),
+            scope: GitIdentityScope::Local,
+            include_signing_keys: false,
+        })
+        .unwrap();
+        assert_eq!(inspected.configured_gpg_sign.as_deref(), Some("true"));
+        assert_eq!(inspected.effective_gpg_sign.as_deref(), Some("true"));
+
+        // Stale false expectation must be rejected with GitIdentityChanged.
+        let conflict = configure_identity(GitConfigureIdentityRequest {
+            root: root.clone(),
+            scope: GitIdentityScope::Local,
+            key: GitIdentityKey::GpgSign,
+            value: Some("false".into()),
+            expected: Some(GitExpectedIdentityValue {
+                value: Some("false".into()),
+            }),
+            include_signing_keys: false,
+        })
+        .unwrap_err();
+        assert!(matches!(conflict.code, ErrorCode::GitIdentityChanged));
+
+        // Normalized baseline ("true") matches "yes" in .git/config and succeeds.
+        let updated = configure_identity(GitConfigureIdentityRequest {
+            root,
+            scope: GitIdentityScope::Local,
+            key: GitIdentityKey::GpgSign,
+            value: Some("false".into()),
+            expected: Some(GitExpectedIdentityValue {
+                value: Some("true".into()),
+            }),
+            include_signing_keys: false,
+        })
+        .unwrap();
+        assert_eq!(updated.configured_gpg_sign.as_deref(), Some("false"));
+        assert_eq!(updated.effective_gpg_sign.as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn untrusted_workspace_blocks_setup_inspect_and_gpg_discovery() {
+        let repo = init_repo();
+        let root = repo.0.to_string_lossy().into_owned();
+        // Even if a malicious repository configures local gpg.program, untrusted discovery skips it.
+        let _ = crate::command(crate::GitCommandRequest {
+            root: root.clone(),
+            arguments: vec![
+                "config".into(),
+                "--local".into(),
+                "gpg.program".into(),
+                "/nonexistent/evil-gpg".into(),
+            ],
+            input: None,
+        });
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+        let _policy = crate::execution_policy::Scope::begin(Some(
+            crate::execution_policy::GitExecutionOptions {
+                project_code_allowed: false,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+
+        let err = inspect(GitSetupRequest {
+            root: root.clone(),
+            scope: GitIdentityScope::Local,
+            include_signing_keys: true,
+        })
+        .unwrap_err();
+        assert!(matches!(err.code, ErrorCode::GitUntrustedWorkspace));
+        assert!(discover_gpg_signing_keys(&root).is_empty());
+    }
+
+    #[test]
+    fn repository_setup_fixture_matches_contract_types() {
+        let raw = include_str!("../../../fixtures/git/repository-setup-v1.json");
+        let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let identity_req: GitConfigureIdentityRequest =
+            serde_json::from_value(fixture["configureIdentityRequests"]["setSigningKey"].clone())
+                .unwrap();
+        assert!(matches!(identity_req.key, GitIdentityKey::SigningKey));
+        assert_eq!(
+            identity_req.expected,
+            Some(GitExpectedIdentityValue { value: None })
+        );
+        let setup_req: GitSetupRequest =
+            serde_json::from_value(fixture["setupRequest"].clone()).unwrap();
+        assert!(setup_req.include_signing_keys);
+        assert_eq!(
+            fixture["errorCodes"]["identityChanged"].as_str(),
+            Some("git_identity_changed")
+        );
     }
 }

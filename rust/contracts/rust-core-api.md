@@ -942,9 +942,9 @@ or removing a command fails until the table changes in the same commit.
 | `git.parseGitdirPointer` | Interpret a bounded gitdir pointer without filesystem access |
 | `git.historyActionCapabilities` | Read history menu hints from actual HEAD and the bounded first-parent chain |
 | `git.rebasePreview` | Resolve the complete local linear range strictly after a selected unchanged base |
-| `git.repositorySetup` | Inspect repository/unborn state and scoped/effective commit identity; see `git-repository-setup.md` |
+| `git.repositorySetup` | Inspect repository/unborn state, scoped/effective commit identity and signing config, origins, and optional signing keys; see `git-repository-setup.md` |
 | `git.initialize` | Initialize a directory outside existing repositories without staging or committing |
-| `git.configureIdentity` | Save or clear one local/global `user.name` or `user.email` override |
+| `git.configureIdentity` | Save or clear one local/global commit identity or signing override with optional conflict check |
 | `git.rebaseStart` | Start a reviewed native interactive rebase with persisted messages and recovery identity |
 | `git.rebaseSession` | Read the latest owned rebase session and distinguish edit/conflict pauses from completion |
 | `git.rebaseControl` | Continue, skip, or abort an identified session, optionally amending an edit pause |

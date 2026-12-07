@@ -445,6 +445,7 @@ meaning; `lithe_protocol::ErrorCode` documents when it is reported:
 - `git_branch_not_merged`
 - `git_branch_changed`
 - `git_checkout_changed`
+- `git_identity_changed`: the target Git identity or signing config entry changed externally after Settings loaded it; reload before saving
 - `git_authentication_failed`
 - `git_worktree_not_registered`
 - `git_worktree_primary`
