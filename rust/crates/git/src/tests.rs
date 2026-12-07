@@ -1017,3 +1017,147 @@ fn pathspec_batches_stay_within_the_budget_and_keep_every_path() {
     );
     assert!(pathspec_batches(&[], 8).is_empty());
 }
+
+#[test]
+fn validated_branch_name_rejects_leading_dash_before_invoking_git() {
+    // Rejecting leading dashes before spawning `git check-ref-format` prevents
+    // option injection even when the target path is not a Git repository.
+    let missing_root = std::env::temp_dir().join("lithe-nonexistent-branch-validation-root");
+    let root = missing_root.to_string_lossy().into_owned();
+    for invalid in ["--normalize", "--allow-onelevel", "-bad", "-"] {
+        let error = super::references::validated_branch_name(&root, Some(invalid)).unwrap_err();
+        assert!(
+            matches!(error.code, ErrorCode::InvalidRequest),
+            "{invalid:?}: {error:?}"
+        );
+        assert!(
+            error.details.is_none(),
+            "{invalid:?} should fail before invoking git: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn discard_mixed_tracked_and_untracked_paths_restores_tracked_and_removes_untracked() {
+    struct Repository(std::path::PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = Repository(std::env::temp_dir().join(format!(
+        "lithe-discard-mixed-{}-{}",
+        std::process::id(),
+        super::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    std::fs::create_dir_all(&repository.0).unwrap();
+    let root = repository.0.to_string_lossy().into_owned();
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+
+    let run = |args: &[&str]| {
+        let out = super::command(super::GitCommandRequest {
+            root: root.clone(),
+            arguments: args.iter().map(|arg| (*arg).to_string()).collect(),
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "git {args:?} failed: {}", out.output);
+    };
+
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(repository.0.join("tracked.txt"), "initial\n").unwrap();
+    std::fs::write(repository.0.join("plain.txt"), "v1\n").unwrap();
+    run(&["add", "tracked.txt", "plain.txt"]);
+    run(&["commit", "-q", "-m", "initial"]);
+
+    // Stage a newer change on tracked.txt, then edit the worktree again so
+    // `discard` must restore the staged content rather than HEAD.
+    std::fs::write(repository.0.join("tracked.txt"), "staged\n").unwrap();
+    run(&["add", "tracked.txt"]);
+    std::fs::write(repository.0.join("tracked.txt"), "unstaged\n").unwrap();
+    std::fs::write(repository.0.join("plain.txt"), "v2\n").unwrap();
+    std::fs::write(repository.0.join("untracked.txt"), "temp\n").unwrap();
+
+    let response = crate::test_request(serde_json::json!({
+        "root": root.clone(),
+        "operation": "discard",
+        "paths": ["tracked.txt", "plain.txt", "untracked.txt"],
+    }))
+    .and_then(super::write)
+    .unwrap();
+    assert_eq!(response.exit_code, 0, "discard failed: {}", response.output);
+    assert_eq!(
+        std::fs::read_to_string(repository.0.join("tracked.txt")).unwrap(),
+        "staged\n",
+        "discard should restore tracked.txt to its staged content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repository.0.join("plain.txt")).unwrap(),
+        "v1\n",
+        "discard should restore plain.txt to its clean content"
+    );
+    assert!(
+        !repository.0.join("untracked.txt").exists(),
+        "discard should remove untracked.txt"
+    );
+}
+
+#[test]
+fn run_git_honors_cancellation_scope() {
+    let operation_id = format!("lithe-run-git-cancel-{}", std::process::id());
+    let _scope =
+        lithe_protocol::cancellation::Scope::begin(Some(operation_id.clone()), Some(5_000));
+    assert!(lithe_protocol::cancellation::has_deadline());
+    assert!(lithe_protocol::cancellation::cancel(&operation_id));
+
+    let error = super::process::run_git(&std::env::temp_dir(), &["--version"]).unwrap_err();
+    assert!(
+        matches!(error.code, ErrorCode::Cancelled),
+        "run_git should abort when the scope is cancelled: {error:?}"
+    );
+}
+
+#[test]
+fn git_config_empty_overrides_still_apply_baseline_environment() {
+    let mut command = std::process::Command::new("git");
+    lithe_git_host::configuration::configure(&mut command, &[]).unwrap();
+    let envs: std::collections::HashMap<_, _> = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+        .collect();
+    assert_eq!(envs.get("GIT_PAGER").map(String::as_str), Some("cat"));
+    assert_eq!(envs.get("LC_ALL").map(String::as_str), Some("C"));
+    assert_eq!(
+        envs.get("GIT_TERMINAL_PROMPT").map(String::as_str),
+        Some("0")
+    );
+    assert!(
+        !envs.contains_key("GIT_CONFIG_COUNT"),
+        "empty overrides should not touch GIT_CONFIG_COUNT: {envs:?}"
+    );
+}
+
+#[test]
+fn with_git_invocation_trace_classifies_authentication_failure_for_traced_commands() {
+    let response = super::process::with_git_invocation_trace(|| {
+        let output = GitProcessOutput {
+            stdout: Vec::new(),
+            stderr: b"fatal: unable to access 'https://example.invalid/repo.git/': The requested URL returned error: 401\n".to_vec(),
+            exit_code: 128,
+        };
+        let response = output.into_command_response(&["fetch".into(), "origin".into()]);
+        super::process::record_git_invocation(&response);
+        Ok(response)
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            response.operation_error.as_ref().map(|err| &err.code),
+            Some(ErrorCode::GitAuthenticationFailed)
+        ),
+        "expected GitAuthenticationFailed classification: {response:?}"
+    );
+}

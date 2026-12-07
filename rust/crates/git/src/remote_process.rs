@@ -196,6 +196,7 @@ pub(super) fn parameters(
     env.insert("GIT_PAGER".into(), "cat".into());
     env.insert("LC_ALL".into(), "C".into());
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+    env.insert("SSH_ASKPASS_REQUIRE".into(), "never".into());
     // The remote credential helper/SSH agent owns authentication until the
     // host AskPass relay is installed; never export the local helper path.
     let executable = remote_git_executable(host, &resolved)?;

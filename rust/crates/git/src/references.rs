@@ -228,7 +228,15 @@ pub(crate) fn validated_stash_reference(value: Option<&str>) -> Result<String, C
 
 pub(crate) fn validated_branch_name(root: &str, value: Option<&str>) -> Result<String, CoreError> {
     let value = required_text(value, "branch name")?;
-    let validation = execute_git(
+    // Reject leading dashes before spawning `git check-ref-format`, which does
+    // not accept `--` after `--branch` and would otherwise parse options.
+    if value.starts_with('-') {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid Git branch name",
+        ));
+    }
+    let validation = execute_git_readonly(
         root,
         &["check-ref-format".into(), "--branch".into(), value.clone()],
         None,

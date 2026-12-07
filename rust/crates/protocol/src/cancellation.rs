@@ -97,6 +97,16 @@ pub fn cancel(operation_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Reports whether the current scope installed an explicit deadline.
+pub fn has_deadline() -> bool {
+    CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.deadline.is_some())
+    })
+}
+
 /// Fails with the cancellation error when the current scope was cancelled.
 ///
 /// Long-running Core work calls this between steps; outside a scope it always

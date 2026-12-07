@@ -41,16 +41,20 @@ fn launch_path(path: PathBuf, platform: Platform) -> PathBuf {
 }
 
 /// Preserves inherited config entries and appends named invocation overrides.
-/// No global process environment or config file is changed.
+/// When `values` is empty, `GIT_CONFIG_*` is left untouched while non-interactive
+/// baseline environment variables (`GIT_PAGER`, `LC_ALL`, `GIT_TERMINAL_PROMPT`)
+/// are still applied. No global process environment or config file is changed.
 pub fn configure(command: &mut Command, values: &[(String, String)]) -> std::io::Result<()> {
-    let inherited = inherited_count(std::env::var("GIT_CONFIG_COUNT").ok().as_deref())?;
-    for (offset, (key, value)) in values.iter().enumerate() {
-        command
-            .env(format!("GIT_CONFIG_KEY_{}", inherited + offset), key)
-            .env(format!("GIT_CONFIG_VALUE_{}", inherited + offset), value);
+    if !values.is_empty() {
+        let inherited = inherited_count(std::env::var("GIT_CONFIG_COUNT").ok().as_deref())?;
+        for (offset, (key, value)) in values.iter().enumerate() {
+            command
+                .env(format!("GIT_CONFIG_KEY_{}", inherited + offset), key)
+                .env(format!("GIT_CONFIG_VALUE_{}", inherited + offset), value);
+        }
+        command.env("GIT_CONFIG_COUNT", (inherited + values.len()).to_string());
     }
     command
-        .env("GIT_CONFIG_COUNT", (inherited + values.len()).to_string())
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
