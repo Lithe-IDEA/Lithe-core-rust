@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "normalize unix session deduplicates trailing slash and resolves active",
+      "command": "workbench.workspaceSession.normalize",
+      "payload": {
+        "projects": [
+          "/work/alpha/",
+          "/work/beta",
+          "/work/alpha",
+          "/work/Alpha"
+        ],
+        "active": "/work/beta/",
+        "platform": "unix"
+      },
+      "expected": {
+        "projects": [
+          "/work/alpha/",
+          "/work/beta",
+          "/work/Alpha"
+        ],
+        "active": "/work/beta"
+      }
+    },
+    {
+      "name": "normalize windows session folds case and separators",
+      "command": "workbench.workspaceSession.normalize",
+      "payload": {
+        "projects": [
+          "C:\\Work\\Alpha\\",
+          "C:\\Work\\Beta",
+          "c:/work/alpha"
+        ],
+        "active": "c:/work/alpha",
+        "platform": "windows"
+      },
+      "expected": {
+        "projects": [
+          "C:\\Work\\Alpha\\",
+          "C:\\Work\\Beta"
+        ],
+        "active": "C:\\Work\\Alpha\\"
+      }
+    },
+    {
+      "name": "normalize falls back to first project when active is absent",
+      "command": "workbench.workspaceSession.normalize",
+      "payload": {
+        "projects": [
+          "/work/alpha",
+          "/work/beta"
+        ],
+        "active": "/work/missing",
+        "platform": "unix"
+      },
+      "expected": {
+        "projects": [
+          "/work/alpha",
+          "/work/beta"
+        ],
+        "active": "/work/alpha"
+      }
+    },
+    {
+      "name": "normalize empty session",
+      "command": "workbench.workspaceSession.normalize",
+      "payload": {
+        "projects": [],
+        "platform": "unix"
+      },
+      "expected": {
+        "projects": []
+      }
+    },
+    {
+      "name": "planRestore filters missing directories and falls back active",
+      "command": "workbench.workspaceSession.planRestore",
+      "payload": {
+        "saved": {
+          "projects": [
+            "/work/alpha",
+            "/work/beta",
+            "/work/gamma"
+          ],
+          "active": "/work/beta"
+        },
+        "existingProjects": [
+          "/work/alpha",
+          "/work/gamma/"
+        ],
+        "platform": "unix"
+      },
+      "expected": {
+        "restore": true,
+        "projects": [
+          "/work/alpha",
+          "/work/gamma"
+        ],
+        "active": "/work/alpha"
+      }
+    },
+    {
+      "name": "planRestore returns false when no saved directory exists",
+      "command": "workbench.workspaceSession.planRestore",
+      "payload": {
+        "saved": {
+          "projects": [
+            "C:\\Work\\Alpha"
+          ],
+          "active": "C:\\Work\\Alpha"
+        },
+        "existingProjects": [],
+        "platform": "windows"
+      },
+      "expected": {
+        "restore": false,
+        "projects": []
+      }
+    },
+    {
+      "name": "planRestore suppresses restore when openPath is supplied",
+      "command": "workbench.workspaceSession.planRestore",
+      "payload": {
+        "saved": {
+          "projects": [
+            "/work/alpha"
+          ],
+          "active": "/work/alpha"
+        },
+        "existingProjects": [
+          "/work/alpha"
+        ],
+        "openPath": "/work/other",
+        "platform": "unix"
+      },
+      "expected": {
+        "restore": false,
+        "projects": []
+      }
+    },
+    {
+      "name": "planRestore suppresses restore when openFile is supplied",
+      "command": "workbench.workspaceSession.planRestore",
+      "payload": {
+        "saved": {
+          "projects": [
+            "/work/alpha"
+          ],
+          "active": "/work/alpha"
+        },
+        "existingProjects": [
+          "/work/alpha"
+        ],
+        "openFile": "/work/alpha/main.rs",
+        "platform": "unix"
+      },
+      "expected": {
+        "restore": false,
+        "projects": []
+      }
+    },
+    {
+      "name": "planRestore suppresses restore when newWindow is true",
+      "command": "workbench.workspaceSession.planRestore",
+      "payload": {
+        "saved": {
+          "projects": [
+            "/work/alpha"
+          ],
+          "active": "/work/alpha"
+        },
+        "existingProjects": [
+          "/work/alpha"
+        ],
+        "newWindow": true,
+        "platform": "unix"
+      },
+      "expected": {
+        "restore": false,
+        "projects": []
+      }
+    }
+  ],
+  "errors": [
+    {
+      "name": "normalize rejects unknown field",
+      "command": "workbench.workspaceSession.normalize",
+      "payload": {
+        "projects": [],
+        "extra": true
+      },
+      "error": "invalid_request"
+    },
+    {
+      "name": "planRestore rejects NUL byte in path",
+      "command": "workbench.workspaceSession.planRestore",
+      "payload": {
+        "saved": {
+          "projects": [
+            "/work/bad\u0000path"
+          ]
+        },
+        "existingProjects": []
+      },
+      "error": "invalid_request"
+    }
+  ]
+}

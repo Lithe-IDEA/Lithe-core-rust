@@ -25,6 +25,8 @@ pub const COMMANDS: &[&str] = &[
     visibility::VISIBILITY_DEFAULTS,
     workbench::REDUCE_CHROME_LAYOUT,
     workbench::REDUCE_NOTIFICATION_READ_STATE,
+    workbench::NORMALIZE_WORKSPACE_SESSION,
+    workbench::PLAN_WORKSPACE_SESSION_RESTORE,
 ];
 
 /// Runs one rule on an already decoded payload.
@@ -47,6 +49,12 @@ pub fn execute(command: &str, payload: Value) -> Result<Value, RuleError> {
         visibility::VISIBILITY_DEFAULTS => visibility::visibility_defaults_json(payload),
         workbench::REDUCE_CHROME_LAYOUT => workbench::reduce_chrome_layout_json(payload),
         workbench::REDUCE_NOTIFICATION_READ_STATE => workbench::reduce_read_state_json(payload),
+        workbench::NORMALIZE_WORKSPACE_SESSION => {
+            workbench::normalize_workspace_session_json(payload)
+        }
+        workbench::PLAN_WORKSPACE_SESSION_RESTORE => {
+            workbench::plan_workspace_session_restore_json(payload)
+        }
         _ => Err(RuleError::new(
             RuleErrorCode::NotSupported,
             "Unknown rule command",

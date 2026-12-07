@@ -754,6 +754,8 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.configureVisibility` | Replace the folder names enabled plugins declare as hidden (build systems' `layout.hiddenDirectoryNames`, VCS providers' directory markers) and return them with the rejected manifests |
 | `workbench.chromeLayout.reduce` | Apply one transition to the rearrangeable workbench chrome: stripe, title bar and status bar button placement, hidden stripe buttons and open tool panels (from `lithe-core-rules`) |
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
+| `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
+| `workbench.workspaceSession.planRestore` | Decide which saved project tabs to reopen at startup after checking launch overrides and existing directories (from `lithe-core-rules`) |
 | `terminal.parseLinkTarget` | Resolve terminal link candidates into file or external targets |
 | `outputStyle.decode` | Decode one chunk of console output with ANSI escapes into plain lines and styled ranges, carrying the console's state to the next chunk; bytes are decoded line by line with the encoding each line is valid in |
 | `outputEncoding.resolve` | List the encodings an output encoding policy tries, in order, and every encoding a setting may choose |
@@ -9197,6 +9199,34 @@ state or diagnostic payload.
 executes through the rule dispatcher, the Core JSON envelope and the desktop
 bridge. It covers repeats, either history entry point, clearing, visible
 arrivals, non-prefix display order, read/unread eviction and invalid inputs.
+
+## Workspace session
+
+`workbench.workspaceSession.normalize` and `workbench.workspaceSession.planRestore`
+are pure synchronous rules owned by `lithe-core-rules`. Native hosts own reading
+and persisting the saved session file with OS locking, probing whether saved
+project directories still exist off the UI thread, and opening or closing
+project tabs. Core owns platform-aware path deduplication, the 32-project
+retention bound, active-tab fallback, and launch override suppression.
+
+- `workbench.workspaceSession.normalize` accepts `{ projects?: [path, ...], active?: path | null, platform?: "unix" | "windows" }`,
+  drops empty paths, deduplicates using platform path-comparison rules, caps at
+  32 entries, resolves `active` (falling back to the first surviving project),
+  and returns `{ projects: [...], active?: path }`.
+- `workbench.workspaceSession.planRestore` accepts
+  `{ saved?: { projects, active }, existingProjects?: [path, ...], openPath?: path | null, openFile?: path | null, newWindow?: boolean, platform?: "unix" | "windows" }`.
+  When `newWindow` is `true` or either `openPath` or `openFile` is non-empty,
+  it returns `{ restore: false, projects: [] }`. Otherwise it filters normalized
+  saved projects against `existingProjects`, resolves `active`, and returns
+  `{ restore, projects, active? }`.
+
+The wire safety bound is 256 input paths per list and 4096 UTF-8 bytes per path;
+inputs exceeding bounds, containing NUL bytes, or containing unknown fields
+return `invalid_request`.
+
+[Shared workspace-session fixture](../fixtures/workbench/workspace-session-v1.json)
+executes through the rule dispatcher, the Core JSON envelope, and the desktop
+bridge across Unix and Windows path rules.
 
 ### Build runtime resolution
 

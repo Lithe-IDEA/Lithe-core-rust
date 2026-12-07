@@ -160,6 +160,12 @@ pub enum CoreCommand {
     /// Applies a notification arrival or marks window-owned history read
     /// (`workbench.notifications.reduceReadState`), from `lithe-core-rules`.
     WorkbenchNotificationsReduceReadState,
+    /// Normalizes and bounds a window's saved workspace session
+    /// (`workbench.workspaceSession.normalize`), from `lithe-core-rules`.
+    WorkbenchWorkspaceSessionNormalize,
+    /// Plans which saved workspaces to reopen on startup
+    /// (`workbench.workspaceSession.planRestore`), from `lithe-core-rules`.
+    WorkbenchWorkspaceSessionPlanRestore,
     /// Resolves terminal link candidates into file or external targets (`terminal.parseLinkTarget`).
     TerminalParseLinkTarget,
     /// Decodes one chunk of console output with ANSI escapes into plain lines and styled ranges
@@ -1862,6 +1868,12 @@ impl CoreCommand {
             "workbench.chromeLayout.reduce" => Some(Self::WorkbenchChromeLayoutReduce),
             "workbench.notifications.reduceReadState" => {
                 Some(Self::WorkbenchNotificationsReduceReadState)
+            }
+            "workbench.workspaceSession.normalize" => {
+                Some(Self::WorkbenchWorkspaceSessionNormalize)
+            }
+            "workbench.workspaceSession.planRestore" => {
+                Some(Self::WorkbenchWorkspaceSessionPlanRestore)
             }
             "terminal.parseLinkTarget" => Some(Self::TerminalParseLinkTarget),
             "outputStyle.decode" => Some(Self::OutputStyleDecode),

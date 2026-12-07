@@ -495,6 +495,12 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
             "workbench.notifications.reduceReadState",
             parsed.payload,
         ),
+        CoreCommand::WorkbenchWorkspaceSessionNormalize => {
+            rules_response(id, "workbench.workspaceSession.normalize", parsed.payload)
+        }
+        CoreCommand::WorkbenchWorkspaceSessionPlanRestore => {
+            rules_response(id, "workbench.workspaceSession.planRestore", parsed.payload)
+        }
         CoreCommand::TerminalParseLinkTarget => {
             let result =
                 serde_json::from_value::<lithe_terminal::ParseLinkTargetsRequest>(parsed.payload)
