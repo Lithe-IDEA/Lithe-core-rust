@@ -137,7 +137,7 @@ pub fn untracked_directory(
     }
     let root = canonicalize_simplified(Path::new(&request.root)).map_err(git_path_error)?;
     let output = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if !output.status.success() {
+    if output.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git repository lookup failed")
                 .with_details(String::from_utf8_lossy(&output.stderr)),
@@ -212,7 +212,7 @@ fn list_untracked(
         ];
         arguments.extend(batch.iter().map(String::as_str));
         let output = run_git(repository_root, &arguments)?;
-        if !output.status.success() {
+        if output.exit_code != 0 {
             return Err(CoreError::new(
                 ErrorCode::ProcessFailed,
                 "Git untracked file listing failed",

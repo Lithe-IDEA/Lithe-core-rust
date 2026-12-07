@@ -64,9 +64,7 @@ pub(crate) fn unstage_paths(root: &str, paths: &[String]) -> Result<GitCommandRe
 
 /// Executes one supported repository mutation without invoking a shell.
 pub fn write(request: GitWriteRequest) -> Result<GitCommandResponse, CoreError> {
-    let mut response = with_git_invocation_trace(|| write_with_trace(request))?;
-    authentication_failure::classify(&mut response);
-    Ok(response)
+    with_git_invocation_trace(|| write_with_trace(request))
 }
 
 fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, CoreError> {

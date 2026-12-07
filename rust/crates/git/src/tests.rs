@@ -1104,3 +1104,60 @@ fn discard_mixed_tracked_and_untracked_paths_restores_tracked_and_removes_untrac
         "discard should remove untracked.txt"
     );
 }
+
+#[test]
+fn run_git_honors_cancellation_scope() {
+    let operation_id = format!("lithe-run-git-cancel-{}", std::process::id());
+    let _scope =
+        lithe_protocol::cancellation::Scope::begin(Some(operation_id.clone()), Some(5_000));
+    assert!(lithe_protocol::cancellation::has_deadline());
+    assert!(lithe_protocol::cancellation::cancel(&operation_id));
+
+    let error = super::process::run_git(&std::env::temp_dir(), &["--version"]).unwrap_err();
+    assert!(
+        matches!(error.code, ErrorCode::Cancelled),
+        "run_git should abort when the scope is cancelled: {error:?}"
+    );
+}
+
+#[test]
+fn git_config_empty_overrides_still_apply_baseline_environment() {
+    let mut command = std::process::Command::new("git");
+    lithe_git_host::configuration::configure(&mut command, &[]).unwrap();
+    let envs: std::collections::HashMap<_, _> = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+        .collect();
+    assert_eq!(envs.get("GIT_PAGER").map(String::as_str), Some("cat"));
+    assert_eq!(envs.get("LC_ALL").map(String::as_str), Some("C"));
+    assert_eq!(
+        envs.get("GIT_TERMINAL_PROMPT").map(String::as_str),
+        Some("0")
+    );
+    assert!(
+        !envs.contains_key("GIT_CONFIG_COUNT"),
+        "empty overrides should not touch GIT_CONFIG_COUNT: {envs:?}"
+    );
+}
+
+#[test]
+fn with_git_invocation_trace_classifies_authentication_failure_for_traced_commands() {
+    let response = super::process::with_git_invocation_trace(|| {
+        let output = GitProcessOutput {
+            stdout: Vec::new(),
+            stderr: b"fatal: unable to access 'https://example.invalid/repo.git/': The requested URL returned error: 401\n".to_vec(),
+            exit_code: 128,
+        };
+        let response = output.into_command_response(&["fetch".into(), "origin".into()]);
+        super::process::record_git_invocation(&response);
+        Ok(response)
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            response.operation_error.as_ref().map(|err| &err.code),
+            Some(ErrorCode::GitAuthenticationFailed)
+        ),
+        "expected GitAuthenticationFailed classification: {response:?}"
+    );
+}

@@ -15,7 +15,7 @@ pub fn watch_context(
     }
 
     let repository_root = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if !repository_root.status.success() {
+    if repository_root.exit_code != 0 {
         return Ok(None);
     }
     let git_directory = run_git(&root, &["rev-parse", "--absolute-git-dir"])?;
@@ -31,8 +31,8 @@ pub fn watch_context(
     }))
 }
 
-fn canonical_git_output(output: std::process::Output, label: &str) -> Result<String, CoreError> {
-    if !output.status.success() {
+fn canonical_git_output(output: GitProcessOutput, label: &str) -> Result<String, CoreError> {
+    if output.exit_code != 0 {
         return Err(CoreError::new(
             ErrorCode::ProcessFailed,
             format!("Could not resolve {label}"),
@@ -186,7 +186,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         ));
     }
     let repository_root_output = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if !repository_root_output.status.success() {
+    if repository_root_output.exit_code != 0 {
         return Ok(GitStatusResponse {
             repository_root: None,
             branch: None,
@@ -199,11 +199,18 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
     let repository_root_path = PathBuf::from(repository_root_text.trim_end_matches(['\r', '\n']));
     let repository_root =
         canonicalize_or_original(&repository_root_path).map_err(git_path_error)?;
-    let branch = run_git(&repository_root, &["branch", "--show-current"])
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|branch| !branch.is_empty())
-        .or_else(|| Some("detached".to_string()));
+    let branch = match run_git(&repository_root, &["branch", "--show-current"]) {
+        Ok(output) if output.exit_code == 0 => {
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .filter(|branch| !branch.is_empty())
+                .or_else(|| Some("detached".to_string()))
+        }
+        Ok(_) => Some("detached".to_string()),
+        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::TimedOut) => {
+            return Err(error);
+        }
+        Err(_) => Some("detached".to_string()),
+    };
     // `normal` lets Git stop at each wholly untracked directory instead of
     // enumerating every file below it; the projection below restores file
     // entries for directories that are small or contain nested repositories.
@@ -224,7 +231,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
             untracked_files,
         ],
     )?;
-    if !status_output.status.success() {
+    if status_output.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git status failed")
                 .with_details(String::from_utf8_lossy(&status_output.stderr)),
@@ -239,7 +246,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         &repository_root,
         &request.repository_roots,
     )?;
-    let (ahead, behind) = tracking_counts(&repository_root);
+    let (ahead, behind) = tracking_counts(&repository_root)?;
     Ok(GitStatusResponse {
         repository_root: Some(relative_or_absolute(&repository_root, &root)),
         branch,
@@ -249,15 +256,19 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
     })
 }
 
-fn tracking_counts(repository_root: &Path) -> (usize, usize) {
-    let Ok(output) = run_git(
+fn tracking_counts(repository_root: &Path) -> Result<(usize, usize), CoreError> {
+    let output = match run_git(
         repository_root,
         &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
-    ) else {
-        return (0, 0);
+    ) {
+        Ok(output) => output,
+        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::TimedOut) => {
+            return Err(error);
+        }
+        Err(_) => return Ok((0, 0)),
     };
-    if !output.status.success() {
-        return (0, 0);
+    if output.exit_code != 0 {
+        return Ok((0, 0));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut values = text
@@ -265,7 +276,7 @@ fn tracking_counts(repository_root: &Path) -> (usize, usize) {
         .filter_map(|value| value.parse().ok());
     let behind = values.next().unwrap_or(0);
     let ahead = values.next().unwrap_or(0);
-    (ahead, behind)
+    Ok((ahead, behind))
 }
 
 /// Resolves ignore rules through Git, including info/exclude, global rules, and negations.

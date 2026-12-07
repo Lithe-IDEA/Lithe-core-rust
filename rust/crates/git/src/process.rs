@@ -6,23 +6,44 @@ use lithe_platform::paths::slash_separated_path;
 use lithe_platform::Platform;
 
 /// Raw Git process streams kept separate for machine-readable consumers.
+#[derive(Debug)]
 pub(crate) struct GitProcessOutput {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) exit_code: i32,
 }
 
+fn into_utf8_lossy(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    }
+}
+
+fn combine_streams(stdout: &str, stderr: &str) -> String {
+    if stderr.is_empty() {
+        return stdout.to_string();
+    }
+    if stdout.is_empty() {
+        return stderr.to_string();
+    }
+    let mut output = String::with_capacity(stdout.len() + stderr.len());
+    output.push_str(stdout);
+    output.push_str(stderr);
+    output
+}
+
 impl GitProcessOutput {
     pub(crate) fn into_command_response(self, arguments: &[String]) -> GitCommandResponse {
-        let stdout = String::from_utf8_lossy(&self.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&self.stderr).to_string();
+        let stdout = into_utf8_lossy(self.stdout);
+        let stderr = into_utf8_lossy(self.stderr);
         let invocation = GitCommandInvocation {
             arguments: arguments.to_vec(),
             stdout: stdout.clone(),
             stderr: stderr.clone(),
             exit_code: self.exit_code,
         };
-        let output = format!("{stdout}{stderr}");
+        let output = combine_streams(&stdout, &stderr);
         GitCommandResponse {
             arguments: arguments.to_vec(),
             output,
@@ -60,6 +81,7 @@ pub(crate) fn with_git_invocation_trace(
         Ok(mut response) => {
             response.invocations = invocations;
             synchronize_final_invocation(&mut response);
+            authentication_failure::classify(&mut response);
             Ok(response)
         }
         Err(error) if !invocations.is_empty() => {
@@ -69,6 +91,7 @@ pub(crate) fn with_git_invocation_trace(
             let mut response = failed_git_result(error);
             response.invocations = invocations;
             synchronize_final_invocation(&mut response);
+            authentication_failure::classify(&mut response);
             Ok(response)
         }
         Err(error) => Err(error),
@@ -90,10 +113,17 @@ pub(crate) fn synchronize_final_invocation(response: &mut GitCommandResponse) {
     let Some(final_invocation) = response.invocations.last() else {
         return;
     };
+    if response.arguments == final_invocation.arguments
+        && response.stdout == final_invocation.stdout
+        && response.stderr == final_invocation.stderr
+        && response.exit_code == final_invocation.exit_code
+    {
+        return;
+    }
     response.arguments = final_invocation.arguments.clone();
     response.stdout = final_invocation.stdout.clone();
     response.stderr = final_invocation.stderr.clone();
-    response.output = format!("{}{}", response.stdout, response.stderr);
+    response.output = combine_streams(&response.stdout, &response.stderr);
     response.exit_code = final_invocation.exit_code;
 }
 
@@ -200,14 +230,8 @@ pub(crate) fn execute_git_with_environment(
         )?;
         let response = attempt.output.into_command_response(&arguments);
         record_git_invocation(&response);
-        let authentication_failed = [
-            "Authentication failed",
-            "could not read Username",
-            "could not read Password",
-            "Permission denied (publickey",
-        ]
-        .iter()
-        .any(|marker| response.stderr.contains(marker));
+        let authentication_failed =
+            authentication_failure::is_authentication_failure(&response.stderr);
         let transfer = execution_policy::command_index(&arguments).is_some_and(|index| {
             matches!(
                 arguments[index].as_str(),
@@ -383,20 +407,20 @@ fn capture_local_git_process(
     if disable_optional_locks {
         process.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    if execution_policy::command_index(arguments).is_some_and(|index| arguments[index] != "config")
+    let temporary_config = if execution_policy::command_index(arguments)
+        .is_some_and(|index| arguments[index] != "config")
     {
-        lithe_git_host::configuration::configure(
-            &mut process,
-            &execution_policy::temporary_config(),
+        execution_policy::temporary_config()
+    } else {
+        Vec::new()
+    };
+    lithe_git_host::configuration::configure(&mut process, &temporary_config).map_err(|error| {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Could not apply temporary Git configuration",
         )
-        .map_err(|error| {
-            CoreError::new(
-                ErrorCode::InvalidRequest,
-                "Could not apply temporary Git configuration",
-            )
-            .with_details(error.to_string())
-        })?;
-    }
+        .with_details(error.to_string())
+    })?;
     let invocation = RefCell::new(execution_events::Invocation::reported(visible));
     let mut authentication = if visible && execution_policy::current().interactive {
         let session = lithe_git_host::authentication::Session::new().map_err(|error| {
@@ -415,14 +439,37 @@ fn capture_local_git_process(
         })?;
         Some(session)
     } else {
+        // Non-interactive Git commands must fail fast instead of invoking an
+        // inherited SSH AskPass helper or popping a GUI prompt. Preserve any
+        // caller-supplied overrides in `environment`.
+        let has_env = |name: &str| environment.iter().any(|(key, _)| key == name);
+        if !has_env("SSH_ASKPASS_REQUIRE") {
+            process.env("SSH_ASKPASS_REQUIRE", "never");
+        }
+        if !has_env("SSH_ASKPASS") {
+            process.env_remove("SSH_ASKPASS");
+        }
+        if !has_env("DISPLAY") {
+            process.env_remove("DISPLAY");
+        }
         None
     };
+    let fallback_deadline = (!lithe_protocol::cancellation::has_deadline())
+        .then(|| std::time::Instant::now() + default_git_timeout(arguments));
     let mut cancellation_error = None;
     let output = lithe_git_host::run(
         &mut process,
         input.as_deref().map(str::as_bytes),
         || {
             cancellation_error = lithe_protocol::cancellation::check().err();
+            if cancellation_error.is_none()
+                && fallback_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            {
+                cancellation_error = Some(CoreError::new(
+                    ErrorCode::TimedOut,
+                    "Git operation timed out",
+                ));
+            }
             if cancellation_error.is_none() {
                 if let Some(session) = &mut authentication {
                     match session.poll() {
@@ -580,63 +627,39 @@ pub(crate) fn read_git_config_value(root: &str, key: &str) -> Result<Option<Stri
     Ok(Some(value.to_string()))
 }
 
-pub(crate) fn run_git(
-    directory: &Path,
-    arguments: &[&str],
-) -> Result<std::process::Output, CoreError> {
+/// Fallback timeout when a caller does not install an explicit request
+/// deadline, bounding hung subprocesses while leaving long transfers room.
+fn default_git_timeout(arguments: &[String]) -> std::time::Duration {
+    let long_running = execution_policy::command_index(arguments).is_some_and(|index| {
+        matches!(
+            arguments[index].as_str(),
+            "fetch" | "pull" | "push" | "clone" | "ls-remote" | "submodule" | "gc" | "fsck"
+        )
+    });
+    if long_running {
+        std::time::Duration::from_secs(10 * 60)
+    } else {
+        std::time::Duration::from_secs(60)
+    }
+}
+
+pub(crate) fn run_git(directory: &Path, arguments: &[&str]) -> Result<GitProcessOutput, CoreError> {
     let arguments = arguments
         .iter()
         .map(|value| value.to_string())
         .collect::<Vec<_>>();
-    if lithe_workspace::is_remote() {
-        let output = capture_git_process(
-            &directory.to_string_lossy(),
-            &arguments,
-            None,
-            true,
-            &[],
-            false,
-        )?;
-        return Ok(std::process::Output {
-            status: lithe_platform::process::exit_status_from_code(output.exit_code),
-            stdout: output.stdout,
-            stderr: output.stderr,
-        });
-    }
     // Status and path discovery are read-only from Lithe's point of view. Git
     // may otherwise refresh its optional index data while answering a query,
     // which emits `.git/index` events into the native watcher and can trigger
-    // another status refresh.
-    let root = directory.to_string_lossy();
-    // A refusal in safe mode is no Git invocation, so it is neither traced nor reported.
-    let mut process = git_process()?;
-    let mut trace = command_trace::Trace::begin(&root, &arguments, false);
-    let mut invocation = execution_events::Invocation::reported(false);
-    if let Some(invocation) = &invocation {
-        invocation.started(&root, &arguments);
-    }
-    let result = process
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(&arguments)
-        .current_dir(directory)
-        .output()
-        .map_err(|error| {
-            CoreError::new(ErrorCode::ProcessStartFailed, "Could not start Git")
-                .with_details(error.to_string())
-        });
-    let exit_code = result.as_ref().ok().and_then(|output| output.status.code());
-    if let Ok(output) = &result {
-        trace.observe(exit_code, &output.stderr);
-        if let Some(invocation) = &mut invocation {
-            invocation.output(lithe_git_host::Stream::Stdout, &output.stdout);
-            invocation.output(lithe_git_host::Stream::Stderr, &output.stderr);
-        }
-    }
-    if let Some(invocation) = invocation {
-        let expected_exit =
-            result.is_ok() && execution_events::Invocation::answered(false, &arguments, exit_code);
-        invocation.finished_with_expected_exit(exit_code, result.as_ref().err(), expected_exit);
-    }
-    trace.finish(result.as_ref().err());
-    result
+    // another status refresh. Routing through `capture_git_process` keeps
+    // local and remote invocations under the same host cancellation, output
+    // cap, environment, and process-group cleanup guarantees.
+    capture_git_process(
+        &directory.to_string_lossy(),
+        &arguments,
+        None,
+        true,
+        &[],
+        false,
+    )
 }

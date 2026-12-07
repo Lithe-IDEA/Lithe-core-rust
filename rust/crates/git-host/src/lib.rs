@@ -391,7 +391,19 @@ mod platform {
     pub trait Pipe: AsRawFd {}
     impl<T: AsRawFd> Pipe for T {}
     pub fn prepare(command: &mut Command) {
-        command.process_group(0);
+        // Detach from any controlling `/dev/tty` while making the child leader
+        // of its own process group (`pgid == pid`), so non-interactive SSH
+        // cannot block on `/dev/tty` and `kill(-pid, ...)` still tears down
+        // the whole process group.
+        // SAFETY: `setsid` is async-signal-safe and requires no Rust allocations.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     pub fn nonblocking(pipe: &impl Pipe) -> io::Result<()> {
         // SAFETY: the borrowed descriptor is valid and remains owned by its pipe.
