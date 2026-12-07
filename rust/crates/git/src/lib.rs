@@ -82,7 +82,8 @@ pub use untracked_directories::{untracked_directory, GitUntrackedDirectoryReques
 
 pub use setup::{
     configure_identity, initialize as initialize_repository, inspect as repository_setup,
-    GitConfigureIdentityRequest, GitSetupRequest,
+    GitConfigOrigin, GitConfigureIdentityRequest, GitExpectedIdentityValue, GitSetupRequest,
+    GitSigningKeyCandidate,
 };
 
 pub use change_targets::command as normalize_change_targets_command;

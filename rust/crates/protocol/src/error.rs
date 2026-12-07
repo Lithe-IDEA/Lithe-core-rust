@@ -32,6 +32,9 @@ pub enum ErrorCode {
     GitBranchChanged,
     /// The reviewed checkout or its GitHub origin no longer matches the current repository.
     GitCheckoutChanged,
+    /// The target Git identity config entry changed externally after Settings loaded it.
+    /// Nothing was overwritten; reload before saving again.
+    GitIdentityChanged,
     /// The Git remote refused the credentials, or none were available. Only
     /// `git.write` reports it, as `operationError.code` of a failed response.
     GitAuthenticationFailed,
