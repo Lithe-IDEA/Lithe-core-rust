@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "sourceEntries": {
+    "folder/nested/file.txt": "external\n"
+  },
+  "copies": [
+    {
+      "id": "cross-root-directory",
+      "path": "folder",
+      "target": "imported",
+      "kind": "directory",
+      "copiedFiles": {
+        "imported/nested/file.txt": "external\n"
+      }
+    },
+    {
+      "id": "cross-root-file",
+      "path": "folder/nested/file.txt",
+      "target": "file.txt",
+      "kind": "file",
+      "copiedFiles": {
+        "file.txt": "external\n"
+      }
+    }
+  ],
+  "invalidSourcePaths": [
+    "../folder",
+    "/folder",
+    "folder//nested/file.txt",
+    "folder/../folder"
+  ]
+}

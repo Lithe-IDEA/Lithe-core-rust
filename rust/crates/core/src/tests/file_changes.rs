@@ -364,3 +364,95 @@ fn an_entry_resolves_without_following_it() {
         assert_eq!(link["data"]["kind"], "symlink", "{link}");
     }
 }
+
+#[test]
+fn a_clipboard_copy_accepts_a_separate_authorized_source_root() {
+    let (source, _source_cleanup) = workspace("clipboard-source");
+    let (target, _target_cleanup) = workspace("clipboard-target");
+    fs::create_dir_all(source.join("folder/nested")).unwrap();
+    fs::write(source.join("folder/nested/file.txt"), "external").unwrap();
+    let response = execute(
+        "workspace.copyEntry",
+        json!({"root": root_text(&target), "sourceRoot": root_text(&source),
+            "path": "folder", "target": "imported"}),
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["data"]["path"], "imported");
+    assert_eq!(
+        fs::read_to_string(target.join("imported/nested/file.txt")).unwrap(),
+        "external"
+    );
+    let again = execute(
+        "workspace.copyEntry",
+        json!({"root": root_text(&target), "sourceRoot": root_text(&source),
+            "path": "folder", "target": "imported"}),
+    );
+    assert_eq!(error_code(&again), "entry_exists");
+    let escape = execute(
+        "workspace.copyEntry",
+        json!({"root": root_text(&target), "sourceRoot": root_text(&source),
+            "path": "../folder", "target": "escaped"}),
+    );
+    assert_eq!(error_code(&escape), "invalid_request");
+    let into_itself = execute(
+        "workspace.copyEntry",
+        json!({"root": root_text(&source.join("folder")), "sourceRoot": root_text(&source),
+            "path": "folder", "target": "nested/imported"}),
+    );
+    assert_eq!(error_code(&into_itself), "invalid_request");
+    assert!(!source.join("folder/nested/imported").exists());
+    let rename = execute(
+        "workspace.renameEntry",
+        json!({"root": root_text(&target), "sourceRoot": root_text(&source),
+            "path": "folder", "target": "moved"}),
+    );
+    assert_eq!(error_code(&rename), "invalid_request");
+}
+
+/// The native host and its desktop bridge consume the same cross-root examples.
+#[test]
+fn clipboard_copy_fixture_preserves_the_source_and_target_boundary() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/workspace/clipboard-copy-v1.json"
+    ))
+    .unwrap();
+    let (source, _source_cleanup) = workspace("clipboard-fixture-source");
+    let (target, _target_cleanup) = workspace("clipboard-fixture-target");
+    for (name, text) in fixture["sourceEntries"].as_object().unwrap() {
+        let full = source.join(name);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, text.as_str().unwrap()).unwrap();
+    }
+    for case in fixture["copies"].as_array().unwrap() {
+        let response = execute(
+            "workspace.copyEntry",
+            json!({
+                "root": root_text(&target), "sourceRoot": root_text(&source),
+                "path": case["path"], "target": case["target"],
+            }),
+        );
+        assert_eq!(response["ok"], true, "{}: {response}", case["id"]);
+        assert_eq!(response["data"]["kind"], case["kind"]);
+        for (name, text) in case["copiedFiles"].as_object().unwrap() {
+            assert_eq!(
+                fs::read_to_string(target.join(name)).unwrap(),
+                text.as_str().unwrap()
+            );
+        }
+    }
+    for invalid in fixture["invalidSourcePaths"].as_array().unwrap() {
+        let response = execute(
+            "workspace.copyEntry",
+            json!({
+                "root": root_text(&target), "sourceRoot": root_text(&source),
+                "path": invalid, "target": "refused",
+            }),
+        );
+        assert_eq!(error_code(&response), "invalid_request", "{invalid}");
+    }
+    assert!(!target.join("refused").exists());
+    assert_eq!(
+        fs::read_to_string(source.join("folder/nested/file.txt")).unwrap(),
+        "external\n"
+    );
+}

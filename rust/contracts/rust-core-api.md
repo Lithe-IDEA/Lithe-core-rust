@@ -8075,7 +8075,15 @@ change and name entries below a local workspace root on a plugin's behalf (plan 
 absolute or relative to the link's directory, which may leave the root or name nothing. On Windows each
 `/` of `linkTarget` is stored as `\`, and the link is a directory link when the target is an existing
 directory at creation, otherwise a file link. `renameEntry` and `copyEntry` take
-`{ root, path, target }`, `target` being the full new path in the same root; `resolveEntry` takes
+`{ root, path, target }`, `target` being the full new path in the same root. `copyEntry` additionally
+accepts optional `sourceRoot`, an absolute local directory explicitly authorized by the native host
+for a user-initiated system clipboard paste. When present, `path` is relative to `sourceRoot`, while
+`target` remains relative to `root`; omission preserves the single-root behavior. Each parent is
+checked against its own root, links stay links, descendant copies and replacement remain forbidden.
+This is a host C ABI extension, not a public plugin field: plugin workspace methods must retain
+context-root authorization and must not forward a plugin-supplied `sourceRoot`. `renameEntry` rejects
+this field. Native clipboard cases are pinned by `rust/fixtures/workspace/clipboard-copy-v1.json`.
+`resolveEntry` takes
 `{ root, path }`. Every command returns `{ path, fullPath, kind }`: `fullPath` is spelled from the
 `root` the host sent, as its open documents name the entry, and `kind` is `file`, `directory`,
 `symlink` or `other`.

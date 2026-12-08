@@ -22,7 +22,9 @@
 //! sent, which is how the host's open documents name it, and its kind.
 //!
 //! Only local file systems are served; hosts refuse remote contexts before
-//! asking.
+//! asking. A native clipboard copy may additionally authorize `sourceRoot`;
+//! its source is checked against that directory while the target remains
+//! bounded by the workspace. Renames and plugin calls keep one root.
 
 use lithe_platform::entries::{create_symlink, rename_no_replace};
 use lithe_platform::paths::invalid_entry_path;
@@ -61,9 +63,21 @@ struct CreateEntryRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-/// Rename or copy one entry to a new path of the same root.
+/// Rename one entry to a new path of the same root.
 struct MoveEntryRequest {
     root: String,
+    path: String,
+    target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Copy an entry, optionally from a separately authorized local directory.
+struct CopyEntryRequest {
+    root: String,
+    /// The host-authorized source directory; absent means `root`.
+    #[serde(default)]
+    source_root: Option<String>,
     path: String,
     target: String,
 }
@@ -290,6 +304,11 @@ fn move_entries(payload: Value) -> Result<(Entry, Entry, Metadata), CoreError> {
     let root = root(&request.root)?;
     let source = entry(&root, &request.path)?;
     let target = entry(&root, &request.target)?;
+    checked_entries(source, target)
+}
+
+/// Shares the no-follow source and descendant checks across both commands.
+fn checked_entries(source: Entry, target: Entry) -> Result<(Entry, Entry, Metadata), CoreError> {
     let metadata = existing(&source)?;
     // A link is moved as a link, so only a real directory can contain the
     // target; its resolved path is then its canonical path.
@@ -352,14 +371,25 @@ fn changes_only_case(source: &Entry, target: &Entry) -> bool {
     })
 }
 
-/// Copies one entry to a new path of the same root (`workspace.copyEntry`).
+/// Copies one entry below `root` (`workspace.copyEntry`).
 ///
-/// `{ root, path, target }`. A directory is copied with everything in it;
+/// `{ root, sourceRoot?, path, target }`: `path` is below the separately
+/// authorized `sourceRoot` when present, otherwise below `root`. Only the
+/// native host may supply this directory after a user's clipboard action;
+/// plugin requests retain their single-root authorization. A directory is copied with everything in it;
 /// symbolic links stay links, and sockets, pipes and devices fail the copy.
 /// Nothing at `target` is replaced, and a copy that fails part way removes
 /// what it created. Returns `{ path, fullPath, kind }` of the copy.
 pub fn copy_entry_command(payload: Value) -> Result<Value, CoreError> {
-    let (source, target, metadata) = move_entries(payload)?;
+    let request: CopyEntryRequest = decode(payload)?;
+    let destination_root = root(&request.root)?;
+    let source_root = match request.source_root.as_deref() {
+        Some(value) => root(value)?,
+        None => root(&request.root)?,
+    };
+    let source = entry(&source_root, &request.path)?;
+    let target = entry(&destination_root, &request.target)?;
+    let (source, target, metadata) = checked_entries(source, target)?;
     copy_entry(
         &source.resolved,
         &target.resolved,
