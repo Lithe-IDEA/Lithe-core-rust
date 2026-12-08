@@ -9140,16 +9140,18 @@ and `reason: invalid_palette`; absence uses the normal default without a warning
 `editor.folding.defaultCollapsed` picks the folding ranges a newly opened document
 collapses by default. The payload is `{ranges, symbols?, preferences, visibleLines?}`:
 `ranges` are the language server's or plugin's folding ranges
-(`{startLine, endLine, kind?}`, zero-based lines; other fields such as `collapsedText`
-are ignored), `symbols` is its document symbol tree (`{kind, range:{start,end}, children?}`
-with zero-based `{line, utf16Column}` positions and an exclusive end; other fields are
-ignored) or `null`, `preferences` holds the four effective `fold*ByDefault` booleans from
-`editor.preferences.resolve` (all required, no other fields), and `visibleLines` lists
-zero-based lines that must stay visible, such as caret and selection-anchor lines. Unknown
-top-level fields are rejected. It returns `{folds:[{startLine, endLine}]}`: ranges copied
-from the request, ordered by `startLine`, at most one per start line (the longest when two
-picks share one). Only standard LSP data is used: the folding range `kind` and the
-`SymbolKind` tree; no source text is read and no language is special-cased.
+(`{startLine, startUtf16Column?, endLine, kind?}` as Core's LSP client returns them, with
+zero-based lines and an optional zero-based UTF-16 start column; other fields such as
+`collapsedText` and `endUtf16Column` are ignored), `symbols` is its document symbol tree
+(`{kind, range:{start,end}, children?}` with zero-based `{line, utf16Column}` positions
+and an exclusive end; other fields are ignored) or `null`, `preferences` holds the four
+effective `fold*ByDefault` booleans from `editor.preferences.resolve` (all required, no
+other fields), and `visibleLines` lists zero-based lines that must stay visible, such as
+caret and selection-anchor lines. Unknown top-level fields are rejected. It returns
+`{folds:[{startLine, endLine}]}`: ranges copied from the request, ordered by `startLine`,
+at most one per start line (the longest when two picks share one). Only standard LSP data
+is used: the folding range `kind` and start position and the `SymbolKind` tree; no source
+text is read and no language is special-cased.
 
 - Imports: ranges whose `kind` is `imports`.
 - Methods: Method (6), Constructor (9) and Function (12) symbols.
@@ -9160,18 +9162,23 @@ picks share one). Only standard LSP data is used: the folding range `kind` and t
   method or function, which covers anonymous and local classes.
 
 A symbol owns the outermost range, ignoring `comment` and `imports` ranges, that starts at
-or after the symbol's first line and before its last line, and ends on its last line or
-the line before it (servers differ on whether the closing line folds). An earlier start
-wins; on a tie the range ending on the last line wins. A range that lies wholly inside one
-of the symbol's children belongs to that child, so a class whose server reported no range for
-it does not take the range of its last method. An exclusive end at column zero puts
-the symbol's last line on the previous line. A symbol with no such range, or with a
-reversed range, is skipped without an error; its children are still classified. A range
-spanning one line is never picked. A collapsed range hides the lines after its first line
-through its last, so a range that would hide a visible line is skipped, while a visible
-first line does not prevent the fold. The host applies the result once, when a document
-first receives server or plugin folding ranges, and passes the ranges and symbols as
-reported, without filtering them. Requests are limited to 50,000 ranges, 50,000 symbols
+or after the symbol's start and before its last line, and ends on its last line or the
+line before it (servers differ on whether the closing line folds). An earlier start wins;
+on a tie the range ending on the last line wins. A range that lies wholly inside one of
+the symbol's children belongs to that child, so a class whose server reported no range for
+it does not take the range of its last method. Starts compare as positions: a start column
+decides whether a range starts before or after a symbol that begins on the same line, so a
+method range that opens before an anonymous class on the method's first line stays the
+method's and is not taken by the class. A range without a start column starts at the end
+of its first line, as LSP defines an absent `startCharacter`, so it falls inside a child
+that begins on that line; plugin folding ranges carry no columns. An exclusive end at
+column zero puts the symbol's last line on the previous line. A symbol with no such range,
+or with a reversed range, is skipped without an error; its children are still classified.
+A range spanning one line is never picked. A collapsed range hides the lines after its
+first line through its last, so a range that would hide a visible line is skipped, while a
+visible first line does not prevent the fold. The host applies the result once, when a
+document first receives server or plugin folding ranges, and passes the ranges and symbols
+as reported, without filtering them. Requests are limited to 50,000 ranges, 50,000 symbols
 counted through every nesting level (only when a symbol category is enabled) and 10,000
 visible lines; larger or malformed requests return `invalid_request`. Shared vectors:
 `rust/fixtures/editor/default-folding-v1.json` (JSON dispatcher tests). This is an

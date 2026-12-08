@@ -4,10 +4,11 @@
 //! The host supplies the folding ranges and document symbols its language
 //! server or plugin reported, the user's four default-folding choices and the
 //! lines that must stay visible. Core classifies ranges with standard LSP data
-//! only: the folding range `kind` and the document symbol `SymbolKind` tree. No
-//! source text is read and no language or tool is special-cased, so the same
-//! rule holds for every server; a server whose ranges and symbols do not line up
-//! only gets fewer folds, never different ones.
+//! only: the folding range `kind` and start position and the document symbol
+//! `SymbolKind` tree. No source text is read and no language or tool is
+//! special-cased, so the same rule holds for every server; a server whose
+//! ranges and symbols do not line up only gets fewer folds, never different
+//! ones.
 
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,10 @@ pub const MAX_VISIBLE_LINES: usize = 10_000;
 const IMPORTS_KIND: &str = "imports";
 /// LSP `FoldingRangeKind` of a comment, such as a documentation comment above a method.
 const COMMENT_KIND: &str = "comment";
+/// The column of a range that has no start column. LSP defines an absent
+/// `startCharacter` as the end of the start line, which is after every symbol
+/// that begins on that line.
+const END_OF_LINE: u32 = u32::MAX;
 
 // LSP `SymbolKind` values.
 const CLASS: u32 = 5;
@@ -50,13 +55,18 @@ struct Request {
     visible_lines: Vec<u32>,
 }
 
-/// One server folding range. Extra fields the host forwards unchanged (for
-/// example `collapsedText`) are ignored.
+/// One server folding range, in the shape Core's LSP client returns it. Extra
+/// fields the host forwards unchanged (for example `collapsedText` and
+/// `endUtf16Column`) are ignored.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FoldRange {
     /// Zero-based first line, which stays visible while the range is collapsed.
     start_line: u32,
+    /// Zero-based UTF-16 column the range starts at, when the server sent one.
+    /// It places the range against symbols that begin on its first line.
+    #[serde(default)]
+    start_utf16_column: Option<u32>,
     /// Zero-based last line hidden by the collapsed range.
     end_line: u32,
     /// LSP `FoldingRangeKind`, such as `imports`, `comment` or `region`.
@@ -133,7 +143,9 @@ enum Context {
 /// A symbol's range is the outermost non-comment, non-import folding range that
 /// starts inside the symbol before its last line and ends on its last line or
 /// the line before it (servers differ on whether the closing line is folded), and
-/// that does not lie wholly inside one of the symbol's children. A
+/// that does not lie wholly inside one of the symbol's children. Start columns
+/// decide which side of a symbol that begins on the range's first line the
+/// range starts on; a range without one starts at the end of its first line. A
 /// range that would hide a visible line is skipped; its first line stays shown,
 /// so a visible first line does not prevent the fold.
 pub fn default_collapsed_command(payload: Value) -> Result<Value, CoreError> {
@@ -242,44 +254,59 @@ fn foldable(range: &FoldRange) -> Option<Fold> {
     })
 }
 
-/// The ranges a symbol may own, sorted by last line and then first line, so the
-/// outermost range ending on a given line is found by binary search.
-struct StructuralRanges(Vec<Fold>);
+/// A range a symbol may own: where it starts and the last line it hides.
+#[derive(Clone, Copy)]
+struct Structural {
+    /// The first line and start column; a range without a start column starts
+    /// at [`END_OF_LINE`].
+    start: Position,
+    end_line: u32,
+}
+
+/// The ranges a symbol may own, sorted by last line and then start position, so
+/// the outermost range ending on a given line is found by binary search.
+struct StructuralRanges(Vec<Structural>);
 
 impl StructuralRanges {
     fn new(ranges: &[FoldRange]) -> Self {
-        let mut folds: Vec<Fold> = ranges
+        let mut folds: Vec<Structural> = ranges
             .iter()
             // A documentation comment above a method or an import block inside a
             // type is not the symbol's body.
             .filter(|range| !matches!(range.kind.as_deref(), Some(IMPORTS_KIND | COMMENT_KIND)))
-            .filter_map(foldable)
+            .filter_map(|range| {
+                foldable(range).map(|fold| Structural {
+                    start: Position {
+                        line: fold.start_line,
+                        utf16_column: range.start_utf16_column.unwrap_or(END_OF_LINE),
+                    },
+                    end_line: fold.end_line,
+                })
+            })
             .collect();
-        folds.sort_unstable_by(|a, b| {
-            a.end_line
-                .cmp(&b.end_line)
-                .then(a.start_line.cmp(&b.start_line))
-        });
+        folds.sort_unstable_by_key(|fold| (fold.end_line, fold.start));
         Self(folds)
     }
 
-    /// The outermost range that starts in `[first, last)` of the symbol and ends
-    /// on its last line or the line before. An earlier first line wins; on a tie,
-    /// the range ending on the last line wins.
+    /// The outermost range that starts at or after the symbol's start, before
+    /// its last line, and ends on its last line or the line before. An earlier
+    /// start wins; on a tie, the range ending on the last line wins.
     ///
     /// A range that lies wholly inside one of the symbol's children belongs to
     /// that child, so a class whose server gave it no range of its own does not
-    /// take the range of its last method. Checking the direct children is enough:
-    /// a range inside a deeper descendant is inside one of them too. For each end
+    /// take the range of its last method. Starts compare as positions, so a
+    /// method range that starts before an anonymous class opened later on the
+    /// same line stays the method's. Checking the direct children is enough: a
+    /// range inside a deeper descendant is inside one of them too. For each end
     /// line only the earliest-starting range is a candidate; when a child holds
     /// it, every later-starting range with the same end is inside that child too.
     fn outermost(&self, symbol: &Symbol) -> Option<Fold> {
-        let (first, last) = symbol_lines(&symbol.range)?;
+        let (start, last) = symbol_span(&symbol.range)?;
         let children = symbol.children.as_deref().unwrap_or_default();
-        let inside_a_child = |fold: &Fold| {
+        let inside_a_child = |fold: &Structural| {
             children.iter().any(|child| {
-                symbol_lines(&child.range).is_some_and(|(child_first, child_last)| {
-                    child_first <= fold.start_line && fold.end_line <= child_last
+                symbol_span(&child.range).is_some_and(|(child_start, child_last)| {
+                    child_start <= fold.start && fold.end_line <= child_last
                 })
             })
         };
@@ -289,21 +316,25 @@ impl StructuralRanges {
             .filter_map(|end_line| {
                 let index = self
                     .0
-                    .partition_point(|fold| (fold.end_line, fold.start_line) < (end_line, first));
+                    .partition_point(|fold| (fold.end_line, fold.start) < (end_line, start));
                 self.0
                     .get(index)
-                    .filter(|fold| fold.end_line == end_line && fold.start_line < last)
+                    .filter(|fold| fold.end_line == end_line && fold.start.line < last)
                     .filter(|fold| !inside_a_child(fold))
                     .copied()
             })
-            .min_by_key(|fold| fold.start_line)
+            .min_by_key(|fold| fold.start)
+            .map(|fold| Fold {
+                start_line: fold.start.line,
+                end_line: fold.end_line,
+            })
     }
 }
 
-/// The first and last line a symbol occupies. LSP ends are exclusive, so an end
-/// at column zero of a later line means the symbol ended on the line before.
+/// The start position and last line of a symbol. LSP ends are exclusive, so an
+/// end at column zero of a later line means the symbol ended on the line before.
 /// Returns `None` for a reversed range.
-fn symbol_lines(range: &SymbolRange) -> Option<(u32, u32)> {
+fn symbol_span(range: &SymbolRange) -> Option<(Position, u32)> {
     if range.end < range.start {
         return None;
     }
@@ -312,7 +343,7 @@ fn symbol_lines(range: &SymbolRange) -> Option<(u32, u32)> {
     } else {
         range.end.line
     };
-    Some((range.start.line, last))
+    Some((range.start, last))
 }
 
 #[cfg(test)]
