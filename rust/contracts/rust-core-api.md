@@ -488,7 +488,7 @@ or removing a command fails until the table changes in the same commit.
 | `agents.composerSuggest` | Resolve live CLI candidates or enabled agent library fallback, with deterministic fuzzy ranking, highlights and insertion text |
 | `agents.composerReconcile` | Remove deleted composer selections and deduplicate references in their original order |
 | `agents.cancel` | Mark the current turn stopping and pause the queue until a real turn-end event |
-| `agents.updateQueue` | Remove a queued input or resume the user's paused FIFO |
+| `agents.updateQueue` | Remove, move or steer the active turn with one queued input, or resume the user's paused FIFO |
 | `agents.respondQuestion` | Validate and reserve an answer or cancellation to a pending structured question |
 | `agents.respondPermission` | Answer a pending agent permission request |
 | `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
