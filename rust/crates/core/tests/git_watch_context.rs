@@ -1,6 +1,8 @@
 //! Resolves native Git metadata ownership for nested repositories and linked workspaces.
 
 use lithe_core::execute_json;
+use lithe_platform::paths::simplify_verbatim_path;
+use lithe_platform::Platform;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,13 +85,9 @@ fn absolute_git_path(root: &Path, arguments: &[&str]) -> String {
 
 fn contract_path(path: &Path) -> String {
     let canonical = fs::canonicalize(path).expect("Git path should exist");
-    let text = canonical.to_string_lossy();
-    if let Some(network_path) = text.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{network_path}");
-    }
-    text.strip_prefix(r"\\?\")
-        .unwrap_or(text.as_ref())
-        .to_string()
+    simplify_verbatim_path(canonical, Platform::HOST)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn watch_context(root: &Path) -> Value {

@@ -1,6 +1,6 @@
 //! Platform-neutral conversion of absolute filesystem paths to LSP file URIs.
 
-use lithe_platform::paths::slash_separated;
+use lithe_platform::paths::{simplify_verbatim_path, slash_separated};
 use lithe_platform::Platform;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
@@ -79,14 +79,13 @@ fn document_uri(path: &str, platform: DocumentPathPlatform) -> Result<String, Co
             path.to_owned()
         }
         DocumentPathPlatform::Windows => {
-            let path = slash_separated(path, Platform::Windows);
-            if let Some(rest) = path.strip_prefix("//?/UNC/") {
-                format!("//{rest}")
-            } else if let Some(rest) = path.strip_prefix("//?/") {
-                rest.to_owned()
-            } else {
-                path.into_owned()
-            }
+            // A verbatim prefix is dropped only when the ordinary form names the same
+            // entry. A path that needs verbatim semantics keeps `//?/`, which is
+            // neither a drive nor a share host, so it is refused below instead of
+            // turning into the URI of a sibling.
+            let ordinary =
+                simplify_verbatim_path(std::path::PathBuf::from(path), Platform::Windows);
+            slash_separated(&ordinary.to_string_lossy(), Platform::Windows).into_owned()
         }
         DocumentPathPlatform::Auto => unreachable!("auto platform is resolved above"),
     };

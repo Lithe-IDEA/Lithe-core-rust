@@ -1130,6 +1130,7 @@ name = "lithe-agent-sessions"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "lithe-platform",
  "lithe-protocol",
  "rusqlite",
  "serde",

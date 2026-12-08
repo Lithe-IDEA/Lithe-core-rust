@@ -6540,3 +6540,29 @@ fn workspace_apply_edit_revokes_queued_expired_and_stopping_requests() {
         .iter()
         .any(|event| event.kind.starts_with("workspaceApplyEdit")));
 }
+
+/// A session is matched by the root a language server reports, which never has the
+/// Windows verbatim prefix. The prefix goes only where the ordinary form names the
+/// same entry; a root that needs it must not match a sibling.
+#[test]
+fn a_canonical_windows_root_loses_its_verbatim_prefix_only_when_that_is_safe() {
+    use lithe_platform::Platform;
+    for (canonical, expected) in [
+        (r"\\?\C:\work\repo", "C:/work/repo"),
+        (r"\\?\UNC\server\share\repo", "//server/share/repo"),
+        (r"\\?\unc\server\share\repo", "//server/share/repo"),
+        (r"C:\work\repo", "C:/work/repo"),
+        (r"\\?\C:\work\repo.", "//?/C:/work/repo."),
+        (r"\\?\Volume{fixture}\repo", "//?/Volume{fixture}/repo"),
+    ] {
+        assert_eq!(
+            ordinary_workspace_root(PathBuf::from(canonical), Platform::Windows),
+            expected,
+            "{canonical}"
+        );
+    }
+    assert_eq!(
+        ordinary_workspace_root(PathBuf::from("/work/repo"), Platform::Unix),
+        "/work/repo"
+    );
+}

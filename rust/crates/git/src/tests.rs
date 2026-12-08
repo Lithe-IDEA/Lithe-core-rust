@@ -240,6 +240,19 @@ fn windows_git_paths_follow_shared_identity_policy() {
         // A missing/stale worktree must not bypass the same identity check.
         assert!(super::canonicalize_or_original(&path).is_err());
     }
+    // Malformed verbatim UNC routes cannot simplify safely and must fail
+    // explicitly rather than leaking a `\\?\` prefix past validation.
+    for path in [
+        r"\\?\UNC\\server\share\repo",
+        r"\\?\UNC\.\share\repo",
+        r"\\?\UNC\..\share\repo",
+        r"\\?\UNC\server\..\repo",
+    ] {
+        let path = PathBuf::from(path);
+        let error = simplified_canonical_path(path.clone()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{path:?}");
+        assert!(super::canonicalize_or_original(&path).is_err());
+    }
 }
 
 #[test]

@@ -1193,8 +1193,17 @@ fn stored_path(
     if absolute {
         return Ok(value.to_string());
     }
-    let text = canonical.to_string_lossy();
-    Ok(text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
+    Ok(stored_external_path(canonical, platform))
+}
+
+/// Formats a canonicalized path outside the project root for storage.
+///
+/// `canonicalize` returns a verbatim path on Windows. The shared rule drops
+/// the prefix only when the ordinary form names the same entry.
+fn stored_external_path(canonical: PathBuf, platform: lithe_platform::Platform) -> String {
+    lithe_platform::paths::simplify_verbatim_path(canonical, platform)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A program as saved: a bare name stays a `PATH` name, and a path is saved
@@ -1204,4 +1213,37 @@ fn stored_program(root: &Path, value: &str) -> Result<String, &'static str> {
         return process::text_error(value, 4096).map_or(Ok(value.to_string()), Err);
     }
     stored_file(root, value, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_external_path;
+    use lithe_platform::Platform;
+    use std::path::PathBuf;
+
+    /// Canonicalized paths outside a project drop safe Windows verbatim
+    /// prefixes, including UNC paths, and keep prefixes required for identity.
+    #[test]
+    fn stored_external_path_strips_safe_windows_verbatim_prefixes() {
+        for (canonical, expected) in [
+            (r"\\?\C:\tools\script.ps1", r"C:\tools\script.ps1"),
+            (r"\\?\UNC\server\share\tool.exe", r"\\server\share\tool.exe"),
+            (r"\\?\unc\server\share\tool.exe", r"\\server\share\tool.exe"),
+            (r"\\?\C:\tools\script.", r"\\?\C:\tools\script."),
+            (
+                r"\\?\Volume{fixture}\tool.exe",
+                r"\\?\Volume{fixture}\tool.exe",
+            ),
+        ] {
+            assert_eq!(
+                stored_external_path(PathBuf::from(canonical), Platform::Windows),
+                expected,
+                "{canonical}"
+            );
+        }
+        assert_eq!(
+            stored_external_path(PathBuf::from(r"\\?\C:\tools\script.ps1"), Platform::Unix),
+            r"\\?\C:\tools\script.ps1"
+        );
+    }
 }

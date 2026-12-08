@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 globset = "0.4"
+lithe-platform = { path = "../platform" }
 lithe-protocol = { path = "../protocol" }
 # SQLite is bundled because Windows has no system library, and the cache needs
 # FTS5 with contentless deletes (SQLite 3.43 or later).

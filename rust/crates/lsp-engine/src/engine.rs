@@ -406,17 +406,23 @@ fn canonical_workspace_path(root_uri: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn canonical_workspace_root(root_uri: &str) -> Option<String> {
-    let canonical = canonical_workspace_path(root_uri)?;
-    let canonical =
-        lithe_platform::paths::slash_separated_path(&canonical, lithe_platform::Platform::HOST);
-    // Windows canonical paths carry a verbatim `\\?\` prefix that language servers never report.
-    Some(
-        canonical
-            .strip_prefix("//?/UNC/")
-            .map(|rest| format!("//{rest}"))
-            .or_else(|| canonical.strip_prefix("//?/").map(str::to_string))
-            .unwrap_or(canonical),
-    )
+    canonical_workspace_path(root_uri)
+        .map(|canonical| ordinary_workspace_root(canonical, lithe_platform::Platform::HOST))
+}
+
+/// The `/`-separated form of a canonical workspace root, the way language servers
+/// report it.
+///
+/// Windows canonical paths carry a verbatim `\\?\` prefix that language servers
+/// never report. The prefix is dropped only when the ordinary form names the same
+/// entry; a root that needs verbatim semantics keeps it rather than matching a
+/// sibling.
+pub(crate) fn ordinary_workspace_root(
+    canonical: PathBuf,
+    platform: lithe_platform::Platform,
+) -> String {
+    let ordinary = lithe_platform::paths::simplify_verbatim_path(canonical, platform);
+    lithe_platform::paths::slash_separated_path(&ordinary, platform)
 }
 
 // Only a declarative language server carries a host attempt. SDK backends report

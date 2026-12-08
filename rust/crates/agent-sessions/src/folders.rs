@@ -10,7 +10,10 @@
 //! system: the directory may be gone, and its hidden attribute is not looked
 //! up.
 
+use lithe_platform::paths::simplify_verbatim_path;
+use lithe_platform::Platform;
 use serde::Serialize;
+use std::path::PathBuf;
 
 /// Why a working directory is not a project folder of the user's. A host
 /// folds such directories together, after the projects.
@@ -101,12 +104,15 @@ impl Normalized {
                 rest: path.trim_end_matches('/').to_owned(),
             });
         }
-        let mut text = path.replace('\\', "/").to_lowercase();
-        // Extended-length paths name the same directory without the prefix.
-        if let Some(unc) = text.strip_prefix("//?/unc/") {
-            text = format!("//{unc}");
-        } else if let Some(local) = text.strip_prefix("//?/") {
-            text = local.to_owned();
+        // Extended-length paths name the same directory without the prefix. The
+        // recorded path follows Windows rules whatever the host is.
+        let ordinary = simplify_verbatim_path(PathBuf::from(path), Platform::Windows);
+        let text = ordinary.to_string_lossy().replace('\\', "/").to_lowercase();
+        // A prefix the shared rule keeps marks a path that has no ordinary form,
+        // such as a device namespace or a name ending in a dot. It is no folder
+        // to classify, and it must not read as a share named `?`.
+        if text.starts_with("//?/") {
+            return None;
         }
         let text = text.trim_end_matches('/');
         let bytes = text.as_bytes();
@@ -222,6 +228,60 @@ mod tests {
     fn relative_paths_have_no_category() {
         for path in ["", "project", "./tmp", "C:tmp", "~/.codex"] {
             assert_eq!(folder_category(path, Some("/Users/me")), None, "{path}");
+        }
+    }
+
+    /// A recorded extended-length path names the same directory as its ordinary
+    /// form, on any host, with the prefix in either case and either separator.
+    #[test]
+    fn extended_length_paths_classify_like_their_ordinary_form() {
+        for (verbatim, ordinary, expected) in [
+            (r"\\?\C:\", r"C:\", Some(FolderCategory::Root)),
+            (
+                r"\\?\UNC\server\share",
+                r"\\server\share",
+                Some(FolderCategory::Root),
+            ),
+            (
+                r"\\?\unc\SERVER\Share",
+                r"\\SERVER\Share",
+                Some(FolderCategory::Root),
+            ),
+            (
+                r"\\?\C:\Windows\Temp\run",
+                r"C:\Windows\Temp\run",
+                Some(FolderCategory::Temporary),
+            ),
+            (
+                "//?/C:/Temp/run",
+                "C:/Temp/run",
+                Some(FolderCategory::Temporary),
+            ),
+            (
+                r"\\?\C:\Users\Me\.codex\work",
+                r"C:\Users\Me\.codex\work",
+                Some(FolderCategory::Hidden),
+            ),
+            (r"\\?\C:\work\repo", r"C:\work\repo", None),
+        ] {
+            assert_eq!(folder_category(verbatim, None), expected, "{verbatim}");
+            assert_eq!(folder_category(ordinary, None), expected, "{ordinary}");
+        }
+    }
+
+    /// A verbatim path that keeps its prefix has no ordinary form to classify. It
+    /// is treated as a project folder, and the prefix never reads as a share.
+    #[test]
+    fn verbatim_paths_without_an_ordinary_form_have_no_category() {
+        for path in [
+            r"\\?\C:\Windows\Temp\run.",
+            r"\\?\C:\Windows\Temp\run ",
+            r"\\?\C:\Windows\Temp\CON",
+            r"\\?\C:\Windows\Temp\..\run",
+            r"\\?\Volume{fixture}\Users\Me\.codex",
+            r"\\?\UNC\server",
+        ] {
+            assert_eq!(folder_category(path, None), None, "{path}");
         }
     }
 }

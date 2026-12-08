@@ -44,7 +44,7 @@ use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Most processes a list carries.
@@ -322,19 +322,32 @@ fn agent_of(
 
 /// A tool path and, when it is a link, the file it links to.
 fn tool_paths(path: &str) -> Vec<String> {
+    tool_paths_with_resolved(
+        path,
+        std::fs::canonicalize(Path::new(path)).ok(),
+        Platform::HOST,
+    )
+}
+
+/// Collects `path` and appends its simplified canonical target when it resolves
+/// to a distinct path on `platform`.
+fn tool_paths_with_resolved(
+    path: &str,
+    resolved: Option<PathBuf>,
+    platform: Platform,
+) -> Vec<String> {
     let mut paths = vec![path.to_string()];
-    if let Ok(resolved) = std::fs::canonicalize(Path::new(path)) {
-        let resolved = strip_verbatim(&resolved.to_string_lossy());
+    if let Some(resolved) = resolved {
+        // `canonicalize` adds the verbatim prefix on Windows, which a process's
+        // image path never has. The shared rule drops it, including for UNC paths.
+        let resolved = lithe_platform::paths::simplify_verbatim_path(resolved, platform)
+            .to_string_lossy()
+            .into_owned();
         if resolved != path {
             paths.push(resolved);
         }
     }
     paths
-}
-
-/// A Windows path without the `\\?\` prefix `canonicalize` adds.
-fn strip_verbatim(path: &str) -> String {
-    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
 }
 
 /// A process's program name: the last part of its executable's path, or of
@@ -373,4 +386,50 @@ fn invalid_payload() -> CoreError {
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_paths_with_resolved;
+    use lithe_platform::Platform;
+    use std::path::PathBuf;
+
+    /// Canonicalized Windows tool paths drop safe verbatim prefixes so they
+    /// match process image paths, deduplicate identical paths, and keep unsafe
+    /// verbatim forms untouched.
+    #[test]
+    fn tool_paths_simplify_safe_windows_verbatim_targets() {
+        assert_eq!(
+            tool_paths_with_resolved(
+                r"C:\tools\agent.exe",
+                Some(PathBuf::from(r"\\?\C:\tools\agent.exe")),
+                Platform::Windows,
+            ),
+            vec![r"C:\tools\agent.exe"]
+        );
+        assert_eq!(
+            tool_paths_with_resolved(
+                r"C:\bin\agent.exe",
+                Some(PathBuf::from(r"\\?\UNC\server\share\agent.exe")),
+                Platform::Windows,
+            ),
+            vec![r"C:\bin\agent.exe", r"\\server\share\agent.exe"]
+        );
+        assert_eq!(
+            tool_paths_with_resolved(
+                r"C:\bin\agent.exe",
+                Some(PathBuf::from(r"\\?\C:\tools\agent.")),
+                Platform::Windows,
+            ),
+            vec![r"C:\bin\agent.exe", r"\\?\C:\tools\agent."]
+        );
+        assert_eq!(
+            tool_paths_with_resolved(
+                "/usr/local/bin/agent",
+                Some(PathBuf::from(r"\\?\C:\tools\agent.exe")),
+                Platform::Unix,
+            ),
+            vec!["/usr/local/bin/agent", r"\\?\C:\tools\agent.exe"]
+        );
+    }
 }

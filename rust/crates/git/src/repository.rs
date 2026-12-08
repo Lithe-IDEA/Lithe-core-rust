@@ -4,8 +4,8 @@
 use super::*;
 use lithe_platform::names::is_reserved_device_name;
 use lithe_platform::paths::{
-    invalid_native_relative_path, invalid_relative_path, relative_path_contains, slash_separated,
-    slash_separated_path,
+    invalid_native_relative_path, invalid_relative_path, relative_path_contains,
+    simplify_verbatim_path, slash_separated, slash_separated_path,
 };
 use lithe_platform::Platform;
 use std::collections::HashMap;
@@ -544,26 +544,27 @@ fn validate_git_path_on(path: &Path, platform: Platform) -> std::io::Result<()> 
     if !windows_path {
         return Ok(());
     }
-    let verbatim = text.strip_prefix("//?/");
-    let ordinary = match verbatim {
-        Some(rest)
-            if rest
-                .get(..4)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC/")) =>
-        {
-            format!("//{}", &rest[4..])
-        }
-        Some(rest) => rest.to_string(),
-        None => text.clone(),
+    let verbatim_error = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Git does not support Windows paths requiring verbatim semantics (trailing dots/spaces, reserved names or device namespaces)",
+        )
     };
-    let drive = ordinary.as_bytes().get(1..3) == Some(b":/")
-        && ordinary.as_bytes()[0].is_ascii_alphabetic();
-    let network = ordinary.starts_with("//");
+    if text.starts_with("//?/") {
+        // Reuse the shared verbatim rule so Git rejects every verbatim path
+        // that cannot safely simplify to an ordinary Windows path, including
+        // malformed UNC forms such as `\\?\UNC\\server\share`.
+        let ordinary = simplify_verbatim_path(path.to_path_buf(), Platform::Windows);
+        if slash_separated_path(&ordinary, Platform::Windows).starts_with("//?/") {
+            return Err(verbatim_error());
+        }
+        return Ok(());
+    }
+    let drive =
+        text.as_bytes().get(1..3) == Some(b":/") && text.as_bytes()[0].is_ascii_alphabetic();
+    let network = text.starts_with("//");
     // Server/share names identify the UNC route, not local file components.
-    let components: Vec<_> = ordinary
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
+    let components: Vec<_> = text.split('/').filter(|part| !part.is_empty()).collect();
     let skip = if network {
         2
     } else if drive {
@@ -572,19 +573,11 @@ fn validate_git_path_on(path: &Path, platform: Platform) -> std::io::Result<()> 
         0
     };
     let invalid_component = components.iter().skip(skip).any(|part| {
-        if matches!(*part, "." | "..") {
-            return verbatim.is_some();
-        }
-        part.ends_with('.') || part.ends_with(' ') || is_reserved_device_name(part)
+        !matches!(*part, "." | "..")
+            && (part.ends_with('.') || part.ends_with(' ') || is_reserved_device_name(part))
     });
-    if text.starts_with("//./")
-        || (verbatim.is_some() && !drive && !(network && components.len() >= 2))
-        || invalid_component
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Git does not support Windows paths requiring verbatim semantics (trailing dots/spaces, reserved names or device namespaces)",
-        ));
+    if text.starts_with("//./") || invalid_component {
+        return Err(verbatim_error());
     }
     Ok(())
 }
@@ -594,18 +587,10 @@ fn validate_git_path_on(path: &Path, platform: Platform) -> std::io::Result<()> 
 /// unsupported names fail explicitly instead of silently accessing a sibling.
 pub fn simplified_canonical_path(path: PathBuf) -> std::io::Result<PathBuf> {
     validate_windows_git_path(&path)?;
-    let text = path.to_string_lossy();
-    let normalized = slash_separated(&text, Platform::Windows);
-    if normalized
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("//?/UNC/"))
-    {
-        Ok(PathBuf::from(format!(r"\\{}", &text[8..])))
-    } else if normalized.starts_with("//?/") {
-        Ok(PathBuf::from(&text[4..]))
-    } else {
-        Ok(path)
-    }
+    // The validation above reads the path as Windows would on every host, so the
+    // prefix is removed under Windows rules on every host too. A verbatim path that
+    // passed has an ordinary form, which the shared rule produces.
+    Ok(simplify_verbatim_path(path, Platform::Windows))
 }
 
 /// Validates before filesystem I/O and again after canonicalization (symlinks).
