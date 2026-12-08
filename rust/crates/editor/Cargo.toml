@@ -12,5 +12,6 @@ lithe-protocol = { path = "../protocol" }
 lithe-text = { path = "../text" }
 markup5ever = "0.39.0"
 regex = "1.11"
+regex-cursor = { version = "0.1.5", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }

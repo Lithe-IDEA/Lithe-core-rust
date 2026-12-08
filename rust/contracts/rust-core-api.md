@@ -9068,6 +9068,34 @@ replacement fails atomically. Invalid requests return `invalid_request` with sta
 `source_too_large`, `source_too_large_or_invalid`, `replacement_too_large`, `too_many_matches`.
 Source, query and replacement are never included in errors or diagnostic logs.
 
+Large immutable documents use `lithe_core_execute_chunked_document_json(request, length,
+reader, context)` with the same `editor.find` envelope and result type. The synchronous
+reader copies exactly `capacity` bytes from `offset` into Core's buffer, or returns zero
+on failure. Core retains neither callback nor context. Requests run on a worker; snapshot,
+query generation, read-only and IME guards still apply before the host applies an edit.
+The ABI supports only `editor.find`; unrelated commands return `not_supported` with
+`unsupported_document_command`. A missing callback returns `missing_document`.
+
+This path returns at most one match and permits a replacement only with `replaceStart`.
+Omitting that field with `replacement` returns `bulk_replace_unavailable` before reading
+source bytes, so large-file hosts disable only Replace all. The optional `after:{start,end}`
+continues after an exact previously returned match (before it when `backwards`); zero-width
+matches advance without repeating, navigation wraps, and a sole occurrence remains selected.
+Initial navigation starts at `caret`. Backwards navigation chooses the last match whose
+start precedes the caret, preserving complete regex captures. A selection is a real slice
+for anchors and word boundaries, while all returned offsets remain document-relative.
+`wholeIdentifier` is not supported on the chunked entry point and unknown fields remain strict.
+
+Limits: 2 GiB source, 64 KiB source blocks plus up to four boundary bytes, one returned match,
+4096-byte query, 8 MiB replacement/capture reads, 1 MiB NFA and 2 MiB hybrid DFA cache.
+Matching reuses `regex-cursor` over the borrowed source; it never flattens or caches the
+document. Forward search starts near the caret; backwards search scans earlier matches on
+the worker. Cancellation is checked on block reads and matches. Read failure returns
+`source_unavailable` without partial results; invalid UTF-8 returns `source_too_large_or_invalid`.
+The local cursor error boundary aborts a read immediately rather than pretending it is EOF.
+Shared vectors: `rust/fixtures/editor/find-chunks-v1.json`. This is an internal desktop C ABI
+addition, with no public plugin method, protocol or SDK version change.
+
 `editor.renderDocComment` executes through `lithe_core_execute_document_json(request, bytes, length)` (or inline `payload.source` for fixtures). Payload fields: `shellKind` (`block-star`, `line-slash`, `raw`), `dialect` (`javadoc-html`, `markdown-html`, `html`, `markdown`), and optional `language`. Core strips the comment shell according to dialect, preserves protected inline tags (`{@code}`, `{@literal}`, `{@link}`, `{@linkplain}`) across HTML5 fragment parsing via a bounded `html5ever` `TreeSink`, and returns `{ fallbackToSource, fallbackReason?, blocks, anchors }`. Exceeding input (64 KiB), DOM node (2048), depth (16), text (128 KiB), or IR budgets, or failing slot fidelity checks, returns `fallbackToSource: true` with a stable `fallbackReason` so the host keeps showing raw source.
 
 `editor.renderHoverDoc` parses a hover payload (`isMarkdown`, optional `language`, and borrowed bytes or `contents`) into the same structured native IR. Plaintext (`isMarkdown: false`) is returned verbatim as a single code block without HTML or Markdown interpretation. Markdown (`isMarkdown: true`) recursively expands Comrak container and inline nodes while escaping text nodes, protects code spans and code blocks in opaque slots, merges embedded raw HTML via the bounded `html5ever` `TreeSink`, and falls back directly from the unmodified Comrak AST if a budget or fidelity check fails. Shared vectors: `rust/fixtures/editor/doc-render-v1.json`.

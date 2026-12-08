@@ -94,6 +94,58 @@ pub unsafe extern "C" fn lithe_core_execute_document_json(
     }
 }
 
+/// Executes `editor.find` over host-owned immutable chunks without flattening a document.
+/// The reader and context are borrowed synchronously and are never retained.
+/// The response is owned by the caller and released with `lithe_core_free_string`.
+///
+/// # Safety
+/// `request` follows `lithe_core_execute_json`. `reader` must copy exactly the requested
+/// available bytes into the writable buffer, or return zero on failure. Its context must
+/// remain valid until this call returns; callbacks must not unwind or mutate the snapshot.
+#[no_mangle]
+pub unsafe extern "C" fn lithe_core_execute_chunked_document_json(
+    request: *const c_char,
+    length: usize,
+    reader: Option<unsafe extern "C" fn(usize, *mut u8, usize, *mut std::ffi::c_void) -> usize>,
+    context: *mut std::ffi::c_void,
+) -> *mut c_char {
+    if request.is_null() {
+        // SAFETY: The ordinary entry point accepts a null request.
+        return lithe_core_execute_json(request);
+    }
+    struct Borrowed {
+        length: usize,
+        reader: unsafe extern "C" fn(usize, *mut u8, usize, *mut std::ffi::c_void) -> usize,
+        context: *mut std::ffi::c_void,
+    }
+    impl lithe_editor::find_stream::Source for Borrowed {
+        fn len(&self) -> usize {
+            self.length
+        }
+        fn read(&self, offset: usize, buffer: &mut [u8]) -> usize {
+            // SAFETY: The host owns the context and immutable snapshot until return;
+            // buffer is writable for this callback's entire synchronous lifetime.
+            unsafe { (self.reader)(offset, buffer.as_mut_ptr(), buffer.len(), self.context) }
+        }
+    }
+    let Some(reader) = reader else {
+        return response_pointer(
+            r#"{"ok":false,"error":{"code":"invalid_request","message":"Missing document reader","details":"missing_document"}}"#,
+        );
+    };
+    let source = Borrowed {
+        length,
+        reader,
+        context,
+    };
+    // SAFETY: The caller supplies a readable, NUL-terminated request for this call.
+    let request = CStr::from_ptr(request).to_string_lossy();
+    response_pointer(&super::dispatcher::execute_source_json(
+        &request,
+        Some(super::dispatcher::Document::Chunks(&source)),
+    ))
+}
+
 /// Requests cooperative cancellation of an in-flight operation. The call is
 /// thread-safe and returns 1 when an active operation was found.
 ///
@@ -332,5 +384,100 @@ mod editor_essentials_tests {
             unsafe { lithe_core_free_string(pointer) };
             assert_eq!(response["error"]["code"], "invalid_request");
         }
+    }
+}
+
+#[cfg(test)]
+mod chunked_document_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    unsafe extern "C" fn read_text(
+        at: usize,
+        buffer: *mut u8,
+        length: usize,
+        context: *mut std::ffi::c_void,
+    ) -> usize {
+        // SAFETY: Tests keep the immutable string alive until the synchronous call returns.
+        let source = unsafe { &*(context as *const String) };
+        assert!(length <= 8 * 1024 * 1024);
+        if at + length > source.len() {
+            return 0;
+        }
+        // SAFETY: Core gives a writable buffer of length bytes and the range above is checked.
+        unsafe { std::ptr::copy_nonoverlapping(source.as_ptr().add(at), buffer, length) };
+        length
+    }
+
+    fn response(request: &str, source: &String, reader: bool) -> Value {
+        let request = CString::new(request).unwrap();
+        // SAFETY: All pointers and the reader are scoped to this synchronous request.
+        let pointer = unsafe {
+            lithe_core_execute_chunked_document_json(
+                request.as_ptr(),
+                source.len(),
+                reader.then_some(read_text),
+                source as *const _ as *mut _,
+            )
+        };
+        let result =
+            unsafe { serde_json::from_str(CStr::from_ptr(pointer).to_str().unwrap()).unwrap() };
+        unsafe { lithe_core_free_string(pointer) };
+        result
+    }
+
+    #[test]
+    fn chunked_abi_matches_shared_vectors_and_preserves_envelope() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/editor/find-chunks-v1.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let request =
+                json!({"id":case["name"],"command":"editor.find","payload":case["payload"]});
+            let result = response(
+                &request.to_string(),
+                &case["document"].as_str().unwrap().to_owned(),
+                true,
+            );
+            assert_eq!(result["id"], case["name"]);
+            if case["errorCode"].is_string() {
+                assert_eq!(result["ok"], false, "{result}");
+                assert_eq!(result["error"]["code"], case["errorCode"]);
+                assert_eq!(result["error"]["details"], case["errorDetails"]);
+            } else {
+                assert_eq!(result["ok"], true, "{result}");
+                assert_eq!(result["data"], case["expected"], "{}", case["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_abi_rejects_missing_reader_and_unrelated_commands() {
+        let result = response(
+            r#"{"command":"editor.find","payload":{"query":"x"}}"#,
+            &"x".into(),
+            false,
+        );
+        assert_eq!(result["error"]["details"], "missing_document");
+        let result = response(
+            r#"{"id":"unrelated","command":"editor.preferences.resolve","payload":{}}"#,
+            &String::new(),
+            true,
+        );
+        assert_eq!(result["id"], "unrelated");
+        assert_eq!(result["error"]["details"], "unsupported_document_command");
+        let pointer = unsafe {
+            lithe_core_execute_chunked_document_json(
+                std::ptr::null(),
+                0,
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        let result: Value =
+            unsafe { serde_json::from_str(CStr::from_ptr(pointer).to_str().unwrap()).unwrap() };
+        unsafe { lithe_core_free_string(pointer) };
+        assert_eq!(result["ok"], false);
     }
 }

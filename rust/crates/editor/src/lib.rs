@@ -8,6 +8,7 @@
 pub mod doc_render;
 pub mod file_type_mappings;
 pub mod find;
+pub mod find_stream;
 pub mod line_edit;
 pub mod navigation_history;
 pub mod navigation_input;

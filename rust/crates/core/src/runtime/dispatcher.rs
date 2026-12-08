@@ -36,6 +36,26 @@ pub fn execute_json(request: &str) -> String {
 
 /// Borrows an immutable document for one request; no text is retained after dispatch.
 pub(crate) fn execute_document_json(request: &str, document: Option<&str>) -> String {
+    execute_source_json(request, document.map(Document::Text))
+}
+
+/// Immutable source borrowed for the duration of one synchronous request.
+#[derive(Clone, Copy)]
+pub(crate) enum Document<'a> {
+    Text(&'a str),
+    Chunks(&'a dyn lithe_editor::find_stream::Source),
+}
+
+impl<'a> Document<'a> {
+    fn text(self) -> Option<&'a str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Chunks(_) => None,
+        }
+    }
+}
+
+pub(crate) fn execute_source_json(request: &str, document: Option<Document<'_>>) -> String {
     crate::runtime::helper_failures::install();
     let response = execute(request, document);
     serde_json::to_string(&response).unwrap_or_else(|_| {
@@ -92,7 +112,7 @@ fn reducer_response<T: serde::de::DeserializeOwned, R: serde::Serialize>(
     }
 }
 
-fn execute(request: &str, document: Option<&str>) -> CoreResponse {
+fn execute(request: &str, document: Option<Document<'_>>) -> CoreResponse {
     let parsed: CoreRequest = match serde_json::from_str(request) {
         Ok(request) => request,
         Err(error) => {
@@ -122,7 +142,7 @@ fn execute(request: &str, document: Option<&str>) -> CoreResponse {
     response
 }
 
-fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreResponse {
+fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> CoreResponse {
     let id = parsed.id.clone();
     let response_id = id.clone();
     let operation_id = parsed.operation_id.clone().or_else(|| id.clone());
@@ -162,6 +182,22 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
                 .with_details(parsed.command),
         );
     };
+
+    if matches!(document, Some(Document::Chunks(_)))
+        && !matches!(
+            command,
+            CoreCommand::Editor(crate::protocol::EditorCommand::Find)
+        )
+    {
+        return CoreResponse::failure(
+            id,
+            CoreError::new(
+                ErrorCode::NotSupported,
+                "Chunked documents only support editor search",
+            )
+            .with_details("unsupported_document_command"),
+        );
+    }
 
     if let Err(error) =
         lithe_document_uri::resolve_request_paths(&parsed.command, &mut parsed.payload)

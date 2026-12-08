@@ -11,7 +11,7 @@ pub(super) fn dispatch(
     command: EditorCommand,
     id: Option<String>,
     payload: Value,
-    document: Option<&str>,
+    document: Option<super::Document<'_>>,
 ) -> CoreResponse {
     match command {
         EditorCommand::WorkbenchStateReduce => {
@@ -28,18 +28,29 @@ pub(super) fn dispatch(
             payload,
             lithe_editor::reference_location::reference_command,
         ),
-        EditorCommand::Find => match lithe_editor::find::command(payload, document) {
+        EditorCommand::Find => match match document {
+            Some(super::Document::Chunks(source)) => {
+                lithe_editor::find_stream::command(payload, source)
+            }
+            other => lithe_editor::find::command(payload, other.and_then(super::Document::text)),
+        } {
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),
         },
         EditorCommand::RenderDocComment => {
-            match lithe_editor::doc_render::render_doc_comment_command(payload, document) {
+            match lithe_editor::doc_render::render_doc_comment_command(
+                payload,
+                document.and_then(super::Document::text),
+            ) {
                 Ok(data) => CoreResponse::success(id, data),
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
         EditorCommand::RenderHoverDoc => {
-            match lithe_editor::doc_render::render_hover_doc_command(payload, document) {
+            match lithe_editor::doc_render::render_hover_doc_command(
+                payload,
+                document.and_then(super::Document::text),
+            ) {
                 Ok(data) => CoreResponse::success(id, data),
                 Err(error) => CoreResponse::failure(id, error),
             }
