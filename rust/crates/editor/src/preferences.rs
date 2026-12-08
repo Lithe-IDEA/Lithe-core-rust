@@ -27,6 +27,10 @@ struct Stored {
     auto_save_delay_milliseconds: Option<u64>,
     rainbow_brackets: Option<bool>,
     rainbow_variables: Option<bool>,
+    fold_imports_by_default: Option<bool>,
+    fold_methods_by_default: Option<bool>,
+    fold_nested_types_by_default: Option<bool>,
+    fold_types_in_functions_by_default: Option<bool>,
     // Retain each raw palette independently so a malformed color can fall
     // back without discarding the other persisted preferences.
     #[serde(default, deserialize_with = "retain_palette")]
@@ -108,6 +112,12 @@ pub fn resolve_command_with_fallback(
         "maximumAutoSaveDelayMilliseconds":60_000,
         "rainbowBrackets":stored.rainbow_brackets.unwrap_or(false),
         "rainbowVariables":stored.rainbow_variables.unwrap_or(false),
+        // The four categories `editor.folding.defaultCollapsed` collapses when a
+        // document first receives server folding ranges; only imports default on.
+        "foldImportsByDefault":stored.fold_imports_by_default.unwrap_or(true),
+        "foldMethodsByDefault":stored.fold_methods_by_default.unwrap_or(false),
+        "foldNestedTypesByDefault":stored.fold_nested_types_by_default.unwrap_or(false),
+        "foldTypesInFunctionsByDefault":stored.fold_types_in_functions_by_default.unwrap_or(false),
         "rainbowLightColors":effective_palette(stored.rainbow_light_colors.as_ref(), LIGHT_RAINBOW_COLORS, "light", &mut on_fallback),
         "rainbowDarkColors":effective_palette(stored.rainbow_dark_colors.as_ref(), DARK_RAINBOW_COLORS, "dark", &mut on_fallback)
     }))
@@ -154,6 +164,10 @@ mod tests {
         assert_eq!(value["autoSaveDelayMilliseconds"], 1500);
         assert_eq!(value["rainbowBrackets"], false);
         assert_eq!(value["rainbowVariables"], false);
+        assert_eq!(value["foldImportsByDefault"], true);
+        assert_eq!(value["foldMethodsByDefault"], false);
+        assert_eq!(value["foldNestedTypesByDefault"], false);
+        assert_eq!(value["foldTypesInFunctionsByDefault"], false);
         assert_eq!(value["rainbowLightColors"], json!(LIGHT_RAINBOW_COLORS));
         assert_eq!(value["rainbowDarkColors"], json!(DARK_RAINBOW_COLORS));
     }
@@ -169,6 +183,20 @@ mod tests {
             assert_eq!(value["rainbowIndentGuides"], true);
             assert_eq!(value["rainbowIndentGuidesEffective"], indent_guides);
         }
+    }
+
+    #[test]
+    fn default_folding_choices_are_kept_independently() {
+        let value = resolve_command(json!({
+            "foldImportsByDefault": false,
+            "foldMethodsByDefault": true,
+            "foldTypesInFunctionsByDefault": true,
+        }))
+        .unwrap();
+        assert_eq!(value["foldImportsByDefault"], false);
+        assert_eq!(value["foldMethodsByDefault"], true);
+        assert_eq!(value["foldNestedTypesByDefault"], false);
+        assert_eq!(value["foldTypesInFunctionsByDefault"], true);
     }
 
     #[test]

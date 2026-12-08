@@ -1,4 +1,5 @@
-//! `editor.*` commands: workbench state, group layout, text edits, find, navigation and preferences.
+//! `editor.*` commands: workbench state, group layout, text edits, find, navigation, preferences
+//! and default folding.
 
 use super::{plugin_response, rules_response};
 use crate::protocol::{CoreError, CoreResponse, EditorCommand, ErrorCode};
@@ -72,6 +73,11 @@ pub(super) fn dispatch(
                 }
             })
         }),
+        EditorCommand::FoldingDefaultCollapsed => plugin_response(
+            id,
+            payload,
+            lithe_editor::default_folding::default_collapsed_command,
+        ),
         EditorCommand::FileTypeMappingsNormalize => plugin_response(
             id,
             payload,

@@ -800,6 +800,7 @@ or removing a command fails until the table changes in the same commit.
 | `editor.renderDocComment` | Parse one confirmed documentation comment slice (Javadoc-HTML, Markdown-HTML, or HTML) into bounded native document IR |
 | `editor.renderHoverDoc` | Parse one hover payload (`plaintext` or Markdown with embedded HTML) into bounded native document IR |
 | `editor.preferences.resolve` | Resolve persisted editor presentation preferences |
+| `editor.folding.defaultCollapsed` | Pick the server folding ranges a newly opened document collapses by default, from range kinds and the document symbol tree |
 | `editor.fileTypeMappings.normalize` | Validate and normalize global and project file type mappings alongside built-in mappings |
 | `editor.fileTypeMappings.resolve` | Resolve the mapped language identifier for one file path across project, global, and built-in rules |
 | `editor.rainbowBrackets` | Match bounded structural bracket tokens and assign their nesting depths |
@@ -9112,13 +9113,17 @@ addition, with no public plugin method, protocol or SDK version change.
 `renderDocComments`, `renderDocCommentsInReadOnly`,
 `indentGuides`, `rainbowIndentGuides`,
 `cursorStyle` (`line`, `block`, `underline`), `cursorBlink`, `autoSaveDelayMilliseconds`,
-`rainbowBrackets`, `rainbowVariables`, `rainbowLightColors` and
-`rainbowDarkColors`.
+`rainbowBrackets`, `rainbowVariables`, `rainbowLightColors`,
+`rainbowDarkColors`, `foldImportsByDefault`, `foldMethodsByDefault`,
+`foldNestedTypesByDefault` and `foldTypesInFunctionsByDefault`.
 It returns actual values and minimum/maximum delay. Defaults by field:
 `lineNumbers: true`, `whitespace: false`, `indentGuides: true`,
 `rainbowIndentGuides: false`, `inlayHints: true`, `cursorStyle: "line"`,
-`cursorBlink: true`, `autoSaveDelayMilliseconds: 1500`, `rainbowBrackets: false`
-and `rainbowVariables: false`. Unknown styles resolve to line and delay clamps
+`cursorBlink: true`, `autoSaveDelayMilliseconds: 1500`, `rainbowBrackets: false`,
+`rainbowVariables: false`, `foldImportsByDefault: true`,
+`foldMethodsByDefault: false`, `foldNestedTypesByDefault: false` and
+`foldTypesInFunctionsByDefault: false`. The four folding fields are the
+categories `editor.folding.defaultCollapsed` collapses when a document opens. Unknown styles resolve to line and delay clamps
 to 250–60,000 ms. Unknown stored fields are ignored so a newer client's
 preferences do not discard known choices when read by an older client.
 The result returns both choices independently and adds `rainbowIndentGuidesEffective`,
@@ -9131,6 +9136,44 @@ the default palette for that theme, independently of the other theme.
 An explicitly malformed palette records the WARN catalog fact
 `editor.preferences.palette_fallback_selected`, with only `palette: light|dark`
 and `reason: invalid_palette`; absence uses the normal default without a warning.
+
+`editor.folding.defaultCollapsed` picks the folding ranges a newly opened document
+collapses by default. The payload is `{ranges, symbols?, preferences, visibleLines?}`:
+`ranges` are the language server's or plugin's folding ranges
+(`{startLine, endLine, kind?}`, zero-based lines; other fields such as `collapsedText`
+are ignored), `symbols` is its document symbol tree (`{kind, range:{start,end}, children?}`
+with zero-based `{line, utf16Column}` positions and an exclusive end; other fields are
+ignored) or `null`, `preferences` holds the four effective `fold*ByDefault` booleans from
+`editor.preferences.resolve` (all required, no other fields), and `visibleLines` lists
+zero-based lines that must stay visible, such as caret and selection-anchor lines. Unknown
+top-level fields are rejected. It returns `{folds:[{startLine, endLine}]}`: ranges copied
+from the request, ordered by `startLine`, at most one per start line (the longest when two
+picks share one). Only standard LSP data is used: the folding range `kind` and the
+`SymbolKind` tree; no source text is read and no language is special-cased.
+
+- Imports: ranges whose `kind` is `imports`.
+- Methods: Method (6), Constructor (9) and Function (12) symbols.
+- Nested types: Class (5), Interface (11), Enum (10) and Struct (23) symbols whose nearest
+  type or function ancestor is a type. Other symbols, such as namespaces and fields, are
+  transparent. A top-level type is never collapsed.
+- Types in functions: the same type kinds whose nearest type or function ancestor is a
+  method or function, which covers anonymous and local classes.
+
+A symbol owns the outermost range, ignoring `comment` and `imports` ranges, that starts at
+or after the symbol's first line and before its last line, and ends on its last line or
+the line before it (servers differ on whether the closing line folds). An earlier start
+wins; on a tie the range ending on the last line wins. An exclusive end at column zero puts
+the symbol's last line on the previous line. A symbol with no such range, or with a
+reversed range, is skipped without an error; its children are still classified. A range
+spanning one line is never picked. A collapsed range hides the lines after its first line
+through its last, so a range that would hide a visible line is skipped, while a visible
+first line does not prevent the fold. The host applies the result once, when a document
+first receives server or plugin folding ranges, and passes the ranges and symbols as
+reported, without filtering them. Requests are limited to 50,000 ranges, 50,000 symbols
+counted through every nesting level (only when a symbol category is enabled) and 10,000
+visible lines; larger or malformed requests return `invalid_request`. Shared vectors:
+`rust/fixtures/editor/default-folding-v1.json` (JSON dispatcher tests). This is an
+internal desktop command, with no public plugin method, protocol or SDK version change.
 
 `editor.fileTypeMappings.normalize` accepts optional `global` and `project` arrays of
 `{pattern, languageID}` entries plus optional `knownLanguageIDs`. It normalizes path

@@ -1,5 +1,6 @@
 //! The `editor.*` commands through the JSON dispatcher: shared fixtures for
-//! navigation input, text edit plans, navigation history and rainbow coloring.
+//! navigation input, text edit plans, navigation history, rainbow coloring and
+//! default folding.
 
 use serde_json::{json, Value};
 
@@ -48,7 +49,7 @@ fn rainbow_brackets_match_shared_fixture() {
         fixture["maxBrackets"],
         lithe_editor::rainbow_brackets::MAX_BRACKETS
     );
-    assert_rainbow_fixture(&fixture);
+    assert_command_fixture(&fixture);
 }
 
 #[test]
@@ -65,13 +66,50 @@ fn rainbow_variables_match_shared_fixture() {
         fixture["maxNameBytes"],
         lithe_editor::rainbow_variables::MAX_NAME_BYTES
     );
-    assert_rainbow_fixture(&fixture);
+    assert_command_fixture(&fixture);
 }
 
-fn assert_rainbow_fixture(fixture: &Value) {
+#[test]
+fn default_folding_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/default-folding-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxRanges"],
+        lithe_editor::default_folding::MAX_RANGES
+    );
+    assert_eq!(
+        fixture["maxSymbols"],
+        lithe_editor::default_folding::MAX_SYMBOLS
+    );
+    assert_eq!(
+        fixture["maxVisibleLines"],
+        lithe_editor::default_folding::MAX_VISIBLE_LINES
+    );
+    assert_command_fixture(&fixture);
+}
+
+/// Runs each case of a `{command, cases:[{payload, expected|expectedError}]}`
+/// fixture through the JSON dispatcher. A case naming a `document` starts from
+/// that entry of the fixture's `documents` (without its description), and its
+/// own payload fields replace the document's.
+fn assert_command_fixture(fixture: &Value) {
     for case in fixture["cases"].as_array().unwrap() {
+        let payload = match case["document"].as_str() {
+            Some(name) => {
+                let mut document = fixture["documents"][name].clone();
+                let fields = document.as_object_mut().unwrap();
+                fields.remove("description");
+                for (key, value) in case["payload"].as_object().unwrap() {
+                    fields.insert(key.clone(), value.clone());
+                }
+                document
+            }
+            None => case["payload"].clone(),
+        };
         let response: Value = serde_json::from_str(&crate::execute_json(
-            &json!({"command": fixture["command"], "payload": case["payload"]}).to_string(),
+            &json!({"command": fixture["command"], "payload": payload}).to_string(),
         ))
         .unwrap();
         if let Some(code) = case.get("expectedError") {

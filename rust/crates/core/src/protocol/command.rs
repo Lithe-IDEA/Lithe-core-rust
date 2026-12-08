@@ -933,6 +933,10 @@ pub enum EditorCommand {
     RenderHoverDoc,
     /// Resolves persisted editor presentation preferences (`editor.preferences.resolve`).
     PreferencesResolve,
+    /// Picks the server folding ranges a newly opened document collapses by
+    /// default, from range kinds and the document symbol tree
+    /// (`editor.folding.defaultCollapsed`).
+    FoldingDefaultCollapsed,
     /// Validates and normalizes global and project file type mappings (`editor.fileTypeMappings.normalize`).
     FileTypeMappingsNormalize,
     /// Resolves the mapped language identifier for one file path (`editor.fileTypeMappings.resolve`).
@@ -1940,6 +1944,9 @@ impl CoreCommand {
             "editor.renderDocComment" => Some(Self::Editor(EditorCommand::RenderDocComment)),
             "editor.renderHoverDoc" => Some(Self::Editor(EditorCommand::RenderHoverDoc)),
             "editor.preferences.resolve" => Some(Self::Editor(EditorCommand::PreferencesResolve)),
+            "editor.folding.defaultCollapsed" => {
+                Some(Self::Editor(EditorCommand::FoldingDefaultCollapsed))
+            }
             "editor.fileTypeMappings.normalize" => {
                 Some(Self::Editor(EditorCommand::FileTypeMappingsNormalize))
             }
