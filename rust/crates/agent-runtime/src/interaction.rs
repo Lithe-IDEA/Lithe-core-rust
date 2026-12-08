@@ -553,17 +553,94 @@ pub(crate) fn respond_question(runtime: &Arc<Runtime>, payload: Value) -> Result
     Ok(json!({"turn":turn}))
 }
 
+/// Refuses a running-turn input unless the backend can take one now for the
+/// turn the user saw. Both a typed and a promoted queued input use this check.
+pub(crate) fn check_steer(
+    state: &crate::events::TurnState,
+    expected_turn: Option<u64>,
+) -> Result<(), CoreError> {
+    if !state.interaction.capabilities.steering
+        || state.interaction.stopping
+        || state.interaction.steering.is_some()
+    {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.steeringUnavailable",
+            "The agent cannot take a running-turn input now.",
+        ));
+    }
+    if expected_turn.is_none() || expected_turn != state.active_turn {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.turnChanged",
+            "The active turn changed; send this as a new prompt or queue it.",
+        ));
+    }
+    Ok(())
+}
+
+/// Reserves the recovery slot before delivery so a rejection always returns
+/// the content to the host draft, then records the input as awaiting the CLI.
+pub(crate) fn steer(
+    runtime: &Runtime,
+    session: &LiveSession,
+    state: &mut crate::events::TurnState,
+    input: Arc<Input>,
+) -> Result<(), CoreError> {
+    if !runtime.live.queue.reserve_input(&session.id, &input) {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.interactionBusy",
+            "Restore pending rejected inputs before sending another running-turn input.",
+        ));
+    }
+    if let Err(error) = send_prompt(session, &input, "steer", None) {
+        runtime.live.queue.release_input(&session.id, &input.id);
+        return Err(error);
+    }
+    state.interaction.steering = Some(input);
+    Ok(())
+}
+
+/// `agents.updateQueue`: one user change to a queued input, then an optional
+/// resume. Order changes happen under the turn lock, so a dispatch racing the
+/// request either sees the new order or makes the input `inputNotQueued`.
 pub(crate) fn update_queue(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
+    struct Move {
+        input: String,
+        to: usize,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Request {
         session: String,
         #[serde(default)]
         remove: Option<String>,
+        #[serde(default, rename = "move")]
+        relocate: Option<Move>,
+        #[serde(default)]
+        steer: Option<String>,
+        #[serde(default)]
+        expected_turn: Option<u64>,
         #[serde(default)]
         resume: bool,
     }
     let request: Request = crate::decode(payload)?;
+    let changes = usize::from(request.remove.is_some())
+        + usize::from(request.relocate.is_some())
+        + usize::from(request.steer.is_some());
+    if changes > 1
+        || (request.steer.is_some() && request.resume)
+        || (request.steer.is_none() && request.expected_turn.is_some())
+    {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "agents.invalidQueueUpdate",
+            "Change one queued input at a time; steer cannot resume and only steer takes expectedTurn.",
+        ));
+    }
     require_user(|| live::user_action_required("change the queue of"))?;
     let session = runtime.live.session(&request.session)?;
     let mut state = session.lock_turns();
@@ -574,8 +651,8 @@ pub(crate) fn update_queue(runtime: &Arc<Runtime>, payload: Value) -> Result<Val
             "Wait for the current turn to stop.",
         ));
     }
-    if let Some(id) = request.remove {
-        let at = state
+    let queued = |state: &crate::events::TurnState, id: &str| {
+        state
             .interaction
             .queue
             .iter()
@@ -586,7 +663,24 @@ pub(crate) fn update_queue(runtime: &Arc<Runtime>, payload: Value) -> Result<Val
                     "agents.inputNotQueued",
                     "This input is no longer queued.",
                 )
-            })?;
+            })
+    };
+    if let Some(id) = request.remove {
+        let at = queued(&state, &id)?;
+        state.interaction.queue.remove(at);
+    }
+    if let Some(relocate) = request.relocate {
+        let at = queued(&state, &relocate.input)?;
+        let input = state.interaction.queue.remove(at).expect("queued input");
+        let to = relocate.to.min(state.interaction.queue.len());
+        state.interaction.queue.insert(to, input);
+    }
+    if let Some(id) = request.steer {
+        let at = queued(&state, &id)?;
+        check_steer(&state, request.expected_turn)?;
+        let mut input = (*state.interaction.queue[at]).clone();
+        input.turn = state.active_turn.unwrap_or(0);
+        steer(runtime, &session, &mut state, Arc::new(input))?;
         state.interaction.queue.remove(at);
     }
     if request.resume {

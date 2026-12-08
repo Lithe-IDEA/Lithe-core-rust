@@ -3833,7 +3833,7 @@ feature, without the function IDs.
 | `agents.start` | `{pluginID, agentID, cwd, toolPath, rootURI?, resume?, workspaceTrusted, environment}` | `{session, mode: "native"}` |
 | `agents.prompt` | `{session, text, attachments?, mode?, expectedTurn?}` | `{turn}` for `send`; `{turn, input}` for `steer` or `queue` (a queued `turn` is provisional until dispatch) |
 | `agents.cancel` | `{session}` | `{turn}` |
-| `agents.updateQueue` | `{session, remove?, resume?}` | `{}` |
+| `agents.updateQueue` | `{session, remove?, move?: {input, to}, steer?, expectedTurn?, resume?}` | `{}` |
 | `agents.respondQuestion` | `{session, request, answers?, cancelled?}` | `{turn}` |
 | `agents.respondPermission` | `{session, permission, option}` | `{turn}` |
 | `agents.setConfigOption` | `{session, option, value}` | `{}` |
@@ -3904,10 +3904,18 @@ feature, without the function IDs.
   dispatched (`agents.queueFull`). Queued content is in memory only.
   An idle, unpaused queue dispatches immediately; each completed turn
   dispatches its next entry. Failed, refused, limited or cancelled turns
-  pause it and retain the remaining entries. `agents.updateQueue` removes
-  one queued `input` by `remove` (`agents.inputNotQueued` if it already
-  left the queue) and/or clears the pause with `resume: true`. The actual
-  turn number is assigned at dispatch, never by the provisional queue result.
+  pause it and retain the remaining entries. `agents.updateQueue` changes
+  at most one queued input, then clears the pause when `resume: true`:
+  `remove` drops it; `move: {input, to}` puts it at zero-based position
+  `to` of the queue without it, and a `to` past the end means last;
+  `steer` with the exact `expectedTurn` takes it out of the queue and sends
+  it to the active turn under the rules of `mode: "steer"`, keeping its
+  `input` ID, so a refusal leaves it queued and a CLI rejection returns it
+  to the draft. An input that already left the queue is
+  `agents.inputNotQueued`. Two changes in one request, `steer` with
+  `resume`, or `expectedTurn` without `steer` is
+  `agents.invalidQueueUpdate`. The actual turn number is assigned at
+  dispatch, never by the provisional queue result.
 - `agents.cancel` is idempotent for the current turn: it marks `stopping`
   and pauses the queue before delivery. The turn ends only on a real
   `turnEnded` or session exit. Even a racing `completed` result cannot

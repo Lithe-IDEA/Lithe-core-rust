@@ -49,7 +49,7 @@
 
 Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮，`queue` 排到下一轮，`steer` 携带 `expectedTurn` 补充当前轮。插件先根据 CLI 的真实能力报告 `interactionCapabilities`；没有报告的能力默认关闭。立即补充必须等 CLI 确认后报告 `inputResolved`，拒绝时由 Core 把原输入交回宿主草稿，不把一次普通写入当作接收成功。
 
-队列是 Core 内存中的 FIFO，最多 8 条、正文、附件元数据与非空引用的序列化内容合计 4 MiB。成功结束自动推进，失败或停止保留并暂停；用户用 `agents.updateQueue` 移除或继续。`agents.cancel` 先进入 stopping，等真实 `turnEnded`，停止与完成竞争时仍保持队列暂停。宿主直接显示 Core 的 `interactionState`，不在界面维护第二套可用性规则。
+队列是 Core 内存中的 FIFO，最多 8 条、正文、附件元数据与非空引用的序列化内容合计 4 MiB。成功结束自动推进，失败或停止保留并暂停；用户用 `agents.updateQueue` 移除、调整顺序（`move`）、把一条排队输入立即补充给当前轮（`steer`，需带 `expectedTurn`，被拒时仍留在队列），或继续暂停的队列。`agents.cancel` 先进入 stopping，等真实 `turnEnded`，停止与完成竞争时仍保持队列暂停。宿主直接显示 Core 的 `interactionState`，不在界面维护第二套可用性规则。
 
 支持提问的插件用 `questionRequested` 报告普通文本问题及不透明选项 ID，最多 8 批、每批 8 题、每题 16 选项。`agents.respondQuestion` 校验单选、多选、允许的文字及取消操作，然后通过 `didAnswerQuestion` 发给插件。四语 SDK 在处理器真正交付后报告 `questionAnswered`，失败保留请求和用户草稿供重试；插件不要重复确认。秘密输入不得转成普通文本提问。
 
@@ -359,7 +359,7 @@ to the host draft.
 
 Core's in-memory FIFO holds eight inputs and 4 MiB of text, attachment
 metadata and serialized nonempty references. Completed turns advance it; failure and stop pause and retain it.
-The user removes or resumes entries with `agents.updateQueue`. Cancel marks
+The user removes, moves (`move`) or promotes an entry to steer the active turn (`steer` with `expectedTurn`; a refusal leaves it queued), or resumes the queue, with `agents.updateQueue`. Cancel marks
 stopping until a real `turnEnded`; a racing completion cannot resume the
 queue. Hosts render Core's `interactionState` action flags.
 

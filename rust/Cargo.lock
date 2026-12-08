@@ -1232,7 +1232,9 @@ dependencies = [
 name = "lithe-core-rules"
 version = "0.1.0"
 dependencies = [
+ "lithe-document-uri",
  "lithe-platform",
+ "lithe-plugin-model",
  "serde",
  "serde_json",
  "unicode-normalization",

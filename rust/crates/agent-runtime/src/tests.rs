@@ -2714,6 +2714,106 @@ fn queued_inputs_follow_fifo_and_stop_pauses_even_a_completed_turn() {
 }
 
 #[test]
+fn queued_inputs_reorder_and_promote_to_steering_under_core_order() {
+    let harness = Harness::new("queue-reorder", ALL_GRANTS);
+    let session = harness.start();
+    harness.run("agents.prompt", json!({"session":session,"text":"first"}));
+    let queue = |text: &str| {
+        harness.run(
+            "agents.prompt",
+            json!({"session":session,"text":text,"mode":"queue"}),
+        )["input"]
+            .clone()
+    };
+    let (a, b, c) = (queue("a"), queue("b"), queue("c"));
+    let order = || {
+        harness.sessions()[0]["interaction"]["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    harness.run(
+        "agents.updateQueue",
+        json!({"session":session,"move":{"input":c,"to":0}}),
+    );
+    assert_eq!(order(), [c.clone(), a.clone(), b.clone()]);
+    // A position past the end means last, so a drop below the list needs no count.
+    harness.run(
+        "agents.updateQueue",
+        json!({"session":session,"move":{"input":a,"to":99}}),
+    );
+    assert_eq!(order(), [c.clone(), b.clone(), a.clone()]);
+    assert_eq!(
+        harness.refused(
+            "agents.updateQueue",
+            json!({"session":session,"move":{"input":"input-404","to":0}})
+        ),
+        "agents.inputNotQueued"
+    );
+    for invalid in [
+        json!({"session":session,"remove":a,"move":{"input":b,"to":0}}),
+        json!({"session":session,"steer":b,"expectedTurn":1,"resume":true}),
+        json!({"session":session,"remove":a,"expectedTurn":1}),
+    ] {
+        assert_eq!(
+            harness.refused("agents.updateQueue", invalid),
+            "agents.invalidQueueUpdate"
+        );
+    }
+    let promote = json!({"session":session,"steer":b,"expectedTurn":1});
+    assert_eq!(
+        harness.refused("agents.updateQueue", promote.clone()),
+        "agents.steeringUnavailable"
+    );
+    harness
+        .report(
+            &session,
+            json!([{"kind":"interactionCapabilities","steering":true}]),
+        )
+        .unwrap();
+    let mut stale = promote.clone();
+    stale["expectedTurn"] = json!(2);
+    assert_eq!(
+        harness.refused("agents.updateQueue", stale),
+        "agents.turnChanged"
+    );
+    assert_eq!(order(), [c.clone(), b.clone(), a.clone()]);
+    harness.run("agents.updateQueue", promote.clone());
+    let notice = harness
+        .link
+        .await_notice(AGENTS_DID_PROMPT, |p| p["mode"] == "steer");
+    assert_eq!(
+        (&notice["turn"], &notice["input"], &notice["text"]),
+        (&json!(1), &b, &json!("b"))
+    );
+    let state = &harness.sessions()[0]["interaction"];
+    assert_eq!(state["steering"]["id"], b);
+    assert_eq!(order(), [c.clone(), a.clone()]);
+    assert_eq!(
+        harness.refused(
+            "agents.updateQueue",
+            json!({"session":session,"steer":a,"expectedTurn":1})
+        ),
+        "agents.steeringUnavailable"
+    );
+    harness
+        .report(
+            &session,
+            json!([
+                {"kind":"inputResolved","turn":1,"input":b,"accepted":true},
+                {"kind":"turnEnded","turn":1,"reason":"completed"}
+            ]),
+        )
+        .unwrap();
+    harness
+        .link
+        .await_notice(AGENTS_DID_PROMPT, |p| p["turn"] == 2 && p["text"] == "c");
+    assert_eq!(order(), [a]);
+}
+
+#[test]
 fn steering_requires_capability_and_expected_turn_and_retains_rejected_content() {
     let mut harness = Harness::new("steering", ALL_GRANTS);
     let session = harness.start();

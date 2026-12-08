@@ -1223,25 +1223,8 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
             ));
         }
     }
-    if mode == "steer"
-        && (!state.interaction.capabilities.steering
-            || state.interaction.stopping
-            || state.interaction.steering.is_some())
-    {
-        return Err(refusal(
-            ErrorCode::InvalidRequest,
-            "agents.steeringUnavailable",
-            "The agent cannot take a running-turn input now.",
-        ));
-    }
-    if mode == "steer"
-        && (request.expected_turn.is_none() || request.expected_turn != state.active_turn)
-    {
-        return Err(refusal(
-            ErrorCode::InvalidRequest,
-            "agents.turnChanged",
-            "The active turn changed; send this as a new prompt or queue it.",
-        ));
+    if mode == "steer" {
+        crate::interaction::check_steer(&state, request.expected_turn)?;
     }
     if mode == "send" && (state.active_turn.is_some() || !state.interaction.queue.is_empty()) {
         return Err(refusal(
@@ -1287,36 +1270,20 @@ pub(crate) fn prompt(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Co
     if mode == "queue" {
         state.interaction.queue.push_back(input.clone());
         crate::interaction::advance(runtime, &session, &mut state);
+    } else if mode == "steer" {
+        crate::interaction::steer(runtime, &session, &mut state, input.clone())?;
     } else {
-        if mode == "steer" && !runtime.live.queue.reserve_input(&session.id, &input) {
-            return Err(refusal(
-                ErrorCode::InvalidRequest,
-                "agents.interactionBusy",
-                "Restore pending rejected inputs before sending another running-turn input.",
-            ));
-        }
-        if let Err(error) =
-            crate::interaction::send_prompt(&session, &input, mode, (mode == "send").then_some(ack))
-        {
-            if mode == "steer" {
-                runtime.live.queue.release_input(&session.id, &input.id);
-            }
-            return Err(error);
-        }
-        if mode == "steer" {
-            state.interaction.steering = Some(input.clone());
-        } else {
-            state.interaction.paused = false;
-            state.start_turn();
-            runtime.live.queue.project_input(
-                &session.id,
-                || json!({"kind":"promptDispatched","turn":turn,"content":&*input}),
-            );
-            runtime
-                .live
-                .queue
-                .push(&session.id, json!({"kind":"turnStarted", "turn":turn}));
-        }
+        crate::interaction::send_prompt(&session, &input, mode, Some(ack))?;
+        state.interaction.paused = false;
+        state.start_turn();
+        runtime.live.queue.project_input(
+            &session.id,
+            || json!({"kind":"promptDispatched","turn":turn,"content":&*input}),
+        );
+        runtime
+            .live
+            .queue
+            .push(&session.id, json!({"kind":"turnStarted", "turn":turn}));
     }
     crate::interaction::publish(runtime, &session, &state);
     drop(state);
