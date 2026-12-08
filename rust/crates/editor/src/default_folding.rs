@@ -132,7 +132,8 @@ enum Context {
 ///
 /// A symbol's range is the outermost non-comment, non-import folding range that
 /// starts inside the symbol before its last line and ends on its last line or
-/// the line before it (servers differ on whether the closing line is folded). A
+/// the line before it (servers differ on whether the closing line is folded), and
+/// that does not lie wholly inside one of the symbol's children. A
 /// range that would hide a visible line is skipped; its first line stays shown,
 /// so a visible first line does not prevent the fold.
 pub fn default_collapsed_command(payload: Value) -> Result<Value, CoreError> {
@@ -206,7 +207,7 @@ pub fn default_collapsed_command(payload: Value) -> Result<Value, CoreError> {
                 false
             };
             if wanted {
-                folds.extend(structural.outermost(&symbol.range));
+                folds.extend(structural.outermost(symbol));
             }
             let child_context = if is_function {
                 Context::InFunction
@@ -265,8 +266,23 @@ impl StructuralRanges {
     /// The outermost range that starts in `[first, last)` of the symbol and ends
     /// on its last line or the line before. An earlier first line wins; on a tie,
     /// the range ending on the last line wins.
-    fn outermost(&self, range: &SymbolRange) -> Option<Fold> {
-        let (first, last) = symbol_lines(range)?;
+    ///
+    /// A range that lies wholly inside one of the symbol's children belongs to
+    /// that child, so a class whose server gave it no range of its own does not
+    /// take the range of its last method. Checking the direct children is enough:
+    /// a range inside a deeper descendant is inside one of them too. For each end
+    /// line only the earliest-starting range is a candidate; when a child holds
+    /// it, every later-starting range with the same end is inside that child too.
+    fn outermost(&self, symbol: &Symbol) -> Option<Fold> {
+        let (first, last) = symbol_lines(&symbol.range)?;
+        let children = symbol.children.as_deref().unwrap_or_default();
+        let inside_a_child = |fold: &Fold| {
+            children.iter().any(|child| {
+                symbol_lines(&child.range).is_some_and(|(child_first, child_last)| {
+                    child_first <= fold.start_line && fold.end_line <= child_last
+                })
+            })
+        };
         [Some(last), last.checked_sub(1)]
             .into_iter()
             .flatten()
@@ -277,6 +293,7 @@ impl StructuralRanges {
                 self.0
                     .get(index)
                     .filter(|fold| fold.end_line == end_line && fold.start_line < last)
+                    .filter(|fold| !inside_a_child(fold))
                     .copied()
             })
             .min_by_key(|fold| fold.start_line)

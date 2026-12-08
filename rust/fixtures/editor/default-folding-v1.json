@@ -450,6 +450,76 @@
       }
     },
     {
+      "name": "a-childs-range-is-not-the-parents",
+      "description": "A range that lies wholly inside a child symbol belongs to that child: a nested class without a range of its own does not take its last method's range, even though that range ends on the line before the class's last line.",
+      "payload": {
+        "ranges": [{"startLine": 15, "endLine": 19}],
+        "symbols": [
+          {
+            "name": "Outer",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 22, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "Inner",
+                "kind": 5,
+                "range": {"start": {"line": 10, "utf16Column": 0}, "end": {"line": 20, "utf16Column": 1}},
+                "children": [
+                  {
+                    "name": "last",
+                    "kind": 6,
+                    "range": {"start": {"line": 15, "utf16Column": 0}, "end": {"line": 19, "utf16Column": 1}}
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": []}
+    },
+    {
+      "name": "a-childs-range-still-folds-for-the-child",
+      "description": "The same range folds when the child's own category is on.",
+      "payload": {
+        "ranges": [{"startLine": 15, "endLine": 19}],
+        "symbols": [
+          {
+            "name": "Outer",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 22, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "Inner",
+                "kind": 5,
+                "range": {"start": {"line": 10, "utf16Column": 0}, "end": {"line": 20, "utf16Column": 1}},
+                "children": [
+                  {
+                    "name": "last",
+                    "kind": 6,
+                    "range": {"start": {"line": 15, "utf16Column": 0}, "end": {"line": 19, "utf16Column": 1}}
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 15, "endLine": 19}]}
+    },
+    {
       "name": "shared-first-line-keeps-longest",
       "description": "Two picked ranges starting on one line collapse as one: the longest.",
       "payload": {

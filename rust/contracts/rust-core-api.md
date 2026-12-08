@@ -9162,7 +9162,9 @@ picks share one). Only standard LSP data is used: the folding range `kind` and t
 A symbol owns the outermost range, ignoring `comment` and `imports` ranges, that starts at
 or after the symbol's first line and before its last line, and ends on its last line or
 the line before it (servers differ on whether the closing line folds). An earlier start
-wins; on a tie the range ending on the last line wins. An exclusive end at column zero puts
+wins; on a tie the range ending on the last line wins. A range that lies wholly inside one
+of the symbol's children belongs to that child, so a class whose server reported no range for
+it does not take the range of its last method. An exclusive end at column zero puts
 the symbol's last line on the previous line. A symbol with no such range, or with a
 reversed range, is skipped without an error; its children are still classified. A range
 spanning one line is never picked. A collapsed range hides the lines after its first line
