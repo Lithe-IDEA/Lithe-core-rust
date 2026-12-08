@@ -46,6 +46,40 @@
         "--version"
       ],
       "action": "version"
+    },
+    {
+      "args": [
+        "lithe://plugins/dev.lithe.test.sample/"
+      ],
+      "action": "link",
+      "handOff": true,
+      "pluginID": "dev.lithe.test.sample"
+    },
+    {
+      "args": [
+        "--cli",
+        "lithe://plugins/dev.lithe.test.sample"
+      ],
+      "action": "link",
+      "detach": true,
+      "pluginID": "dev.lithe.test.sample"
+    },
+    {
+      "args": [
+        "file:///work/A%20B/notes.md"
+      ],
+      "action": "open",
+      "handOff": true,
+      "path": "/work/A B/notes.md"
+    },
+    {
+      "args": [
+        "--",
+        "lithe://plugins/dev.lithe.test.sample"
+      ],
+      "action": "open",
+      "handOff": true,
+      "path": "lithe://plugins/dev.lithe.test.sample"
     }
   ],
   "targets": [

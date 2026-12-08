@@ -9,4 +9,6 @@ description = "Pure synchronous rules linked into Lithe Core"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 unicode-normalization = "0.1"
+lithe-document-uri = { path = "../document-uri" }
 lithe-platform = { path = "../platform" }
+lithe-plugin-model = { path = "../plugin-model" }

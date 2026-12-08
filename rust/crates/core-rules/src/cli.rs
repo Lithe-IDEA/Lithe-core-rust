@@ -24,7 +24,7 @@ struct LaunchRequest {
     args: Vec<String>,
 }
 
-/// Resolves help, version, a single path and the leading launch markers.
+/// Resolves help, version, a single path or link and the leading launch markers.
 ///
 /// Markers are recognized only in this order, before the path: `--cli` (the
 /// managed launcher's process, which only starts a detached GUI child), then
@@ -32,6 +32,11 @@ struct LaunchRequest {
 /// the copy already running on the same user data instead of opening a second
 /// workbench beside it; `--new-window` launches, and the launcher process
 /// itself, keep their own process.
+///
+/// Without `--`, an argument with the `lithe:` scheme is a link and one with the
+/// `file:` scheme names a local path: Windows and Linux start the program with
+/// the link as its argument, and a Linux desktop entry that opens both links and
+/// documents passes the documents as `file://` URLs.
 pub fn plan_launch_json(payload: Value) -> Result<Value, RuleError> {
     let request: LaunchRequest =
         serde_json::from_value(payload).map_err(|_| invalid("Invalid CLI arguments"))?;
@@ -47,21 +52,71 @@ pub fn plan_launch_json(payload: Value) -> Result<Value, RuleError> {
     let detach = take_marker(&mut args, "--cli");
     let new_window = take_marker(&mut args, "--new-window");
     let literal = take_marker(&mut args, "--");
-    let (action, path) = match args {
-        [] => ("welcome", ""),
-        [arg] if !literal && (arg == "--help" || arg == "-h") => ("help", ""),
-        [arg] if !literal && (arg == "--version" || arg == "-v") => ("version", ""),
-        [arg] if !arg.is_empty() && (literal || !arg.starts_with('-')) => ("open", arg.as_str()),
+    let (action, path, link) = match args {
+        [] => ("welcome", String::new(), Value::Null),
+        [arg] if !literal && (arg == "--help" || arg == "-h") => {
+            ("help", String::new(), Value::Null)
+        }
+        [arg] if !literal && (arg == "--version" || arg == "-v") => {
+            ("version", String::new(), Value::Null)
+        }
+        [arg] if !literal && has_scheme(arg, "lithe") => ("link", String::new(), lithe_link(arg)?),
+        [arg] if !literal && has_scheme(arg, "file") => ("open", file_link_path(arg)?, Value::Null),
+        [arg] if !arg.is_empty() && (literal || !arg.starts_with('-')) => {
+            ("open", arg.clone(), Value::Null)
+        }
         _ => return Err(invalid("Expected one file or folder path")),
     };
-    let hand_off = !detach && !new_window && matches!(action, "welcome" | "open");
-    Ok(json!({
+    let hand_off = !detach && !new_window && matches!(action, "welcome" | "open" | "link");
+    let mut plan = json!({
         "action": action,
         "path": path,
         "detach": detach,
         "newWindow": new_window,
         "handOff": hand_off,
-    }))
+    });
+    if !link.is_null() {
+        plan["link"] = link;
+    }
+    Ok(plan)
+}
+
+/// Whether `arg` begins with `scheme:`, comparing the scheme without regard to ASCII case.
+fn has_scheme(arg: &str, scheme: &str) -> bool {
+    arg.get(..scheme.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+        && arg.as_bytes().get(scheme.len()) == Some(&b':')
+}
+
+/// The page a `lithe:` link opens. The only form is `lithe://plugins/<plugin ID>`,
+/// with an optional trailing `/`; `href` is its canonical spelling, which the host
+/// hands to the running copy. A link only shows the plugin's marketplace listing:
+/// installing it stays an explicit action there.
+fn lithe_link(arg: &str) -> Result<Value, RuleError> {
+    let unsupported = || invalid("Unsupported Lithe link");
+    let rest = arg["lithe:".len()..]
+        .strip_prefix("//")
+        .ok_or_else(unsupported)?;
+    let (host, id) = rest.split_once('/').ok_or_else(unsupported)?;
+    let id = id.strip_suffix('/').unwrap_or(id);
+    if !host.eq_ignore_ascii_case("plugins") || !lithe_plugin_model::is_plugin_id(id) {
+        return Err(unsupported());
+    }
+    Ok(json!({"kind": "plugin", "pluginID": id, "href": format!("lithe://plugins/{id}")}))
+}
+
+/// The native path a `file://` URL names, decoded as document URIs are; the host
+/// still observes whether it is a file or a directory.
+fn file_link_path(arg: &str) -> Result<String, RuleError> {
+    Some(arg)
+        .filter(|arg| {
+            arg["file:".len()..]
+                .strip_prefix("//")
+                .is_some_and(|rest| !rest.is_empty())
+        })
+        .and_then(lithe_document_uri::file_path_for_uri)
+        .filter(|path| !path.is_empty() && !path.contains('\0'))
+        .ok_or_else(|| invalid("Invalid file link"))
 }
 
 /// Drops `marker` from the front of `args` and reports whether it was there.
@@ -320,6 +375,73 @@ mod tests {
         // Markers are positional: after `--` the marker is the path itself.
         assert_eq!(plan(&["--", "--new-window"])["path"], "--new-window");
         assert!(plan_launch_json(json!({"args": ["--new-window", "--cli", "x"]})).is_err());
+    }
+
+    /// `lithe://plugins/<id>` names one plugin's marketplace listing and hands
+    /// off like a window launch; anything else in the `lithe:` scheme is refused
+    /// instead of being opened as a relative path.
+    #[test]
+    fn plugin_links_resolve_to_a_marketplace_listing() {
+        let plan = |args: &[&str]| plan_launch_json(json!({ "args": args }));
+        for spelling in [
+            "lithe://plugins/dev.lithe.test.sample",
+            "LITHE://Plugins/dev.lithe.test.sample/",
+        ] {
+            let link = plan(&[spelling]).unwrap();
+            assert_eq!(link["action"], "link");
+            assert_eq!(link["path"], "");
+            assert_eq!(link["handOff"], true);
+            assert_eq!(link["link"]["kind"], "plugin");
+            assert_eq!(link["link"]["pluginID"], "dev.lithe.test.sample");
+            assert_eq!(
+                link["link"]["href"],
+                "lithe://plugins/dev.lithe.test.sample"
+            );
+        }
+        // The launcher process starts the GUI child with the same link.
+        let launcher = plan(&["--cli", "lithe://plugins/dev.lithe.test.sample"]).unwrap();
+        assert_eq!(launcher["detach"], true);
+        assert_eq!(launcher["handOff"], false);
+        assert_eq!(launcher["link"]["pluginID"], "dev.lithe.test.sample");
+        for refused in [
+            "lithe:plugins/dev.lithe.test.sample",
+            "lithe://plugins/",
+            "lithe://plugins/Dev.Lithe.Test",
+            "lithe://plugins/dev.lithe.test/extra",
+            "lithe://plugins/dev.lithe.test?install=1",
+            "lithe://plugins/dev.lithe.test#readme",
+            "lithe://settings/dev.lithe.test",
+            "lithe://plugins/..",
+        ] {
+            assert!(plan(&[refused]).is_err(), "{refused}");
+        }
+        // After `--` a name that looks like a link is a path.
+        let literal = plan(&["--", "lithe://plugins/dev.lithe.test.sample"]).unwrap();
+        assert_eq!(literal["action"], "open");
+        assert_eq!(literal["path"], "lithe://plugins/dev.lithe.test.sample");
+        assert!(literal.get("link").is_none());
+    }
+
+    /// A Linux desktop entry that also opens links passes documents as `file://`
+    /// URLs, so they decode to the native path the host observes.
+    #[test]
+    fn file_urls_open_the_native_path_they_name() {
+        let plan = |args: &[&str]| plan_launch_json(json!({ "args": args }));
+        let opened = plan(&["file:///work/A%20B/%E4%B8%AD.md"]).unwrap();
+        assert_eq!(opened["action"], "open");
+        assert_eq!(opened["path"], "/work/A B/中.md");
+        assert_eq!(opened["handOff"], true);
+        assert_eq!(
+            plan(&["FILE:///C:/work/x.txt"]).unwrap()["path"],
+            "C:/work/x.txt"
+        );
+        for refused in ["file:relative.txt", "file:///work/a%00b", "file://"] {
+            assert!(plan(&[refused]).is_err(), "{refused}");
+        }
+        assert_eq!(
+            plan(&["--", "file:///work/a"]).unwrap()["path"],
+            "file:///work/a"
+        );
     }
 
     #[test]

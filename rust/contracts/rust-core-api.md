@@ -9381,8 +9381,8 @@ directories explicitly observed as missing.
 ## CLI launch and standalone documents
 
 `application.cli.planLaunch` accepts `{args: string[]}` (at most four arguments,
-32768 bytes each). It returns `{action: "welcome"|"open"|"help"|"version", path,
-detach, newWindow, handOff}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
+32768 bytes each). It returns `{action: "welcome"|"open"|"link"|"help"|"version", path,
+detach, newWindow, handOff, link?}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
 `--help` and `-v` / `--version` are supported. The managed launcher prepends
 `--cli`, requesting a detached GUI child. Launch markers are recognized only
 before the path and only in the order `--cli`, `--new-window`, `--`.
@@ -9393,6 +9393,21 @@ the same user data, which shows its window and opens the path there, and starts
 its own workbench only when no copy answers. The detaching launcher, help and
 version never hand off. Invalid or ambiguous arguments fail
 with `invalid_request`, before a window or plugin service is created.
+
+Without `--`, an argument whose scheme (compared without ASCII case) is `lithe:`
+or `file:` is a URL, because Windows and Linux start the program with an opened
+link as its argument and a Linux desktop entry that also handles links passes
+documents as `file://` URLs. `file://<authority><path>` decodes, as document URIs
+do, to the native path an `open` plan carries; a `file:` URL without `//`, an
+empty one, or one that decodes to NUL fails. The only `lithe:` form is
+`lithe://plugins/<plugin ID>` with an optional trailing `/`; the host is compared
+without ASCII case and the plugin ID must use the manifest alphabet. It plans
+`action: "link"` with an empty path and `link: {kind: "plugin", pluginID, href}`,
+where `href` is the canonical `lithe://plugins/<plugin ID>` the host passes to a
+detached GUI child or the running copy. The host shows that plugin's marketplace
+listing; installing it remains an explicit, confirmed action there. Other hosts,
+queries, fragments and extra path segments fail. A link hands off like `welcome`
+and `open`. After `--`, both schemes are literal paths.
 
 `application.cli.openTarget` accepts the native observation `{kind: "file"|
 "directory"}` and returns `{mode: "file"|"project", plugins: boolean, commands: string[]}`.
