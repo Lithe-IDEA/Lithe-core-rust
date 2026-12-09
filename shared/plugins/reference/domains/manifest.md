@@ -77,7 +77,7 @@ Lithe 桌面端声明下列能力，版本都是 `0`：`backend`、`buildProvide
 | `onLanguage:<id>` | 项目里打开该语言的文档时启动语言服务器 |
 | `onRun:<id>` | 用户运行该语言的文件时激活运行提供者（桌面端未声明 `executionProviders`） |
 | `onTest:<id>` | 用户列出或运行测试时激活测试提供者（桌面端未声明 `executionProviders`） |
-| `onBuildSystem:<id>` | 构建系统第一次计划、建模或解码之前激活 |
+| `onBuildSystem:<id>` | 构建系统第一次计划、建模或解码之前激活；若插件同时声明了 `backend`，在受信任的本地非独立工作区里检测到该构建系统胜出实例时按需启动后端（旧版宿主不支持仅靠此事件激活后端，会以 `plugin.manifest.invalid` 拒绝） |
 | `onVcsRoot:<id>` | 工作区里检测到该 VCS 的根目录后启动 VCS 提供者 |
 | `onDebug:<id>` | 调试会话需要该适配器时启动 |
 | `onView:<window-id>`、`onCommand:<command-id>` | 打开工具窗口、执行命令时激活界面模块；后端命令的 `onCommand` 同时启动后端 |
@@ -189,7 +189,7 @@ Declaring a capability does not mean every feature of it is visible. What the de
 | `onLanguage:<id>` | Start the language server when a document of the language opens in a project |
 | `onRun:<id>` | Activate the run provider when the user runs a file of the language (the desktop host does not declare `executionProviders`) |
 | `onTest:<id>` | Activate the test provider when the user lists or runs tests (the desktop host does not declare `executionProviders`) |
-| `onBuildSystem:<id>` | Activate the build system before its first plan, model, or decode |
+| `onBuildSystem:<id>` | Activate the build system before its first plan, model, or decode; when the plugin also declares a `backend`, start it on demand in a trusted local non-standalone workspace once workspace detection matches a winning instance of that build system (pre-feature hosts reject a backend relying solely on this event with `plugin.manifest.invalid`) |
 | `onVcsRoot:<id>` | Start the VCS provider once a root of its VCS is detected |
 | `onDebug:<id>` | Start the debug adapter when a debug session needs it |
 | `onView:<window-id>`, `onCommand:<command-id>` | Activate the UI module when a tool window opens or a command runs; an `onCommand` for a backend command also starts the backend |

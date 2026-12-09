@@ -54,6 +54,19 @@ impl lithe_build::BuildManifest for DeclarativePluginManifest {
             })?;
         setting.executable_value(values.get(id))
     }
+
+    fn activates_backend_on_build_system(&self, build_system_id: &str) -> bool {
+        if self.backend.is_none() {
+            return false;
+        }
+        self.build_systems.iter().any(|system| {
+            system.id == build_system_id
+                && self
+                    .activation_events
+                    .iter()
+                    .any(|event| event == &lithe_build::activation_event(system))
+        })
+    }
 }
 
 impl lithe_debug::DebugManifest for DeclarativePluginManifest {

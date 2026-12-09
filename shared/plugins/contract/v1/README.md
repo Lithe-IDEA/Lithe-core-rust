@@ -1852,7 +1852,7 @@ Older hosts that do not advertise this capability reject
 | `onLanguage:<id>` | Start the language server when a document of the language opens in a project. |
 | `onRun:<id>` | Activate the run provider when the user runs a file of the language. |
 | `onTest:<id>` | Activate the test provider when the user lists or runs tests. |
-| `onBuildSystem:<id>` | Activate the build system before its first plan, model, or decode. |
+| `onBuildSystem:<id>` | Activate the build system before its first plan, model, or decode; when the plugin also declares a [`backend`](#backend-lifecycle-and-workspace-contexts), start the backend on demand once workspace build detection finds an instance of that build system. |
 | `onVcsRoot:<id>` | Start the VCS provider once a root of its VCS is detected in the workspace. |
 | `onDebug:<id>` | Start the debug adapter when a debug session needs it. |
 | `onWorkspaceOpen` | Start the [`backend`](#backend-lifecycle-and-workspace-contexts) process once a workspace is open. Optional, names no ID, refused without `backend`. |
@@ -3666,31 +3666,40 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
 - It may start without a page. It needs at least one way to start: a web
   tool window (first page call), a `ui.commands[]` entry
   (its `onCommand:<id>` also starts the backend), the `onWorkspaceOpen`
-  event, or a provider the host queries: a toolchain or keymap import
+  event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
   asks the backend for its command line, or an [agent](#agents) whose native
   sessions, session records or configuration files the backend serves
   (`onAgent:<id>`). A backend
-  with none of them is `plugin.manifest.invalid`.
+  with none of them is `plugin.manifest.invalid`. Pre-feature hosts that do not
+  yet support `onBuildSystem:<id>` backend activation reject a manifest whose
+  `backend` relies solely on `onBuildSystem:<id>` with `plugin.manifest.invalid`.
 - It is one process per plugin, shared by every open workspace and
   window, on the machine that runs Lithe, also for remote workspaces. No
   workspace is process state: each call names its workspace explicitly
   (a context, below), so `${workspaceStateDir}` is refused.
-- Starting on `onWorkspaceOpen` never delays opening the workspace. The host
+- Starting on `onWorkspaceOpen` or `onBuildSystem:<id>` never delays opening the workspace. The host
   starts such backends after the window is shown, one plugin at a time, and
   a backend that does not finish `initialize` within its initialize timeout
   is stopped and reported like any failed server start. A failed or
-  disabled backend never blocks the workspace.
+  disabled backend never blocks the workspace. Automatic `onBuildSystem:<id>`
+  backend activation applies only in a trusted local non-standalone workspace
+  once workspace detection matches a winning instance of the plugin's build
+  system (not in safe mode, standalone files, or remote workspaces); other
+  triggers (`onWorkspaceOpen`, pages, commands, and providers) retain their
+  existing workspace scope.
 - The `workspace.metadata` permission grants the
   [`workspace` host service](#workspace-contexts-and-capability-discovery).
   It reveals the open workspaces' names, root folders and IDs, their
   authority, and the plugin's per-workspace state directory; it reads no
   file content.
-- Activation is gated only by the plugin being installed, enabled, and
-  reviewed. A build operation that runs project code also needs a trusted
-  workspace (see [Workspace trust](#workspace-trust)); any other operation that
-  runs or changes something asks the user per operation, as the host's own
-  controls do.
+- For `onWorkspaceOpen`, pages, commands, and provider triggers, activation is
+  gated only by the plugin being installed, enabled, and reviewed; automatic
+  `onBuildSystem:<id>` backend activation additionally requires a trusted local
+  non-standalone workspace. A build operation that runs project code also needs
+  a trusted workspace (see [Workspace trust](#workspace-trust)); any other
+  operation that runs or changes something asks the user per operation, as the
+  host's own controls do.
 
 ## Agents
 

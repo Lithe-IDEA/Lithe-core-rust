@@ -10,9 +10,10 @@
 //! when the plugin is disabled, updated, or uninstalled.
 //!
 //! The process starts on the first call from one of the plugin's pages, when
-//! a workspace opens (`onWorkspaceOpen`), when one of the plugin's commands
-//! runs, or when a provider query or exported function needs it, so the
-//! manifest declares at least one of those triggers. Every workspace reaches
+//! a workspace opens (`onWorkspaceOpen`), when one of the plugin's build
+//! systems is detected (`onBuildSystem:<id>`), when one of the plugin's
+//! commands runs, or when a provider query or exported function needs it, so
+//! the manifest declares at least one of those triggers. Every workspace reaches
 //! the one process as an explicit context in each call, never as process
 //! state, so `${workspaceStateDir}` is refused; the per-workspace state
 //! directory travels in the context instead.
@@ -60,6 +61,9 @@ pub struct DeclarationContext<'a> {
     pub has_command: bool,
     /// Whether the manifest lists `onWorkspaceOpen`.
     pub activates_on_workspace_open: bool,
+    /// Whether the manifest declares a build system whose `onBuildSystem:<id>`
+    /// event activates the backend on demand when detected in a workspace.
+    pub activates_on_build_system: bool,
     /// A provider capability may start this backend for a host-owned query.
     pub provider_query_trigger: bool,
     /// The tool-definition IDs from `requiresTools`.
@@ -71,15 +75,17 @@ impl BackendDeclaration {
     /// role does not allow, and `${workspaceStateDir}`.
     pub fn validate(&self, context: &DeclarationContext<'_>) -> Validation<()> {
         // A backend nothing can start would never run: it needs a page, a
-        // command, a workspace event, or a provider query trigger.
+        // command, a workspace or build-system event, or a provider query
+        // trigger.
         if !context.has_web_window
             && !context.has_command
             && !context.activates_on_workspace_open
+            && !context.activates_on_build_system
             && !context.provider_query_trigger
         {
             return Err(invalid(
                 "backend",
-                "A plugin backend needs an admitted page, command, workspace or provider query trigger.",
+                "A plugin backend needs an admitted page, command, workspace, build-system or provider query trigger.",
             ));
         }
         self.process.validate(

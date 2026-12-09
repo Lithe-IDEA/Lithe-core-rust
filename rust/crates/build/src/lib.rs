@@ -82,4 +82,10 @@ pub trait BuildManifest: PluginManifest {
         id: &str,
         values: &BTreeMap<String, Value>,
     ) -> Validation<Option<String>>;
+
+    /// Whether the plugin declares a `backend` process activated when
+    /// `build_system_id` is detected in a workspace.
+    fn activates_backend_on_build_system(&self, _build_system_id: &str) -> bool {
+        false
+    }
 }

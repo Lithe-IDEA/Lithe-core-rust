@@ -1044,7 +1044,8 @@ fn detection_returns_empty_for_non_directory_and_missing_workspace_roots() {
                 "pluginIgnoredPaths": [{
                     "pluginID": "dev.lithe.fixture.build-static-file", "buildSystemID": "cargo",
                     "displayName": "Cargo", "patterns": ["snapshots/"]
-                }]
+                }],
+                "backendActivations": []
             }),
             "{}",
             root.display(),
@@ -4324,4 +4325,109 @@ fn detection_drops_linked_roots_that_escape_workspace_through_symlinks() {
     .expect("payload is well formed");
     assert_eq!(outcome["status"], "ok", "{outcome}");
     assert_eq!(instance_ids(&outcome["detection"]), Vec::<String>::new());
+}
+
+/// `build.detect` projects deduplicated backend activation targets from the
+/// winning instances it actually detected: plugins without a backend, plugins
+/// with no matching markers, and shadowed plugins are omitted, while multiple
+/// roots or multiple build systems of one plugin collapse into a single entry.
+#[test]
+fn detection_projects_deduplicated_backend_activations_from_winning_instances() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/build/detect-backend-activations-v1.json"
+    ))
+    .unwrap();
+    let plugins: Vec<Value> = fixture["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|manifest| json!({ "manifest": manifest }))
+        .collect();
+
+    // Empty workspace: no markers matched, so no backend activates.
+    let empty_ws = TemporaryWorkspace::new("build-backend-empty");
+    let empty_outcome = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": empty_ws.root(),
+        "plugins": plugins,
+    }))
+    .expect("payload is well formed");
+    assert_eq!(empty_outcome["status"], "ok", "{empty_outcome}");
+    assert_eq!(empty_outcome["detection"]["instances"], json!([]));
+    assert_eq!(empty_outcome["detection"]["backendActivations"], json!([]));
+
+    // No build plugins at all still emits an empty backendActivations list.
+    let no_owners = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": empty_ws.root(),
+        "plugins": [],
+    }))
+    .expect("payload is well formed");
+    assert_eq!(no_owners["status"], "ok", "{no_owners}");
+    assert_eq!(no_owners["detection"]["backendActivations"], json!([]));
+
+    // Workspace with multiple roots and multiple build systems deduplicates per plugin.
+    let workspace = TemporaryWorkspace::new("build-backend-populated");
+    for file in fixture["files"].as_array().unwrap() {
+        workspace.write(file.as_str().unwrap(), "");
+    }
+    let populated = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": plugins,
+    }))
+    .expect("payload is well formed");
+    assert_eq!(populated["status"], "ok", "{populated}");
+    assert_eq!(populated["detection"]["rejected"], json!([]));
+    assert_eq!(
+        populated["detection"]["backendActivations"],
+        fixture["expectedDetectedActivations"]
+    );
+
+    // Shadowed plugin with a backend must not appear when a higher-priority winner takes over.
+    let shadowed = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": [
+            { "manifest": fixture["plugins"][0] },
+            { "manifest": fixture["shadowingWinner"] },
+        ],
+    }))
+    .expect("payload is well formed");
+    assert_eq!(shadowed["status"], "ok", "{shadowed}");
+    assert_eq!(shadowed["detection"]["backendActivations"], json!([]));
+
+    // A manually linked root under an ignored directory activates its plugin's backend.
+    let linked_ws = TemporaryWorkspace::new("build-backend-linked");
+    linked_ws.write(".hidden/pom.xml", "");
+    let linked = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": linked_ws.root(),
+        "plugins": [{ "manifest": fixture["plugins"][0] }],
+        "linkedRoots": { "maven": [".hidden"] },
+    }))
+    .expect("payload is well formed");
+    assert_eq!(linked["status"], "ok", "{linked}");
+    assert_eq!(
+        linked["detection"]["backendActivations"],
+        json!([{
+            "index": 0,
+            "pluginID": "dev.lithe.fixture.build-backend-maven",
+            "buildSystemIDs": ["maven"]
+        }])
+    );
+
+    // Distinct request entries sharing a pluginID that win disjoint build systems
+    // preserve their own request index rather than merging into the first winner.
+    let dup_plugins: Vec<Value> = fixture["duplicatePluginVersions"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|manifest| json!({ "manifest": manifest }))
+        .collect();
+    let duplicates = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": dup_plugins,
+    }))
+    .expect("payload is well formed");
+    assert_eq!(duplicates["status"], "ok", "{duplicates}");
+    assert_eq!(
+        duplicates["detection"]["backendActivations"],
+        fixture["duplicatePluginVersions"]["expectedActivations"]
+    );
 }

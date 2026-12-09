@@ -65,6 +65,9 @@ struct Owner<'a> {
     position: usize,
     plugin_id: &'a str,
     declaration: &'a BuildSystemDeclaration,
+    /// Whether detecting an instance of this declaration should activate the
+    /// plugin's `backend` on demand.
+    activates_backend: bool,
 }
 
 fn model_source_name(source: Option<&ModelSource>) -> Value {
@@ -300,6 +303,7 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
                 position,
                 plugin_id: manifest.id(),
                 declaration,
+                activates_backend: manifest.activates_backend_on_build_system(&declaration.id),
             };
             let Some(current) = owners.get(declaration.id.as_str()) else {
                 owners.insert(&declaration.id, candidate);
@@ -339,6 +343,7 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
             "rejected": rejected,
             "shadowed": shadowed,
             "pluginIgnoredPaths": [],
+            "backendActivations": [],
         }));
     }
     let directories = scan_directory_root(&workspace.path, |root| {
@@ -349,6 +354,7 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
     let mut instances = Vec::new();
     let mut systems = Vec::new();
     let mut plugin_ignored_paths = Vec::new();
+    let mut backend_activations: BTreeMap<(&str, usize), BTreeSet<&str>> = BTreeMap::new();
     for owner in owners.values() {
         systems.push(json!({
             "pluginID": owner.plugin_id,
@@ -464,16 +470,33 @@ pub(crate) fn detect<M: BuildManifest>(request: DetectRequest) -> Validation<Val
                     }
                 }
                 instances.push(instance(owner, &workspace, &root, markers, &values, linked));
+                if owner.activates_backend {
+                    backend_activations
+                        .entry((owner.plugin_id, owner.index))
+                        .or_default()
+                        .insert(owner.declaration.id.as_str());
+                }
             }
         }
     }
     shadowed.sort_by_key(|entry| entry.to_string());
+    let backend_activations: Vec<Value> = backend_activations
+        .into_iter()
+        .map(|((plugin_id, index), build_system_ids)| {
+            json!({
+                "index": index,
+                "pluginID": plugin_id,
+                "buildSystemIDs": build_system_ids.into_iter().collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     Ok(json!({
         "instances": instances,
         "systems": systems,
         "rejected": rejected,
         "shadowed": shadowed,
         "pluginIgnoredPaths": plugin_ignored_paths,
+        "backendActivations": backend_activations,
     }))
 }
 

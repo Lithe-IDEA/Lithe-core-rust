@@ -347,6 +347,12 @@ impl DeclarativePluginManifest {
                     .activation_events
                     .iter()
                     .any(|event| event == lithe_plugin_backend::ON_WORKSPACE_OPEN),
+                activates_on_build_system: self.build_systems.iter().any(|system| {
+                    let event = lithe_build::activation_event(system);
+                    self.activation_events
+                        .iter()
+                        .any(|declared| declared == &event)
+                }),
                 // A language server the backend launches starts the backend
                 // when the host asks it for the server's command line; an
                 // exported function starts it when another plugin calls it.

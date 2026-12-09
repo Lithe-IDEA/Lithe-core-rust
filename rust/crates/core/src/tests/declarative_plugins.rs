@@ -1043,6 +1043,86 @@ fn workspace_backend_is_planned_with_its_version_and_workspace_service() {
     assert_eq!(hosted(json!({ "backend": [0] }))["status"], "ok");
 }
 
+/// A build-system plugin declaring `onBuildSystem:<id>` needs no page, command
+/// or `onWorkspaceOpen` to admit its `backend`: the host activates the backend
+/// on demand once workspace detection matches that build system.
+#[test]
+fn build_system_backend_is_accepted_without_workspace_open_event() {
+    let manifest = json!({
+        "schemaVersion": 0,
+        "id": "dev.lithe.fixture.build-backend",
+        "displayName": "Build Backend",
+        "version": "1.0.0",
+        "pluginAPIVersion": 0,
+        "requires": { "backend": 0, "buildSystems": 0 },
+        "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+        "permissions": ["backend.launch", "process.build", "workspace.metadata"],
+        "activationEvents": ["onBuildSystem:maven"],
+        "languages": [],
+        "buildSystems": [{
+            "id": "maven",
+            "displayName": "Maven",
+            "detection": { "markers": ["pom.xml"] },
+            "invocation": { "executables": [{ "kind": "command", "command": "mvn" }] }
+        }],
+        "backend": {
+            "launch": { "kind": "packaged", "path": "bin/backend" },
+            "arguments": ["--state", "${stateDir}"]
+        }
+    });
+    let outcome = validate(manifest.clone());
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+
+    let launch = language_server_launch_plan_command(json!({
+        "manifest": manifest.clone(),
+        "backend": true,
+        "request": {
+            "pluginDirectory": "/plugins/build-backend",
+            "stateDirectory": "/state/build-backend",
+            "architecture": "arm64"
+        },
+    }))
+    .expect("payload is well formed");
+    assert_eq!(launch["status"], "ok", "{launch}");
+    assert_eq!(
+        launch["plan"]["backend"],
+        json!({
+            "hostServices": ["lithe/host/workspace/getHostPaths", "workspace"],
+            "version": 0
+        })
+    );
+
+    let mut missing_event = manifest.clone();
+    missing_event["activationEvents"] = json!([]);
+    let rejected = validate(missing_event);
+    assert_eq!(rejected["status"], "rejected", "{rejected}");
+    assert_eq!(rejected["error"]["code"], "plugin.manifest.invalid");
+    assert_eq!(rejected["error"]["field"], "backend");
+
+    // Wrong onBuildSystem:<id> leaves the backend with no matching trigger.
+    let mut wrong_event = manifest.clone();
+    wrong_event["activationEvents"] = json!(["onBuildSystem:gradle"]);
+    let rejected_wrong = validate(wrong_event);
+    assert_eq!(rejected_wrong["status"], "rejected", "{rejected_wrong}");
+    assert_eq!(rejected_wrong["error"]["code"], "plugin.manifest.invalid");
+    assert_eq!(rejected_wrong["error"]["field"], "backend");
+
+    // Duplicate matching events follow the existing sorted_unique normalization policy.
+    let mut duplicate_event = manifest.clone();
+    duplicate_event["activationEvents"] = json!(["onBuildSystem:maven", "onBuildSystem:maven"]);
+    let normalized = validate(duplicate_event);
+    assert_eq!(normalized["status"], "ok", "{normalized}");
+
+    // A matching event plus an unmatched extra event still fails activation-event validation.
+    let mut extra_invalid_event = manifest;
+    extra_invalid_event["activationEvents"] =
+        json!(["onBuildSystem:maven", "onBuildSystem:gradle"]);
+    let rejected_extra = validate(extra_invalid_event);
+    assert_eq!(rejected_extra["status"], "rejected", "{rejected_extra}");
+    assert_eq!(rejected_extra["error"]["code"], "plugin.activation.invalid");
+    assert_eq!(rejected_extra["error"]["field"], "activationEvents");
+}
+
 /// `workspace.recentProjects.read` and `.write` are host-method permissions of
 /// the backend (plan API-05): the launch plan grants list, edit and setCapacity
 /// plus the message methods the confirmation flow uses, and the permissions
