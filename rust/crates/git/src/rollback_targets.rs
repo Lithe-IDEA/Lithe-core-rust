@@ -20,7 +20,8 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Change {
     /// Repository-relative path, the same path the change's row carries in the selection.
-    /// Unique within a request; a summarized untracked directory ends with `/`.
+    /// A summarized untracked directory ends with `/`. A path appears at most once staged and
+    /// once unstaged, as a staged deletion with its untracked copy after `git rm --cached`.
     path: String,
     /// True when the change has something staged in the real index.
     #[serde(default)]
@@ -56,7 +57,8 @@ fn invalid(message: &str) -> CoreError {
 /// trailing `/` of an untracked directory summary, stands for the changes inside it. A selection
 /// that covers none of `changes`, as when its rows went away or belong to another list, counts
 /// as no selection, and the scope is every change. The result is empty only when `changes` is.
-/// Two changes with one path are refused: the request must hold one repository's changes.
+/// Two staged or two unstaged changes with one path are refused: the request must hold one
+/// repository's changes.
 pub fn command(payload: Value) -> Result<Value, CoreError> {
     let request: Request = serde_json::from_value(payload).map_err(|error| {
         invalid("Invalid Git rollback target request").with_details(error.to_string())
@@ -67,17 +69,19 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
     if request.changes.iter().any(|change| change.path.is_empty()) {
         return Err(invalid("A rollback target change needs a path"));
     }
-    // Paths are repository-relative and the selection names rows by path alone, so two changes
-    // with one path (as from two repositories) could not be told apart and a click on one
-    // would roll back both. Such a request is refused rather than widened.
+    // One repository reports a path at most twice: a staged deletion and the untracked copy
+    // left on disk. Staged changes win before any row is matched, so the selection only ever
+    // looks at unstaged changes, whose paths are then unique. A second staged or unstaged change
+    // at one path (as from two repositories) could not be told apart from the first, and a
+    // click on one would roll back both, so such a request is refused rather than widened.
     let mut seen = HashSet::with_capacity(request.changes.len());
     if !request
         .changes
         .iter()
-        .all(|change| seen.insert(change.path.as_str()))
+        .all(|change| seen.insert((change.path.as_str(), change.staged)))
     {
         return Err(invalid(
-            "Rollback target changes must come from one repository, each path once",
+            "Rollback target changes must come from one repository: a path at most once staged and once unstaged",
         ));
     }
     request.selection.validate()?;

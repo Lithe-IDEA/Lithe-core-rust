@@ -1689,8 +1689,9 @@ not a content snapshot or an atomic transaction.
 
 `git.rollbackTargets` accepts `changes`, the active change list's changes of one
 repository in the order the host shows them (each `{ path, staged? }`: a nonempty
-repository-relative path, unique in the request, and whether the change has
-something staged in the real index), and an optional `selection`, the change list's row selection as
+repository-relative path and whether the change has something staged in the real
+index; a path appears at most once staged and once unstaged, as a staged deletion
+with the untracked copy `git rm --cached` leaves on disk), and an optional `selection`, the change list's row selection as
 `workspace.rowSelection.reduce` returns it. It returns `{ indices }`, the
 ascending positions in `changes` of the changes a toolbar rollback asks about.
 Staged changes win. Without them, the scope is the changes the selection covers:
@@ -1702,8 +1703,8 @@ selection, and the scope is every change; the result is empty only when
 `changes` is. Hosts present the changes at those positions for confirmation and
 plan the rollback with `git.rollbackPlan` or `git.rollbackPrepare`; nothing reads
 or changes a repository. Rows name changes by path alone, so a list that spans
-repositories is sent one repository at a time: an empty or repeated path, more
-than 2^20 changes, the selection
+repositories is sent one repository at a time: an empty path, a path staged twice
+or unstaged twice, more than 2^20 changes, the selection
 errors of `workspace.rowSelection.reduce` and unknown fields return
 `invalid_request`. See `rust/fixtures/git/rollback-targets-v1.json`.
 
