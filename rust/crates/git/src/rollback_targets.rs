@@ -3,11 +3,12 @@
 //! The toolbar rollback has no clicked row of its own, so its scope comes from what the user
 //! already chose: the changes staged in the real index first, then the rows of the change
 //! list's multi-selection, then every change of the list. Hosts send the active list's changes
-//! in the order they show them and the row selection they keep, and present the changes at the
-//! returned positions in the rollback confirmation. Nothing reads or changes a repository.
+//! of one repository in the order they show them and the row selection they keep, and present
+//! the changes at the returned positions in the rollback confirmation. Nothing reads or changes
+//! a repository.
 //! Fixtures live in `rust/fixtures/git/rollback-targets-v1.json`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_row_selection::{ancestors, targets, Selection, MAX_ROWS};
@@ -19,6 +20,7 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Change {
     /// Repository-relative path, the same path the change's row carries in the selection.
+    /// Unique within a request; a summarized untracked directory ends with `/`.
     path: String,
     /// True when the change has something staged in the real index.
     #[serde(default)]
@@ -50,10 +52,11 @@ fn invalid(message: &str) -> CoreError {
 ///
 /// Staged changes win: the commit checkboxes are the real index and say what the user put in
 /// scope. Without them, the changes the selection covers are the scope: the batch targets when
-/// rows are marked, else the selected row; a selected or marked folder stands for the changes
-/// inside it. A selection that covers none of `changes`, as when its rows went away or belong
-/// to another list, counts as no selection, and the scope is every change. The result is empty
-/// only when `changes` is.
+/// rows are marked, else the selected row; a selected or marked folder, with or without the
+/// trailing `/` of an untracked directory summary, stands for the changes inside it. A selection
+/// that covers none of `changes`, as when its rows went away or belong to another list, counts
+/// as no selection, and the scope is every change. The result is empty only when `changes` is.
+/// Two changes with one path are refused: the request must hold one repository's changes.
 pub fn command(payload: Value) -> Result<Value, CoreError> {
     let request: Request = serde_json::from_value(payload).map_err(|error| {
         invalid("Invalid Git rollback target request").with_details(error.to_string())
@@ -63,6 +66,19 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
     }
     if request.changes.iter().any(|change| change.path.is_empty()) {
         return Err(invalid("A rollback target change needs a path"));
+    }
+    // Paths are repository-relative and the selection names rows by path alone, so two changes
+    // with one path (as from two repositories) could not be told apart and a click on one
+    // would roll back both. Such a request is refused rather than widened.
+    let mut seen = HashSet::with_capacity(request.changes.len());
+    if !request
+        .changes
+        .iter()
+        .all(|change| seen.insert(change.path.as_str()))
+    {
+        return Err(invalid(
+            "Rollback target changes must come from one repository, each path once",
+        ));
     }
     request.selection.validate()?;
     let positions = |keep: &dyn Fn(&Change) -> bool| -> Vec<usize> {
@@ -77,10 +93,17 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
     let mut indices = positions(&|change| change.staged);
     if indices.is_empty() {
         let chosen = chosen_paths(&request.selection);
+        // A summarized untracked directory's row ends with `/` ("src/"), while the paths above
+        // a change carry no trailing slash ("src"). The slashless form only covers the changes
+        // below it, never a change whose own path is "src", such as a deleted file of that name.
+        let folders: HashSet<&str> = chosen
+            .iter()
+            .filter_map(|path| path.strip_suffix('/'))
+            .collect();
         indices = positions(&|change| {
-            std::iter::once(change.path.as_str())
-                .chain(ancestors(&change.path))
-                .any(|path| chosen.contains(path))
+            chosen.contains(change.path.as_str())
+                || ancestors(&change.path)
+                    .any(|above| chosen.contains(above) || folders.contains(above))
         });
     }
     if indices.is_empty() {

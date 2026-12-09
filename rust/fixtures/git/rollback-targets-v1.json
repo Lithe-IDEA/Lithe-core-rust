@@ -57,6 +57,22 @@
       "indices": [0, 2]
     },
     {
+      "name": "a selected untracked directory summary covers the changes below it",
+      "request": {
+        "changes": [{ "path": "src/a.go" }, { "path": "README.md" }, { "path": "src/lib/b.go" }],
+        "selection": { "selected": "src/" }
+      },
+      "indices": [0, 2]
+    },
+    {
+      "name": "a summary's slashless form never matches a change of that exact path",
+      "request": {
+        "changes": [{ "path": "src" }, { "path": "src/a.go" }, { "path": "README.md" }],
+        "selection": { "marked": ["src/"] }
+      },
+      "indices": [1]
+    },
+    {
       "name": "an empty list stays empty",
       "request": { "changes": [], "selection": { "selected": "a.go" } },
       "indices": []
@@ -74,6 +90,13 @@
     {
       "name": "unknown change field",
       "request": { "changes": [{ "path": "a.go", "status": " M" }] }
+    },
+    {
+      "name": "one path twice, as from two repositories",
+      "request": {
+        "changes": [{ "path": "README.md" }, { "path": "README.md" }],
+        "selection": { "selected": "README.md" }
+      }
     },
     {
       "name": "missing changes",

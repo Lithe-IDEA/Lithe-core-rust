@@ -1687,20 +1687,23 @@ write. This status check cannot detect content changes that preserve the same
 status or lock out external Git clients between preparation and writes; it is
 not a content snapshot or an atomic transaction.
 
-`git.rollbackTargets` accepts `changes`, the active change list's changes in the
-order the host shows them (each `{ path, staged? }`: a nonempty
-repository-relative path and whether the change has something staged in the real
-index), and an optional `selection`, the change list's row selection as
+`git.rollbackTargets` accepts `changes`, the active change list's changes of one
+repository in the order the host shows them (each `{ path, staged? }`: a nonempty
+repository-relative path, unique in the request, and whether the change has
+something staged in the real index), and an optional `selection`, the change list's row selection as
 `workspace.rowSelection.reduce` returns it. It returns `{ indices }`, the
 ascending positions in `changes` of the changes a toolbar rollback asks about.
 Staged changes win. Without them, the scope is the changes the selection covers:
 its `targets` when rows are marked, else the selected row, where a selected or
-marked folder covers the changes inside it. A selection that covers none of
+marked folder covers the changes inside it, also when it is an untracked directory
+summary that ends with `/` (`src/` covers `src/a.go` but not a change at `src`). A selection that covers none of
 `changes`, because its rows went away or belong to another list, counts as no
 selection, and the scope is every change; the result is empty only when
 `changes` is. Hosts present the changes at those positions for confirmation and
 plan the rollback with `git.rollbackPlan` or `git.rollbackPrepare`; nothing reads
-or changes a repository. An empty path, more than 2^20 changes, the selection
+or changes a repository. Rows name changes by path alone, so a list that spans
+repositories is sent one repository at a time: an empty or repeated path, more
+than 2^20 changes, the selection
 errors of `workspace.rowSelection.reduce` and unknown fields return
 `invalid_request`. See `rust/fixtures/git/rollback-targets-v1.json`.
 
