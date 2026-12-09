@@ -1135,6 +1135,9 @@ pub enum GitCommand {
     RollbackPlan,
     /// Rechecks Git identities and plans rollback (`git.rollbackPrepare`).
     RollbackPrepare,
+    /// Picks the changes of the active change list a toolbar rollback asks about: staged
+    /// changes, else the row selection, else the whole list (`git.rollbackTargets`).
+    RollbackTargets,
     /// Prepares the real index for an explicit selected-file commit.
     PrepareCommitSelection,
     /// Reconciles missing selected additions after deletion.
@@ -2063,6 +2066,7 @@ impl CoreCommand {
             "git.write" => Some(Self::Git(GitCommand::Write)),
             "git.rollbackPlan" => Some(Self::Git(GitCommand::RollbackPlan)),
             "git.rollbackPrepare" => Some(Self::Git(GitCommand::RollbackPrepare)),
+            "git.rollbackTargets" => Some(Self::Git(GitCommand::RollbackTargets)),
             "git.prepareCommitSelection" => Some(Self::Git(GitCommand::PrepareCommitSelection)),
             "git.reconcileDeletedSelection" => {
                 Some(Self::Git(GitCommand::ReconcileDeletedSelection))

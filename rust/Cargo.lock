@@ -1346,6 +1346,7 @@ dependencies = [
  "lithe-protocol",
  "lithe-remote",
  "lithe-request-context",
+ "lithe-row-selection",
  "lithe-workspace",
  "rand",
  "regex",

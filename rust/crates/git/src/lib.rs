@@ -64,6 +64,7 @@ mod repository_colors;
 mod requests;
 mod rewrite;
 mod rollback;
+mod rollback_targets;
 mod setup;
 mod shelf;
 mod stash;
@@ -125,6 +126,7 @@ pub use rebase_session::{
 pub use reference_tree::command as reference_tree_command;
 pub use repository_colors::assign_command as repository_color_assignments_command;
 pub use rollback::{rollback_plan_command, rollback_prepare_command};
+pub use rollback_targets::command as rollback_targets_command;
 pub use shelf::shelf_command;
 pub use update_plan::command as update_plan_command;
 pub use workspace_repositories::{

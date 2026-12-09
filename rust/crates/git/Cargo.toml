@@ -21,6 +21,7 @@ lithe-platform = { path = "../platform" }
 lithe-protocol = { path = "../protocol" }
 lithe-remote = { path = "../remote", default-features = false, features = ["client"] }
 lithe-request-context = { path = "../request-context" }
+lithe-row-selection = { path = "../row-selection" }
 lithe-workspace = { path = "../workspace" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rand = "0.8"
