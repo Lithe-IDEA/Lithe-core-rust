@@ -18,7 +18,6 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
-| [#309](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/309)（待合入） | [@Yager-42](https://github.com/Yager-42) | API-05、API-29 | `backend` 0 / `buildSystems` 0 内的补充 | 允许声明了 `buildSystems` 与对应 `onBuildSystem:<id>` 的插件不依赖 `onWorkspaceOpen`、网页或命令即可通过 `backend` 清单校验，并在受信任的本地非独立工作区检测到该插件胜出构建系统的实例时按需启动后端（安全模式、单文件独立窗口和远程工作区不触发此路径；不支持此特性的旧版宿主会以 `plugin.manifest.invalid` 拒绝仅靠该事件激活的 `backend`）。`build.detect` 的回答新增 `detection.backendActivations`（`[{index, pluginID, buildSystemIDs}]`，按 `(pluginID, index)` 去重排序，只包含声明了 `backend` 且本次实际检出实例的胜出请求项，不含无后端、未检出或被高优先级覆盖的插件，同 `pluginID` 的不同请求项各自保留所属 `index`，没有时为 `[]`）。固定样例见 [`detect-backend-activations-v1.json`](../../../rust/fixtures/build/detect-backend-activations-v1.json)。关联 [1lck/Lithe-IDEA#2628](https://github.com/1lck/Lithe-IDEA/issues/2628)。没有新增清单字段、能力版本、宿主方法、通知、错误码或 SDK 代码变更。 |
 | [#307](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/307)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 宿主命令 `agents.updateQueue` 新增可选 `move: {input, to}`（按去掉该项后的从零位置调整排队顺序，超出末尾即放到最后）和 `steer` + `expectedTurn`（把一条排队输入按 `mode: "steer"` 的规则立即补充给当前轮，沿用原 `input` ID，被 Core 拒绝时仍留在队列，CLI 拒绝时交回草稿）。一次只改一项，组合非法时返回新错误 `agents.invalidQueueUpdate`。插件通知不变，没有提升 API、能力、清单或函数协议版本；旧 Core 严格拒绝新字段。 |
 | [#291](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/291)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 会话来源可声明 `parserVersion`。版本变化后，Core 重扫该来源的文件，中断后从已提交的游标继续。 |
 | [#290](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/290)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 宿主恢复配置支持断点重试。读取备份时声明可跳过失效项，用户恢复命令返回实际恢复数和跳过 ID，并清理本轮创建的空目录。 重试复用同一份历史。已恢复部分文件后遇到外部修改，返回 `agentProviders.restoreFailed`，剩余文件保留到下次确认。 |
@@ -249,6 +248,12 @@
 | — | `keymapImport/readChunk` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 
 ## 时间线（新的在上）
+
+### 2026-12-09
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#309](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/309) | [@Yager-42](https://github.com/Yager-42) | API-41、API-29 | `backend` 0 / `buildSystems` 0 内的补充 | 允许声明了 `buildSystems` 与对应 `onBuildSystem:<id>` 的插件不依赖 `onWorkspaceOpen`、网页或命令即可通过 `backend` 清单校验，并在受信任的本地非独立工作区检测到该插件胜出构建系统的实例时按需启动后端（安全模式、单文件独立窗口和远程工作区不触发此路径；不支持此特性的旧版宿主会以 `plugin.manifest.invalid` 拒绝仅靠该事件激活的 `backend`）。`build.detect` 的回答新增 `detection.backendActivations`（`[{index, pluginID, buildSystemIDs}]`，按 `(pluginID, index)` 去重排序，只包含声明了 `backend` 且本次实际检出实例的胜出请求项，不含无后端、未检出或被高优先级覆盖的插件，同 `pluginID` 的不同请求项各自保留所属 `index`，没有时为 `[]`）。固定样例见 [`detect-backend-activations-v1.json`](../../../rust/fixtures/build/detect-backend-activations-v1.json)。关联 [1lck/Lithe-IDEA#2628](https://github.com/1lck/Lithe-IDEA/issues/2628)。没有新增清单字段、能力版本、宿主方法、通知、错误码或 SDK 代码变更。 |
 
 ### 2026-12-08
 
