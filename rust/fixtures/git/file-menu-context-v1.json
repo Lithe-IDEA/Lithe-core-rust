@@ -1,0 +1,1113 @@
+{
+  "cases": [
+    {
+      "name": "clean tracked file",
+      "request": {
+        "path": "clean.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "clean.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": true,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "unstaged modified file",
+      "request": {
+        "path": "modified.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "modified.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "modified.txt",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged modified file",
+      "request": {
+        "path": "staged.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "staged.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "staged.txt",
+            "status": "M ",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "partially staged modified file",
+      "request": {
+        "path": "partial.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "partial.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "partial.txt",
+            "status": "MM",
+            "staged": true,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged added file",
+      "request": {
+        "path": "added.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "added.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "added.txt",
+            "status": "A ",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged added and worktree modified file",
+      "request": {
+        "path": "added-mod.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "added-mod.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "added-mod.txt",
+            "status": "AM",
+            "staged": true,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged added and worktree deleted file",
+      "request": {
+        "path": "added-del.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "added-del.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "added-del.txt",
+            "status": "AD",
+            "staged": true,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "intent to add file",
+      "request": {
+        "path": "intent.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "intent.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "intent.txt",
+            "status": " A",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged rename clean",
+      "request": {
+        "path": "rename-clean-dst.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "rename-clean-dst.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "rename-clean-dst.txt",
+            "originalPath": "rename-clean-src.txt",
+            "status": "R ",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged rename and worktree modified",
+      "request": {
+        "path": "rename-mod-dst.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "rename-mod-dst.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "rename-mod-dst.txt",
+            "originalPath": "rename-mod-src.txt",
+            "status": "RM",
+            "staged": true,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "staged rename and worktree deleted",
+      "request": {
+        "path": "rename-del-dst.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "rename-del-dst.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "rename-del-dst.txt",
+            "originalPath": "rename-del-src.txt",
+            "status": "RD",
+            "staged": true,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "git rm cached dual record selects staged deletion",
+      "request": {
+        "path": "dual.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "dual.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "dual.txt",
+            "status": "D ",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "shallow file inside summarized untracked directory",
+      "request": {
+        "path": "bulk/item-001.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "bulk/item-001.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "bulk/item-001.txt",
+            "status": "??",
+            "staged": false,
+            "worktree": false,
+            "untracked": true,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "deep file inside summarized untracked directory",
+      "request": {
+        "path": "bulk/a-sub/deep.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "bulk/a-sub/deep.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "bulk/a-sub/deep.txt",
+            "status": "??",
+            "staged": false,
+            "worktree": false,
+            "untracked": true,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "ignored file inside summarized untracked directory",
+      "request": {
+        "path": "bulk/a-skip.ignored",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "bulk/a-skip.ignored",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": true,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": false,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "prefix-sharing tracked sibling outside summarized directory",
+      "request": {
+        "path": "bulk-other/tracked.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "bulk-other/tracked.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": true,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "top-level ignored file",
+      "request": {
+        "path": "root.ignored",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "root.ignored",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": true,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": false,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "file inside ignored directory",
+      "request": {
+        "path": "ignored_dir/sub/inside.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "ignored_dir/sub/inside.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": true,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": false,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "force-tracked clean ignored file",
+      "request": {
+        "path": "force.ignored",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "force.ignored",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": true,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "force-tracked modified ignored file",
+      "request": {
+        "path": "force-mod.ignored",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "force-mod.ignored",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "force-mod.ignored",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "dirty submodule without commit change",
+      "request": {
+        "path": "submod",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "submod",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "submod",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "submodule": {
+              "commitChanged": false,
+              "trackedChanges": true,
+              "untrackedChanges": false
+            },
+            "canToggleStaging": false
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "special filename with leading double dots",
+      "request": {
+        "path": "..notes.go",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "..notes.go",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "..notes.go",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "special filename with glob brackets",
+      "request": {
+        "path": "CASE[1].go",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "CASE[1].go",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": true,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "special filename with leading dash",
+      "request": {
+        "path": "-leading.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "-leading.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "-leading.txt",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "missing file",
+      "request": {
+        "path": "missing.txt",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "missing.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": false,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "tracked directory path",
+      "request": {
+        "path": "bulk-other",
+        "forMenu": true
+      },
+      "expected": {
+        "path": "bulk-other",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": false,
+            "annotate": false,
+            "rollback": false
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage on modified file via root",
+      "request": {
+        "path": "modified.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": true,
+            "paths": [
+              "modified.txt"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "path": "modified.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "modified.txt",
+            "status": " M",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage on modified file via alias root",
+      "request": {
+        "path": "modified.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ALIAS",
+            "stage": true,
+            "paths": [
+              "modified.txt"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "path": "modified.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "modified.txt",
+            "status": " M",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending unstage on staged file",
+      "request": {
+        "path": "staged.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": false,
+            "paths": [
+              "staged.txt"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "path": "staged.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "staged.txt",
+            "status": "M ",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage then unstage queue on modified file",
+      "request": {
+        "path": "modified.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": true,
+            "paths": [
+              "modified.txt"
+            ]
+          },
+          {
+            "root": "$ROOT",
+            "stage": false,
+            "paths": [
+              "modified.txt"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "path": "modified.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "modified.txt",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage all on modified file",
+      "request": {
+        "path": "modified.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": true,
+            "all": true
+          }
+        ]
+      },
+      "expected": {
+        "path": "modified.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "modified.txt",
+            "status": " M",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage with summarized directory prefix on untracked file",
+      "request": {
+        "path": "bulk/item-001.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": true,
+            "paths": [
+              "bulk/"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "path": "bulk/item-001.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": false,
+          "ignored": false,
+          "change": {
+            "path": "bulk/item-001.txt",
+            "status": "??",
+            "staged": true,
+            "worktree": false,
+            "untracked": true,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": false,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage on staged rename matching originalPath",
+      "request": {
+        "path": "rename-mod-dst.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": true,
+            "paths": [
+              "rename-mod-src.txt"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "path": "rename-mod-dst.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "rename-mod-dst.txt",
+            "originalPath": "rename-mod-src.txt",
+            "status": "RM",
+            "staged": true,
+            "worktree": false,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": true,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage for other repository is ignored",
+      "request": {
+        "path": "modified.txt",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$OTHER",
+            "stage": true,
+            "all": true
+          }
+        ]
+      },
+      "expected": {
+        "path": "modified.txt",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "modified.txt",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "canToggleStaging": true
+          },
+          "actions": {
+            "stageAndCommit": true,
+            "stage": true,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    },
+    {
+      "name": "pending stage all does not mutate untoggleable dirty submodule",
+      "request": {
+        "path": "submod",
+        "forMenu": true,
+        "pendingStaging": [
+          {
+            "root": "$ROOT",
+            "stage": true,
+            "all": true
+          }
+        ]
+      },
+      "expected": {
+        "path": "submod",
+        "ownership": "git",
+        "menu": {
+          "tracked": true,
+          "ignored": false,
+          "change": {
+            "path": "submod",
+            "status": " M",
+            "staged": false,
+            "worktree": true,
+            "untracked": false,
+            "submodule": {
+              "commitChanged": false,
+              "trackedChanges": true,
+              "untrackedChanges": false
+            },
+            "canToggleStaging": false
+          },
+          "actions": {
+            "stageAndCommit": false,
+            "stage": false,
+            "unstage": false,
+            "showDiff": true,
+            "annotate": true,
+            "rollback": true
+          }
+        }
+      }
+    }
+  ]
+}

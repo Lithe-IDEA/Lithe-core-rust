@@ -327,10 +327,11 @@ pub(crate) fn capture_git_with_repository_setup(
     Ok((attempt.output, scope))
 }
 
-/// Feeds raw NUL-delimited index paths and an empty field confirming completion.
-pub(crate) fn observe_git_index_paths(
+/// Feeds raw NUL-delimited Git stdout and an empty field confirming completion.
+pub(crate) fn observe_git_nul_stdout(
     root: &str,
     arguments: &[String],
+    failure_message: &str,
     observe: IndexStdout<'_>,
 ) -> Result<(), CoreError> {
     let attempt = capture_git_attempt_at(
@@ -345,12 +346,19 @@ pub(crate) fn observe_git_index_paths(
     )?;
     lithe_protocol::cancellation::check()?;
     if attempt.output.exit_code != 0 {
-        return Err(
-            CoreError::new(ErrorCode::ProcessFailed, "Could not read the Git index")
-                .with_details(into_utf8_lossy(attempt.output.stderr)),
-        );
+        return Err(CoreError::new(ErrorCode::ProcessFailed, failure_message)
+            .with_details(into_utf8_lossy(attempt.output.stderr)));
     }
     Ok(())
+}
+
+/// Feeds raw NUL-delimited index paths and an empty field confirming completion.
+pub(crate) fn observe_git_index_paths(
+    root: &str,
+    arguments: &[String],
+    observe: IndexStdout<'_>,
+) -> Result<(), CoreError> {
+    observe_git_nul_stdout(root, arguments, "Could not read the Git index", observe)
 }
 
 pub(crate) fn capture_git_with_environment(
