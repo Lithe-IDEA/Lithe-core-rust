@@ -230,6 +230,41 @@ fn git_status_reports_the_branch_and_tracking_counts_of_each_checkout_state() {
     git(&repo.0, &["reset", "-q", "--hard", "HEAD~1"]);
     assert_eq!(status(&repo.0), (branch.clone(), 0, 1), "behind");
 
+    // For a HEAD detached at a tag, Git prints the counts of the branch the tag's name matches.
+    git(&repo.0, &["tag", &branch]);
+    let tag = format!("refs/tags/{branch}");
+    git(&repo.0, &["switch", "-q", "--detach", &tag]);
+    assert_eq!(
+        status(&repo.0),
+        ("detached".to_string(), 0, 0),
+        "detached at a tag"
+    );
+    git(&repo.0, &["switch", "-q", &branch]);
+    git(&repo.0, &["tag", "-d", &branch]);
+
+    // Git prints a branch named `(detached)` the way it prints a detached HEAD.
+    git(&repo.0, &["switch", "-qc", "(detached)"]);
+    let upstream = format!("origin/{branch}");
+    git(&repo.0, &["branch", "-q", "--set-upstream-to", &upstream]);
+    assert_eq!(
+        status(&repo.0),
+        ("(detached)".to_string(), 0, 1),
+        "branch named (detached)"
+    );
+    git(&repo.0, &["switch", "-q", &branch]);
+
+    // The original path of a rename is a record of its own, after the header records.
+    fs::write(repo.0.join("# branch.head release"), "header\n").unwrap();
+    git(&repo.0, &["add", "# branch.head release"]);
+    git(&repo.0, &["commit", "-qm", "header"]);
+    git(&repo.0, &["mv", "# branch.head release", "notes.txt"]);
+    assert_eq!(
+        status(&repo.0),
+        (branch.clone(), 1, 1),
+        "rename of a path that reads like a header"
+    );
+    git(&repo.0, &["commit", "-qm", "rename"]);
+
     git(&repo.0, &["checkout", "-q", "--detach", "HEAD"]);
     assert_eq!(status(&repo.0), ("detached".to_string(), 0, 0), "detached");
 
@@ -294,6 +329,19 @@ fn git_operation_state_lists_conflicts_from_the_index() {
     assert!(
         !subcommands.iter().any(|command| command == "status"),
         "{subcommands:?}"
+    );
+    // An inherited GIT_LITERAL_PATHSPECS would make Git read `:/` as a file name and list
+    // nothing; the listing turns the setting off for itself.
+    let listing = events
+        .iter()
+        .find(|e| e["type"] == "started" && e["arguments"].to_string().contains("\"ls-files\""))
+        .expect("an ls-files process");
+    assert!(
+        listing["arguments"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--no-literal-pathspecs")),
+        "{listing}"
     );
 }
 

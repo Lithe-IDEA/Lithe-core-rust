@@ -558,10 +558,12 @@ pub fn operation_state(
 
     // A conflicted path is one with unmerged stages in the index, so reading the index is
     // enough: a status would scan the whole working tree again after every status refresh.
-    // `:/` and `--full-name` keep the whole repository and its paths from a subdirectory root.
+    // `:/` and `--full-name` keep the whole repository and its paths from a subdirectory root;
+    // `--no-literal-pathspecs` keeps `:/` a pathspec when GIT_LITERAL_PATHSPECS is inherited.
     let unmerged = execute_git_readonly(
         &root,
         &[
+            "--no-literal-pathspecs".to_string(),
             "ls-files".to_string(),
             "--unmerged".to_string(),
             "-z".to_string(),
