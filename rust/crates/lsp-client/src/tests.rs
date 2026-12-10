@@ -64,6 +64,7 @@ fn client_core_initializes_and_applies_server_capabilities() {
         state: LspClientState::default(),
         root_uri: "file:///tmp/project".to_string(),
         process_id: Some(42),
+        locale: None,
         initialization_options: Some(json!({
             "ui.semanticTokens": true
         })),
@@ -222,6 +223,7 @@ fn client_core_does_not_initialize_without_valid_capabilities() {
             state: LspClientState::default(),
             root_uri: "file:///tmp/project".to_string(),
             process_id: None,
+            locale: None,
             initialization_options: None,
         })
         .unwrap();
@@ -2338,6 +2340,7 @@ fn inlay_hint_capabilities_track_independent_provider_registrations() {
             state: LspClientState::default(),
             root_uri: "file:///workspace".into(),
             process_id: None,
+            locale: None,
             initialization_options: None,
         })
         .unwrap();
@@ -2441,6 +2444,7 @@ fn client_editor_actions_signature_help_inlay_hints_and_apply_edit_match_fixture
         state: LspClientState::default(),
         root_uri: "file:///workspace".into(),
         process_id: None,
+        locale: None,
         initialization_options: None,
     })
     .unwrap();
@@ -2798,5 +2802,51 @@ fn workspace_apply_edit_rejects_stale_versions_and_malformed_text_before_forward
         );
         let wire: Value = serde_json::from_str(&response.messages[0]).unwrap();
         assert_eq!(wire["result"]["applied"], json!(false));
+    }
+}
+
+#[test]
+fn initialize_locale_matches_fixture_and_omits_unset_key() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/lsp/initialize-locale-v1.json"
+    ))
+    .unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    for plugin_owned in [false, true] {
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let input = case["input"].as_str().map(str::to_string);
+            let valid = case.get("valid").and_then(Value::as_bool).unwrap_or(true);
+            let result = client_initialize_for_plugin(
+                ClientInitializeRequest {
+                    state: LspClientState::default(),
+                    root_uri: "file:///workspace".into(),
+                    process_id: None,
+                    locale: input.clone(),
+                    initialization_options: None,
+                },
+                plugin_owned,
+            );
+            if !valid {
+                let err = result.expect_err(name);
+                assert!(matches!(err.code, ErrorCode::InvalidRequest), "{name}");
+                assert_eq!(err.details.as_deref(), Some("locale"), "{name}");
+                // Never echo raw caller input back in the redacted failure message.
+                assert!(err.message.contains("locale"), "{name}");
+                continue;
+            }
+            let initialized = result.expect(name);
+            let wire: Value = serde_json::from_str(&initialized.messages[0]).unwrap();
+            let params = wire["params"].as_object().expect("initialize params");
+            match case["expected"].as_str() {
+                Some(expected) => {
+                    assert_eq!(params.get("locale"), Some(&json!(expected)), "{name}")
+                }
+                None => assert!(
+                    !params.contains_key("locale"),
+                    "{name}: omitted/null locale must omit the wire key"
+                ),
+            }
+        }
     }
 }

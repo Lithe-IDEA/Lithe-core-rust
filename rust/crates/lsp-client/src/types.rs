@@ -287,6 +287,9 @@ pub struct ClientInitializeRequest {
     /// Host process ID; `None` sends `null`.
     #[serde(default)]
     pub process_id: Option<i64>,
+    /// Host UI language as a BCP 47 tag for LSP `initialize.locale`; omitted when absent.
+    #[serde(default)]
+    pub locale: Option<String>,
     /// Server-specific `initializationOptions`.
     #[serde(default)]
     pub initialization_options: Option<Value>,

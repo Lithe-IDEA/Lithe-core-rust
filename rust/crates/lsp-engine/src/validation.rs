@@ -40,6 +40,9 @@ pub(crate) fn validate_start_request(request: &StartServerRequest) -> Result<(),
     if !request.root_uri.contains("://") || request.root_uri.contains('\0') {
         return Err(invalid_field("rootUri"));
     }
+    if let Some(locale) = request.locale.as_deref() {
+        lithe_lsp_client::validate_locale(locale)?;
+    }
     Ok(())
 }
 

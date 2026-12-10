@@ -23,6 +23,7 @@ pub use lifecycle::*;
 pub(crate) use requests::*;
 pub(crate) use results::*;
 pub use server_messages::*;
+pub use validation::validate_locale;
 pub(crate) use validation::*;
 use workspace_edits::{parse_bounded_text_edit, parse_workspace_apply_edit, WorkspaceEdit};
 

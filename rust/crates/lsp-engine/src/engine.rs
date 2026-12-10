@@ -168,6 +168,7 @@ impl LspEngine {
                 },
                 root_uri: request.root_uri.clone(),
                 process_id: (!lithe_workspace::is_remote()).then_some(std::process::id() as i64),
+                locale: request.locale,
                 initialization_options: request.initialization_options,
             },
             request.plugin_id.is_some(),

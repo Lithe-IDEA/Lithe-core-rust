@@ -1,0 +1,42 @@
+{
+  "cases": [
+    { "name": "omitted", "input": null, "expected": null },
+    { "name": "english", "input": "en", "expected": "en" },
+    { "name": "simplified chinese script", "input": "zh-Hans", "expected": "zh-Hans" },
+    { "name": "simplified chinese script and region", "input": "zh-Hans-CN", "expected": "zh-Hans-CN" },
+    { "name": "extlang with script and region", "input": "zh-cmn-Hans-CN", "expected": "zh-cmn-Hans-CN" },
+    { "name": "region casing preserved", "input": "en-US", "expected": "en-US" },
+    { "name": "mixed case preserved verbatim", "input": "EN-us", "expected": "EN-us" },
+    { "name": "numeric UN M.49 region", "input": "es-419", "expected": "es-419" },
+    { "name": "variant subtag", "input": "de-CH-1996", "expected": "de-CH-1996" },
+    { "name": "unicode extension subtag", "input": "en-US-u-ca-gregory", "expected": "en-US-u-ca-gregory" },
+    { "name": "private use tag", "input": "x-custom-1", "expected": "x-custom-1" },
+    { "name": "irregular grandfathered tag", "input": "i-klingon", "expected": "i-klingon" },
+    {
+      "name": "exact 64-byte bound accepted",
+      "input": "en-US-x-12345678-12345678-12345678-12345678-12345678-12345678-12",
+      "expected": "en-US-x-12345678-12345678-12345678-12345678-12345678-12345678-12"
+    },
+    { "name": "empty string rejected", "input": "", "expected": null, "valid": false },
+    { "name": "whitespace only rejected", "input": "   ", "expected": null, "valid": false },
+    { "name": "surrounding whitespace rejected", "input": " zh-Hans ", "expected": null, "valid": false },
+    { "name": "underscore rejected", "input": "zh_CN", "expected": null, "valid": false },
+    { "name": "two-digit region rejected", "input": "en-00", "expected": null, "valid": false },
+    { "name": "trailing hyphen rejected", "input": "en-", "expected": null, "valid": false },
+    { "name": "leading hyphen rejected", "input": "-en", "expected": null, "valid": false },
+    { "name": "double hyphen rejected", "input": "en--US", "expected": null, "valid": false },
+    { "name": "single-char primary rejected", "input": "e", "expected": null, "valid": false },
+    { "name": "duplicate variant rejected", "input": "de-1996-1996", "expected": null, "valid": false },
+    { "name": "dangling extension singleton rejected", "input": "en-u", "expected": null, "valid": false },
+    { "name": "duplicate extension singleton rejected", "input": "en-u-ca-u-nu", "expected": null, "valid": false },
+    { "name": "dangling privateuse rejected", "input": "en-x", "expected": null, "valid": false },
+    { "name": "newline rejected", "input": "en\nUS", "expected": null, "valid": false },
+    { "name": "nul byte rejected", "input": "en\u0000US", "expected": null, "valid": false },
+    {
+      "name": "over 64 bytes rejected",
+      "input": "en-US-x-12345678-12345678-12345678-12345678-12345678-12345678-123",
+      "expected": null,
+      "valid": false
+    }
+  ]
+}

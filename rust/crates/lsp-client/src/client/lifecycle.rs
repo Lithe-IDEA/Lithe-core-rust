@@ -14,147 +14,153 @@ pub fn client_initialize_for_plugin(
     plugin_owned: bool,
 ) -> Result<LspClientResponse, CoreError> {
     validate_uri(&request.root_uri)?;
+    if let Some(locale) = request.locale.as_deref() {
+        validate_locale(locale)?;
+    }
     let workspace_name = workspace_name_from_uri(&request.root_uri);
     let mut state = request.state;
     let id = allocate_request(&mut state, "initialize");
-    let message = json_rpc_request(
-        &id,
-        "initialize",
-        json!({
-            "processId": request.process_id,
-            "clientInfo": {
-                "name": "Lithe",
-                "version": env!("CARGO_PKG_VERSION")
-            },
-            "rootUri": &request.root_uri,
-            "workspaceFolders": [{
-                "uri": &request.root_uri,
-                "name": workspace_name
-            }],
-            "capabilities": {
-                "textDocument": {
-                    "synchronization": { "didSave": true },
-                    "completion": {
-                        "dynamicRegistration": true,
-                        "contextSupport": true,
-                        "completionItem": {
-                            "snippetSupport": true,
-                            "documentationFormat": ["markdown", "plaintext"],
-                            // Some servers (Intelephense, for one) omit typed class and
-                            // namespace labels unless the client advertises labelDetailsSupport.
-                            "labelDetailsSupport": true,
-                            "resolveSupport": {
-                                "properties": [
-                                    "detail",
-                                    "documentation",
-                                    "textEdit",
-                                    "additionalTextEdits",
-                                    "labelDetails"
-                                ]
-                            }
-                        }
-                    },
-                    "hover": {
-                        "dynamicRegistration": true,
-                        "contentFormat": ["markdown", "plaintext"]
-                    },
-                    "signatureHelp": {
-                        "dynamicRegistration": true,
-                        "signatureInformation": {
-                            "documentationFormat": ["markdown", "plaintext"],
-                            "parameterInformation": {
-                                "labelOffsetSupport": true
-                            },
-                            "activeParameterSupport": true
-                        },
-                        "contextSupport": true
-                    },
-                    "definition": { "dynamicRegistration": true },
-                    "declaration": { "dynamicRegistration": true },
-                    "typeDefinition": { "dynamicRegistration": true },
-                    "implementation": { "dynamicRegistration": true },
-                    "references": { "dynamicRegistration": true },
-                    "documentHighlight": { "dynamicRegistration": true },
-                    "rename": { "dynamicRegistration": true },
-                    "formatting": { "dynamicRegistration": true },
-                    "rangeFormatting": { "dynamicRegistration": true },
-                    "documentSymbol": {
-                        "dynamicRegistration": true,
-                        "hierarchicalDocumentSymbolSupport": true
-                    },
-                    "inlayHint": {
-                        "dynamicRegistration": true,
+    let mut params = json!({
+        "processId": request.process_id,
+        "clientInfo": {
+            "name": "Lithe",
+            "version": env!("CARGO_PKG_VERSION")
+        },
+        "rootUri": &request.root_uri,
+        "workspaceFolders": [{
+            "uri": &request.root_uri,
+            "name": workspace_name
+        }],
+        "capabilities": {
+            "textDocument": {
+                "synchronization": { "didSave": true },
+                "completion": {
+                    "dynamicRegistration": true,
+                    "contextSupport": true,
+                    "completionItem": {
+                        "snippetSupport": true,
+                        "documentationFormat": ["markdown", "plaintext"],
+                        // Some servers (Intelephense, for one) omit typed class and
+                        // namespace labels unless the client advertises labelDetailsSupport.
+                        "labelDetailsSupport": true,
                         "resolveSupport": {
-                            "properties": ["tooltip", "textEdits"]
-                        }
-                    },
-                    "semanticTokens": {
-                        "dynamicRegistration": true,
-                        "requests": { "full": true, "range": false },
-                        "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
-                        "tokenModifiers": ["declaration", "definition", "readonly", "static", "deprecated", "abstract", "async", "modification", "documentation", "defaultLibrary"],
-                        "formats": ["relative"],
-                        "overlappingTokenSupport": false,
-                        "multilineTokenSupport": false
-                    },
-                    "foldingRange": {
-                        "dynamicRegistration": true,
-                        "lineFoldingOnly": false,
-                        "foldingRangeKind": {
-                            "valueSet": ["comment", "imports", "region"]
-                        },
-                        "foldingRange": {
-                            "collapsedText": true
-                        }
-                    },
-                    "codeLens": { "dynamicRegistration": true },
-                    "codeAction": {
-                        "dynamicRegistration": true,
-                        "resolveSupport": {
-                            "properties": ["edit", "command"]
-                        },
-                        "codeActionLiteralSupport": {
-                            "codeActionKind": {
-                                "valueSet": ["quickfix", "refactor", "source"]
-                            }
-                        }
-                    },
-                    "publishDiagnostics": {
-                        "versionSupport": true,
-                        "relatedInformation": true,
-                        "tagSupport": {
-                            "valueSet": [1, 2]
-                        }
-                    }
-                },
-                "workspace": {
-                    "semanticTokens": { "refreshSupport": true },
-                    "inlayHint": { "refreshSupport": true },
-                    "applyEdit": true,
-                    "configuration": true,
-                    "workspaceFolders": true,
-                    "workspaceEdit": {
-                        "documentChanges": true
-                    },
-                    "executeCommand": { "dynamicRegistration": true },
-                    "symbol": {
-                        "dynamicRegistration": true,
-                        "symbolKind": {
-                            "valueSet": [
-                                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
-                                14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26
+                            "properties": [
+                                "detail",
+                                "documentation",
+                                "textEdit",
+                                "additionalTextEdits",
+                                "labelDetails"
                             ]
                         }
                     }
                 },
-                "window": {
-                    "workDoneProgress": true
+                "hover": {
+                    "dynamicRegistration": true,
+                    "contentFormat": ["markdown", "plaintext"]
                 },
-                "experimental": experimental_capabilities(plugin_owned, &state.offered_toolchain_providers, &state.offered_keymap_import_providers)
+                "signatureHelp": {
+                    "dynamicRegistration": true,
+                    "signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": {
+                            "labelOffsetSupport": true
+                        },
+                        "activeParameterSupport": true
+                    },
+                    "contextSupport": true
+                },
+                "definition": { "dynamicRegistration": true },
+                "declaration": { "dynamicRegistration": true },
+                "typeDefinition": { "dynamicRegistration": true },
+                "implementation": { "dynamicRegistration": true },
+                "references": { "dynamicRegistration": true },
+                "documentHighlight": { "dynamicRegistration": true },
+                "rename": { "dynamicRegistration": true },
+                "formatting": { "dynamicRegistration": true },
+                "rangeFormatting": { "dynamicRegistration": true },
+                "documentSymbol": {
+                    "dynamicRegistration": true,
+                    "hierarchicalDocumentSymbolSupport": true
+                },
+                "inlayHint": {
+                    "dynamicRegistration": true,
+                    "resolveSupport": {
+                        "properties": ["tooltip", "textEdits"]
+                    }
+                },
+                "semanticTokens": {
+                    "dynamicRegistration": true,
+                    "requests": { "full": true, "range": false },
+                    "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
+                    "tokenModifiers": ["declaration", "definition", "readonly", "static", "deprecated", "abstract", "async", "modification", "documentation", "defaultLibrary"],
+                    "formats": ["relative"],
+                    "overlappingTokenSupport": false,
+                    "multilineTokenSupport": false
+                },
+                "foldingRange": {
+                    "dynamicRegistration": true,
+                    "lineFoldingOnly": false,
+                    "foldingRangeKind": {
+                        "valueSet": ["comment", "imports", "region"]
+                    },
+                    "foldingRange": {
+                        "collapsedText": true
+                    }
+                },
+                "codeLens": { "dynamicRegistration": true },
+                "codeAction": {
+                    "dynamicRegistration": true,
+                    "resolveSupport": {
+                        "properties": ["edit", "command"]
+                    },
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": {
+                            "valueSet": ["quickfix", "refactor", "source"]
+                        }
+                    }
+                },
+                "publishDiagnostics": {
+                    "versionSupport": true,
+                    "relatedInformation": true,
+                    "tagSupport": {
+                        "valueSet": [1, 2]
+                    }
+                }
             },
-            "initializationOptions": request.initialization_options
-        }),
-    )?;
+            "workspace": {
+                "semanticTokens": { "refreshSupport": true },
+                "inlayHint": { "refreshSupport": true },
+                "applyEdit": true,
+                "configuration": true,
+                "workspaceFolders": true,
+                "workspaceEdit": {
+                    "documentChanges": true
+                },
+                "executeCommand": { "dynamicRegistration": true },
+                "symbol": {
+                    "dynamicRegistration": true,
+                    "symbolKind": {
+                        "valueSet": [
+                            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+                            14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26
+                        ]
+                    }
+                }
+            },
+            "window": {
+                "workDoneProgress": true
+            },
+            "experimental": experimental_capabilities(plugin_owned, &state.offered_toolchain_providers, &state.offered_keymap_import_providers)
+        },
+        "initializationOptions": request.initialization_options
+    });
+    if let Some(locale) = request.locale.as_deref() {
+        params
+            .as_object_mut()
+            .expect("initialize params should be an object")
+            .insert("locale".into(), json!(locale));
+    }
+    let message = json_rpc_request(&id, "initialize", params)?;
     Ok(client_response(state, vec![message], Vec::new()))
 }
 

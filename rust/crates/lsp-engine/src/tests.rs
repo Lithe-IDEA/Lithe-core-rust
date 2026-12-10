@@ -30,6 +30,7 @@ pub(super) fn start_request(server: &ScriptedServer) -> StartServerRequest {
         environment: BTreeMap::new(),
         root_uri: "file:///workspace".to_string(),
         working_directory: "/workspace".to_string(),
+        locale: None,
         initialization_options: None,
         workspace_configuration: None,
         initialize_timeout_milliseconds: 10_000,
@@ -6565,4 +6566,106 @@ fn a_canonical_windows_root_loses_its_verbatim_prefix_only_when_that_is_safe() {
         ordinary_workspace_root(PathBuf::from("/work/repo"), Platform::Unix),
         "/work/repo"
     );
+}
+
+#[test]
+fn start_server_validates_and_forwards_initialize_locale() {
+    let omitted: StartServerRequest = serde_json::from_value(json!({
+        "providerId": "gopls",
+        "executablePath": "/usr/bin/scripted-server",
+        "rootUri": "file:///workspace",
+        "workingDirectory": "/workspace"
+    }))
+    .unwrap();
+    assert_eq!(omitted.locale, None);
+
+    let explicit_null: StartServerRequest = serde_json::from_value(json!({
+        "providerId": "gopls",
+        "executablePath": "/usr/bin/scripted-server",
+        "rootUri": "file:///workspace",
+        "workingDirectory": "/workspace",
+        "locale": null
+    }))
+    .unwrap();
+    assert_eq!(explicit_null.locale, None);
+
+    let non_string = serde_json::from_value::<StartServerRequest>(json!({
+        "providerId": "gopls",
+        "executablePath": "/usr/bin/scripted-server",
+        "rootUri": "file:///workspace",
+        "workingDirectory": "/workspace",
+        "locale": 123
+    }));
+    assert!(non_string.is_err());
+
+    for invalid in ["", "   ", "zh_CN", "en-00"] {
+        let server = ScriptedServer::new();
+        let engine = LspEngine::with_launcher(server.launcher());
+        let mut request = start_request(&server);
+        request.locale = Some(invalid.to_string());
+        let error = engine.start_server(request).unwrap_err();
+        assert!(
+            matches!(error.code, ErrorCode::InvalidRequest),
+            "{invalid:?}"
+        );
+        assert_eq!(error.details.as_deref(), Some("locale"), "{invalid:?}");
+        assert!(error.message.contains("locale"), "{invalid:?}");
+        assert!(
+            !server.was_launched(),
+            "invalid locale {invalid:?} must be rejected before spawning"
+        );
+    }
+
+    let cases = [
+        (SessionRole::LanguageServer, None, None, Some("zh-Hans")),
+        (SessionRole::LanguageServer, None, None, None),
+        (
+            SessionRole::Backend,
+            Some("dev.lithe.test.locale"),
+            None,
+            Some("en-US"),
+        ),
+        (
+            SessionRole::Build,
+            Some("dev.lithe.test.locale"),
+            None,
+            Some("zh-Hans-CN"),
+        ),
+        (SessionRole::Vcs, None, Some("git"), Some("en")),
+    ];
+    for (role, plugin_id, log_subject, locale) in cases {
+        let mut harness = Harness::start(|request| {
+            request.role = role;
+            request.plugin_id = plugin_id.map(str::to_string);
+            request.log_subject = log_subject.map(str::to_string);
+            request.locale = locale.map(str::to_string);
+        });
+        harness.server.complete_initialize(ready_capabilities());
+        harness.await_state(LspLifecycleState::Ready);
+        let init_msg = harness
+            .server
+            .messages()
+            .into_iter()
+            .find(|msg| msg.get("method").and_then(Value::as_str) == Some("initialize"))
+            .expect("initialize request written");
+        let params = init_msg["params"].as_object().expect("initialize params");
+        match locale {
+            Some(expected) => assert_eq!(params.get("locale"), Some(&json!(expected))),
+            None => assert!(!params.contains_key("locale")),
+        }
+        harness.session().stop().unwrap();
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("stop should request shutdown");
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(harness.server.await_notification("exit"));
+        harness.server.exit(Some(0));
+        harness.await_state(LspLifecycleState::Stopped);
+        harness.engine.destroy(&harness.session_id).unwrap();
+    }
 }

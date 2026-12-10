@@ -77,6 +77,9 @@ pub struct StartServerRequest {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) root_uri: String,
     pub(crate) working_directory: String,
+    /// Host UI language as a BCP 47 tag sent in LSP `initialize.locale`; omitted when absent.
+    #[serde(default)]
+    pub locale: Option<String>,
     #[serde(default)]
     pub(crate) initialization_options: Option<Value>,
     /// Settings a plugin-provided server reads through

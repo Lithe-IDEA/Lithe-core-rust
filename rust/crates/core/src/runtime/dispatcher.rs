@@ -944,5 +944,23 @@ mod tests {
             invalid_start["error"]["details"],
             "executablePath/workingDirectory"
         );
+
+        let invalid_locale: Value = serde_json::from_str(&execute_json(
+            &json!({
+                "command": "lsp.startServer",
+                "payload": {
+                    "providerId": "go",
+                    "executablePath": "/usr/bin/gopls",
+                    "rootUri": "file:///tmp/project",
+                    "workingDirectory": "/tmp/project",
+                    "locale": "zh_CN"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(invalid_locale["ok"], false);
+        assert_eq!(invalid_locale["error"]["code"], "invalid_request");
+        assert_eq!(invalid_locale["error"]["details"], "locale");
     }
 }
