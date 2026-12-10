@@ -21,6 +21,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -1355,6 +1356,10 @@ public final class Backend {
         }
         // Running handlers finish on their own threads; nothing new starts.
         executor.shutdown();
+    }
+
+    boolean awaitExecutorTermination(long timeoutMillis) throws InterruptedException {
+        return executor.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS);
     }
 
     private boolean respond(Object id, Object result, Map<String, Object> error) {

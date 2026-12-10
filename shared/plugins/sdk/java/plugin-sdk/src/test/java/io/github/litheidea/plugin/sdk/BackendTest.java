@@ -621,10 +621,10 @@ class BackendTest {
     }
 
     @Test
-    void initializeLocaleCommitsOnReadySurvivesShutdownAndClearsOnExitOrAbort() {
+    void initializeLocaleCommitsOnReadySurvivesShutdownAndClearsOnExitOrAbort() throws InterruptedException {
         AtomicReference<String> hookParam = new AtomicReference<>();
         AtomicReference<String> hookBackend = new AtomicReference<>();
-        AtomicReference<String> readyObserved = new AtomicReference<>();
+        CompletableFuture<String> readyObserved = new CompletableFuture<>();
         AtomicReference<String> shutdownObserved = new AtomicReference<>();
         AtomicBoolean failOnce = new AtomicBoolean(true);
         Backend backend = Backend.create(null, null)
@@ -638,7 +638,7 @@ class BackendTest {
                 });
         backend.function("locale.get", (params, context) -> backend.locale());
         backend.onInitialize((params, negotiated) -> hookBackend.set(backend.locale()));
-        backend.onReady(() -> readyObserved.set(backend.locale()));
+        backend.onReady(() -> readyObserved.complete(backend.locale()));
         backend.onShutdown(() -> shutdownObserved.set(backend.locale()));
         assertNull(backend.locale());
 
@@ -659,6 +659,7 @@ class BackendTest {
 
         // Retry with valid locale commits verbatim snapshot taken before hook mutation.
         assertNotNull(host.request("initialize", map("locale", "zh-Hans-CN", "capabilities", exp)).get("result"));
+        assertEquals("zh-Hans-CN", Fixtures.await(readyObserved, "ready hook"));
         assertEquals("zh-Hans-CN", hookParam.get());
         assertNull(hookBackend.get());
         assertEquals("zh-Hans-CN", host.request("lithe/function/invoke", invoke("locale.get", "op-loc", null)).get("result"));
@@ -667,7 +668,6 @@ class BackendTest {
         host.notify("exit", null);
         assertEquals(0, host.exitCode());
         assertNull(backend.locale());
-        assertEquals("zh-Hans-CN", readyObserved.get());
 
         // Concurrent shutdown during blocked onInitialize must never publish tentative locale.
         CountDownLatch hookStarted = new CountDownLatch(1);
@@ -700,12 +700,12 @@ class BackendTest {
             Fixtures.await(eofRelease, "release eof hook");
         });
         TestHost eofHost = new TestHost(eofBackend);
-        eofHost.requestAsync("initialize",
-                map("locale", "ja", "capabilities", map("experimental", map("litheLogging", map("versions", Arrays.asList(0))))),
-                3002L);
+        eofHost.send(map("id", 3002L, "method", "initialize", "params",
+                map("locale", "ja", "capabilities", map("experimental", map("litheLogging", map("versions", Arrays.asList(0)))))));
         Fixtures.await(eofStarted, "eof hook");
         eofHost.close();
         eofRelease.countDown();
+        assertTrue(eofBackend.awaitExecutorTermination(TestHost.WAIT_MILLIS));
         assertNull(eofBackend.locale());
 
         // Absent, null, empty, and non-string normalize to null.
