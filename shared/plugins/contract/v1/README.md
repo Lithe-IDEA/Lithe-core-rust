@@ -8937,6 +8937,8 @@ decompiled source of a library class) serves them as a URI scheme:
 `documents.contentProvider`, returns `{subscriptionID}`; dispose it with the
 existing subscription API. Registration only records the binding and never
 calls the backend; the function must already be registered on the session.
+Core checks the scheme and the [function ID](#references-and-ids) before the
+host sees the request, and refuses either with `plugin.host.invalidParams`.
 
 - A scheme is 1 to 64 lowercase ASCII letters, digits, `+`, `-`, or `.`, and
   starts with a letter. The schemes the host or the platform resolves are
@@ -8993,6 +8995,9 @@ workspace context:
 - Registration returns `{subscriptionID}`. Dispose with the existing subscription
   API. It only records the binding and never calls the backend while answering;
   collection runs later. The function must already be registered on that session.
+- `id` is 1 to 128 bytes without control characters and `function` is a
+  [function ID](#references-and-ids); Core refuses anything else with
+  `plugin.host.invalidParams` before the binding is recorded.
 - No manifest `runMarkers` section or capability, no special command notification,
   and no language-server/Run declaration is added. The first implementation starts
   through existing `onWorkspaceOpen` (or an existing explicit entry); registration
@@ -9126,6 +9131,9 @@ per workspace context:
   API. Ending the session, the context or the plugin's activation withdraws
   every registration it made, and a plugin activated later registers again.
   Each named function must already be registered on that session.
+- `id` is 1 to 128 bytes without control characters and every provider's
+  `function` is a [function ID](#references-and-ids); Core refuses anything
+  else with `plugin.host.invalidParams` before anything is registered.
 - A selector has 1 to 32 entries in total: language IDs, literal extensions
   (optional leading dot) and literal file names, matched case-insensitively.
   A document matches when any entry matches. At most 32 registrations per

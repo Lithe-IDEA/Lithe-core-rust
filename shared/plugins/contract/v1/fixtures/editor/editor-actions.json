@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Editor action validation through `plugins.editorActions.decode`. Every case is sent as the request `{version, kind, icons, sourceBytes, text, value}`: `version` is required and is `0` (Core accepts only `0`, otherwise `Unsupported editor action validation version.`); `icons` and `sourceBytes` are the `host` members below, which the host declared in getCapabilities (`services.editor.options.actionIcons` and `limits.editorActionSourceBytes`); `kind` is `actions` for a collector result (one-based UTF-16 positions in `text`) or `invokeResult` for the result of a clicked action or alternative. Accepted cases list the normalized value; rejected cases reject the whole result.",
+  "description": "Editor action validation through `plugins.editorActions.decode`. Every case is sent as the request `{version, kind, icons, sourceBytes, text, value}`: `version` is required and is `0` (Core accepts only `0`, otherwise `Unsupported editor action validation version.`); `icons` and `sourceBytes` are the `host` members below, which the host declared in getCapabilities (`services.editor.options.actionIcons` and `limits.editorActionSourceBytes`); `kind` is `registration` for `lithe/host/editor/registerActions` params without `context`, `actions` for a collector result (one-based UTF-16 positions in `text`) or `invokeResult` for the result of a clicked action or alternative. Accepted cases list the normalized value; rejected cases reject the whole registration or result.",
   "host": {
     "actionIcons": [
       "run",
@@ -149,6 +149,42 @@
       "kind": "invokeResult",
       "value": { "reveal": { "locations": [ { "uri": "messages.properties", "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } } } ] } },
       "expected": { "status": "rejected" }
+    },
+    {
+      "name": "a registration ID may be 128 bytes long",
+      "kind": "registration",
+      "value": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "function": "requests.collectActions", "selector": {"fileExtensions": ["http"]}},
+      "expected": {"status": "accepted", "value": {"registration": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "function": "requests.collectActions", "selector": {"fileExtensions": ["http"], "fileNames": []}}}}
+    },
+    {
+      "name": "a registration ID longer than 128 bytes is rejected",
+      "kind": "registration",
+      "value": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "function": "requests.collectActions", "selector": {"fileExtensions": ["http"]}},
+      "expected": {"status": "rejected"}
+    },
+    {
+      "name": "a registration needs a nonempty ID",
+      "kind": "registration",
+      "value": {"id": "", "function": "requests.collectActions", "selector": {"fileExtensions": ["http"]}},
+      "expected": {"status": "rejected"}
+    },
+    {
+      "name": "a registration ID has no control characters",
+      "kind": "registration",
+      "value": {"id": "request\u0007actions", "function": "requests.collectActions", "selector": {"fileExtensions": ["http"]}},
+      "expected": {"status": "rejected"}
+    },
+    {
+      "name": "a registration function starts each segment lowercase",
+      "kind": "registration",
+      "value": {"id": "requestActions", "function": "Requests.collectActions", "selector": {"fileExtensions": ["http"]}},
+      "expected": {"status": "rejected"}
+    },
+    {
+      "name": "a registration function has no slash",
+      "kind": "registration",
+      "value": {"id": "requestActions", "function": "requests/collectActions", "selector": {"fileExtensions": ["http"]}},
+      "expected": {"status": "rejected"}
     }
   ]
 }
