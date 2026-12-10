@@ -45,6 +45,10 @@ if (process.env.LITHE_SDK_TEST_READY) {
   });
 }
 
+if (process.env.LITHE_SDK_TEST_LOCALE) {
+  backend.function('fixture.locale', () => ({ locale: backend.locale }));
+}
+
 backend.onInitialize(async ({ params }) => {
   // Hosts may send a directory URI with a trailing slash (macOS does);
   // `resolve` drops it so `inside` compares like paths.

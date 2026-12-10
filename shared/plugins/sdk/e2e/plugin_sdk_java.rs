@@ -26,6 +26,22 @@ fn the_java_sdk_queries_the_workspace_from_ready() {
 }
 
 #[test]
+fn the_java_sdk_reads_initialize_locale_when_set_or_omitted() {
+    let (Some(java), Some(jar)) = (
+        std::env::var_os("LITHE_PLUGIN_SDK_JAVA"),
+        std::env::var_os("LITHE_PLUGIN_SDK_JAVA_SAMPLE"),
+    ) else {
+        return;
+    };
+    plugin_sdk::locale::run(
+        "java",
+        &java.to_string_lossy(),
+        &["-jar".into(), jar.to_string_lossy().into_owned()],
+        false,
+    );
+}
+
+#[test]
 fn the_java_sdk_registers_and_answers_color_decorations() {
     let (Some(java), Some(jar)) = (
         std::env::var_os("LITHE_PLUGIN_SDK_JAVA"),

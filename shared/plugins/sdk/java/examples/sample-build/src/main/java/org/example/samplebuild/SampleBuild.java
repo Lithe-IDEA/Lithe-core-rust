@@ -71,6 +71,9 @@ public final class SampleBuild {
                 backend.registerFunction("fixture.ready", (params, context) -> listed).get();
             });
         }
+        if (System.getenv("LITHE_SDK_TEST_LOCALE") != null) {
+            backend.function("fixture.locale", (params, context) -> object("locale", backend.locale()));
+        }
         backend.onInitialize((params, negotiated) -> {
             // `Paths.get(URI)` accepts the trailing slash a directory URI may carry.
             workspaceRoot = Paths.get(URI.create((String) params.get("rootUri"))).toAbsolutePath().normalize();

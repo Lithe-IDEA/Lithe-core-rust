@@ -17,6 +17,14 @@ fn the_rust_sdk_queries_the_workspace_from_ready() {
 }
 
 #[test]
+fn the_rust_sdk_reads_initialize_locale_when_set_or_omitted() {
+    let Some(executable) = std::env::var_os("LITHE_PLUGIN_SDK_RUST_SAMPLE") else {
+        return;
+    };
+    plugin_sdk::locale::run("rust", &executable.to_string_lossy(), &[], true);
+}
+
+#[test]
 fn the_rust_sdk_registers_and_answers_color_decorations() {
     let Some(executable) = std::env::var_os("LITHE_PLUGIN_SDK_RUST_SAMPLE") else {
         return;

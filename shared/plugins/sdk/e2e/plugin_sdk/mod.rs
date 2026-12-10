@@ -22,6 +22,7 @@
 pub mod backend;
 pub mod colors;
 pub mod keymap;
+pub mod locale;
 pub mod native_build;
 pub mod ready;
 pub mod toolchains;

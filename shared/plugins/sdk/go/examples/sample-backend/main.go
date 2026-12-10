@@ -60,6 +60,26 @@ func main() {
 		})
 	}
 
+	if os.Getenv("LITHE_SDK_TEST_LOCALE") != "" {
+		var hookLocale string
+		var hasHookLocale bool
+		backend.OnInitialize(func(init *lithe.Initialize) error {
+			hookLocale, hasHookLocale = init.Locale()
+			return nil
+		})
+		must(backend.Function("fixture.locale", func(_ json.RawMessage, call *lithe.Context) (any, error) {
+			var onInit any
+			if hasHookLocale {
+				onInit = hookLocale
+			}
+			var sessionLoc any
+			if loc, ok := call.Backend().Locale(); ok {
+				sessionLoc = loc
+			}
+			return map[string]any{"onInitialize": onInit, "locale": sessionLoc}, nil
+		}))
+	}
+
 	// A generic request supports new provider options without an SDK wrapper.
 	must(backend.Function("fixture.colors", func(params json.RawMessage, call *lithe.Context) (any, error) {
 		var value map[string]json.RawMessage

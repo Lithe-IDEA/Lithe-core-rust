@@ -51,6 +51,22 @@ fn main() {
         });
     }
 
+    if std::env::var_os("LITHE_SDK_TEST_LOCALE").is_some() {
+        let hook_locale = Arc::new(std::sync::Mutex::new(None::<String>));
+        let capture = Arc::clone(&hook_locale);
+        backend.on_initialize(move |init| {
+            *capture.lock().expect("locale capture lock") = init.locale().map(str::to_string);
+            Ok(())
+        });
+        let read_hook = Arc::clone(&hook_locale);
+        backend
+            .function("fixture.locale", move |_, ctx| {
+                let on_initialize = read_hook.lock().expect("locale read lock").clone();
+                Ok(json!({ "onInitialize": on_initialize, "locale": ctx.backend().locale() }))
+            })
+            .expect("valid locale fixture function");
+    }
+
     // Exercised only when the Core end-to-end harness offers this provider.
     backend.keymap_import_provider("fixture", |snapshot, context| {
         let files = snapshot.list_inputs(context.host())?;
