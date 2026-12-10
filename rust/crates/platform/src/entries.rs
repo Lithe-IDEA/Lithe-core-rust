@@ -164,8 +164,8 @@ pub fn same_named_entry(left: &Path, right: &Path) -> io::Result<bool> {
 
     let left = std::fs::symlink_metadata(left)?;
     let right = std::fs::symlink_metadata(right)?;
-    let same_kind = (left.is_symlink() && right.is_symlink())
-        || (left.is_file() && right.is_file());
+    let same_kind =
+        (left.is_symlink() && right.is_symlink()) || (left.is_file() && right.is_file());
     // Matching object IDs only identify a single name when both observations
     // also establish that there is exactly one hard link.
     Ok(same_kind

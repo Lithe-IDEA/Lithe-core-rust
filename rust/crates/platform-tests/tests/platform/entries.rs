@@ -2,9 +2,7 @@
 //! on the host's file system.
 
 use crate::support::TempDir;
-use lithe_platform::entries::{
-    create_symlink, directory_id, rename_no_replace, same_named_entry,
-};
+use lithe_platform::entries::{create_symlink, directory_id, rename_no_replace, same_named_entry};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;

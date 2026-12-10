@@ -223,8 +223,7 @@ pub fn same_named_entry(left: &Path, right: &Path) -> io::Result<bool> {
             .entries
             .iter()
             .filter(|entry| {
-                entry.metadata.kind == kind
-                    && entry.metadata.revision.as_deref() == Some(revision)
+                entry.metadata.kind == kind && entry.metadata.revision.as_deref() == Some(revision)
             })
             .count()
             == 1)
