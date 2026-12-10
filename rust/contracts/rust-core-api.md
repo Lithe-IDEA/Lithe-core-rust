@@ -1377,6 +1377,18 @@ absent or ambiguous index match keeps the validated worktree spelling.
 Directory descendants and repeated index stages do not add path identities.
 See [index identity vectors](../fixtures/git/file-history-path-v1.json).
 
+With `forMenu: true`, the request may also include `pendingStaging`, a bounded
+queue of `{ root, stage, all?, paths? }` operations. The response includes
+`menu`: `{ tracked, ignored, change?, actions }` where `actions` holds boolean
+flags `stageAndCommit`, `stage`, `unstage`, `showDiff`, `annotate`, and
+`rollback`. Core queries the single path in the resolved checkout, streams
+staged renames and exact index membership in bounded memory, replays matching
+`pendingStaging` entries onto toggleable changes, and computes `actions` from
+the resulting state. Setting both `forHistory` and `forMenu` to `true`, sending
+`pendingStaging` when `forMenu` is `false`, or combining `all: true` with
+non-empty `paths` fails with `invalid_request`.
+See [file menu context vectors](../fixtures/git/file-menu-context-v1.json).
+
 `git.commitFiles` accepts `{ root, commit, exactPath? }` and returns
 `{ files: [{ status, path, literalPath? }] }` in Git's name-status order.
 `status` is Git's full code and `path` keeps the line-oriented
