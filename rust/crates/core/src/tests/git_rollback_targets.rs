@@ -35,3 +35,13 @@ fn shared_fixture_cases_pick_the_rollback_scope() {
         );
     }
 }
+
+#[test]
+fn bare_root_slash_selection_does_not_match_unrelated_changes() {
+    let response = call(json!({
+        "changes": [{ "path": "a.go" }, { "path": "b.go" }],
+        "selection": { "marked": ["/", "a.go"] }
+    }));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["data"]["indices"], json!([0]));
+}

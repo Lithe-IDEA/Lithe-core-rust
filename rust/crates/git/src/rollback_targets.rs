@@ -100,9 +100,11 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
         // A summarized untracked directory's row ends with `/` ("src/"), while the paths above
         // a change carry no trailing slash ("src"). The slashless form only covers the changes
         // below it, never a change whose own path is "src", such as a deleted file of that name.
+        // Drop `""` so a bare `"/"` selection cannot match every change's root ancestor `""`.
         let folders: HashSet<&str> = chosen
             .iter()
             .filter_map(|path| path.strip_suffix('/'))
+            .filter(|folder| !folder.is_empty())
             .collect();
         indices = positions(&|change| {
             chosen.contains(change.path.as_str())
