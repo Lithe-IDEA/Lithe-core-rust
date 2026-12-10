@@ -801,6 +801,8 @@ or removing a command fails until the table changes in the same commit.
 | `editor.renderHoverDoc` | Parse one hover payload (`plaintext` or Markdown with embedded HTML) into bounded native document IR |
 | `editor.preferences.resolve` | Resolve persisted editor presentation preferences |
 | `editor.folding.defaultCollapsed` | Pick the server folding ranges a newly opened document collapses by default, from range kinds and the document symbol tree |
+| `editor.tabLimit.resolve` | Resolve the stored file tab limit and closing policy to their effective values and defaults |
+| `editor.tabLimit.plan` | Pick the documents to close so the open file tabs fit the tab limit |
 | `editor.fileTypeMappings.normalize` | Validate and normalize global and project file type mappings alongside built-in mappings |
 | `editor.fileTypeMappings.resolve` | Resolve the mapped language identifier for one file path across project, global, and built-in rules |
 | `editor.rainbowBrackets` | Match bounded structural bracket tokens and assign their nesting depths |
@@ -9259,6 +9261,41 @@ counted through every nesting level (only when a symbol category is enabled) and
 visible lines; larger or malformed requests return `invalid_request`. Shared vectors:
 `rust/fixtures/editor/default-folding-v1.json` (JSON dispatcher tests). This is an
 internal desktop command, with no public plugin method, protocol or SDK version change.
+
+`editor.tabLimit.resolve` resolves the editor's file tab limit as the host stores it. The
+payload is `{limit?, policy?}`: `limit` is an integer or `null`, `policy` a string or
+`null`; unknown fields and non-integer limits are rejected with `invalid_request`. It
+returns `{limit, policy, defaultLimit, defaultPolicy}`. A missing or `null` limit is the
+default of 30, a negative one is 0, and 0 means no limit; any other value is kept exactly.
+`policy` is `recent` (close the least recently used tab, the default) or `oldest` (close
+the tab opened first); `oldest` is the only alternative, and every other stored value,
+including the empty string and names from newer clients, resolves to `recent`.
+`defaultLimit` (30) and `defaultPolicy` (`recent`) are the values a host restores and may
+store as "no explicit setting". Shared vectors:
+`rust/fixtures/editor/tab-limit-resolve-v1.json`.
+
+`editor.tabLimit.plan` picks the documents a host closes so the open file tabs fit the
+limit, after opening a document or giving one a tab, or after the setting changes. The
+payload is `{limit?, policy?, keep?, documents}`: `limit` and `policy` are the stored
+values, resolved as `editor.tabLimit.resolve` does; `keep` is the ID of the document just
+opened or given a tab, which never closes (an ID with no document is ignored); `documents`
+lists every open document of the project as `{id, lastUsed, tabbed, pinned?, dirty?,
+saving?, composing?}`. `id` is the host's non-negative document ID, unique in the request,
+with lower IDs opened earlier; `lastUsed` is the host's usage clock at the document's last
+use, higher meaning more recent; `tabbed` says the document has an editor tab; the four
+optional flags default to `false` and say the tab is pinned, has unsaved changes, is being
+saved or has an input method composition under way. Unknown fields are rejected. It returns
+`{limit, policy, close}`, with `close` the document IDs to close in order.
+
+Only tabbed documents count toward the limit: the buffer behind a Diff tab or a preview
+takes no place and never closes. When more tabbed documents are open than the limit, the
+excess closes from the tabbed documents that are not `keep`, pinned, dirty, saving or
+composing: with `recent` the lowest `lastUsed` first, equal clocks the lowest `id` first;
+with `oldest` the lowest `id` first, whatever the clock. When too few may close, all of
+them close and the rest stay over the limit. A limit of 0 closes nothing. Requests are
+limited to 10,000 documents; larger requests, duplicate IDs and malformed documents return
+`invalid_request`. Shared vectors: `rust/fixtures/editor/tab-limit-plan-v1.json`. Both are
+internal desktop commands, with no public plugin method, protocol or SDK version change.
 
 `editor.fileTypeMappings.normalize` accepts optional `global` and `project` arrays of
 `{pattern, languageID}` entries plus optional `knownLanguageIDs`. It normalizes path

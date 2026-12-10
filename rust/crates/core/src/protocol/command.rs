@@ -937,6 +937,12 @@ pub enum EditorCommand {
     /// default, from range kinds and the document symbol tree
     /// (`editor.folding.defaultCollapsed`).
     FoldingDefaultCollapsed,
+    /// Resolves the stored file tab limit and policy to their effective values
+    /// (`editor.tabLimit.resolve`).
+    TabLimitResolve,
+    /// Picks the documents to close so the open file tabs fit the limit
+    /// (`editor.tabLimit.plan`).
+    TabLimitPlan,
     /// Validates and normalizes global and project file type mappings (`editor.fileTypeMappings.normalize`).
     FileTypeMappingsNormalize,
     /// Resolves the mapped language identifier for one file path (`editor.fileTypeMappings.resolve`).
@@ -1952,6 +1958,8 @@ impl CoreCommand {
             "editor.folding.defaultCollapsed" => {
                 Some(Self::Editor(EditorCommand::FoldingDefaultCollapsed))
             }
+            "editor.tabLimit.resolve" => Some(Self::Editor(EditorCommand::TabLimitResolve)),
+            "editor.tabLimit.plan" => Some(Self::Editor(EditorCommand::TabLimitPlan)),
             "editor.fileTypeMappings.normalize" => {
                 Some(Self::Editor(EditorCommand::FileTypeMappingsNormalize))
             }

@@ -1,7 +1,7 @@
 //! Editor commands owned by Rust Core: deterministic line edits, find,
 //! plugin text edit plans, navigation input and history, editor
-//! preferences, default folding, rainbow coloring, recent files and
-//! crash-recovery decisions.
+//! preferences, default folding, the file tab limit, rainbow coloring, recent
+//! files and crash-recovery decisions.
 //!
 //! Hosts apply the returned replacements and states through their own text
 //! engine. The `editor.*` JSON commands are dispatched by `lithe-core`.
@@ -20,6 +20,7 @@ pub mod rainbow_variables;
 pub mod recent;
 pub mod recovery;
 pub mod reference_location;
+pub mod tab_limit;
 pub mod text_edit_plan;
 
 pub use line_edit::{line_edit, LineEditRequest};

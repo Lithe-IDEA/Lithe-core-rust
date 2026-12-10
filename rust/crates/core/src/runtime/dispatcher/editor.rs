@@ -1,5 +1,5 @@
-//! `editor.*` commands: workbench state, group layout, text edits, find, navigation, preferences
-//! and default folding.
+//! `editor.*` commands: workbench state, group layout, text edits, find, navigation, preferences,
+//! default folding and the file tab limit.
 
 use super::{plugin_response, rules_response};
 use crate::protocol::{CoreError, CoreResponse, EditorCommand, ErrorCode};
@@ -78,6 +78,12 @@ pub(super) fn dispatch(
             payload,
             lithe_editor::default_folding::default_collapsed_command,
         ),
+        EditorCommand::TabLimitResolve => {
+            plugin_response(id, payload, lithe_editor::tab_limit::resolve_command)
+        }
+        EditorCommand::TabLimitPlan => {
+            plugin_response(id, payload, lithe_editor::tab_limit::plan_command)
+        }
         EditorCommand::FileTypeMappingsNormalize => plugin_response(
             id,
             payload,
