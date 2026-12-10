@@ -3655,7 +3655,10 @@ The `lsp.*Server`, `lsp.*Document`, `lsp.request`, `lsp.pollEvents`, and
 `lsp.waitEvents`
 commands are the semantic LSP runtime boundary. `lsp.startServer` accepts the
 provider ID, selected executable/arguments/environment, root URI, working
-directory, initialization options, and the
+directory, initialization options, optional `locale` (a bounded well-formed RFC 5646
+§2.1 BCP 47 language tag of at most 64 ASCII bytes; omitted or `null` omits LSP
+`initialize.locale`, and an invalid value is rejected pre-spawn with `invalid_request`
+and `details: "locale"`, tested in `rust/fixtures/lsp/initialize-locale-v1.json`), and the
 optional `pluginId` of the plugin that owns the process, its optional
 `workspaceConfiguration` (an object, plugin-owned sessions only), its
 optional `hostServices` (the launch plan's `backend.hostServices`;

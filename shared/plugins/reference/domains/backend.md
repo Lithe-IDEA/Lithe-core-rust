@@ -35,7 +35,7 @@
 
 | 项目 | 规则 |
 | --- | --- |
-| 协商 | 对插件拥有的会话，宿主在 `initialize` 的 `capabilities.experimental.litheFunctions` 提供 `{"versions": [0]}`，与 `litheBuild` 互不依赖；后端回答 `{"version": 0, "functions": [{"id": "…"}]}`。回答了宿主没给出的版本，或函数 ID 格式错误、重复，整个协议不启用 |
+| 协商 | 对插件拥有的会话，宿主在 `initialize` 的 `capabilities.experimental.litheFunctions` 提供 `{"versions": [0]}`，与 `litheBuild` 互不依赖；后端回答 `{"version": 0, "functions": [{"id": "…"}]}`。回答了宿主没给出的版本，或函数 ID 格式错误、重复，整个协议不启用。启动时宿主还可通过标准 LSP `initialize.locale` 传入当前界面语言标签（未设置时省略），无需版本升版 |
 | 函数 ID | 以点分隔的小驼峰段（`snapshot.refresh`），不超过 128 字节，会话内唯一，每个会话最多 256 个函数 |
 | 注册与撤回 | 初始化之后 `lithe/function/register`、`unregister`，整个请求要么全成功要么全失败（`-32602`、`plugin.function.invalidRegistration`） |
 | 调用 | 宿主发 `lithe/function/invoke`，顶层有 `functionID`、`operationID`、`context`、`params`（JSON 对象，默认 `{}`）；`operationID` 由 Core 分配，进度通知必须原样带回 |
@@ -257,7 +257,7 @@ A plugin backend is the plugin's own long-lived process. It runs what a web page
 
 | Item | Rule |
 | --- | --- |
-| Negotiation | For a plugin-owned session the host offers `{"versions": [0]}` as `capabilities.experimental.litheFunctions` in `initialize`, independent of `litheBuild`; the backend answers `{"version": 0, "functions": [{"id": "…"}]}`. An answer with a version the host did not offer, or a malformed or duplicate function ID, does not negotiate the protocol at all |
+| Negotiation | For a plugin-owned session the host offers `{"versions": [0]}` as `capabilities.experimental.litheFunctions` in `initialize`, independent of `litheBuild`; the backend answers `{"version": 0, "functions": [{"id": "…"}]}`. An answer with a version the host did not offer, or a malformed or duplicate function ID, does not negotiate the protocol at all. When configured, the host also sends the startup UI language tag in standard LSP `initialize.locale` (omitted when unset), with no version bump |
 | Function ID | Dot-separated lowerCamelCase segments (`snapshot.refresh`), at most 128 bytes, unique within the session; a session holds at most 256 functions |
 | Registration and withdrawal | After `initialize`, `lithe/function/register` and `unregister`; each request is all or nothing (`-32602`, `plugin.function.invalidRegistration`) |
 | Invocation | The host sends `lithe/function/invoke` with top-level `functionID`, `operationID`, `context`, and `params` (a JSON object, default `{}`); Core assigns `operationID`, and progress notifications must echo it unchanged |

@@ -209,6 +209,7 @@ stderr fallback and no plugin-owned file writer.
 | `backend.build.prepareRun(handler)`, `backend.build.prepareDebug(handler)` | Return a portable launch plan after upstream synchronization/build; the host owns the application process. |
 | `backend.buildVersion` | `0` when the host offered `litheBuild` and a build handler exists, otherwise `null`; build methods are refused before their handler runs when it is `null`. |
 | `backend.functionsVersion` | `0` when the host offered `litheFunctions`, otherwise `null`. |
+| `backend.locale` | The committed `initialize.locale` string once ready (preserved in `onShutdown`), or `null` when unset, non-string, or invalid. Read `params.locale` inside `onInitialize`. |
 | `backend.host` | [Host services](#host-services) (`lithe/host/*`), usable once the session is ready. |
 | `backend.onCommand(commandID, handler)` | One of the plugin's commands ran; the handler gets `{ commandID, workspaceContext }`. |
 | `backend.onContextsChanged(handler)` | Workspace contexts opened, closed, or changed; the handler gets `{ revision }`. |

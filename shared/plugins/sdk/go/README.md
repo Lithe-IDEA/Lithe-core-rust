@@ -199,14 +199,14 @@ fallback and no plugin-owned file writer.
 | `lithe.NewBackend(name).Version(version)` | Creates the backend; `name` and `version` are reported as `serverInfo`. |
 | `backend.Function(id, handler)` | Declares a function offered in `initialize`. |
 | `backend.View(id, handler)` | Declares a view function; see [Plugin views](#plugin-views). |
-| `backend.OnInitialize(hook)` | Runs before the `initialize` answer with an `*Initialize`: the host's `Params()`, `FunctionsVersion()` (`0, true` when the host offered `litheFunctions`), `RootPath()` (the plugin's `${stateDir}`), and `Function(id, handler)` to add functions that depend on state found at startup. An error refuses `initialize`. |
+| `backend.OnInitialize(hook)` | Runs before the `initialize` answer with an `*Initialize`: the host's `Params()`, `Locale()` (`initialize.locale`, `("", false)` when unset), `FunctionsVersion()` (`0, true` when the host offered `litheFunctions`), `RootPath()` (the plugin's `${stateDir}`), and `Function(id, handler)` to add functions that depend on state found at startup. An error refuses `initialize`. |
 | `backend.OnReady(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `backend.OnShutdown(hook)` | Runs on `shutdown`, after running calls were cancelled. |
 | `backend.Handle()` | A `*BackendHandle` for other goroutines. |
 | `backend.Listen()` | Serves stdio until `exit` or the end of input and returns the exit code: `0` after `shutdown` and `exit`, `1` otherwise. |
 | `backend.Serve(input, output)` | The same on other streams, for tests. |
 | `handle.RegisterFunction(id, handler)`, `handle.UnregisterFunction(id)` | Adds or withdraws a function after `initialize` and waits until the host accepted it. Withdrawing revokes and cancels running calls; a handler must not withdraw its own function. |
-| `handle.FunctionIDs()`, `handle.FunctionsVersion()` | What the backend serves, and `0, true` when the host offered `litheFunctions`. |
+| `handle.FunctionIDs()`, `handle.FunctionsVersion()`, `handle.Locale()` | What the backend serves, `0, true` when the host offered `litheFunctions`, and the committed `initialize.locale` tag (available once ready through shutdown; `("", false)` when unset or invalid). |
 | `backend.OnCommand(id, handler)` | Runs `func(commandID string, context *WorkspaceContext) error` when the user runs one of the plugin's commands. |
 | `backend.OnContextsChanged(handler)`, `backend.OnHostNotification(method, handler)` | Handle `lithe/host/workspace/didChangeContexts` and any other `lithe/host/*` notification a later host adds. |
 | `backend.OnAgentSessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |

@@ -393,14 +393,14 @@ fallback and no plugin-owned file writer.
 | `Backend::new(name).version(version)` | Creates the backend; `name` and `version` are reported as `serverInfo`, and `name` prefixes log lines. |
 | `backend.function(id, handler)` | Declares a function offered in `initialize`. |
 | `backend.view(id, handler)` | Declares a view function; see [Plugin views](#plugin-views). |
-| `backend.on_initialize(hook)` | Runs before the `initialize` answer with an `Initialize`: the host's `params()`, `functions_version()` (`Some(0)` when the host offered `litheFunctions`, otherwise `None`), `root_path()` (the plugin's `${stateDir}`), and `function(id, handler)` to add functions that depend on state found at startup. An error refuses `initialize`. |
+| `backend.on_initialize(hook)` | Runs before the `initialize` answer with an `Initialize`: the host's `params()`, `locale()` (`initialize.locale`, `None` when unset), `functions_version()` (`Some(0)` when the host offered `litheFunctions`, otherwise `None`), `root_path()` (the plugin's `${stateDir}`), and `function(id, handler)` to add functions that depend on state found at startup. An error refuses `initialize`. |
 | `backend.on_ready(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `backend.on_shutdown(hook)` | Runs on `shutdown`, after running calls were cancelled. |
 | `backend.handle()` | A clonable `BackendHandle` for other threads. |
 | `backend.listen()` | Serves stdio until `exit` or the end of input and returns the exit code: `0` after `shutdown` and `exit`, `1` otherwise. |
 | `backend.serve(input, output)` | The same on other streams, for tests. |
 | `handle.register_function(id, handler)`, `handle.unregister_function(id)` | Adds or withdraws a function after `initialize` and waits until the host accepted it. Withdrawing revokes and cancels running calls; a handler must not withdraw its own function. |
-| `handle.function_ids()`, `handle.functions_version()` | What the backend serves, and `Some(0)` when the host offered `litheFunctions` (otherwise `None`). |
+| `handle.function_ids()`, `handle.functions_version()`, `handle.locale()` | What the backend serves, `Some(0)` when the host offered `litheFunctions` (otherwise `None`), and the committed `initialize.locale` tag (available once ready through shutdown; `None` when unset or invalid). |
 | `backend.on_command(id, handler)` | Runs `Fn(&str, Option<WorkspaceContext>)` when the user runs one of the plugin's commands. |
 | `backend.on_contexts_changed(handler)`, `backend.on_host_notification(method, handler)` | Handle `lithe/host/workspace/didChangeContexts` and any other `lithe/host/*` notification a later host adds. |
 | `backend.on_agent_sessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |

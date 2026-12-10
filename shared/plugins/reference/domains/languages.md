@@ -64,7 +64,7 @@
 | `executesProjectCode` | `languageServers` 1。服务器是否会运行工作区控制的代码或配置，例如导入的构建脚本、项目里的插件。不写时按 `true`：只在信任的工作区启动。只有把项目文件当文本读、不运行其中任何内容的服务器才写 `false`；见[工作区信任](../../contract/v1/README.md#workspace-trust)。 |
 | `requestMethods`、`commands`、`serializedCommands`、`forwardNotifications`、`state`、`remote` | 后端可以向运行中的服务器发什么，以及宿主怎样保存它的状态，见“插件自有会话”。 |
 
-宿主拥有语言服务器进程的生命周期、LSP 会话，以及在提供者被停用时停止进程。
+宿主拥有语言服务器进程的生命周期、LSP 会话，以及在提供者被停用时停止进程。宿主启动会话时还会通过标准 LSP `initialize.locale` 传入当前界面语言标签（未设置时省略）；切换界面语言只对新建会话生效，不会重启运行中的语言服务器。
 
 宿主在一次 LSP 会话里保留语言服务器的悬浮提示答案，在同一个符号上再次停留时不必再等服务器。保留的答案用于请求时的文档版本和位置；答案的 `range` 在请求所在行上且包含请求位置时，范围内的其他位置也用它。每个会话最多保留 32 个答案，先丢最久没用的。空答案、错误、文本超过 64 KiB 的答案，以及在清空之后才到达的答案都不保留，照常交付，下次重新请求。文档打开、修改、保存或关闭，工作区文件在磁盘上变化，设置或索引排除项变化，运行命令，插件后端向服务器发 `languageServer/request` 或 `languageServer/notify`、宿主向插件后端发通知，服务器向客户端发任何请求或结束一项 `$/progress`，以及会话停止时，宿主清空所有保留的答案。悬浮提示因其他原因变化的服务器，用请求（例如刷新）或结束一项进度来告知。完整规则见[契约](../../contract/v1/README.md#language-servers)。
 
@@ -348,7 +348,7 @@ associations take priority. The editor checks a complete first line of up to
 | `executesProjectCode` | `languageServers` 1. Whether the server runs code or configuration the workspace controls, such as build scripts it imports or project-local plugins. Absent means `true`: the server starts only in a trusted workspace. Declare `false` only for a server that reads project files as text and runs nothing from them; see [Workspace trust](../../contract/v1/README.md#workspace-trust). |
 | `requestMethods`, `commands`, `serializedCommands`, `forwardNotifications`, `state`, `remote` | What the backend may ask of the running server and how the host keeps its state; see "Plugin-owned sessions". |
 
-The host owns the language server process lifecycle, the LSP session, and stopping the process when the provider is disabled.
+The host owns the language server process lifecycle, the LSP session, and stopping the process when the provider is disabled. When starting a session, the host also forwards its current UI language tag via standard LSP `initialize.locale` when set (omitted when unset); UI language switches apply to subsequent starts without restarting running servers.
 
 The host keeps a language server's hover answers for the life of its LSP session, so resting on the same symbol again does not wait for the server. A kept answer is shown for the document version and position it was asked for, and for other positions inside the answer's `range` when that range lies on the requested line and contains the requested position. A session keeps at most 32 answers, dropping the least recently used first. Empty answers, errors, answers with more than 64 KiB of text, and answers that arrive after a clear are delivered but not kept. Every kept answer is forgotten when a document opens, changes, is saved or closes; a workspace file changes on disk; settings or indexing exclusions change; a command runs; a plugin backend sends `languageServer/request` or `languageServer/notify`, or the host notifies a plugin backend; the server sends the client any request or ends a `$/progress` report; and when the session stops. A server whose hover changes for any other reason announces it with a request, such as a refresh, or by ending a progress report. The full rules are in [the contract](../../contract/v1/README.md#language-servers).
 

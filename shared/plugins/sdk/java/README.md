@@ -200,6 +200,7 @@ stderr fallback and no plugin-owned file writer.
 | `view(id, handler)` | Declares a view function; see [Plugin views](#plugin-views). |
 | `registerFunction(id, handler)`, `unregisterFunction(id)` | Add or withdraw a function. Called before the `initialize` answer (for example from `onInitialize`), they change the initial list. Later calls send `lithe/function/register` or `lithe/function/unregister`, in order. Both return a `CompletableFuture`. Withdrawing a function revokes its running calls. |
 | `negotiated().functions()` | Whether the host offered plugin functions. `host().negotiated()` reports the same. |
+| `locale()` | The committed `initialize.locale` string once ready (preserved in `onShutdown`), or `null` when unset or invalid. Inside `onInitialize`, read `params.get("locale")` directly. |
 | `host()` | [Host services](#host-services) for work outside a call, such as a command handler. Its calls to other plugins name no parent call. |
 | `onCommand(commandId, handler)` | Runs `handler.handle(commandId, workspaceContext)` when the user runs one of the plugin's commands. |
 | `onContextsChanged(handler)` | `lithe/host/workspace/didChangeContexts` with its `{ revision }`. |

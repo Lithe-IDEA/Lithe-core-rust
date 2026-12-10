@@ -99,6 +99,8 @@ Core 列以本仓库 `main` 上的 Core 源码为准（[`capabilities.rs`](https
 | `litheKeymapImport` `0`（`keymapImportProviders`） | 后端从声明的提供者中选出要启用的子集；`lithe/keymap/import`。提供给声明了 `keymapImportProviders` 的插件会话 | ✅ | 未声明 | [Shortcut import](../contract/v1/README.md#shortcut-import-providers-core-foundation) |
 | `litheLogging` `0`（`pluginAPIVersion`） | 结构化诊断通知 `lithe/log`；官方 SDK 要求宿主提供它，否则拒绝初始化。提供给每个插件拥有的进程 | ✅ | ✅ | [Structured diagnostics](../contract/v1/README.md#structured-plugin-diagnostics) |
 
+- 宿主启动会话时可通过标准 LSP `initialize.locale` 传入当前界面语言标签（未设置时省略）；这属于标准 LSP 字段，不增加任何能力或协议版本。
+
 - `litheFunctions` 的宿主服务不靠版本号区分：后端调用 `lithe/host/getCapabilities` 得到宿主此刻注册了哪些方法，并受权限约束。新增宿主方法、通知或可选字段不需要新版本，见 [Extending the host services](../contract/v1/README.md#extending-the-host-services)。
 - 构建提供者（`litheBuild`）里宿主不呈现的部分按上面的脚注¹处理：后端可以实现，宿主不会调用。
 - 插件私有函数不需要清单字段，增删它们不改变任何版本。
@@ -219,6 +221,8 @@ These protocols are negotiated when a process starts and never appear in the man
 | `litheToolchains` `0`, `1` (`toolchainProviders`) | `toolchains/query`; the backend selects a subset of its declared providers. Offered to plugin sessions that declare toolchain providers | ✅ | Version `0` | [Provider backend negotiation](../contract/v1/toolchains/README.md#provider-backend-negotiation) |
 | `litheKeymapImport` `0` (`keymapImportProviders`) | The backend selects a subset of its declared providers; `lithe/keymap/import`. Offered to plugin sessions with declared `keymapImportProviders` | ✅ | Not declared | [Shortcut import](../contract/v1/README.md#shortcut-import-providers-core-foundation) |
 | `litheLogging` `0` (`pluginAPIVersion`) | Structured diagnostic notification `lithe/log`; the official SDKs require the host to offer it and refuse to initialize otherwise. Offered to every plugin-owned process | ✅ | ✅ | [Structured diagnostics](../contract/v1/README.md#structured-plugin-diagnostics) |
+
+- At session startup, the host may pass the UI language tag through standard LSP `initialize.locale` (omitted when unset); this uses standard LSP `InitializeParams` and adds no capability or protocol version bump.
 
 - The host services of `litheFunctions` are not told apart by a version: a backend calls `lithe/host/getCapabilities` to learn which methods the host has registered right now, bound by its permissions. A new host method, notification, or optional field needs no new version; see [Extending the host services](../contract/v1/README.md#extending-the-host-services).
 - Parts of `litheBuild` that the host does not present are handled as in footnote¹ above: a backend may implement them, and the host never calls them.

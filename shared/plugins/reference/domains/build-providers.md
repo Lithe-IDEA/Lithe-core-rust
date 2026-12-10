@@ -59,7 +59,7 @@
 
 ### 协商与隔离
 
-- 宿主发 `capabilities.experimental.litheBuild: {"versions": [0, 1]}`，提供者回答自己选的版本，例如 `{"version": 1}`。提供者没有回答版本，或回答了宿主没给出的版本，就不用于构建请求；共享形式的提供者仍然服务它的语言。双方都忽略这些对象和请求参数、结果里不认识的字段，所以任何一方都可以增加可选数据；只有对方不能忽略的改动，才会给 `buildProviders` 版本 `1`，协议随之变化。
+- 宿主发 `capabilities.experimental.litheBuild: {"versions": [0, 1]}`，提供者回答自己选的版本，例如 `{"version": 1}`。提供者没有回答版本，或回答了宿主没给出的版本，就不用于构建请求；共享形式的提供者仍然服务它的语言。双方都忽略这些对象和请求参数、结果里不认识的字段，所以任何一方都可以增加可选数据；只有对方不能忽略的改动，才会给 `buildProviders` 版本 `1`，协议随之变化。宿主还可在 `initialize` 中随标准 LSP `initialize.locale` 传入启动时的界面语言标签（未设置时省略），无需升级版本。
 - 一个插件、一个构建系统、一个工作区一个进程。两个插件从不共享进程，宿主也从不在进程之间转发消息；每个进程只经自己的标准输入输出与宿主说 JSON-RPC。共享形式只复用同一插件的语言服务器会话。
 - 提供者在第一次构建请求时启动（只有用户操作才会发出），在工作区关闭、插件停用，或者包被替换、回滚、卸载之前停止。插件设置改变后，下一次请求重启它，所以启动参数总是反映当前值；退出的提供者由下一次请求重新启动。
 - 安装时拒绝这样的包：提供者的启动指向不存在的文件、包外路径或经符号链接的路径，或者打包的可执行文件和运行时不是常规可执行文件。
@@ -179,7 +179,7 @@ Every feature but run entrypoints, which belong to `buildProviders` `1`, belongs
 
 ### Negotiation and isolation
 
-- The host sends `capabilities.experimental.litheBuild: {"versions": [0, 1]}`, and the provider answers the version it chose, such as `{"version": 1}`. A provider that answers no version, or one the host did not offer, is not used for build requests; a shared provider still serves its language. Both sides ignore fields they do not know in these objects and in request params and results, so either side can add optional data; only a change the other side must not ignore gives `buildProviders` version `1`, and the protocol moves with it.
+- The host sends `capabilities.experimental.litheBuild: {"versions": [0, 1]}`, and the provider answers the version it chose, such as `{"version": 1}`. A provider that answers no version, or one the host did not offer, is not used for build requests; a shared provider still serves its language. Both sides ignore fields they do not know in these objects and in request params and results, so either side can add optional data; only a change the other side must not ignore gives `buildProviders` version `1`, and the protocol moves with it. The host may also pass the startup UI language tag through standard LSP `initialize.locale` (omitted when unset) without raising capability versions.
 - One process per plugin, build system, and workspace. Two plugins never share a process, and the host never relays messages between processes; each speaks JSON-RPC only with the host, over its own stdio. The shared form reuses a language server session of the same plugin only.
 - A provider starts on the first build request, which only a user action sends, and stops when its workspace closes, its plugin is disabled, or before its package is replaced, rolled back, or uninstalled. A change of the plugin's settings restarts it on the next request, so its launch arguments always reflect the current values; a provider that exits is started again by the next request.
 - Installation refuses a package whose provider launch points at a missing file, a path outside the package or through a symbolic link, or a packaged executable or runtime that is not a regular executable file.

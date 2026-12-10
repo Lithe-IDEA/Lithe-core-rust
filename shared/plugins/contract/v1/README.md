@@ -900,6 +900,13 @@ language `zh-Hans-CN` the host reads `l10n/zh-Hans-CN.json`, `l10n/zh-Hans.json`
 and `l10n/zh.json`, and shows the first one Core accepts, so one `zh-Hans` file
 serves every region.
 
+For runtime sessions, the host also forwards its current UI language tag in standard
+LSP `initialize.locale` when starting a language server, plugin backend, or
+provider process (and omits `"locale"` when no UI locale is configured). Switching
+the UI language applies to newly started sessions without restarting already
+running ones. Managed-runtime `resolve` continues receiving `params.language` from
+the same startup snapshot.
+
 Core refuses a whole file, never part of it, with
 `plugin.settings.invalidLocalization` when:
 
@@ -3238,7 +3245,8 @@ configurations. The text is translated under
 Some tools expose their model only through their own API (the Gradle Tooling
 API, Mix inside the BEAM). Their plugin declares `provider`: a long-lived LSP
 base-protocol process of the same kind as a language server, which answers
-`lithe/build/model` and `lithe/build/dependencies`. It has one of two forms,
+`lithe/build/model` and `lithe/build/dependencies`, and optionally receives the
+host UI language via standard LSP `initialize.locale`. It has one of two forms,
 told apart by the `languageServer` key; mixing them is
 `plugin.manifest.invalid`.
 
@@ -7721,7 +7729,9 @@ Two rules keep these directions from forming a loop:
 
 For a session owned by a plugin (`lsp.startServer.pluginId`), the host offers
 `capabilities.experimental.litheFunctions: { "versions": [0] }` in
-`initialize`, next to and independent of `litheBuild`. The protocol has no
+`initialize`, next to and independent of `litheBuild`. Standard LSP
+`initialize.locale` carries the host's startup UI language tag (omitted when
+unset) and requires no capability or protocol version bump. The protocol has no
 version of its own: it is the version of `backend`. Host-owned sessions do
 not offer or accept this protocol, retain no plugin-function registry, and
 reject register/unregister with `-32601`. A plugin backend that offers
@@ -9470,6 +9480,8 @@ been written. It may call negotiated host methods immediately while the SDK cont
 reading replies. No additional handshake message is required. Workspace notifications
 can overlap the hook; serialize changes to the same plugin registrations. A rejected
 handshake does not run ready hooks, and shutdown ends outstanding host requests.
+All four official SDKs also expose the session's `initialize.locale` tag
+(`None`/`null`/`("", false)` when unset, committed once initialization becomes ready).
 
 [`sdk/node`](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/sdk/node/README.md) is the official SDK for backends
 started through a `node` runtime launch. It implements this protocol with
