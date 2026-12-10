@@ -551,3 +551,155 @@ func TestADiagnosticNeedsARegisteredOperationAndAControlledCode(t *testing.T) {
 		t.Errorf("unsafe count = %v", err)
 	}
 }
+
+func TestInitializeLocaleCommitsOnReadyAndNormalizesMissingValues(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	handle := backend.Handle()
+	if loc, ok := handle.Locale(); ok || loc != "" {
+		t.Fatalf("before initialize: Locale() = (%q, %t), want (\"\", false)", loc, ok)
+	}
+
+	type hookObserved struct {
+		initLoc   string
+		initOK    bool
+		handleLoc string
+		handleOK  bool
+	}
+	hookCh := make(chan hookObserved, 4)
+	readyCh := make(chan string, 1)
+	shutdownCh := make(chan string, 1)
+	failOnce := true
+
+	backend.OnInitialize(func(init *lithe.Initialize) error {
+		il, iok := init.Locale()
+		hl, hok := handle.Locale()
+		hookCh <- hookObserved{il, iok, hl, hok}
+		if failOnce {
+			failOnce = false
+			return lithe.NewPluginError("init.rejected", "Try again")
+		}
+		return nil
+	})
+	backend.OnReady(func() error {
+		loc, ok := handle.Locale()
+		if !ok {
+			loc = "<unset>"
+		}
+		readyCh <- loc
+		return nil
+	})
+	backend.OnShutdown(func() {
+		loc, ok := handle.Locale()
+		if !ok {
+			loc = "<unset>"
+		}
+		shutdownCh <- loc
+	})
+	must(t, backend.Function("locale.get", func(_ json.RawMessage, call *lithe.Context) (any, error) {
+		loc, ok := call.Backend().Locale()
+		return map[string]any{"locale": loc, "ok": ok}, nil
+	}))
+
+	host := startHost(t, backend)
+
+	// Missing litheLogging rejection must not commit locale.
+	host.request(1, "initialize", map[string]any{"locale": "en"})
+	if at(host.next(), "error") == nil {
+		t.Fatal("expected initialize error")
+	}
+	if _, ok := handle.Locale(); ok {
+		t.Fatal("rejected initialize leaked locale")
+	}
+
+	// Hook error must not commit locale.
+	host.request(2, "initialize", map[string]any{
+		"locale":       "fr-FR",
+		"capabilities": map[string]any{"experimental": map[string]any{"litheLogging": map[string]any{"versions": []any{0}}, "litheFunctions": map[string]any{"versions": []any{0}}}},
+	})
+	if at(host.next(), "error") == nil {
+		t.Fatal("expected hook refusal error")
+	}
+	obs := <-hookCh
+	if !obs.initOK || obs.initLoc != "fr-FR" || obs.handleOK {
+		t.Fatalf("onInitialize observed %+v, want init=(fr-FR,true) handle=false", obs)
+	}
+	if _, ok := handle.Locale(); ok {
+		t.Fatal("failed hook leaked locale")
+	}
+
+	// Valid initialize commits zh-Hans-CN.
+	host.request(3, "initialize", map[string]any{
+		"locale":       "zh-Hans-CN",
+		"capabilities": map[string]any{"experimental": map[string]any{"litheLogging": map[string]any{"versions": []any{0}}, "litheFunctions": map[string]any{"versions": []any{0}}}},
+	})
+	if name, _ := at(host.next(), "result", "serverInfo", "name").(string); name != "test-backend" {
+		t.Fatal("expected valid initialize result")
+	}
+	obs = <-hookCh
+	if !obs.initOK || obs.initLoc != "zh-Hans-CN" || obs.handleOK {
+		t.Fatalf("onInitialize observed %+v, want init=(zh-Hans-CN,true) handle=false", obs)
+	}
+	if readyLoc := <-readyCh; readyLoc != "zh-Hans-CN" {
+		t.Fatalf("onReady locale = %q, want zh-Hans-CN", readyLoc)
+	}
+	host.invoke(4, "locale.get", map[string]any{})
+	ans, _ := host.answer(4)
+	eq(t, ans["result"], `{"locale": "zh-Hans-CN", "ok": true}`)
+
+	host.request(5, "shutdown", nil)
+	_, _ = host.answer(5)
+	if shutdownLoc := <-shutdownCh; shutdownLoc != "zh-Hans-CN" {
+		t.Fatalf("onShutdown locale = %q, want zh-Hans-CN", shutdownLoc)
+	}
+	host.notify("exit", nil)
+	if code := host.exitCode(); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if _, ok := handle.Locale(); ok {
+		t.Fatal("locale survived terminal exit")
+	}
+
+	// Absent / null / empty / non-string normalize to ("", false).
+	for _, bad := range []any{nil, "", 123, map[string]any{}, []any{}} {
+		b := lithe.NewBackend("test-backend")
+		h := b.Handle()
+		b.OnInitialize(func(init *lithe.Initialize) error {
+			if _, ok := init.Locale(); ok {
+				return errors.New("expected unset locale")
+			}
+			return nil
+		})
+		host := startHost(t, b)
+		host.request(1, "initialize", map[string]any{
+			"locale":       bad,
+			"capabilities": map[string]any{"experimental": map[string]any{"litheLogging": map[string]any{"versions": []any{0}}}},
+		})
+		if at(host.next(), "result") == nil {
+			t.Fatalf("unexpected initialize error for %#v", bad)
+		}
+		if _, ok := h.Locale(); ok {
+			t.Fatalf("expected unset handle locale for %#v", bad)
+		}
+		host.close()
+	}
+
+	// Reuse after Serve exits must clear stale locale when new initialize omits it.
+	reused := lithe.NewBackend("test-backend")
+	h := reused.Handle()
+	firstHost := startHost(t, reused)
+	firstHost.request(1, "initialize", map[string]any{
+		"locale":       "zh-Hans",
+		"capabilities": map[string]any{"experimental": map[string]any{"litheLogging": map[string]any{"versions": []any{0}}}},
+	})
+	_ = firstHost.next()
+	if loc, ok := h.Locale(); !ok || loc != "zh-Hans" {
+		t.Fatalf("first session locale = (%q, %t)", loc, ok)
+	}
+	firstHost.close()
+	secondHost := startHost(t, reused)
+	secondHost.initialize(nil)
+	if loc, ok := h.Locale(); ok || loc != "" {
+		t.Fatalf("reused session kept stale locale = (%q, %t)", loc, ok)
+	}
+	secondHost.close()
+}

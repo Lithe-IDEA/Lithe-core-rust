@@ -14,7 +14,9 @@ import {
 const backend = createBackend();
 backend.onReady(async () => { await backend.host.workspace.listContexts(); });
 const version: number | null = backend.functionsVersion;
+const locale: string | null = backend.locale;
 void version;
+void locale;
 
 backend.function('query.run', async (_params, context) => {
   const secret: string | null = await context.host.credentials.get('connection.prod');

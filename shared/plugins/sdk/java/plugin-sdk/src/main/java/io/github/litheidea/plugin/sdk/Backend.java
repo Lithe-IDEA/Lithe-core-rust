@@ -252,6 +252,7 @@ public final class Backend {
     private volatile Phase phase = Phase.IDLE;
     private volatile Negotiated negotiated = Negotiated.NONE;
     private volatile Map<String, Object> initializeParams;
+    private volatile String locale;
     private volatile OutputStream output;
     private volatile PrintStream errorOutput = System.err;
     private int exitCode = 1;
@@ -307,6 +308,14 @@ public final class Backend {
     /** The host's {@code initialize} params, or null before it arrives. */
     public Map<String, Object> initializeParams() {
         return initializeParams;
+    }
+
+    /**
+     * The host's UI language from the completed {@code initialize} request,
+     * or null before initialization commits, when omitted, or after exit.
+     */
+    public String locale() {
+        return locale;
     }
 
     /** IDs of the functions this backend currently serves, sorted. */
@@ -671,6 +680,7 @@ public final class Backend {
                 throw new PluginSdkError("sdk.listen.repeated", "A backend listens once.");
             }
             phase = Phase.LISTENING;
+            locale = null;
             this.output = output;
             this.errorOutput = errorOutput;
         }
@@ -871,6 +881,7 @@ public final class Backend {
     private void initialize(Object id, Map<String, Object> params) {
         Negotiated agreed;
         List<InitializeHook> hooks;
+        final String attemptLocale;
         synchronized (lock) {
             if (phase != Phase.LISTENING) {
                 respond(id, null, error(Protocol.INVALID_REQUEST, "initialize was already received."));
@@ -888,6 +899,7 @@ public final class Backend {
                         "The backend requires litheLogging version " + Protocol.LOGGING_VERSION + "."));
                 return;
             }
+            attemptLocale = extractLocale(params);
             buildVersion = -1;
             for (int version = Protocol.BUILD_VERSION; version >= 0 && buildVersion < 0; version--) {
                 if (offers(offered.get("litheBuild"), version)) {
@@ -963,8 +975,12 @@ public final class Backend {
                 }
                 Map<String, Object> result = singleton("capabilities", answered);
                 result.put("serverInfo", serverInfo);
+                locale = attemptLocale;
                 phase = Phase.READY;
-                if (!respond(id, result, null)) return;
+                if (!respond(id, result, null)) {
+                    locale = null;
+                    return;
+                }
                 loggingReady = true;
                 List<Map<String, Object>> early = new ArrayList<>(earlyDiagnostics);
                 earlyDiagnostics.clear();
@@ -1324,6 +1340,7 @@ public final class Backend {
                 return;
             }
             phase = Phase.EXITED;
+            locale = null;
             exitCode = code;
             pending = new ArrayList<>(outgoing.values());
             outgoing.clear();
@@ -1584,6 +1601,17 @@ public final class Backend {
             return null;
         }
         return Collections.<String, Object>singletonMap("pluginID", pluginId);
+    }
+
+    private static String extractLocale(Map<String, Object> params) {
+        if (params == null) {
+            return null;
+        }
+        Object raw = params.get("locale");
+        if (raw instanceof String && !((String) raw).isEmpty()) {
+            return (String) raw;
+        }
+        return null;
     }
 
     /** The session's wire, for host services. */

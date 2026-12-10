@@ -104,6 +104,7 @@ class Backend {
   #phase = 'idle';
   #negotiated = Object.freeze({ functions: false, build: false, vcs: false });
   #initializeParams = null;
+  #locale = null;
   /** Host requests being handled, by JSON-RPC ID. */
   #incoming = new Map();
   /** Requests this backend sent to the host, by JSON-RPC ID. */
@@ -173,6 +174,14 @@ class Backend {
   /** The host's `initialize` params, or null before it arrives. */
   get initializeParams() {
     return this.#initializeParams;
+  }
+
+  /**
+   * The host's UI language from the completed `initialize` request, or null
+   * before initialization commits, when omitted, or after the session ends.
+   */
+  get locale() {
+    return this.#locale;
   }
 
   /** IDs of the functions this backend currently serves, sorted. */
@@ -464,6 +473,7 @@ class Backend {
       throw new PluginSdkError('sdk.listen.repeated', 'A backend listens once.');
     }
     this.#phase = 'listening';
+    this.#locale = null;
     this.#output = output;
     this.#errorOutput = errorOutput;
     if (output === process.stdout) redirectConsole(errorOutput);
@@ -473,6 +483,7 @@ class Backend {
       this.#finish = (code) => {
         if (this.#phase === 'exited') return;
         this.#phase = 'exited';
+        this.#locale = null;
         this.#abortAll();
         killAllProcesses();
         // Before the pending requests fail, so a freed slot starts nothing.
@@ -719,6 +730,7 @@ class Backend {
       this.#respond(id, undefined, { code: ERROR_CODES.invalidRequest, message: `The backend requires litheLogging version ${LOGGING_VERSION}.` });
       return;
     }
+    const locale = typeof params.locale === 'string' && params.locale.length > 0 ? params.locale : null;
     // The newest build protocol version the host offers; each one adds to the one before.
     let buildVersion = null;
     for (let version = BUILD_VERSION; version >= 0 && buildVersion === null; version -= 1) {
@@ -778,11 +790,16 @@ class Backend {
         }).catch(failure => this.#diagnostics().terminal('notification', { code: failureKind(failure) }, 0));
       }
     } : undefined;
+    this.#locale = locale;
     this.#phase = 'ready';
     const answered = this.#respond(id, {
       capabilities: { ...this.#capabilities, experimental },
       serverInfo: { name: this.#name, ...(this.#version ? { version: this.#version } : {}) },
     }, undefined, early.length ? undefined : ready);
+    if (!answered) {
+      this.#locale = null;
+      return;
+    }
     this.#loggingReady = true;
     early.forEach((params, index) => {
       this.#write({ jsonrpc: '2.0', method: 'lithe/log', params },

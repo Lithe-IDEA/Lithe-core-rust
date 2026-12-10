@@ -620,6 +620,117 @@ class BackendTest {
         host.close();
     }
 
+    @Test
+    void initializeLocaleCommitsOnReadySurvivesShutdownAndClearsOnExitOrAbort() {
+        AtomicReference<String> hookParam = new AtomicReference<>();
+        AtomicReference<String> hookBackend = new AtomicReference<>();
+        AtomicReference<String> readyObserved = new AtomicReference<>();
+        AtomicReference<String> shutdownObserved = new AtomicReference<>();
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        Backend backend = Backend.create(null, null)
+                .onInitialize((params, negotiated) -> {
+                    Object raw = params.get("locale");
+                    hookParam.set(raw instanceof String ? (String) raw : null);
+                    params.put("locale", "mutated-by-hook");
+                    if (failOnce.getAndSet(false)) {
+                        throw new PluginError("init.rejected", "Try again");
+                    }
+                });
+        backend.function("locale.get", (params, context) -> backend.locale());
+        backend.onInitialize((params, negotiated) -> hookBackend.set(backend.locale()));
+        backend.onReady(() -> readyObserved.set(backend.locale()));
+        backend.onShutdown(() -> shutdownObserved.set(backend.locale()));
+        assertNull(backend.locale());
+
+        TestHost host = new TestHost(backend);
+        assertNull(backend.locale());
+
+        // Missing litheLogging must not leak locale.
+        assertNotNull(host.request("initialize", map("locale", "en")).get("error"));
+        assertNull(backend.locale());
+
+        // Hook rejection must not leak locale.
+        Map<String, Object> exp = map("experimental", map(
+                "litheLogging", map("versions", Arrays.asList(0L)),
+                "litheFunctions", map("versions", Arrays.asList(0L))));
+        assertNotNull(host.request("initialize", map("locale", "fr-FR", "capabilities", exp)).get("error"));
+        assertEquals("fr-FR", hookParam.get());
+        assertNull(backend.locale());
+
+        // Retry with valid locale commits verbatim snapshot taken before hook mutation.
+        assertNotNull(host.request("initialize", map("locale", "zh-Hans-CN", "capabilities", exp)).get("result"));
+        assertEquals("zh-Hans-CN", hookParam.get());
+        assertNull(hookBackend.get());
+        assertEquals("zh-Hans-CN", host.request("lithe/function/invoke", invoke("locale.get", "op-loc", null)).get("result"));
+        assertNull(host.request("shutdown", null).get("error"));
+        assertEquals("zh-Hans-CN", shutdownObserved.get());
+        host.notify("exit", null);
+        assertEquals(0, host.exitCode());
+        assertNull(backend.locale());
+        assertEquals("zh-Hans-CN", readyObserved.get());
+
+        // Concurrent shutdown during blocked onInitialize must never publish tentative locale.
+        CountDownLatch hookStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Backend[] holder = new Backend[1];
+        Backend blocked = Backend.create(null, null).onInitialize((params, negotiated) -> {
+            hookStarted.countDown();
+            Fixtures.await(release, "release blocked hook");
+        });
+        holder[0] = blocked;
+        TestHost blockedHost = new TestHost(blocked);
+        CompletableFuture<Map<String, Object>> initFuture = blockedHost.requestAsync("initialize",
+                map("locale", "de-DE", "capabilities", map("experimental", map("litheLogging", map("versions", Arrays.asList(0))))),
+                3001L);
+        Fixtures.await(hookStarted, "blocked hook");
+        assertNull(blocked.locale());
+        assertNull(blockedHost.request("shutdown", null).get("error"));
+        release.countDown();
+        assertEquals(-32600L, errorCode(Fixtures.await(initFuture, "initialize answer")));
+        assertNull(blocked.locale());
+        blockedHost.notify("exit", null);
+        assertEquals(0, blockedHost.exitCode());
+        assertNull(holder[0].locale());
+
+        // Concurrent EOF/exit during blocked onInitialize must never publish tentative locale.
+        CountDownLatch eofStarted = new CountDownLatch(1);
+        CountDownLatch eofRelease = new CountDownLatch(1);
+        Backend eofBackend = Backend.create(null, null).onInitialize((params, negotiated) -> {
+            eofStarted.countDown();
+            Fixtures.await(eofRelease, "release eof hook");
+        });
+        TestHost eofHost = new TestHost(eofBackend);
+        eofHost.requestAsync("initialize",
+                map("locale", "ja", "capabilities", map("experimental", map("litheLogging", map("versions", Arrays.asList(0))))),
+                3002L);
+        Fixtures.await(eofStarted, "eof hook");
+        eofHost.close();
+        eofRelease.countDown();
+        assertNull(eofBackend.locale());
+
+        // Absent, null, empty, and non-string normalize to null.
+        for (Object bad : Arrays.asList(null, "", 123L, map(), Collections.emptyList())) {
+            Backend b = Backend.create(null, null);
+            TestHost h = new TestHost(b);
+            Map<String, Object> initParams = new java.util.LinkedHashMap<>();
+            initParams.put("capabilities", map("experimental", map("litheLogging", map("versions", Arrays.asList(0L)))));
+            if (bad != null) {
+                initParams.put("locale", bad);
+            }
+            assertNotNull(h.request("initialize", initParams).get("result"));
+            assertNull(b.locale());
+            h.close();
+        }
+        Backend nullHostBackend = Backend.create(null, null);
+        TestHost nullHost = new TestHost(nullHostBackend);
+        Map<String, Object> nullParams = new java.util.LinkedHashMap<>();
+        nullParams.put("locale", null);
+        nullParams.put("capabilities", map("experimental", map("litheLogging", map("versions", Arrays.asList(0L)))));
+        assertNotNull(nullHost.request("initialize", nullParams).get("result"));
+        assertNull(nullHostBackend.locale());
+        nullHost.close();
+    }
+
     private static Throwable unwrap(Throwable error) {
         Throwable current = error;
         while ((current instanceof ExecutionException || current instanceof CompletionException) && current.getCause() != null) {

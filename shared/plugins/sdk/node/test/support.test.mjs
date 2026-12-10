@@ -302,6 +302,133 @@ test('a shutdown during a slow initialize hook keeps the session closed', async 
   assert.equal(await withTimeout(host.done, 'the backend to exit'), 0);
 });
 
+test('initialize.locale commits only on ready, survives shutdown, and resets on exit or failure', async () => {
+  const hook = gate();
+  const readyDone = gate();
+  const observed = [];
+  let rejectOnce = true;
+  let shutdownLocale = null;
+  const backend = createBackend()
+    .function('locale.get', () => backend.locale)
+    .onInitialize(async ({ params }) => {
+      observed.push({ paramLocale: params.locale ?? null, backendLocale: backend.locale });
+      // Mutating params inside a hook must not alter the session value.
+      params.locale = 'mutated-by-hook';
+      await hook.opened;
+      if (rejectOnce) {
+        rejectOnce = false;
+        throw new Error('try again');
+      }
+    })
+    .onReady(() => {
+      readyDone.open(backend.locale);
+    })
+    .onShutdown(() => {
+      shutdownLocale = backend.locale;
+    });
+  const host = new TestHost(backend);
+  assert.equal(backend.locale, null);
+
+  // Missing litheLogging rejection leaves locale null.
+  assert.ok((await host.request('initialize', { locale: 'en', capabilities: {} })).error);
+  assert.equal(backend.locale, null);
+
+  // Rejected initialize hook leaves locale null even while awaiting.
+  const hookStart = host.request('initialize', {
+    locale: 'fr-FR',
+    capabilities: { experimental: { litheLogging: { versions: [0] }, litheFunctions: { versions: [0] } } },
+  });
+  await withTimeout(
+    new Promise((resolve) => {
+      const check = () => (observed.length >= 1 ? resolve() : setTimeout(check, 5));
+      check();
+    }),
+    'first initialize hook',
+  );
+  assert.deepEqual(observed[0], { paramLocale: 'fr-FR', backendLocale: null });
+  hook.open();
+  assert.ok((await hookStart).error);
+  assert.equal(backend.locale, null);
+
+  // Valid initialize commits verbatim snapshot taken before hook mutation.
+  const answer = await host.request('initialize', {
+    locale: 'zh-Hans-CN',
+    capabilities: { experimental: { litheLogging: { versions: [0] }, litheFunctions: { versions: [0] } } },
+  });
+  assert.ok(answer.result);
+  assert.equal(observed[1].backendLocale, null);
+  assert.equal(await withTimeout(readyDone.opened, 'ready hook'), 'zh-Hans-CN');
+  assert.equal((await host.request('lithe/function/invoke', { functionID: 'locale.get', operationID: 'loc' })).result, 'zh-Hans-CN');
+  assert.equal((await host.request('shutdown')).result, null);
+  assert.equal(shutdownLocale, 'zh-Hans-CN');
+  host.notify('exit');
+  assert.equal(await withTimeout(host.done, 'backend exit'), 0);
+  assert.equal(backend.locale, null);
+
+  // Shutdown during a blocked initialize hook must never commit tentative locale.
+  const blocked = gate();
+  let seenInBlocked = null;
+  const blockedBackend = createBackend().onInitialize(async ({ params }) => {
+    seenInBlocked = { paramLocale: params.locale, backendLocale: blockedBackend.locale };
+    await blocked.opened;
+  });
+  const blockedHost = new TestHost(blockedBackend);
+  const initPromise = blockedHost.request('initialize', {
+    locale: 'de-DE',
+    capabilities: { experimental: { litheLogging: { versions: [0] } } },
+  });
+  assert.equal((await blockedHost.request('shutdown')).result, null);
+  blocked.open();
+  assert.equal((await initPromise).error?.code, -32600);
+  assert.deepEqual(seenInBlocked, { paramLocale: 'de-DE', backendLocale: null });
+  assert.equal(blockedBackend.locale, null);
+  blockedHost.notify('exit');
+  assert.equal(await withTimeout(blockedHost.done, 'blocked exit'), 0);
+
+  // Exit/EOF during a blocked initialize hook must never commit tentative locale.
+  const eofStarted = gate();
+  const eofBlocked = gate();
+  const eofSettled = gate();
+  const eofBackend = createBackend().onInitialize(async () => {
+    eofStarted.open();
+    try {
+      await eofBlocked.opened;
+    } finally {
+      eofSettled.open();
+    }
+  });
+  const eofHost = new TestHost(eofBackend);
+  eofHost.send({
+    id: 1,
+    method: 'initialize',
+    params: {
+      locale: 'ja',
+      capabilities: { experimental: { litheLogging: { versions: [0] } } },
+    },
+  });
+  await withTimeout(eofStarted.opened, 'eof initialize hook');
+  await eofHost.close();
+  eofBlocked.open();
+  await withTimeout(eofSettled.opened, 'eof initialize hook settle');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(eofBackend.locale, null);
+
+  // Absent, null, empty, and non-string normalize to null.
+  for (const bad of [undefined, null, '', 123, {}, []]) {
+    const b = createBackend();
+    const h = new TestHost(b);
+    const params = {
+      processId: null,
+      rootUri: 'file:///workspace',
+      capabilities: { experimental: { litheLogging: { versions: [0] } } },
+    };
+    if (bad !== undefined) params.locale = bad;
+    assert.ok((await h.request('initialize', params)).result);
+    assert.equal(b.locale, null);
+    await h.close();
+  }
+});
+
 test('a replaced environment still carries the host process markers', async (t) => {
   const saved = { scope: process.env.LITHE_PROCESS_SCOPE, backend: process.env.LITHE_PLUGIN_BACKEND_SCOPE };
   t.after(() => {

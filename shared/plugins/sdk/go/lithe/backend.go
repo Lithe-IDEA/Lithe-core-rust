@@ -69,6 +69,8 @@ type state struct {
 	// functionsNegotiated is true when the host offered plugin functions,
 	// version FunctionsVersion.
 	functionsNegotiated bool
+	// locale is the host UI language tag committed on ready.
+	locale string
 	// incoming are the host requests being handled, by JSON-RPC ID.
 	incoming map[string]*running
 	// outgoing are the requests this backend sent to the host, by ID.
@@ -182,6 +184,7 @@ func (s *shared) failed(operation, code string) {
 func (s *shared) finish(code int) int {
 	s.mu.Lock()
 	s.state.phase = phaseExited
+	s.state.locale = ""
 	s.closeChannel()
 	tokens := s.runningCancellations()
 	s.mu.Unlock()
@@ -416,6 +419,7 @@ func (b *Backend) Serve(input io.Reader, output io.Writer) int {
 	s := b.shared
 	s.mu.Lock()
 	s.state.phase = phaseListening
+	s.state.locale = ""
 	s.mu.Unlock()
 	s.outputMu.Lock()
 	s.output = bufio.NewWriter(output)
@@ -602,7 +606,8 @@ func (b *Backend) initialize(id, params any) {
 		return
 	}
 	functions := offers(field(experimentalOffer, "litheFunctions"), FunctionsVersion)
-	init := &Initialize{params: params, functions: functions, existing: existing, added: map[string]FunctionHandler{}}
+	locale, _ := field(params, "locale").(string)
+	init := &Initialize{params: params, locale: locale, functions: functions, existing: existing, added: map[string]FunctionHandler{}}
 	for _, hook := range b.initializeHooks {
 		if refusal := runHook(hook, init); refusal != nil {
 			s.mu.Lock()
@@ -648,6 +653,7 @@ func (b *Backend) initialize(id, params any) {
 	if b.hasVersion {
 		serverInfo["version"] = b.version
 	}
+	s.state.locale = init.locale
 	s.state.phase = phaseReady
 	s.respond(id, answer{result: map[string]any{
 		"capabilities": map[string]any{"experimental": experimental},
@@ -886,6 +892,7 @@ func sortedKeys[V any](values map[string]V) []string {
 // it.
 type Initialize struct {
 	params    any
+	locale    string
 	functions bool
 	existing  []string
 	added     map[string]FunctionHandler
@@ -893,6 +900,10 @@ type Initialize struct {
 
 // Params are the host's initialize params.
 func (i *Initialize) Params() json.RawMessage { return raw(i.params) }
+
+// Locale is the host UI language tag from initialize.locale, with false when
+// omitted, empty, or not a string.
+func (i *Initialize) Locale() (string, bool) { return i.locale, i.locale != "" }
 
 // FunctionsVersion is the plugin-function protocol version the backend will
 // answer, with false when the host did not offer it.
@@ -1185,6 +1196,15 @@ func (h *BackendHandle) Diagnostics() *Diagnostics { return &Diagnostics{shared:
 // false before initialize or when the host did not offer it.
 func (h *BackendHandle) FunctionsVersion() (uint64, bool) {
 	return FunctionsVersion, h.shared.functionsNegotiated()
+}
+
+// Locale is the host UI language tag from the completed initialize request,
+// with false before initialize completes, when omitted, or after the session ends.
+func (h *BackendHandle) Locale() (string, bool) {
+	h.shared.mu.Lock()
+	locale := h.shared.state.locale
+	h.shared.mu.Unlock()
+	return locale, locale != ""
 }
 
 // FunctionIDs are the IDs of the functions the backend currently serves,

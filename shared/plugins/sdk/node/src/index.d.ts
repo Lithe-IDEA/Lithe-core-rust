@@ -940,6 +940,8 @@ export interface ListenOptions {
 export interface Backend {
   readonly negotiated: Negotiated;
   readonly initializeParams: JsonObject | null;
+  /** The host's UI language from the completed `initialize` request, or null. */
+  readonly locale: string | null;
   /** The build protocol version in use (0), or null before/without negotiation. */
   readonly buildVersion: number | null;
   /** The plugin-function protocol version in use (0), or null before/without negotiation. */

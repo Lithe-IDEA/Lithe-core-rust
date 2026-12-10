@@ -99,6 +99,8 @@ pub(crate) struct State {
     /// The negotiated plugin-function protocol version: `Some(0)` when the
     /// host offered it.
     functions_version: Option<u64>,
+    /// Host UI language from `initialize.locale` once initialization commits.
+    locale: Option<String>,
     /// Host requests being handled, by JSON-RPC ID.
     incoming: HashMap<String, Running>,
     /// Requests this backend sent to the host, by JSON-RPC ID.
@@ -196,6 +198,7 @@ impl Backend {
                     early_diagnostics: Vec::new(),
                     quiet_success: std::collections::HashSet::new(),
                     functions_version: None,
+                    locale: None,
                     incoming: HashMap::new(),
                     outgoing: HashMap::new(),
                     channel: Channel::default(),
@@ -612,7 +615,11 @@ impl Backend {
     /// Serves the host on the given streams; [`listen`](Self::listen) uses
     /// stdin and stdout.
     pub fn serve(mut self, input: impl Read, output: impl Write + Send + 'static) -> i32 {
-        lock(&self.shared.state).phase = Phase::Listening;
+        {
+            let mut state = lock(&self.shared.state);
+            state.phase = Phase::Listening;
+            state.locale = None;
+        }
         *lock(&self.shared.output) = Some(Box::new(output));
         let mut reader = BufReader::new(input);
         loop {
@@ -849,8 +856,14 @@ impl Backend {
                 params.pointer("/capabilities/experimental/litheVcs"),
                 VCS_VERSION,
             );
+        let locale = params
+            .get("locale")
+            .and_then(Value::as_str)
+            .filter(|locale| !locale.is_empty())
+            .map(str::to_owned);
         let mut initialize = Initialize {
             params,
+            locale,
             functions_version,
             build_version,
             existing: lock(&self.shared.state).functions.keys().cloned().collect(),
@@ -963,6 +976,7 @@ impl Backend {
             server_info["version"] = json!(version);
         }
         state.phase = Phase::Ready;
+        state.locale = initialize.locale;
         self.shared.respond(
             &id,
             Ok(json!({ "capabilities": { "experimental": experimental }, "serverInfo": server_info })),
@@ -1060,6 +1074,7 @@ impl Shared {
         let running = {
             let mut state = lock(&self.state);
             state.phase = Phase::Exited;
+            state.locale = None;
             self.close_channel(&mut state);
             state.running_cancellations()
         };
@@ -1690,6 +1705,7 @@ pub(crate) fn failure_kind(error: &FunctionError) -> &'static str {
 /// What a hook sees of `initialize`, before the backend answers it.
 pub struct Initialize {
     params: Value,
+    locale: Option<String>,
     functions_version: Option<u64>,
     build_version: Option<u64>,
     existing: Vec<String>,
@@ -1700,6 +1716,12 @@ impl Initialize {
     /// The host's `initialize` params.
     pub fn params(&self) -> &Value {
         &self.params
+    }
+
+    /// The host UI language as a BCP 47 tag from `initialize.locale`, or
+    /// `None` when omitted, empty, or not a string.
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
     }
 
     /// The plugin-function protocol version the backend will answer (0), or
@@ -2048,6 +2070,12 @@ impl BackendHandle {
     /// version it speaks.
     pub fn build_version(&self) -> Option<u64> {
         lock(&self.shared.state).build_version
+    }
+
+    /// The host UI language from the completed `initialize` request, or `None`
+    /// before `initialize` completes, when omitted, or after the session ends.
+    pub fn locale(&self) -> Option<String> {
+        lock(&self.shared.state).locale.clone()
     }
 
     /// IDs of the functions the backend currently serves, sorted.
