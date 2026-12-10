@@ -142,6 +142,161 @@ fn git_reported_status_shows_each_record_on_its_own_line() {
     assert!(lines.iter().all(|line| !line.contains('\0')), "{lines:?}");
 }
 
+/// The Git subcommand of each process a reported request started, in order. Global options
+/// before the subcommand, such as `-c name=value`, are skipped.
+fn started_subcommands(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "started")
+        .map(|e| {
+            let mut arguments = e["arguments"].as_array().unwrap().iter();
+            while let Some(argument) = arguments.next() {
+                let argument = argument.as_str().unwrap();
+                if argument == "-c" {
+                    arguments.next();
+                } else if !argument.starts_with('-') {
+                    return argument.to_string();
+                }
+            }
+            panic!("no subcommand in {e}");
+        })
+        .collect()
+}
+
+/// Each Git process costs tens of milliseconds to start on Windows, and the status is read
+/// again on every change of the working tree (#2864 of Lithe-IDEA). The branch and its tracking
+/// counts come from the status process itself, so a repository without untracked directories
+/// is read with two processes.
+#[test]
+fn git_status_reads_the_branch_and_tracking_counts_with_the_status() {
+    let repo = repository("workspace-status-processes");
+    fs::write(repo.0.join("tracked.txt"), "one").unwrap();
+    git(&repo.0, &["add", "tracked.txt"]);
+    git(&repo.0, &["commit", "-qm", "initial"]);
+    fs::write(repo.0.join("tracked.txt"), "two").unwrap();
+
+    let user = json!({"consoleQueries": ["checks"], "source": "user"});
+    let events = reported_queries(&repo.0, "git.status", user);
+    assert_eq!(
+        started_subcommands(&events),
+        ["rev-parse", "status"],
+        "{events:?}"
+    );
+}
+
+/// The branch and the tracking counts keep their meaning in every state a checkout can be in.
+#[test]
+fn git_status_reports_the_branch_and_tracking_counts_of_each_checkout_state() {
+    let repo = repository("workspace-status-branch");
+    let remote = Repository(temporary_root("workspace-status-branch-remote"));
+    fs::create_dir_all(&remote.0).unwrap();
+    // The remote's HEAD names a branch nobody pushes, so the tracked branch can be deleted.
+    git(
+        &remote.0,
+        &["init", "-q", "--bare", "--initial-branch=remote-head"],
+    );
+    let status = |root: &Path| {
+        let response = request(root, "git.status", json!({}));
+        assert_eq!(response["ok"], true, "{response}");
+        let data = &response["data"];
+        (
+            data["branch"].as_str().unwrap_or_default().to_string(),
+            data["ahead"].as_u64().unwrap(),
+            data["behind"].as_u64().unwrap(),
+        )
+    };
+
+    let unborn = git(&repo.0, &["symbolic-ref", "--short", "HEAD"]);
+    let branch = unborn.trim().to_string();
+    assert_eq!(status(&repo.0), (branch.clone(), 0, 0), "unborn branch");
+
+    fs::write(repo.0.join("file.txt"), "one\n").unwrap();
+    git(&repo.0, &["add", "file.txt"]);
+    git(&repo.0, &["commit", "-qm", "one"]);
+    assert_eq!(status(&repo.0), (branch.clone(), 0, 0), "no upstream");
+
+    git(
+        &repo.0,
+        &["remote", "add", "origin", remote.0.to_str().unwrap()],
+    );
+    git(&repo.0, &["push", "-q", "-u", "origin", &branch]);
+    assert_eq!(status(&repo.0), (branch.clone(), 0, 0), "in sync");
+
+    fs::write(repo.0.join("file.txt"), "two\n").unwrap();
+    git(&repo.0, &["commit", "-qam", "two"]);
+    assert_eq!(status(&repo.0), (branch.clone(), 1, 0), "ahead");
+
+    git(&repo.0, &["push", "-q", "origin", &branch]);
+    git(&repo.0, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert_eq!(status(&repo.0), (branch.clone(), 0, 1), "behind");
+
+    git(&repo.0, &["checkout", "-q", "--detach", "HEAD"]);
+    assert_eq!(status(&repo.0), ("detached".to_string(), 0, 0), "detached");
+
+    git(&repo.0, &["checkout", "-q", "-b", "功能/分支"]);
+    assert_eq!(
+        status(&repo.0),
+        ("功能/分支".to_string(), 0, 0),
+        "non-ASCII"
+    );
+
+    git(&repo.0, &["checkout", "-q", &branch]);
+    git(&repo.0, &["push", "-q", "origin", "--delete", &branch]);
+    assert_eq!(status(&repo.0), (branch, 0, 0), "upstream gone");
+}
+
+/// The conflicted paths come from the index, not from a second scan of the working tree, and
+/// they are the repository's paths as Git stores them: from a subdirectory too, and unquoted.
+#[test]
+fn git_operation_state_lists_conflicts_from_the_index() {
+    let repo = repository("workspace-operation-conflicts");
+    fs::create_dir_all(repo.0.join("other")).unwrap();
+    fs::create_dir_all(repo.0.join("sub")).unwrap();
+    let files = ["other/a b.txt", "中文.txt", "sub/plain.txt"];
+    for file in files {
+        fs::write(repo.0.join(file), "base\n").unwrap();
+    }
+    git(&repo.0, &["add", "."]);
+    git(&repo.0, &["commit", "-qm", "base"]);
+    let base = git(&repo.0, &["symbolic-ref", "--short", "HEAD"]);
+    git(&repo.0, &["switch", "-qc", "side"]);
+    for file in &files[..2] {
+        fs::write(repo.0.join(file), "side\n").unwrap();
+    }
+    git(&repo.0, &["commit", "-qam", "side"]);
+    git(&repo.0, &["switch", "-q", base.trim()]);
+    for file in &files[..2] {
+        fs::write(repo.0.join(file), "base side\n").unwrap();
+    }
+    git(&repo.0, &["commit", "-qam", "base side"]);
+    let merge = request(
+        &repo.0,
+        "git.command",
+        json!({"arguments": ["merge", "--no-edit", "side"]}),
+    );
+    assert_ne!(merge["data"]["exitCode"], 0, "{merge}");
+
+    for root in [repo.0.clone(), repo.0.join("sub")] {
+        let state = request(&root, "git.operationState", json!({}));
+        assert_eq!(state["ok"], true, "{state}");
+        assert_eq!(state["data"]["kind"], "merge", "{state}");
+        assert_eq!(
+            state["data"]["conflictedPaths"],
+            json!(["other/a b.txt", "中文.txt"]),
+            "{root:?}: {state}"
+        );
+    }
+
+    let checks = json!({"consoleQueries": ["checks"], "queryCategory": "checks", "source": "user"});
+    let events = reported_queries(&repo.0, "git.operationState", checks);
+    let subcommands = started_subcommands(&events);
+    assert!(!subcommands.is_empty(), "{events:?}");
+    assert!(
+        !subcommands.iter().any(|command| command == "status"),
+        "{subcommands:?}"
+    );
+}
+
 /// A commit can name its author and add a sign-off, both directly and through a
 /// workspace plan; an author Git would read as a search pattern is refused before
 /// anything is written.
