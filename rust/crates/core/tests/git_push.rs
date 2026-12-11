@@ -2019,6 +2019,82 @@ fn push_update_keeps_a_file_the_branch_stopped_tracking() {
     }
 }
 
+/// `git merge` reads `branch.<name>.mergeOptions`, which `merge-tree` does not,
+/// so a preview of the merge can place a remote file somewhere other than the
+/// merge will. Here the local branch renamed `old/` to `new/`: the preview
+/// follows the directory rename, but `-Xno-renames` makes the merge write the
+/// remote file at `old/local.conf`, over the ignored copy kept there.
+#[test]
+fn push_update_does_not_trust_a_preview_the_branch_merge_options_change() {
+    let scenario = |merge_options: Option<&str>| {
+        let fixture = GitFixture::new();
+        let (repository, remote) = initialize_repository(&fixture);
+        fs::create_dir_all(repository.join("old")).expect("fixture should be writable");
+        commit_contents(&repository, "old/app.conf", "app\n");
+        require_git(&repository, &["push", "-q", "origin", "main"]);
+        push_from_another_clone(&fixture, &remote, "old/local.conf", "theirs\n");
+        fs::create_dir_all(repository.join("new")).expect("fixture should be writable");
+        require_git(&repository, &["mv", "old/app.conf", "new/app.conf"]);
+        commit_contents(&repository, ".gitignore", "old/local.conf\n");
+        fs::create_dir_all(repository.join("old")).expect("fixture should be writable");
+        fs::write(repository.join("old/local.conf"), "private\n")
+            .expect("fixture should be writable");
+        require_git(&repository, &["config", "merge.directoryRenames", "true"]);
+        if let Some(options) = merge_options {
+            require_git(
+                &repository,
+                &["config", "branch.main.mergeOptions", options],
+            );
+        }
+        (fixture, repository, remote)
+    };
+
+    // Without branch options the preview is the merge: the file lands in `new/`.
+    let (_fixture, repository, remote) = scenario(None);
+    let merged = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        merged["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {merged}"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.join("old/local.conf")).unwrap(),
+        "private\n"
+    );
+    let pushed = git(
+        &remote,
+        &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+    );
+    assert!(
+        String::from_utf8_lossy(&pushed.stdout)
+            .lines()
+            .any(|path| path == "new/local.conf"),
+        "pushed tree: {}",
+        String::from_utf8_lossy(&pushed.stdout)
+    );
+
+    let (_fixture, repository, remote) = scenario(Some("-Xno-renames"));
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+    let head_before = rev_parse(&repository, "HEAD");
+    let refused = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        refused["data"]["operationError"]["code"], "invalid_request",
+        "response: {refused}"
+    );
+    assert!(
+        refused["data"]["operationError"]["details"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("old/local.conf"),
+        "response: {refused}"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.join("old/local.conf")).unwrap(),
+        "private\n"
+    );
+    assert_eq!(rev_parse(&repository, "HEAD"), head_before);
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+}
+
 /// The targeted Fetch updates the one remote-tracking ref and no other: it
 /// neither follows the remote's tags into the repository nor prunes local ones,
 /// whatever `fetch.prune`, `fetch.pruneTags` or the Git version would do.

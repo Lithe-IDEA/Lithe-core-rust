@@ -1861,9 +1861,11 @@ merge commit ignores `--no-overwrite-ignore`) and autostash never saves them.
 For `rebase` every path the remote branch tracks counts, because Git checks
 that branch out before replaying local commits. For `merge` only the paths the
 merge result adds count, computed with `merge-tree --write-tree`, so a file a
-local commit stopped tracking is kept unless the remote changed it too; Git
-older than 2.38 cannot compute that result, and the remote branch's paths are
-used instead. `autoStash` passes Git's `--autostash`, so Git keeps the stash
+local commit stopped tracking is kept unless the remote changed it too.
+`merge-tree` reads the `merge.*` configuration but not
+`branch.<name>.mergeOptions`; when that is set, or Git is older than 2.38 and
+cannot compute the result, the remote branch's paths count as well, since a
+merge without rename detection writes only paths that branch tracks. `autoStash` passes Git's `--autostash`, so Git keeps the stash
 through a conflict and restores it when the operation is continued or aborted.
 A failed Fetch or integration returns Git's own result and exit code, including
 an integration Git refuses before any conflict, such as one that would

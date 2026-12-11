@@ -327,7 +327,7 @@ pub(crate) fn push_update(
                 "Commit or stash the local changes before updating",
             ));
         }
-        let overwritten = ignored_files_overwritten_by(root, strategy, &tracking)?;
+        let overwritten = ignored_files_overwritten_by(root, strategy, &branch, &tracking)?;
         if !overwritten.is_empty() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -472,44 +472,41 @@ fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
 /// tracks counts, including one a local commit stopped tracking. A merge only
 /// writes what its result adds, which leaves such a path alone unless the
 /// remote changed it too.
+///
+/// The merge result comes from `merge-tree`, which reads the same `merge.*`
+/// configuration as `git merge` but not `branch.<name>.mergeOptions`. Where
+/// those options are set, or Git cannot compute the result, the remote
+/// branch's paths count as well: a merge without rename detection writes only
+/// paths that branch tracks. That can refuse a merge that was safe, never one
+/// the preview would place elsewhere.
 fn ignored_files_overwritten_by(
     root: &str,
     strategy: &str,
+    branch: &str,
     tracking: &str,
 ) -> Result<Vec<String>, CoreError> {
-    let checked_out = match strategy {
-        "merge" => merge_result_tree(root, tracking)?,
-        _ => None,
+    let mut checked_out = Vec::new();
+    if strategy == "merge" {
+        let preview = merge_result_tree(root, tracking)?;
+        let faithful = preview.is_some() && !has_merge_options(root, branch)?;
+        checked_out.extend(preview);
+        if !faithful {
+            checked_out.push(tracking.to_string());
+        }
+    } else {
+        checked_out.push(tracking.to_string());
     }
-    .unwrap_or_else(|| tracking.to_string());
-    let added = execute_git_readonly(
-        root,
-        &[
-            "diff-tree".into(),
-            "-r".into(),
-            "-z".into(),
-            "--name-only".into(),
-            "--diff-filter=A".into(),
-            "HEAD".into(),
-            checked_out,
-        ],
-        None,
-    )?;
-    if added.exit_code != 0 {
-        return Err(CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Could not list the files the remote branch adds",
-        )
-        .with_details(added.output));
+    let mut added = std::collections::BTreeSet::new();
+    for tree in checked_out {
+        added.extend(paths_added_by(root, tree)?);
     }
     // Paths from diff-tree are relative to the top level, whatever directory the
     // request named.
     let top_level = repository_root(root)?;
     let present = added
-        .stdout
-        .split('\0')
-        .filter(|path| !path.is_empty())
+        .iter()
         .filter(|path| fs::symlink_metadata(top_level.join(path)).is_ok())
+        .map(String::as_str)
         .collect::<Vec<_>>();
     if present.is_empty() {
         return Ok(Vec::new());
@@ -538,10 +535,61 @@ fn ignored_files_overwritten_by(
     }
 }
 
+/// Paths `tree` tracks and HEAD does not.
+fn paths_added_by(root: &str, tree: String) -> Result<Vec<String>, CoreError> {
+    let added = execute_git_readonly(
+        root,
+        &[
+            "diff-tree".into(),
+            "-r".into(),
+            "-z".into(),
+            "--name-only".into(),
+            "--diff-filter=A".into(),
+            "HEAD".into(),
+            tree,
+        ],
+        None,
+    )?;
+    if added.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not list the files the remote branch adds",
+        )
+        .with_details(added.output));
+    }
+    Ok(added
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+/// Whether `branch.<name>.mergeOptions` gives `git merge` options of its own.
+fn has_merge_options(root: &str, branch: &str) -> Result<bool, CoreError> {
+    let options = execute_git_readonly(
+        root,
+        &[
+            "config".into(),
+            "--get".into(),
+            format!("branch.{branch}.mergeOptions"),
+        ],
+        None,
+    )?;
+    match options.exit_code {
+        0 => Ok(!options.stdout.trim().is_empty()),
+        1 => Ok(false),
+        _ => Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not read the branch's merge options",
+        )
+        .with_details(options.output)),
+    }
+}
+
 /// The tree a merge of the remote branch would leave, conflicted paths
 /// included, computed without touching the working tree. `None` when Git
-/// cannot compute it, as before 2.38; the remote tip then stands in, which can
-/// refuse a merge that was safe but never lets one overwrite a file.
+/// cannot compute it, as before 2.38.
 fn merge_result_tree(root: &str, tracking: &str) -> Result<Option<String>, CoreError> {
     let merged = execute_git_readonly(
         root,
