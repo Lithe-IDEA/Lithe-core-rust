@@ -220,7 +220,9 @@ pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
     let root = slash_separated(root, Platform::HOST).into_owned();
     let history_path = request
         .for_history
-        .then(|| indexed_history_path(&root, &relative))
+        .then(|| {
+            resolve_indexed_path(&root, &relative).map(|resolved| resolved.history_path(&relative))
+        })
         .transpose()?;
     let menu = request
         .for_menu
@@ -235,13 +237,32 @@ pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
     }))
 }
 
-fn indexed_history_path(root: &str, path: &str) -> Result<String, CoreError> {
+/// Unique index identity resolved for a requested worktree-relative path.
+pub(super) enum IndexedPath {
+    Exact,
+    Alias(String),
+    MissingOrAmbiguous,
+}
+
+impl IndexedPath {
+    fn history_path(&self, requested: &str) -> String {
+        match self {
+            Self::Alias(alias) => alias.clone(),
+            Self::Exact | Self::MissingOrAmbiguous => requested.to_owned(),
+        }
+    }
+}
+
+pub(super) fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath, CoreError> {
     let depth = path.bytes().filter(|&byte| byte == b'/').count();
     let narrow = scan_index(root, path, true, |candidate| {
         candidate.iter().filter(|&&byte| byte == b'/').count() == depth
     })?;
-    if matches!(narrow, IndexMatch::KeepRequested) {
-        return Ok(path.to_owned());
+    if matches!(narrow, IndexMatch::Exact) {
+        return Ok(IndexedPath::Exact);
+    }
+    if matches!(narrow, IndexMatch::Ambiguous) {
+        return Ok(IndexedPath::MissingOrAmbiguous);
     }
     // In Unicode simple case folding, ASCII K and S can also match K and ſ.
     // Git's literal icase pathspec can miss that spelling in any component.
@@ -249,13 +270,13 @@ fn indexed_history_path(root: &str, path: &str) -> Result<String, CoreError> {
         .bytes()
         .any(|byte| !byte.is_ascii() || matches!(byte, b'K' | b'k' | b'S' | b's'));
     if !may_miss_unicode && matches!(narrow, IndexMatch::Missing) {
-        return Ok(path.to_owned());
+        return Ok(IndexedPath::MissingOrAmbiguous);
     }
     if !super::commits::git_bool_config(root, "core.ignorecase")? {
-        return Ok(path.to_owned());
+        return Ok(IndexedPath::MissingOrAmbiguous);
     }
     if !may_miss_unicode {
-        return Ok(narrow.history_path(path));
+        return Ok(narrow.into_indexed_path());
     }
 
     let folded = Regex::new(&format!(r"(?i)\A{}\z", regex::escape(path))).map_err(|error| {
@@ -268,7 +289,7 @@ fn indexed_history_path(root: &str, path: &str) -> Result<String, CoreError> {
         matches!(&narrow, IndexMatch::Unique(previous) if previous == candidate)
             || folded.is_match(candidate)
     })?;
-    Ok(complete.history_path(path))
+    Ok(complete.into_indexed_path())
 }
 
 fn scan_index(
@@ -297,7 +318,7 @@ fn scan_index(
     let mut selection = IndexMatch::Missing;
     super::observe_git_index_paths(root, &arguments, &mut |chunk| {
         records.read(chunk, |candidate| {
-            if !matches!(selection, IndexMatch::KeepRequested) && accepts(candidate) {
+            if !matches!(selection, IndexMatch::Exact) && accepts(candidate) {
                 selection.add(path.as_bytes(), candidate);
             }
         });
@@ -309,30 +330,31 @@ fn scan_index(
 /// Raw identity counts, independent of repeated conflict stages or UTF-8 decoding.
 enum IndexMatch {
     Missing,
+    Exact,
     Unique(Vec<u8>),
-    /// An exact match or at least two distinct alternatives keeps the request.
-    KeepRequested,
+    Ambiguous,
 }
 
 impl IndexMatch {
     fn add(&mut self, requested: &[u8], candidate: &[u8]) {
         if candidate == requested {
-            *self = Self::KeepRequested;
+            *self = Self::Exact;
         } else {
             match self {
                 Self::Missing => *self = Self::Unique(candidate.to_vec()),
-                Self::Unique(previous) if previous != candidate => *self = Self::KeepRequested,
-                _ => {}
+                Self::Unique(previous) if previous != candidate => *self = Self::Ambiguous,
+                Self::Exact | Self::Unique(_) | Self::Ambiguous => {}
             }
         }
     }
 
-    fn history_path(self, requested: &str) -> String {
+    fn into_indexed_path(self) -> IndexedPath {
         match self {
+            Self::Exact => IndexedPath::Exact,
             Self::Unique(candidate) => super::parse::trusted_commit_path(&candidate)
-                .unwrap_or(requested)
-                .to_owned(),
-            _ => requested.to_owned(),
+                .map(|alias| IndexedPath::Alias(alias.to_owned()))
+                .unwrap_or(IndexedPath::MissingOrAmbiguous),
+            Self::Missing | Self::Ambiguous => IndexedPath::MissingOrAmbiguous,
         }
     }
 }
@@ -770,5 +792,17 @@ mod tests {
         let change = menu.change.unwrap();
         assert_eq!(change.status, "A ");
         assert!(change.original_path.is_none());
+    }
+
+    #[test]
+    fn index_match_prefers_exact_match_after_ambiguous_case_aliases() {
+        let mut selection = IndexMatch::Missing;
+        selection.add(b"readme.md", b"README.md");
+        selection.add(b"readme.md", b"Readme.md");
+        assert!(matches!(selection, IndexMatch::Ambiguous));
+
+        selection.add(b"readme.md", b"readme.md");
+        assert!(matches!(selection, IndexMatch::Exact));
+        assert!(matches!(selection.into_indexed_path(), IndexedPath::Exact));
     }
 }

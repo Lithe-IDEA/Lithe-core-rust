@@ -134,19 +134,26 @@ pub(super) fn resolve_menu(
 }
 
 fn observe_file(root: &str, relative: &str) -> Result<ObservedFile, CoreError> {
-    let entries = query_status(root, &[relative], relative)?;
-    match select_matching_change(entries, relative) {
-        Some(change) if change.status == "!!" => Ok(ObservedFile::Ignored),
-        Some(change) => Ok(ObservedFile::Changed(recover_staged_rename(
-            root, relative, change,
-        )?)),
-        None => {
-            if is_clean_tracked(root, relative)? {
-                Ok(ObservedFile::CleanTracked)
-            } else {
-                Ok(ObservedFile::AbsentOrDirectory)
-            }
+    if let Some(observed) = observe_status(root, relative)? {
+        return Ok(observed);
+    }
+    match super::resolve_indexed_path(root, relative)? {
+        super::IndexedPath::Exact => Ok(ObservedFile::CleanTracked),
+        super::IndexedPath::Alias(alias) => {
+            Ok(observe_status(root, &alias)?.unwrap_or(ObservedFile::CleanTracked))
         }
+        super::IndexedPath::MissingOrAmbiguous => Ok(ObservedFile::AbsentOrDirectory),
+    }
+}
+
+fn observe_status(root: &str, path: &str) -> Result<Option<ObservedFile>, CoreError> {
+    let entries = query_status(root, &[path], path)?;
+    match select_matching_change(entries, path) {
+        Some(change) if change.status == "!!" => Ok(Some(ObservedFile::Ignored)),
+        Some(change) => Ok(Some(ObservedFile::Changed(recover_staged_rename(
+            root, path, change,
+        )?))),
+        None => Ok(None),
     }
 }
 
@@ -193,32 +200,36 @@ fn select_matching_change(changes: Vec<GitChange>, relative: &str) -> Option<Git
     untracked.or(ignored)
 }
 
-fn is_clean_tracked(root: &str, relative: &str) -> Result<bool, CoreError> {
-    let arguments = [
-        "--literal-pathspecs".to_string(),
-        "ls-files".to_string(),
-        "--cached".to_string(),
-        "--full-name".to_string(),
-        "-z".to_string(),
-        "--".to_string(),
-        relative.to_string(),
-    ];
-    let mut records = super::IndexRecords::new(relative.len());
-    let mut matched = false;
-    let target = relative.as_bytes();
-    crate::observe_git_index_paths(root, &arguments, &mut |chunk| {
-        records.read(chunk, |candidate| {
-            if !matched && candidate == target {
-                matched = true;
-            }
-        });
-    })?;
-    records.check_complete()?;
-    Ok(matched)
-}
-
 fn is_staged_add(status: &str) -> bool {
     matches!(status, "A " | "AM" | "AD" | "AT")
+}
+
+// `git status` lets `status.renameLimit` override `diff.renameLimit`, while the
+// cached diff probe reads only `diff.renameLimit`. Forward an explicit status
+// limit so inexact staged rename detection stays aligned with repository status.
+fn status_rename_limit(root: &str) -> Result<Option<i64>, CoreError> {
+    let arguments = [
+        "config".to_string(),
+        "--type=int".to_string(),
+        "--get".to_string(),
+        "status.renameLimit".to_string(),
+    ];
+    let configured = crate::capture_git_with_options(root, &arguments, None, true)?
+        .into_command_response(&arguments);
+    if configured.exit_code == 1 {
+        return Ok(None);
+    }
+    if configured.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Could not read Git configuration")
+                .with_details(configured.output),
+        );
+    }
+    let limit = configured.stdout.trim().parse::<i64>().map_err(|_| {
+        CoreError::new(ErrorCode::ParseFailed, "Could not parse Git configuration")
+            .with_details(configured.stdout)
+    })?;
+    Ok(Some(limit))
 }
 
 // Single-path `git status` reports a staged rename destination as an addition (`A*`).
@@ -248,9 +259,12 @@ fn recover_staged_rename(
         return Ok(change);
     }
 
-    let arguments = [
-        "-c".to_string(),
-        "core.quotepath=false".to_string(),
+    let mut arguments = vec!["-c".to_string(), "core.quotepath=false".to_string()];
+    if let Some(limit) = status_rename_limit(root)? {
+        arguments.push("-c".to_string());
+        arguments.push(format!("diff.renameLimit={limit}"));
+    }
+    arguments.extend([
         "diff".to_string(),
         "--cached".to_string(),
         "--name-status".to_string(),
@@ -258,7 +272,7 @@ fn recover_staged_rename(
         "--diff-filter=R".to_string(),
         "-z".to_string(),
         "HEAD".to_string(),
-    ];
+    ]);
     let mut records = RenameRecords::new(relative.as_bytes());
     crate::observe_git_nul_stdout(
         root,

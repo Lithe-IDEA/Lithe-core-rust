@@ -714,6 +714,253 @@ fn git_file_context_menu_handles_unborn_outside_and_untrusted_workspaces() {
     );
 }
 
+#[test]
+fn git_file_context_menu_resolves_case_alias_for_clean_and_modified_files() {
+    let workspace = Workspace::new();
+    let root = workspace.root("first");
+    let repo = Path::new(&root);
+    fs::write(repo.join("README.md"), "line 1\nline 2\n").unwrap();
+    git(repo, &["config", "core.ignorecase", "true"], None);
+    git(repo, &["add", "--", "README.md"], None);
+    git(repo, &["commit", "-qm", "initial"], None);
+
+    let clean_menu: Value = serde_json::from_str(&execute_json(
+        &json!({
+            "id": "case-alias-clean-menu",
+            "command": "git.resolveFileContext",
+            "payload": {"root": root, "path": "readme.md", "forMenu": true},
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(clean_menu["ok"], true, "{clean_menu}");
+    assert_eq!(clean_menu["data"]["path"], "readme.md", "{clean_menu}");
+    assert!(clean_menu["data"]["historyPath"].is_null(), "{clean_menu}");
+    assert_eq!(clean_menu["data"]["menu"]["tracked"], true, "{clean_menu}");
+    assert_eq!(clean_menu["data"]["menu"]["ignored"], false, "{clean_menu}");
+    assert!(
+        clean_menu["data"]["menu"]["change"].is_null(),
+        "{clean_menu}"
+    );
+    assert_eq!(
+        clean_menu["data"]["menu"]["actions"]["annotate"], true,
+        "{clean_menu}"
+    );
+    assert_eq!(
+        clean_menu["data"]["menu"]["actions"]["showDiff"], false,
+        "{clean_menu}"
+    );
+
+    fs::write(repo.join("README.md"), "line 1\nline 2 modified\n").unwrap();
+    let modified: Value = serde_json::from_str(&execute_json(
+        &json!({
+            "id": "case-alias-modified",
+            "command": "git.resolveFileContext",
+            "payload": {"root": root, "path": "readme.md", "forMenu": true},
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(modified["ok"], true, "{modified}");
+    assert_eq!(modified["data"]["path"], "readme.md", "{modified}");
+    assert_eq!(modified["data"]["menu"]["tracked"], true, "{modified}");
+    assert_eq!(
+        modified["data"]["menu"]["change"]["path"], "README.md",
+        "{modified}"
+    );
+    assert_eq!(
+        modified["data"]["menu"]["change"]["status"], " M",
+        "{modified}"
+    );
+    assert_eq!(
+        modified["data"]["menu"]["actions"]["showDiff"], true,
+        "{modified}"
+    );
+    assert_eq!(
+        modified["data"]["menu"]["actions"]["stage"], true,
+        "{modified}"
+    );
+    assert_eq!(
+        modified["data"]["menu"]["actions"]["rollback"], true,
+        "{modified}"
+    );
+    assert_eq!(
+        modified["data"]["menu"]["actions"]["annotate"], true,
+        "{modified}"
+    );
+
+    git(repo, &["checkout", "--", "README.md"], None);
+    let blob = String::from_utf8(git(
+        repo,
+        &["hash-object", "-w", "--stdin"],
+        Some(b"line 1\nline 2\n"),
+    ))
+    .unwrap();
+    let alias_entry = format!("100644 {} 0\tReadme.md\0", blob.trim());
+    git(
+        repo,
+        &["update-index", "-z", "--index-info"],
+        Some(alias_entry.as_bytes()),
+    );
+
+    let ambiguous: Value = serde_json::from_str(&execute_json(
+        &json!({
+            "id": "case-alias-ambiguous",
+            "command": "git.resolveFileContext",
+            "payload": {"root": root, "path": "readme.md", "forMenu": true},
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(ambiguous["ok"], true, "{ambiguous}");
+    assert_eq!(ambiguous["data"]["menu"]["tracked"], false, "{ambiguous}");
+    assert_eq!(
+        ambiguous["data"]["menu"]["actions"]["annotate"], false,
+        "{ambiguous}"
+    );
+
+    let exact_with_ambiguous_sibling: Value = serde_json::from_str(&execute_json(
+        &json!({
+            "id": "case-alias-exact-wins",
+            "command": "git.resolveFileContext",
+            "payload": {"root": root, "path": "README.md", "forMenu": true},
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        exact_with_ambiguous_sibling["ok"], true,
+        "{exact_with_ambiguous_sibling}"
+    );
+    assert_eq!(
+        exact_with_ambiguous_sibling["data"]["menu"]["tracked"], true,
+        "{exact_with_ambiguous_sibling}"
+    );
+    assert_eq!(
+        exact_with_ambiguous_sibling["data"]["menu"]["actions"]["annotate"], true,
+        "{exact_with_ambiguous_sibling}"
+    );
+
+    git(repo, &["update-index", "--force-remove", "Readme.md"], None);
+    git(repo, &["config", "core.ignorecase", "false"], None);
+    let case_sensitive: Value = serde_json::from_str(&execute_json(
+        &json!({
+            "id": "case-alias-disabled",
+            "command": "git.resolveFileContext",
+            "payload": {"root": root, "path": "readme.md", "forMenu": true},
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(case_sensitive["ok"], true, "{case_sensitive}");
+    assert_eq!(
+        case_sensitive["data"]["menu"]["tracked"], false,
+        "{case_sensitive}"
+    );
+    assert_eq!(
+        case_sensitive["data"]["menu"]["actions"]["annotate"], false,
+        "{case_sensitive}"
+    );
+}
+
+#[test]
+fn git_file_context_menu_honors_status_rename_limit_for_inexact_staged_renames() {
+    let workspace = Workspace::new();
+    let root = workspace.root("first");
+    let repo = Path::new(&root);
+
+    let alpha_old: String = (1..=30)
+        .map(|line| format!("alpha-line-{line}\n"))
+        .collect();
+    let beta_old: String = (1..=30).map(|line| format!("beta-line-{line}\n")).collect();
+    fs::write(repo.join("alpha-old.txt"), &alpha_old).unwrap();
+    fs::write(repo.join("beta-old.txt"), &beta_old).unwrap();
+    git(repo, &["add", "--", "alpha-old.txt", "beta-old.txt"], None);
+    git(repo, &["commit", "-qm", "initial"], None);
+
+    git(repo, &["rm", "-q", "alpha-old.txt", "beta-old.txt"], None);
+    let alpha_new = format!("{alpha_old}alpha-edited\n");
+    let beta_new = format!("{beta_old}beta-edited\n");
+    fs::write(repo.join("gamma-new.txt"), alpha_new).unwrap();
+    fs::write(repo.join("delta-new.txt"), beta_new).unwrap();
+    git(repo, &["add", "--", "gamma-new.txt", "delta-new.txt"], None);
+
+    let query = |id: &str| -> Value {
+        serde_json::from_str(&execute_json(
+            &json!({
+                "id": id,
+                "command": "git.resolveFileContext",
+                "payload": {"root": root, "path": "gamma-new.txt", "forMenu": true},
+            })
+            .to_string(),
+        ))
+        .unwrap()
+    };
+
+    // status.renameLimit overrides a lower diff.renameLimit.
+    git(repo, &["config", "diff.renameLimit", "1"], None);
+    git(repo, &["config", "status.renameLimit", "10"], None);
+    let overridden = query("status-limit-override");
+    assert_eq!(overridden["ok"], true, "{overridden}");
+    assert_eq!(overridden["data"]["menu"]["tracked"], true, "{overridden}");
+    assert_eq!(
+        overridden["data"]["menu"]["change"]["status"], "R ",
+        "{overridden}"
+    );
+    assert_eq!(
+        overridden["data"]["menu"]["change"]["originalPath"], "alpha-old.txt",
+        "{overridden}"
+    );
+
+    // status.renameLimit=0 disables the limit even when diff.renameLimit=1.
+    git(repo, &["config", "status.renameLimit", "0"], None);
+    let unlimited = query("status-limit-zero");
+    assert_eq!(unlimited["ok"], true, "{unlimited}");
+    assert_eq!(
+        unlimited["data"]["menu"]["change"]["status"], "R ",
+        "{unlimited}"
+    );
+    assert_eq!(
+        unlimited["data"]["menu"]["change"]["originalPath"], "alpha-old.txt",
+        "{unlimited}"
+    );
+
+    // Unsetting status.renameLimit falls back to diff.renameLimit=1.
+    git(repo, &["config", "--unset", "status.renameLimit"], None);
+    let fallback_to_diff = query("status-limit-unset");
+    assert_eq!(fallback_to_diff["ok"], true, "{fallback_to_diff}");
+    assert_eq!(
+        fallback_to_diff["data"]["menu"]["tracked"], false,
+        "{fallback_to_diff}"
+    );
+    assert_eq!(
+        fallback_to_diff["data"]["menu"]["change"]["status"], "A ",
+        "{fallback_to_diff}"
+    );
+    assert!(
+        fallback_to_diff["data"]["menu"]["change"]["originalPath"].is_null(),
+        "{fallback_to_diff}"
+    );
+
+    // A lower status.renameLimit also caps detection even when diff.renameLimit is higher.
+    git(repo, &["config", "diff.renameLimit", "10"], None);
+    git(repo, &["config", "status.renameLimit", "1"], None);
+    let capped_by_status = query("status-limit-lower");
+    assert_eq!(capped_by_status["ok"], true, "{capped_by_status}");
+    assert_eq!(
+        capped_by_status["data"]["menu"]["tracked"], false,
+        "{capped_by_status}"
+    );
+    assert_eq!(
+        capped_by_status["data"]["menu"]["change"]["status"], "A ",
+        "{capped_by_status}"
+    );
+    assert!(
+        capped_by_status["data"]["menu"]["change"]["originalPath"].is_null(),
+        "{capped_by_status}"
+    );
+}
+
 pub(super) fn assert_index_capture_limit(response: &Value) {
     assert_eq!(response["error"]["code"], "process_failed");
     assert_eq!(
