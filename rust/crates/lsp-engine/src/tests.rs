@@ -7625,3 +7625,139 @@ fn destroy_rejects_running_flushes_unterminated_stderr_bounds_open_stderr_and_is
         );
     }
 }
+
+#[test]
+fn session_stop_destroy_contract_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/lsp/session-stop-destroy-v1.json"
+    ))
+    .expect("session stop/destroy fixture should parse");
+
+    assert_eq!(
+        fixture["maxStopWaitMilliseconds"].as_u64(),
+        Some(MAX_STOP_WAIT_MS)
+    );
+
+    let stop_request_cases = fixture["stopRequestCases"]
+        .as_array()
+        .expect("stopRequestCases array");
+    assert!(!stop_request_cases.is_empty());
+    for case in stop_request_cases {
+        let name = case["name"].as_str().unwrap();
+        let parsed = serde_json::from_value::<StopServerRequest>(case["input"].clone());
+        if case["valid"].as_bool().unwrap() {
+            let request = parsed.unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                request.session_id,
+                case["expectedSessionId"].as_str().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                request.wait_milliseconds,
+                case["expectedWaitMilliseconds"].as_u64(),
+                "{name}"
+            );
+            let effective = request.wait_milliseconds.unwrap_or(0).min(MAX_STOP_WAIT_MS);
+            assert_eq!(
+                effective,
+                case["effectiveWaitMilliseconds"].as_u64().unwrap(),
+                "{name}"
+            );
+        } else {
+            assert!(parsed.is_err(), "{name} should fail deserialization");
+        }
+    }
+
+    let disposable_matrix = fixture["disposableMatrix"]
+        .as_array()
+        .expect("disposableMatrix array");
+    assert_eq!(
+        disposable_matrix.len(),
+        7,
+        "matrix must cover all 7 lifecycle states"
+    );
+    for entry in disposable_matrix {
+        let state: LspLifecycleState =
+            serde_json::from_value(entry["state"].clone()).expect("valid lifecycle state");
+        let expected = entry["disposable"].as_bool().unwrap();
+        assert_eq!(state.is_disposable(), expected, "{state:?}");
+    }
+
+    let stop_response_cases = fixture["stopResponseCases"]
+        .as_array()
+        .expect("stopResponseCases array");
+    assert!(!stop_response_cases.is_empty());
+    for case in stop_response_cases {
+        let name = case["name"].as_str().unwrap();
+        let state: LspLifecycleState =
+            serde_json::from_value(case["state"].clone()).expect("valid lifecycle state");
+        let response = StopServerResponse {
+            state,
+            disposable: state.is_disposable(),
+        };
+        assert_eq!(
+            response.disposable,
+            case["disposable"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            case["wire"],
+            "{name}"
+        );
+    }
+
+    let destroy_response_cases = fixture["destroyResponseCases"]
+        .as_array()
+        .expect("destroyResponseCases array");
+    assert!(!destroy_response_cases.is_empty());
+    for case in destroy_response_cases {
+        let name = case["name"].as_str().unwrap();
+        let state: LspLifecycleState =
+            serde_json::from_value(case["state"].clone()).expect("valid lifecycle state");
+        let events: Vec<LspRuntimeEvent> = case["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| LspRuntimeEvent {
+                kind: event["type"].as_str().unwrap().to_string(),
+                channel: None,
+                plugin_id: None,
+                role: None,
+                event: None,
+                fields: None,
+                catalog_level: None,
+                sequence: event["sequence"].as_u64().unwrap(),
+                provider_id: event["providerId"].as_str().unwrap().to_string(),
+                session_id: event["sessionId"].as_str().unwrap().to_string(),
+                state: event
+                    .get("state")
+                    .map(|value| serde_json::from_value(value.clone()).unwrap()),
+                operation_id: None,
+                method: None,
+                uri: None,
+                version: None,
+                diagnostics: None,
+                result: None,
+                error: None,
+                capabilities: None,
+                completion_options: None,
+                signature_help_options: None,
+                server_info: None,
+                level: None,
+                message: None,
+                detail: None,
+            })
+            .collect();
+        let response = DestroyServerResponse {
+            destroyed: case["destroyed"].as_bool().unwrap(),
+            state,
+            events,
+        };
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            case["wire"],
+            "{name}"
+        );
+    }
+}
