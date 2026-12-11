@@ -1844,20 +1844,35 @@ when `mode` is missing or another value, when `keepLocalCommits` is set with
 `rebase` (another repository's unpushed commit records the local commits, which
 a rebase would replace), when the branch is not checked out, when a merge,
 rebase, cherry-pick, or revert is in progress, or when a divergent destination
-has no `pushTarget`. It then resolves the push destination like `push`, fetches
-only that branch into its remote-tracking ref (`+refs/heads/<b>:refs/remotes/<r>/<b>`),
-and, unless the branch already contains the fetched commit, runs
-`merge --no-edit` (titled `Merge remote-tracking branch '<r>/<b>'`) or `rebase`
-onto that remote-tracking ref, which conflict markers then name. With local tracked changes
-and no `autoStash` it stops with `invalid_request` before integrating;
-`autoStash` passes Git's `--autostash`, so Git keeps the stash through a
-conflict and restores it when the operation is continued or aborted. A failed
-Fetch or integration returns Git's result. An integration stopped by conflicts
+has no `pushTarget`. It then resolves the push destination like `push` and
+fetches only that branch into its remote-tracking ref
+(`fetch --no-tags --no-prune --no-prune-tags <r> +refs/heads/<b>:refs/remotes/<r>/<b>`),
+so no tag is followed and `fetch.prune` or `fetch.pruneTags` cannot remove
+local refs. Unless the branch already contains the fetched commit, it runs
+`merge --no-edit --no-overwrite-ignore` (titled `Merge remote-tracking branch '<r>/<b>'`)
+or `rebase` onto that remote-tracking ref, which conflict markers then name.
+Before integrating it stops with `invalid_request`, changing nothing, when
+local tracked changes exist without `autoStash`; when the remote branch tracks
+a path the checked-out branch does not and the working tree holds an ignored
+file there (Git would overwrite it, and autostash never saves ignored files;
+`details` lists the paths); or when the checked-out branch or the operation
+state changed after the request was checked, for example by Git in a terminal
+during the Fetch. `autoStash` passes Git's `--autostash`, so Git keeps the stash
+through a conflict and restores it when the operation is continued or aborted.
+A failed Fetch or integration returns Git's own result and exit code, including
+an integration Git refuses before any conflict, such as one that would
+overwrite an untracked file. An integration stopped by conflicts
 returns `pushUpdate: { outcome: "conflicts", operation }` with the
 `git.operationState` shape, and nothing is pushed. The host lets the user
 resolve them and complete the operation with `operationContinue`, then sends the
 same `pushUpdate`, which finds the fetched commit already contained and only
-pushes. A successful push returns `pushUpdate: { outcome: "pushed" }`; a push
+pushes. Nothing is pushed either while paths are unmerged outside an operation:
+Git completes a merge or rebase and then may fail to restore the autostash,
+exiting zero with the user's changes conflicted and the stash entry kept. That
+returns a nonzero `exitCode` with `pushUpdate: { outcome: "unresolvedConflicts",
+operation }` (an empty `kind`), plus `stashRestore` naming the kept entry when
+this request's autostash produced it; once the paths are resolved, the same
+`pushUpdate` pushes. A successful push returns `pushUpdate: { outcome: "pushed" }`; a push
 refused again returns `git_push_rejected`, and the host asks before trying
 again rather than looping.
 

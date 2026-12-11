@@ -1,7 +1,7 @@
 //! Push previews, push target resolution and expectation checks, and publishing a branch.
 
 use super::*;
-use crate::contracts::{GitPushUpdateOutcome, GitPushUpdateResponse};
+use crate::contracts::{GitOperationStateResponse, GitPushUpdateOutcome, GitPushUpdateResponse};
 
 #[derive(Clone)]
 struct PushTarget {
@@ -220,6 +220,11 @@ pub(crate) fn push(
 /// push. The integration is skipped when the branch already contains that
 /// commit, which is how the same request resumes once the user resolved the
 /// conflicts of an earlier attempt and the operation completed.
+///
+/// The lease only orders Lithe's own writers, so Git in a terminal can still
+/// switch branches meanwhile; the checkout is checked again right before the
+/// integration. Nothing is pushed while paths are unmerged, which also covers
+/// an autostash Git could not restore cleanly after a successful integration.
 pub(crate) fn push_update(
     root: &str,
     request: &GitWriteRequest,
@@ -250,16 +255,14 @@ pub(crate) fn push_update(
     })?;
     // Read silently: these guards are not commands the user asked for, so they
     // stay out of the console and a refusal comes back as a plain error.
-    if optional_current_branch(root)? != Some(local_branch_name(&reference)?) {
+    let branch = local_branch_name(&reference)?;
+    if optional_current_branch(root)?.as_deref() != Some(branch.as_str()) {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Only the checked-out branch can be updated before a push",
         ));
     }
-    let operation = operation_state(GitOperationStateRequest {
-        root: root.to_string(),
-    })?;
-    if !operation.kind.is_empty() {
+    if !current_operation(root)?.kind.is_empty() {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Finish or abort the Git operation in progress before pushing",
@@ -276,12 +279,17 @@ pub(crate) fn push_update(
 
     // Only the branch the push targets is fetched, into the remote-tracking ref
     // the preview compares against; the forced refspec follows a remote that
-    // was rewound, as the default refspec does.
+    // was rewound, as the default refspec does. No other ref may change: the
+    // flags stop tag following and any pruning `fetch.prune` or
+    // `fetch.pruneTags` would ask for, so local-only tags stay.
     let tracking = format!("refs/remotes/{}/{}", target.remote, target.remote_branch);
     let fetched = execute_git(
         root,
         &[
             "fetch".into(),
+            "--no-tags".into(),
+            "--no-prune".into(),
+            "--no-prune-tags".into(),
             target.remote.clone(),
             format!("+refs/heads/{}:{tracking}", target.remote_branch),
         ],
@@ -308,6 +316,10 @@ pub(crate) fn push_update(
         )
         .with_details(contained.output));
     }
+    // An autostash Git leaves behind as a new entry is the one it failed to
+    // restore; the stash tip before integrating tells it apart.
+    let mut stash_before = None;
+    let mut integrated = None;
     if contained.exit_code == 1 {
         if !request.auto_stash && has_tracked_changes(root)? {
             return Err(CoreError::new(
@@ -315,6 +327,18 @@ pub(crate) fn push_update(
                 "Commit or stash the local changes before updating",
             ));
         }
+        let overwritten = ignored_files_overwritten_by(root, &tracking)?;
+        if !overwritten.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "The remote branch adds files that are ignored here; move them aside before updating",
+            )
+            .with_details(overwritten.join("\n")));
+        }
+        if request.auto_stash {
+            stash_before = Some(stash_tip(root)?);
+        }
+        ensure_checkout_unchanged(root, &branch)?;
         // Git's own autostash keeps the stash through a conflict and restores it
         // when the operation is continued or aborted, so no Lithe state has to
         // survive the conflict.
@@ -322,9 +346,12 @@ pub(crate) fn push_update(
         if strategy == "merge" {
             // Git would title the merge after the full ref; name the remote
             // branch the way `git merge <remote>/<branch>` does, since this
-            // commit is pushed for everyone to read.
+            // commit is pushed for everyone to read. A merge would otherwise
+            // replace ignored files silently; the check above already refused
+            // known ones, and this keeps Git refusing any that appear since.
             arguments.extend([
                 "--no-edit".into(),
+                "--no-overwrite-ignore".into(),
                 "-m".into(),
                 format!(
                     "Merge remote-tracking branch '{}/{}'",
@@ -340,22 +367,45 @@ pub(crate) fn push_update(
         // hash. Only a fetch can move it in between, and that brings commits
         // the update should take anyway.
         arguments.push(tracking.clone());
-        let mut integrated = execute_git(root, &arguments, None)?;
-        if integrated.exit_code != 0 {
-            let operation = operation_state(GitOperationStateRequest {
-                root: root.to_string(),
-            })?;
+        let mut result = execute_git(root, &arguments, None)?;
+        if result.exit_code != 0 {
+            let operation = current_operation(root)?;
             if !operation.kind.is_empty() && !operation.conflicted_paths.is_empty() {
-                integrated.push_update = Some(GitPushUpdateResponse {
+                result.push_update = Some(GitPushUpdateResponse {
                     outcome: GitPushUpdateOutcome::Conflicts,
                     operation: Some(operation),
                 });
-                // The merge or rebase is the result; the state probe above
-                // must not replace it.
-                integrated.outcome_authoritative = true;
             }
-            return Ok(integrated);
+            // The merge or rebase is the result, also when Git refused it
+            // before any conflict (to protect an untracked file, say); the
+            // state probe above must not replace it.
+            result.outcome_authoritative = true;
+            return Ok(result);
         }
+        integrated = Some(result);
+    } else {
+        ensure_checkout_unchanged(root, &branch)?;
+    }
+
+    let operation = current_operation(root)?;
+    if !operation.conflicted_paths.is_empty() {
+        let mut stopped = integrated.unwrap_or_else(successful_git_result);
+        if let Some(before) = stash_before {
+            let after = stash_tip(root)?;
+            if let Some(oid) = after.filter(|after| Some(after) != before.as_ref()) {
+                stopped.stash_restore = Some(GitStashRestoreResponse {
+                    stash_reference: stash_reference_for_oid(root, &oid)?.unwrap_or(oid),
+                    conflicted_paths: operation.conflicted_paths.clone(),
+                });
+            }
+        }
+        stopped.exit_code = 1;
+        stopped.push_update = Some(GitPushUpdateResponse {
+            outcome: GitPushUpdateOutcome::UnresolvedConflicts,
+            operation: Some(operation),
+        });
+        stopped.outcome_authoritative = true;
+        return Ok(stopped);
     }
 
     let mut pushed = push(
@@ -374,6 +424,103 @@ pub(crate) fn push_update(
         });
     }
     Ok(pushed)
+}
+
+fn current_operation(root: &str) -> Result<GitOperationStateResponse, CoreError> {
+    operation_state(GitOperationStateRequest {
+        root: root.to_string(),
+    })
+}
+
+/// Refuses when Git in a terminal switched branches or started an operation
+/// after the request was checked, for example during the Fetch, so the remote
+/// commits never land on a branch other than the one being pushed.
+fn ensure_checkout_unchanged(root: &str, branch: &str) -> Result<(), CoreError> {
+    if optional_current_branch(root)?.as_deref() != Some(branch)
+        || !current_operation(root)?.kind.is_empty()
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The checked-out branch changed during the update; review and retry",
+        ));
+    }
+    Ok(())
+}
+
+/// The stash entry on top, `None` without any.
+fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
+    let tip = execute_git_readonly(
+        root,
+        &[
+            "rev-parse".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            "refs/stash".into(),
+        ],
+        None,
+    )?;
+    Ok((tip.exit_code == 0).then(|| tip.stdout.trim().to_string()))
+}
+
+/// Ignored files in the working tree at paths the remote branch tracks and the
+/// checked-out branch does not. A merge or rebase would check those paths out
+/// over the files, Git's autostash never saves ignored files, and a rebase has
+/// no option to refuse, so the update stops before it starts.
+fn ignored_files_overwritten_by(root: &str, tracking: &str) -> Result<Vec<String>, CoreError> {
+    let added = execute_git_readonly(
+        root,
+        &[
+            "diff-tree".into(),
+            "-r".into(),
+            "-z".into(),
+            "--name-only".into(),
+            "--diff-filter=A".into(),
+            "HEAD".into(),
+            tracking.to_string(),
+        ],
+        None,
+    )?;
+    if added.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not list the files the remote branch adds",
+        )
+        .with_details(added.output));
+    }
+    // Paths from diff-tree are relative to the top level, whatever directory the
+    // request named.
+    let top_level = repository_root(root)?;
+    let present = added
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .filter(|path| fs::symlink_metadata(top_level.join(path)).is_ok())
+        .collect::<Vec<_>>();
+    if present.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = present.join("\0");
+    input.push('\0');
+    let ignored = execute_git_readonly(
+        &top_level.to_string_lossy(),
+        &["check-ignore".into(), "-z".into(), "--stdin".into()],
+        Some(input),
+    )?;
+    // Exit 1 means none of the paths is ignored.
+    match ignored.exit_code {
+        0 => Ok(ignored
+            .stdout
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(String::from)
+            .collect()),
+        1 => Ok(Vec::new()),
+        _ => Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not check which local files are ignored",
+        )
+        .with_details(ignored.output)),
+    }
 }
 
 fn push_with_upstream_warning(

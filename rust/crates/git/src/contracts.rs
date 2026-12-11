@@ -476,15 +476,21 @@ pub enum GitPushUpdateOutcome {
     /// user resolves them and the operation completes, the same `pushUpdate`
     /// pushes without integrating again.
     Conflicts,
+    /// No merge or rebase is in progress, but paths are unmerged, so nothing was
+    /// pushed. Git leaves them when it completes the integration and then
+    /// cannot restore the autostash cleanly; `stashRestore` then names the stash
+    /// entry it kept. The same `pushUpdate` pushes once they are resolved.
+    UnresolvedConflicts,
 }
 
 /// Result of `git.write` `pushUpdate` beside the usual command fields.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitPushUpdateResponse {
-    /// Whether the branch was pushed or the integration stopped on conflicts.
+    /// Whether the branch was pushed or conflicts stopped it first.
     pub outcome: GitPushUpdateOutcome,
-    /// The interrupted operation and its conflicted paths; only for `conflicts`.
+    /// The repository state with the conflicted paths; for `conflicts` and
+    /// `unresolvedConflicts` (whose `kind` is empty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<GitOperationStateResponse>,
 }
