@@ -719,8 +719,16 @@ fn git_file_context_menu_resolves_case_alias_for_clean_and_modified_files() {
     let workspace = Workspace::new();
     let root = workspace.root("first");
     let repo = Path::new(&root);
+    for args in [
+        ["config", "user.name", "Lithe Tests"].as_slice(),
+        ["config", "user.email", "test@example.com"].as_slice(),
+        ["config", "commit.gpgsign", "false"].as_slice(),
+        ["config", "core.autocrlf", "false"].as_slice(),
+        ["config", "core.ignorecase", "true"].as_slice(),
+    ] {
+        git(repo, args, None);
+    }
     fs::write(repo.join("README.md"), "line 1\nline 2\n").unwrap();
-    git(repo, &["config", "core.ignorecase", "true"], None);
     git(repo, &["add", "--", "README.md"], None);
     git(repo, &["commit", "-qm", "initial"], None);
 
@@ -868,6 +876,14 @@ fn git_file_context_menu_honors_status_rename_limit_for_inexact_staged_renames()
     let workspace = Workspace::new();
     let root = workspace.root("first");
     let repo = Path::new(&root);
+    for args in [
+        ["config", "user.name", "Lithe Tests"].as_slice(),
+        ["config", "user.email", "test@example.com"].as_slice(),
+        ["config", "commit.gpgsign", "false"].as_slice(),
+        ["config", "core.autocrlf", "false"].as_slice(),
+    ] {
+        git(repo, args, None);
+    }
 
     let alpha_old: String = (1..=30)
         .map(|line| format!("alpha-line-{line}\n"))
