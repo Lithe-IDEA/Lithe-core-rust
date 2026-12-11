@@ -705,6 +705,116 @@ fn remote_file_context_history_preserves_the_ordinary_git_capture_limit() {
 }
 
 #[test]
+fn remote_file_context_menu_resolves_status_renames_and_pending_staging_on_host() {
+    let host = HostFixture::new();
+    let root = host.root.join("host");
+    let placeholder = host.root.join("placeholder");
+    host.git(&["init", "-q", "-b", "main"]);
+    host.git(&["config", "user.name", "Lithe Tests"]);
+    host.git(&["config", "user.email", "test@example.com"]);
+    host.git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join(".gitignore"), "*.ignored\n").unwrap();
+    std::fs::write(root.join("clean.txt"), "clean\n").unwrap();
+    std::fs::write(root.join("modified.txt"), "initial\n").unwrap();
+    std::fs::write(
+        root.join("rename-src.txt"),
+        "remote rename 1\nremote rename 2\nremote rename 3\n",
+    )
+    .unwrap();
+    host.git(&[
+        "add",
+        "--",
+        ".gitignore",
+        "clean.txt",
+        "modified.txt",
+        "rename-src.txt",
+    ]);
+    host.git(&["commit", "-qm", "initial"]);
+
+    std::fs::write(root.join("modified.txt"), "modified\n").unwrap();
+    host.git(&["mv", "rename-src.txt", "rename-dst.txt"]);
+    std::fs::create_dir_all(root.join("bulk")).unwrap();
+    for index in 1..=105 {
+        std::fs::write(root.join(format!("bulk/item-{index:03}.txt")), "bulk\n").unwrap();
+    }
+    std::fs::write(root.join("skip.ignored"), "ignored\n").unwrap();
+    std::os::unix::fs::symlink(&root, root.join("alias-link")).unwrap();
+
+    let clean = host.call(
+        "git.resolveFileContext",
+        json!({"path": "clean.txt", "forMenu": true}),
+    );
+    assert_eq!(clean["root"], json!(placeholder));
+    assert_eq!(clean["menu"]["tracked"], true);
+    assert_eq!(clean["menu"]["ignored"], false);
+    assert!(clean["menu"].get("change").is_none());
+    assert_eq!(clean["menu"]["actions"]["annotate"], true);
+
+    let modified = host.call(
+        "git.resolveFileContext",
+        json!({"path": "modified.txt", "forMenu": true}),
+    );
+    assert_eq!(modified["menu"]["change"]["status"], " M");
+    assert_eq!(modified["menu"]["actions"]["stage"], true);
+
+    let staged_via_placeholder = host.call(
+        "git.resolveFileContext",
+        json!({
+            "path": "modified.txt",
+            "forMenu": true,
+            "pendingStaging": [{
+                "root": placeholder,
+                "stage": true,
+                "paths": ["modified.txt"]
+            }]
+        }),
+    );
+    assert_eq!(staged_via_placeholder["menu"]["change"]["staged"], true);
+    assert_eq!(staged_via_placeholder["menu"]["actions"]["unstage"], true);
+
+    let staged_via_alias = host.call(
+        "git.resolveFileContext",
+        json!({
+            "path": "modified.txt",
+            "forMenu": true,
+            "pendingStaging": [{
+                "root": placeholder.join("alias-link"),
+                "stage": true,
+                "paths": ["modified.txt"]
+            }]
+        }),
+    );
+    assert_eq!(staged_via_alias["menu"]["change"]["staged"], true);
+    assert_eq!(staged_via_alias["menu"]["actions"]["unstage"], true);
+
+    let bulk_untracked = host.call(
+        "git.resolveFileContext",
+        json!({"path": "bulk/item-001.txt", "forMenu": true}),
+    );
+    assert_eq!(bulk_untracked["menu"]["tracked"], false);
+    assert_eq!(bulk_untracked["menu"]["change"]["status"], "??");
+    assert_eq!(bulk_untracked["menu"]["actions"]["stage"], true);
+
+    let ignored = host.call(
+        "git.resolveFileContext",
+        json!({"path": "skip.ignored", "forMenu": true}),
+    );
+    assert_eq!(ignored["menu"]["tracked"], false);
+    assert_eq!(ignored["menu"]["ignored"], true);
+
+    let renamed = host.call(
+        "git.resolveFileContext",
+        json!({"path": "rename-dst.txt", "forMenu": true}),
+    );
+    assert_eq!(renamed["menu"]["tracked"], true);
+    assert_eq!(renamed["menu"]["change"]["status"], "R ");
+    assert_eq!(renamed["menu"]["change"]["originalPath"], "rename-src.txt");
+    assert_eq!(renamed["menu"]["actions"]["unstage"], true);
+
+    assert_eq!(std::fs::read_dir(placeholder).unwrap().count(), 0);
+}
+
+#[test]
 fn remote_parent_repository_discovery_keeps_identity_for_status_and_stage() {
     discovered_repository_keeps_host_identity(false);
 }

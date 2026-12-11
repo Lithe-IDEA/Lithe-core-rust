@@ -1,0 +1,332 @@
+{
+  "version": 1,
+  "command": "editor.tabLimit.plan",
+  "maxDocuments": 10000,
+  "cases": [
+    {
+      "name": "at-the-limit-closes-nothing",
+      "payload": {
+        "limit": 3,
+        "keep": 3,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 3,
+        "policy": "recent",
+        "close": []
+      }
+    },
+    {
+      "name": "recent-closes-the-least-recently-used",
+      "description": "Document 1 was used again after 3 opened, so 2 is the least recently used when 4 opens.",
+      "payload": {
+        "limit": 3,
+        "keep": 4,
+        "documents": [
+          { "id": 1, "lastUsed": 4, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true },
+          { "id": 4, "lastUsed": 5, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 3,
+        "policy": "recent",
+        "close": [2]
+      }
+    },
+    {
+      "name": "recent-breaks-equal-clocks-by-lowest-id",
+      "payload": {
+        "limit": 2,
+        "keep": 5,
+        "documents": [
+          { "id": 1, "lastUsed": 10, "tabbed": true },
+          { "id": 4, "lastUsed": 10, "tabbed": true },
+          { "id": 5, "lastUsed": 20, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 2,
+        "policy": "recent",
+        "close": [1]
+      }
+    },
+    {
+      "name": "oldest-closes-the-lowest-id-however-recently-used",
+      "payload": {
+        "limit": 3,
+        "policy": "oldest",
+        "keep": 4,
+        "documents": [
+          { "id": 1, "lastUsed": 9, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true },
+          { "id": 4, "lastUsed": 10, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 3,
+        "policy": "oldest",
+        "close": [1]
+      }
+    },
+    {
+      "name": "unknown-policy-closes-like-recent",
+      "payload": {
+        "limit": 3,
+        "policy": "future-policy",
+        "keep": 4,
+        "documents": [
+          { "id": 1, "lastUsed": 9, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true },
+          { "id": 4, "lastUsed": 10, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 3,
+        "policy": "recent",
+        "close": [2]
+      }
+    },
+    {
+      "name": "several-over-close-in-policy-order",
+      "payload": {
+        "limit": 1,
+        "keep": 4,
+        "documents": [
+          { "id": 4, "lastUsed": 1, "tabbed": true },
+          { "id": 3, "lastUsed": 7, "tabbed": true },
+          { "id": 1, "lastUsed": 5, "tabbed": true },
+          { "id": 2, "lastUsed": 5, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 1,
+        "policy": "recent",
+        "close": [1, 2, 3]
+      }
+    },
+    {
+      "name": "zero-limit-closes-nothing",
+      "payload": {
+        "limit": 0,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true },
+          { "id": 4, "lastUsed": 4, "tabbed": true },
+          { "id": 5, "lastUsed": 5, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 0,
+        "policy": "recent",
+        "close": []
+      }
+    },
+    {
+      "name": "negative-limit-closes-nothing",
+      "payload": {
+        "limit": -1,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 0,
+        "policy": "recent",
+        "close": []
+      }
+    },
+    {
+      "name": "missing-limit-keeps-thirty",
+      "description": "The 31st tab closes the least recently used of the first thirty.",
+      "payload": {
+        "keep": 31,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true },
+          { "id": 4, "lastUsed": 4, "tabbed": true },
+          { "id": 5, "lastUsed": 5, "tabbed": true },
+          { "id": 6, "lastUsed": 6, "tabbed": true },
+          { "id": 7, "lastUsed": 7, "tabbed": true },
+          { "id": 8, "lastUsed": 8, "tabbed": true },
+          { "id": 9, "lastUsed": 9, "tabbed": true },
+          { "id": 10, "lastUsed": 10, "tabbed": true },
+          { "id": 11, "lastUsed": 11, "tabbed": true },
+          { "id": 12, "lastUsed": 12, "tabbed": true },
+          { "id": 13, "lastUsed": 13, "tabbed": true },
+          { "id": 14, "lastUsed": 14, "tabbed": true },
+          { "id": 15, "lastUsed": 15, "tabbed": true },
+          { "id": 16, "lastUsed": 16, "tabbed": true },
+          { "id": 17, "lastUsed": 17, "tabbed": true },
+          { "id": 18, "lastUsed": 18, "tabbed": true },
+          { "id": 19, "lastUsed": 19, "tabbed": true },
+          { "id": 20, "lastUsed": 20, "tabbed": true },
+          { "id": 21, "lastUsed": 21, "tabbed": true },
+          { "id": 22, "lastUsed": 22, "tabbed": true },
+          { "id": 23, "lastUsed": 23, "tabbed": true },
+          { "id": 24, "lastUsed": 24, "tabbed": true },
+          { "id": 25, "lastUsed": 25, "tabbed": true },
+          { "id": 26, "lastUsed": 26, "tabbed": true },
+          { "id": 27, "lastUsed": 27, "tabbed": true },
+          { "id": 28, "lastUsed": 28, "tabbed": true },
+          { "id": 29, "lastUsed": 29, "tabbed": true },
+          { "id": 30, "lastUsed": 30, "tabbed": true },
+          { "id": 31, "lastUsed": 31, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 30,
+        "policy": "recent",
+        "close": [1]
+      }
+    },
+    {
+      "name": "protected-documents-are-spared",
+      "description": "Pinned, dirty, saving and composing documents and keep never close; the clean one closes although it was used most recently.",
+      "payload": {
+        "limit": 1,
+        "policy": "oldest",
+        "keep": 6,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true, "pinned": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true, "dirty": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true, "saving": true },
+          { "id": 4, "lastUsed": 4, "tabbed": true, "composing": true },
+          { "id": 5, "lastUsed": 9, "tabbed": true },
+          { "id": 6, "lastUsed": 6, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 1,
+        "policy": "oldest",
+        "close": [5]
+      }
+    },
+    {
+      "name": "too-few-closable-stay-over-the-limit",
+      "payload": {
+        "limit": 2,
+        "keep": 3,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true, "pinned": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true, "pinned": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 2,
+        "policy": "recent",
+        "close": []
+      }
+    },
+    {
+      "name": "documents-without-a-tab-do-not-count",
+      "description": "The buffers behind Diff tabs and previews take no place under the limit.",
+      "payload": {
+        "limit": 2,
+        "keep": 4,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": false },
+          { "id": 3, "lastUsed": 3, "tabbed": false },
+          { "id": 4, "lastUsed": 4, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 2,
+        "policy": "recent",
+        "close": []
+      }
+    },
+    {
+      "name": "documents-without-a-tab-are-never-closed",
+      "payload": {
+        "limit": 2,
+        "keep": 5,
+        "documents": [
+          { "id": 1, "lastUsed": 0, "tabbed": false },
+          { "id": 2, "lastUsed": 2, "tabbed": true },
+          { "id": 3, "lastUsed": 3, "tabbed": true },
+          { "id": 4, "lastUsed": 1, "tabbed": true },
+          { "id": 5, "lastUsed": 5, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 2,
+        "policy": "recent",
+        "close": [4, 2]
+      }
+    },
+    {
+      "name": "keep-without-a-document-is-ignored",
+      "payload": {
+        "limit": 1,
+        "keep": 99,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 2, "lastUsed": 2, "tabbed": true }
+        ]
+      },
+      "expected": {
+        "limit": 1,
+        "policy": "recent",
+        "close": [1]
+      }
+    },
+    {
+      "name": "duplicate-ids-are-rejected",
+      "payload": {
+        "limit": 1,
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true },
+          { "id": 1, "lastUsed": 2, "tabbed": true }
+        ]
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "missing-tabbed-is-rejected",
+      "payload": {
+        "limit": 1,
+        "documents": [
+          { "id": 1, "lastUsed": 1 }
+        ]
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "negative-id-is-rejected",
+      "payload": {
+        "limit": 1,
+        "documents": [
+          { "id": -1, "lastUsed": 1, "tabbed": true }
+        ]
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "missing-documents-is-rejected",
+      "payload": { "limit": 1 },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "unknown-document-field-is-rejected",
+      "payload": {
+        "documents": [
+          { "id": 1, "lastUsed": 1, "tabbed": true, "virtual": true }
+        ]
+      },
+      "expectedError": "invalid_request"
+    }
+  ]
+}

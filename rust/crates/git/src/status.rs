@@ -207,18 +207,6 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
     let repository_root_path = PathBuf::from(repository_root_text.trim_end_matches(['\r', '\n']));
     let repository_root =
         canonicalize_or_original(&repository_root_path).map_err(git_path_error)?;
-    let branch = match run_git(&repository_root, &["branch", "--show-current"]) {
-        Ok(output) if output.exit_code == 0 => {
-            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .filter(|branch| !branch.is_empty())
-                .or_else(|| Some("detached".to_string()))
-        }
-        Ok(_) => Some("detached".to_string()),
-        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::TimedOut) => {
-            return Err(error);
-        }
-        Err(_) => Some("detached".to_string()),
-    };
     // `normal` lets Git stop at each wholly untracked directory instead of
     // enumerating every file below it; the projection below restores file
     // entries for directories that are small or contain nested repositories.
@@ -234,6 +222,10 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
             "core.quotepath=false",
             "status",
             "--porcelain=v2",
+            // The branch and its tracking counts come from this process, as header records:
+            // a separate `branch --show-current` and `rev-list` cost two more processes per read.
+            "--branch",
+            "--ahead-behind",
             "--ignore-submodules=none",
             "-z",
             untracked_files,
@@ -245,6 +237,17 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
                 .with_details(String::from_utf8_lossy(&status_output.stderr)),
         );
     }
+    let (head, ahead, behind) = branch_headers(&status_output.stdout);
+    let (branch, ahead, behind) = match head {
+        Some(head) if head != "(detached)" => (head, ahead, behind),
+        // Git prints `(detached)` for a detached HEAD and for a branch of that name alike, and
+        // for a HEAD detached at a tag it prints the counts of a branch the tag's name matches.
+        // Only a checked-out branch keeps its counts.
+        _ => match checked_out_branch(&repository_root)? {
+            Some(branch) => (branch, ahead, behind),
+            None => ("detached".to_string(), 0, 0),
+        },
+    };
     let mut changes = parse_status(&status_output.stdout, request.include_index_only_changes);
     if request.summarize_untracked_directories {
         changes = untracked_directories::expand_collapsed_directories(&repository_root, changes)?;
@@ -254,37 +257,56 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         &repository_root,
         &request.repository_roots,
     )?;
-    let (ahead, behind) = tracking_counts(&repository_root)?;
     Ok(GitStatusResponse {
         repository_root: Some(relative_or_absolute(&repository_root, &root)),
-        branch,
+        branch: Some(branch),
         ahead,
         behind,
         changes,
     })
 }
 
-fn tracking_counts(repository_root: &Path) -> Result<(usize, usize), CoreError> {
-    let output = match run_git(
-        repository_root,
-        &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
-    ) {
-        Ok(output) => output,
-        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::TimedOut) => {
-            return Err(error);
+/// Reads the header records that open a `status --porcelain=v2 --branch -z`: the value of
+/// `branch.head`, then the commits HEAD is ahead of and behind its upstream, both zero without
+/// one. Reading stops at the first change record, as the original path of a rename is a record of
+/// its own and can read like a header.
+fn branch_headers(output: &[u8]) -> (Option<String>, usize, usize) {
+    let mut head = None;
+    let (mut ahead, mut behind) = (0, 0);
+    for record in output.split(|byte| *byte == 0) {
+        let Some(header) = record.strip_prefix(b"# ") else {
+            break;
+        };
+        let header = String::from_utf8_lossy(header);
+        if let Some(value) = header.strip_prefix("branch.head ") {
+            head = Some(value.to_string());
+        } else if let Some(counts) = header.strip_prefix("branch.ab ") {
+            let mut counts = counts.split(' ');
+            ahead = counts
+                .next()
+                .and_then(|value| value.strip_prefix('+')?.parse().ok())
+                .unwrap_or(0);
+            behind = counts
+                .next()
+                .and_then(|value| value.strip_prefix('-')?.parse().ok())
+                .unwrap_or(0);
         }
-        Err(_) => return Ok((0, 0)),
-    };
-    if output.exit_code != 0 {
-        return Ok((0, 0));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut values = text
-        .split_whitespace()
-        .filter_map(|value| value.parse().ok());
-    let behind = values.next().unwrap_or(0);
-    let ahead = values.next().unwrap_or(0);
-    Ok((ahead, behind))
+    (head, ahead, behind)
+}
+
+/// The branch HEAD names, or `None` when HEAD is detached or Git cannot tell.
+fn checked_out_branch(repository_root: &Path) -> Result<Option<String>, CoreError> {
+    match run_git(repository_root, &["branch", "--show-current"]) {
+        Ok(output) if output.exit_code == 0 => Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        )
+        .filter(|branch| !branch.is_empty())),
+        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::TimedOut) => {
+            Err(error)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Resolves ignore rules through Git, including info/exclude, global rules, and negations.

@@ -30,6 +30,7 @@ mod announcement;
 mod checks;
 mod declaration;
 mod plan;
+mod presentation;
 mod process;
 mod resources;
 mod start;

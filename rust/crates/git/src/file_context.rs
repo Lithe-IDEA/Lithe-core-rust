@@ -1,11 +1,17 @@
 //! Resolve a file to its actual Git checkout, independently of UI selection.
 
+mod menu;
+
+use menu::FileMenu;
+
 use lithe_platform::paths::slash_separated;
 use lithe_platform::Platform;
 use lithe_protocol::{CoreError, ErrorCode};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+
+const MAX_PENDING_STAGING: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +21,22 @@ pub struct Request {
     path: String,
     #[serde(default)]
     for_history: bool,
+    #[serde(default)]
+    for_menu: bool,
+    #[serde(default)]
+    pending_staging: Vec<PendingStaging>,
+}
+
+/// An unapplied optimistic staging toggle queued in the host UI.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingStaging {
+    root: String,
+    stage: bool,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -26,6 +48,8 @@ pub struct Context {
     ownership: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    menu: Option<FileMenu>,
 }
 
 /// Resolve the parent, keeping a missing suffix for deleted files. The final
@@ -62,16 +86,64 @@ fn resolved_parent(path: &Path) -> Result<PathBuf, CoreError> {
     }
 }
 
-/// Resolve the deepest actual Git checkout and the file's path inside it.
-/// Missing directories use their nearest existing ancestor; discovery failures
-/// never silently fall back to the currently selected repository.
-pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
+fn validate_request(request: &Request) -> Result<(), CoreError> {
     if request.path.is_empty() || request.path.contains('\0') {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Invalid Git file path",
         ));
     }
+    if request.for_history && request.for_menu {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "File context cannot combine history and menu modes",
+        ));
+    }
+    if !request.for_menu && !request.pending_staging.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Pending staging requires menu mode",
+        ));
+    }
+    if request.pending_staging.len() > MAX_PENDING_STAGING {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Too many pending staging operations",
+        ));
+    }
+    for op in &request.pending_staging {
+        if op.root.is_empty() || op.root.contains('\0') {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid pending staging repository root",
+            ));
+        }
+        super::validate_windows_git_path(Path::new(&op.root)).map_err(super::git_path_error)?;
+        if op.all && !op.paths.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Pending staging cannot combine all with explicit paths",
+            ));
+        }
+        if op
+            .paths
+            .iter()
+            .any(|path| path.is_empty() || path.contains('\0'))
+        {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid pending staging path",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve the deepest actual Git checkout and the file's path inside it.
+/// Missing directories use their nearest existing ancestor; discovery failures
+/// never silently fall back to the currently selected repository.
+pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
+    validate_request(&request)?;
     let requested = Path::new(&request.path);
     let absolute = if requested.is_absolute() {
         requested.to_path_buf()
@@ -109,21 +181,21 @@ pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
             CoreError::new(ErrorCode::WorkspaceNotFound, "Workspace does not exist")
         })?;
     }
-    let Some(root) = super::discover_containing_repository(existing)? else {
+    let Some(resolved_root) = super::discover_containing_repository(existing)? else {
         return Ok(None);
     };
     if request.for_history {
         let selected = super::validate_root(&request.root)?;
         let selected =
             super::canonicalize_simplified(Path::new(&selected)).map_err(super::git_path_error)?;
-        if root != selected {
+        if resolved_root != selected {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "File history requires the owning Git repository root",
             ));
         }
     }
-    let relative = resolved.strip_prefix(&root).map_err(|_| {
+    let relative = resolved.strip_prefix(&resolved_root).map_err(|_| {
         CoreError::new(
             ErrorCode::InvalidRequest,
             "File is outside its Git repository",
@@ -139,7 +211,7 @@ pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
             "Invalid Git file path",
         ));
     }
-    let root = root.to_str().ok_or_else(|| {
+    let root = resolved_root.to_str().ok_or_else(|| {
         CoreError::new(
             ErrorCode::InvalidRequest,
             "Git repository path is not UTF-8",
@@ -148,23 +220,49 @@ pub fn resolve(request: Request) -> Result<Option<Context>, CoreError> {
     let root = slash_separated(root, Platform::HOST).into_owned();
     let history_path = request
         .for_history
-        .then(|| indexed_history_path(&root, &relative))
+        .then(|| {
+            resolve_indexed_path(&root, &relative).map(|resolved| resolved.history_path(&relative))
+        })
+        .transpose()?;
+    let menu = request
+        .for_menu
+        .then(|| menu::resolve_menu(&resolved_root, &root, &relative, &request.pending_staging))
         .transpose()?;
     Ok(Some(Context {
         root,
         path: relative,
         ownership: "git",
         history_path,
+        menu,
     }))
 }
 
-fn indexed_history_path(root: &str, path: &str) -> Result<String, CoreError> {
+/// Unique index identity resolved for a requested worktree-relative path.
+pub(super) enum IndexedPath {
+    Exact,
+    Alias(String),
+    MissingOrAmbiguous,
+}
+
+impl IndexedPath {
+    fn history_path(&self, requested: &str) -> String {
+        match self {
+            Self::Alias(alias) => alias.clone(),
+            Self::Exact | Self::MissingOrAmbiguous => requested.to_owned(),
+        }
+    }
+}
+
+pub(super) fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath, CoreError> {
     let depth = path.bytes().filter(|&byte| byte == b'/').count();
     let narrow = scan_index(root, path, true, |candidate| {
         candidate.iter().filter(|&&byte| byte == b'/').count() == depth
     })?;
-    if matches!(narrow, IndexMatch::KeepRequested) {
-        return Ok(path.to_owned());
+    if matches!(narrow, IndexMatch::Exact) {
+        return Ok(IndexedPath::Exact);
+    }
+    if matches!(narrow, IndexMatch::Ambiguous) {
+        return Ok(IndexedPath::MissingOrAmbiguous);
     }
     // In Unicode simple case folding, ASCII K and S can also match K and ſ.
     // Git's literal icase pathspec can miss that spelling in any component.
@@ -172,13 +270,13 @@ fn indexed_history_path(root: &str, path: &str) -> Result<String, CoreError> {
         .bytes()
         .any(|byte| !byte.is_ascii() || matches!(byte, b'K' | b'k' | b'S' | b's'));
     if !may_miss_unicode && matches!(narrow, IndexMatch::Missing) {
-        return Ok(path.to_owned());
+        return Ok(IndexedPath::MissingOrAmbiguous);
     }
     if !super::commits::git_bool_config(root, "core.ignorecase")? {
-        return Ok(path.to_owned());
+        return Ok(IndexedPath::MissingOrAmbiguous);
     }
     if !may_miss_unicode {
-        return Ok(narrow.history_path(path));
+        return Ok(narrow.into_indexed_path());
     }
 
     let folded = Regex::new(&format!(r"(?i)\A{}\z", regex::escape(path))).map_err(|error| {
@@ -191,7 +289,7 @@ fn indexed_history_path(root: &str, path: &str) -> Result<String, CoreError> {
         matches!(&narrow, IndexMatch::Unique(previous) if previous == candidate)
             || folded.is_match(candidate)
     })?;
-    Ok(complete.history_path(path))
+    Ok(complete.into_indexed_path())
 }
 
 fn scan_index(
@@ -220,7 +318,7 @@ fn scan_index(
     let mut selection = IndexMatch::Missing;
     super::observe_git_index_paths(root, &arguments, &mut |chunk| {
         records.read(chunk, |candidate| {
-            if !matches!(selection, IndexMatch::KeepRequested) && accepts(candidate) {
+            if !matches!(selection, IndexMatch::Exact) && accepts(candidate) {
                 selection.add(path.as_bytes(), candidate);
             }
         });
@@ -232,30 +330,31 @@ fn scan_index(
 /// Raw identity counts, independent of repeated conflict stages or UTF-8 decoding.
 enum IndexMatch {
     Missing,
+    Exact,
     Unique(Vec<u8>),
-    /// An exact match or at least two distinct alternatives keeps the request.
-    KeepRequested,
+    Ambiguous,
 }
 
 impl IndexMatch {
     fn add(&mut self, requested: &[u8], candidate: &[u8]) {
         if candidate == requested {
-            *self = Self::KeepRequested;
+            *self = Self::Exact;
         } else {
             match self {
                 Self::Missing => *self = Self::Unique(candidate.to_vec()),
-                Self::Unique(previous) if previous != candidate => *self = Self::KeepRequested,
-                _ => {}
+                Self::Unique(previous) if previous != candidate => *self = Self::Ambiguous,
+                Self::Exact | Self::Unique(_) | Self::Ambiguous => {}
             }
         }
     }
 
-    fn history_path(self, requested: &str) -> String {
+    fn into_indexed_path(self) -> IndexedPath {
         match self {
+            Self::Exact => IndexedPath::Exact,
             Self::Unique(candidate) => super::parse::trusted_commit_path(&candidate)
-                .unwrap_or(requested)
-                .to_owned(),
-            _ => requested.to_owned(),
+                .map(|alias| IndexedPath::Alias(alias.to_owned()))
+                .unwrap_or(IndexedPath::MissingOrAmbiguous),
+            Self::Missing | Self::Ambiguous => IndexedPath::MissingOrAmbiguous,
         }
     }
 }
@@ -333,6 +432,7 @@ impl IndexRecords {
 
 #[cfg(test)]
 mod tests {
+    use super::menu::FileMenuActions;
     use super::*;
     use std::fs;
     use std::process::Command;
@@ -372,6 +472,8 @@ mod tests {
                 root: root.into(),
                 path: path.into(),
                 for_history: false,
+                for_menu: false,
+                pending_staging: Vec::new(),
             })
             .unwrap()
         }
@@ -505,7 +607,202 @@ mod tests {
             root,
             path: "missing/../file".into(),
             for_history: false,
+            for_menu: false,
+            pending_staging: Vec::new(),
         })
         .is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_menu_and_pending_staging_requests_before_git() {
+        let missing_root = "/does-not-exist/lithe-file-context-missing";
+        let valid_op = || PendingStaging {
+            root: missing_root.into(),
+            stage: true,
+            all: false,
+            paths: vec!["file.txt".into()],
+        };
+        let invalid_requests = [
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: true,
+                for_menu: true,
+                pending_staging: Vec::new(),
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: false,
+                pending_staging: vec![valid_op()],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![valid_op(); MAX_PENDING_STAGING + 1],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![PendingStaging {
+                    root: String::new(),
+                    stage: true,
+                    all: true,
+                    paths: Vec::new(),
+                }],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![PendingStaging {
+                    root: "bad\0root".into(),
+                    stage: true,
+                    all: true,
+                    paths: Vec::new(),
+                }],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![PendingStaging {
+                    root: "C:/repo/AUX".into(),
+                    stage: true,
+                    all: true,
+                    paths: Vec::new(),
+                }],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![PendingStaging {
+                    root: missing_root.into(),
+                    stage: true,
+                    all: true,
+                    paths: vec!["file.txt".into()],
+                }],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![PendingStaging {
+                    root: missing_root.into(),
+                    stage: true,
+                    all: false,
+                    paths: vec![String::new()],
+                }],
+            },
+            Request {
+                root: missing_root.into(),
+                path: "file.txt".into(),
+                for_history: false,
+                for_menu: true,
+                pending_staging: vec![PendingStaging {
+                    root: missing_root.into(),
+                    stage: true,
+                    all: false,
+                    paths: vec!["bad\0path".into()],
+                }],
+            },
+        ];
+        for request in invalid_requests {
+            let error = resolve(request).err().expect("expected boundary rejection");
+            assert!(matches!(error.code, ErrorCode::InvalidRequest), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn menu_keeps_staged_add_on_unborn_head() {
+        let repos = Repositories::new();
+        let root = repos.root("first");
+        fs::write(Path::new(&root).join("added.txt"), "hello\n").unwrap();
+        let added = super::super::run_git(Path::new(&root), &["add", "--", "added.txt"]).unwrap();
+        assert_eq!(added.exit_code, 0, "{added:?}");
+
+        let context = resolve(Request {
+            root,
+            path: "added.txt".into(),
+            for_history: false,
+            for_menu: true,
+            pending_staging: Vec::new(),
+        })
+        .unwrap()
+        .unwrap();
+        let menu = context.menu.unwrap();
+        assert!(!menu.tracked);
+        assert!(!menu.ignored);
+        let change = menu.change.unwrap();
+        assert_eq!(change.status, "A ");
+        assert!(change.original_path.is_none());
+        assert_eq!(
+            menu.actions,
+            FileMenuActions {
+                stage_and_commit: false,
+                stage: false,
+                unstage: true,
+                show_diff: true,
+                annotate: false,
+                rollback: true,
+            }
+        );
+    }
+
+    #[test]
+    fn menu_respects_status_renames_false() {
+        let repos = Repositories::new();
+        let root = repos.root("first");
+        let repo = Path::new(&root);
+        fs::write(repo.join("old.txt"), "line 1\nline 2\nline 3\n").unwrap();
+        for args in [
+            ["config", "user.name", "Tests"].as_slice(),
+            ["config", "user.email", "test@example.com"].as_slice(),
+            ["config", "commit.gpgsign", "false"].as_slice(),
+            ["add", "--", "old.txt"].as_slice(),
+            ["commit", "-qm", "initial"].as_slice(),
+            ["mv", "old.txt", "new.txt"].as_slice(),
+            ["config", "status.renames", "false"].as_slice(),
+        ] {
+            let result = super::super::run_git(repo, args).unwrap();
+            assert_eq!(result.exit_code, 0, "{args:?}: {result:?}");
+        }
+
+        let context = resolve(Request {
+            root,
+            path: "new.txt".into(),
+            for_history: false,
+            for_menu: true,
+            pending_staging: Vec::new(),
+        })
+        .unwrap()
+        .unwrap();
+        let menu = context.menu.unwrap();
+        assert!(!menu.tracked);
+        let change = menu.change.unwrap();
+        assert_eq!(change.status, "A ");
+        assert!(change.original_path.is_none());
+    }
+
+    #[test]
+    fn index_match_prefers_exact_match_after_ambiguous_case_aliases() {
+        let mut selection = IndexMatch::Missing;
+        selection.add(b"readme.md", b"README.md");
+        selection.add(b"readme.md", b"Readme.md");
+        assert!(matches!(selection, IndexMatch::Ambiguous));
+
+        selection.add(b"readme.md", b"readme.md");
+        assert!(matches!(selection, IndexMatch::Exact));
+        assert!(matches!(selection.into_indexed_path(), IndexedPath::Exact));
     }
 }

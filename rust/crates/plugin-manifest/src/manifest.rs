@@ -128,7 +128,7 @@ pub(crate) struct UIToolWindow {
     pub(crate) id: String,
     pub(crate) title: String,
     /// Initial dock only; saved user layout takes precedence.
-    placement: UIDock,
+    pub(crate) placement: UIDock,
     /// Sort rank within the dock; ties fall back to the identifier.
     #[serde(default)]
     pub(crate) order: i32,
@@ -161,7 +161,7 @@ pub(crate) struct UIWebContent {
 /// Edge of the workbench where a tool window first docks.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum UIDock {
+pub(crate) enum UIDock {
     Left,
     Bottom,
     Right,

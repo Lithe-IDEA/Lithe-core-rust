@@ -583,6 +583,7 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.declarative.settingsActionPlan` | Resolve an installed settings action and its native confirmation requirement |
 | `plugins.installed.select` | Select numeric installed versions from native facts without reading paths |
 | `plugins.installed.lifecycle` | Report installed plugins' enablement and plan confirming an install, enabling, disabling or uninstalling one |
+| `plugins.installed.contributions` | Project the contribution catalog of installed plugins from their manifests |
 | `plugins.declarative.editSettings` | Validate one atomic setting edit batch and return replacement text while preserving unrelated plugins and dormant values |
 | `plugins.declarative.workspaceConfiguration` | Expand a language server's `workspaceConfiguration` with the merged setting values |
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
@@ -801,6 +802,8 @@ or removing a command fails until the table changes in the same commit.
 | `editor.renderHoverDoc` | Parse one hover payload (`plaintext` or Markdown with embedded HTML) into bounded native document IR |
 | `editor.preferences.resolve` | Resolve persisted editor presentation preferences |
 | `editor.folding.defaultCollapsed` | Pick the server folding ranges a newly opened document collapses by default, from range kinds and the document symbol tree |
+| `editor.tabLimit.resolve` | Resolve the stored file tab limit and closing policy to their effective values and defaults |
+| `editor.tabLimit.plan` | Pick the documents to close so the open file tabs fit the tab limit |
 | `editor.fileTypeMappings.normalize` | Validate and normalize global and project file type mappings alongside built-in mappings |
 | `editor.fileTypeMappings.resolve` | Resolve the mapped language identifier for one file path across project, global, and built-in rules |
 | `editor.rainbowBrackets` | Match bounded structural bracket tokens and assign their nesting depths |
@@ -1376,6 +1379,20 @@ case-insensitive spelling of the complete path can supply the identity. An
 absent or ambiguous index match keeps the validated worktree spelling.
 Directory descendants and repeated index stages do not add path identities.
 See [index identity vectors](../fixtures/git/file-history-path-v1.json).
+
+With `forMenu: true`, the request may also include `pendingStaging`, a bounded
+queue of up to 1024 `{ root, stage, all?, paths? }` operations. The response
+includes `menu`: `{ tracked, ignored, change?, actions }` where `actions` holds
+boolean flags `stageAndCommit`, `stage`, `unstage`, `showDiff`, `annotate`, and
+`rollback`. Core queries the single path in the resolved checkout, streams
+staged renames and exact index membership in bounded memory, replays matching
+`pendingStaging` entries onto toggleable changes, and computes `actions` from
+the resulting state. Setting both `forHistory` and `forMenu` to `true`, sending
+`pendingStaging` when `forMenu` is `false`, exceeding 1024 `pendingStaging`
+entries, passing an empty, NUL-containing, or invalid Windows `root`, passing
+an empty or NUL-containing path in `paths`, or combining `all: true` with
+non-empty `paths` fails with `invalid_request`.
+See [file menu context vectors](../fixtures/git/file-menu-context-v1.json).
 
 `git.commitFiles` accepts `{ root, commit, exactPath? }` and returns
 `{ files: [{ status, path, literalPath? }] }` in Git's name-status order.
@@ -5832,6 +5849,77 @@ order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in
 `rust/fixtures/plugins/installed-lifecycle.json`.
 
+`plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
+with at most 4096 plugins. `pluginID` is the installed identity the host keys
+the package by and must not be empty; `manifest` is the package's `plugin.json`,
+or `null` when the host could not read it. Either violation, or a malformed
+payload, is `invalid_request`. Core validates each manifest as
+`plugins.declarative.validate` does, without host capabilities, and returns
+`{ plugins, toolWindows, toolCommands, agentPlugins, summaries, rejected }`.
+A manifest that fails validation is listed in `rejected` as `{ index, error }`
+with the usual `plugin.*` rejection and contributes nothing else; a `null`
+manifest is not rejected, because the host already reported the read. Neither
+affects the other plugins. Empty lists and absent optional values are left out.
+
+`plugins[i]` answers request entry `i` in request order:
+`{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
+vcsProviders?, outputLinkMatchers?, functions? }`.
+
+- `languages[]` is `{ id, fileExtensions?, fileNames?, configuration?, grammar:
+  { path, maxBytes, required }, requiresFirstLineMatch? }`. `grammar` is the
+  file the host reads and passes to `plugins.declarative.decodeGrammar`: the
+  declared grammar (`maxBytes` 16 MiB, `required: true`), or else the optional
+  standalone metadata `grammars/<id>.first-line.json` (4096 bytes, `required:
+  false`, a missing file is not an error). `requiresFirstLineMatch: true` marks a
+  language that names no file extension or file name, so it matches nothing
+  unless the decoded file yields a first-line pattern.
+- `searchLanguages[]` is `{ languageId, fileExtensions, fileNames }`, one per
+  language server and the language it serves, in server order, with project
+  file names appended to `fileNames`: the `languageSources` of `workspace.search`.
+- `buildSystems[]` is `{ id, displayName, outermost?, provider?, tasks?, runs?,
+  entrypointRuns?, test?, dependencies? }`. A task is `{ id, displayName,
+  description?, group, category?, scopes?, targetTags?, requiresUserArguments?,
+  fromModel?, source? }`, with `source` left out for a command task. Only provider
+  runs are listed: an `entrypoints` run is in `entrypointRuns` with `execution:
+  "application"`, a `fromTargets` run is in `runs` with its `tags`, and either is
+  `{ id, name?, execution?, tags?, debugAdapter?, debugConfigurationType? }`.
+  `test` is `{ scopes, filters?, targetTags?, source?, discovery?,
+  discoveryCommand? }`, where `discovery` is true for provider or command
+  discovery. `dependencies` is `{ scopes, source }` with `source` `command` or
+  `provider`, present only when a scope is declared.
+- `debugAdapters[]` is `{ id, displayName, adapterID, transport, requests,
+  launchKind?, configurationTypes?, endpoint?, acceptsConnection?, features?,
+  defaults? }`. `adapterID` defaults to `id` and `requests` to `["launch"]`.
+  `launchKind` is the adapter process's `launch.kind`, absent for
+  `tcpLanguageServer`, which alone carries `endpoint: { languageID, command }`.
+  `acceptsConnection` says the attach configuration binds a remote host and port.
+- `vcsProviders[]` is `{ id, displayName }`; `outputLinkMatchers[]` are the
+  declared matchers; `functions` is `pluginFunctions` with `exports` and `calls`
+  always present.
+
+`toolWindows[]` is `{ pluginIndex, pluginID, pluginName, id, title, placement,
+order, text?, web?, view?, icon? }` and `toolCommands[]` is `{ pluginIndex,
+pluginID, id, title, order, placements, toolWindowID? }`; both are ordered by
+plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
+function and `icon` the declared icon. `agentPlugins[]` lists, ordered by plugin
+ID, each plugin that declares agents or holds `agents.usage.read` as
+`{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
+icons? }`: agent IDs in declaration order, session roots as written and listed
+once, and each agent icon that names a package file, by agent ID. `summaries[]`
+has one entry per request entry for the Installed tab, ordered by name
+compared after lowercasing, then by plugin ID, where a plugin without a valid
+manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
+permissions?, settings?, capabilities? }`. `settings` counts settings and
+setting actions. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
+packaged?, tasks?, description? }` in this order: each `language` with its
+`extensions`; each `languageServer`, titled by its language's display name,
+with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
+each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
+count, followed by its `run` when it declares runs and its `test` when it
+declares one; each `debugger`; each `projectTemplate` with its `description`;
+each `toolWindow`; each `command`; each `versionControl` provider; each `agent`.
+Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
+
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
 firstLineMatch}]}` and returns `{languageID}`, with `null` for no match. The
 host calls it after existing explicit, file-name and extension associations
@@ -9339,6 +9427,41 @@ counted through every nesting level (only when a symbol category is enabled) and
 visible lines; larger or malformed requests return `invalid_request`. Shared vectors:
 `rust/fixtures/editor/default-folding-v1.json` (JSON dispatcher tests). This is an
 internal desktop command, with no public plugin method, protocol or SDK version change.
+
+`editor.tabLimit.resolve` resolves the editor's file tab limit as the host stores it. The
+payload is `{limit?, policy?}`: `limit` is an integer or `null`, `policy` a string or
+`null`; unknown fields and non-integer limits are rejected with `invalid_request`. It
+returns `{limit, policy, defaultLimit, defaultPolicy}`. A missing or `null` limit is the
+default of 30, a negative one is 0, and 0 means no limit; any other value is kept exactly.
+`policy` is `recent` (close the least recently used tab, the default) or `oldest` (close
+the tab opened first); `oldest` is the only alternative, and every other stored value,
+including the empty string and names from newer clients, resolves to `recent`.
+`defaultLimit` (30) and `defaultPolicy` (`recent`) are the values a host restores and may
+store as "no explicit setting". Shared vectors:
+`rust/fixtures/editor/tab-limit-resolve-v1.json`.
+
+`editor.tabLimit.plan` picks the documents a host closes so the open file tabs fit the
+limit, after opening a document or giving one a tab, or after the setting changes. The
+payload is `{limit?, policy?, keep?, documents}`: `limit` and `policy` are the stored
+values, resolved as `editor.tabLimit.resolve` does; `keep` is the ID of the document just
+opened or given a tab, which never closes (an ID with no document is ignored); `documents`
+lists every open document of the project as `{id, lastUsed, tabbed, pinned?, dirty?,
+saving?, composing?}`. `id` is the host's non-negative document ID, unique in the request,
+with lower IDs opened earlier; `lastUsed` is the host's usage clock at the document's last
+use, higher meaning more recent; `tabbed` says the document has an editor tab; the four
+optional flags default to `false` and say the tab is pinned, has unsaved changes, is being
+saved or has an input method composition under way. Unknown fields are rejected. It returns
+`{limit, policy, close}`, with `close` the document IDs to close in order.
+
+Only tabbed documents count toward the limit: the buffer behind a Diff tab or a preview
+takes no place and never closes. When more tabbed documents are open than the limit, the
+excess closes from the tabbed documents that are not `keep`, pinned, dirty, saving or
+composing: with `recent` the lowest `lastUsed` first, equal clocks the lowest `id` first;
+with `oldest` the lowest `id` first, whatever the clock. When too few may close, all of
+them close and the rest stay over the limit. A limit of 0 closes nothing. Requests are
+limited to 10,000 documents; larger requests, duplicate IDs and malformed documents return
+`invalid_request`. Shared vectors: `rust/fixtures/editor/tab-limit-plan-v1.json`. Both are
+internal desktop commands, with no public plugin method, protocol or SDK version change.
 
 `editor.fileTypeMappings.normalize` accepts optional `global` and `project` arrays of
 `{pattern, languageID}` entries plus optional `knownLanguageIDs`. It normalizes path

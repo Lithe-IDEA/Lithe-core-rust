@@ -166,7 +166,43 @@ pub fn is_local_tool_id(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::github_repository;
+    use super::{github_repository, is_function_id, MAX_FUNCTION_ID_BYTES};
+
+    /// Every host checks a function ID with this one rule, so its edges are
+    /// pinned here: the byte limit, lowerCamelCase segments, and the
+    /// characters (`_`, `-`, `:`, `/`) a looser host-side alphabet once let in.
+    #[test]
+    fn function_ids_are_bounded_lower_camel_case_segments() {
+        let longest = format!("a.{}", "b".repeat(MAX_FUNCTION_ID_BYTES - 2));
+        for accepted in [
+            "a",
+            "documents.read",
+            "snapshot.refresh2",
+            "go.markers.invoke",
+        ] {
+            assert!(is_function_id(accepted), "{accepted}");
+        }
+        assert!(is_function_id(&longest));
+        assert!(!is_function_id(&format!("{longest}b")));
+        for refused in [
+            "",
+            ".",
+            "documents.",
+            ".read",
+            "documents..read",
+            "Documents.read",
+            "documents.Read",
+            "1documents.read",
+            "documents_read",
+            "documents-read",
+            "documents:read",
+            "documents/read",
+            "documents read",
+            "documents.réad",
+        ] {
+            assert!(!is_function_id(refused), "{refused}");
+        }
+    }
 
     #[test]
     fn github_repository_accepts_only_owner_and_name_urls() {

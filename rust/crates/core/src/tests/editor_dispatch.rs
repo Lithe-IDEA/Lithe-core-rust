@@ -1,6 +1,6 @@
 //! The `editor.*` commands through the JSON dispatcher: shared fixtures for
-//! navigation input, text edit plans, navigation history, rainbow coloring and
-//! default folding.
+//! navigation input, text edit plans, navigation history, rainbow coloring,
+//! default folding and the file tab limit.
 
 use serde_json::{json, Value};
 
@@ -86,6 +86,32 @@ fn default_folding_matches_shared_fixture() {
     assert_eq!(
         fixture["maxVisibleLines"],
         lithe_editor::default_folding::MAX_VISIBLE_LINES
+    );
+    assert_command_fixture(&fixture);
+}
+
+#[test]
+fn tab_limit_resolve_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/tab-limit-resolve-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["defaultLimit"],
+        lithe_editor::tab_limit::DEFAULT_LIMIT
+    );
+    assert_command_fixture(&fixture);
+}
+
+#[test]
+fn tab_limit_plan_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/tab-limit-plan-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxDocuments"],
+        lithe_editor::tab_limit::MAX_DOCUMENTS
     );
     assert_command_fixture(&fixture);
 }

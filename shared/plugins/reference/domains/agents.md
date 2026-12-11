@@ -31,6 +31,12 @@
 
 ### CLI 版本、全部更新与安装
 
+插件确认当前 CLI 与所选模型存在版本不兼容时，可以在失败的 `turnEnded` 前发送
+`notice`，用 `level: "warning"` 和 `code: "agents.cliUpdateRequired"`。
+先在 `session` 事件中报告实际版本和模型。`text` 提供可独立阅读的诊断，供任何支持
+会话通知的宿主展示。仅凭模型访问被拒绝时，沿用普通回合失败，因为账号或工作区的授权
+也可能导致这一结果。宿主可在用户确认后运行插件已声明的更新命令，再用新版 CLI 读取模型列表。
+
 宿主的 Agent 页显示每个 CLI 装的版本、有没有新版本，以及没装的 CLI 怎样安装。三方各做自己知道的事：宿主的工具解析找到 CLI（`toolPath`）并探测版本；插件的 `latestVersion` 函数到 CLI 发布的地方查最新版本；Core 决定什么时候问插件，校验并保存回答，比较版本，列出更新命令。Core 自己不运行命令，也不联网。
 
 - **声明**：`latestVersion: {function}` 是后端函数，所以需要 `backend` 和 `onAgent:<id>`。`install: {url}` 是说明怎样安装的页面（`https`、有主机名、不带用户名密码和片段，最长 2048 字节）；安装命令用插件已有的 [`commandInstallers`](../../contract/v1/README.md#command-installers)，不另写命令行。
@@ -333,6 +339,14 @@ A plugin can connect an agent command-line tool that the user installed and sign
 The tool always comes from the plugin's `requiresTools`: the host discovers it and probes its version, so a session always runs the CLI the user installed and the plugin cannot name a path. Sessions run only in trusted local workspaces; remote workspaces are refused as API-40 describes.
 
 ### CLI versions, update all, and installation
+
+When an agent confirms that the running CLI is too old for the selected model,
+it can report a `warning` notice with code `agents.cliUpdateRequired` before the
+failed `turnEnded` event. Report the actual version and model in a `session`
+event first. The notice text provides a standalone diagnostic in any host.
+Treat a generic model-access refusal as a normal turn failure because account
+and workspace permissions can also cause it. The host can run the declared
+update after the user confirms and then read the new CLI's model list.
 
 The host's agents page shows the version of each installed CLI, whether a newer one is published, and how to install a CLI that is missing. Each side does what it knows: the host's tool resolution finds the CLI (`toolPath`) and probes its version; the plugin's `latestVersion` function looks up the newest version where the CLI is published; Core decides when the plugin is asked, checks and keeps the answer, compares the versions and lists the update commands. Core runs no command and reaches no network itself.
 

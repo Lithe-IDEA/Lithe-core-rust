@@ -48,6 +48,7 @@ mod github;
 mod group_layout;
 mod history_batches;
 mod history_events;
+mod installed_contributions;
 mod installed_lifecycle;
 mod installed_versions;
 mod keymap_import;

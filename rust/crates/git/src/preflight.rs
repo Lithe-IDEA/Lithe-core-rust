@@ -576,23 +576,35 @@ pub fn operation_state(
         }
     }
 
-    let status = execute_git_readonly(
+    // A conflicted path is one with unmerged stages in the index, so reading the index is
+    // enough: a status would scan the whole working tree again after every status refresh.
+    // `:/` and `--full-name` keep the whole repository and its paths from a subdirectory root;
+    // `--no-literal-pathspecs` keeps `:/` a pathspec when GIT_LITERAL_PATHSPECS is inherited.
+    let unmerged = execute_git_readonly(
         &root,
-        &["status".to_string(), "--porcelain".to_string()],
+        &[
+            "--no-literal-pathspecs".to_string(),
+            "ls-files".to_string(),
+            "--unmerged".to_string(),
+            "-z".to_string(),
+            "--full-name".to_string(),
+            "--".to_string(),
+            ":/".to_string(),
+        ],
         None,
     )?;
-    if status.exit_code != 0 {
+    if unmerged.exit_code != 0 {
         return Err(
-            CoreError::new(ErrorCode::ProcessFailed, "Git status failed")
-                .with_details(status.output),
+            CoreError::new(ErrorCode::ProcessFailed, "Git unmerged path listing failed")
+                .with_details(unmerged.output),
         );
     }
 
-    let mut conflicted_paths = status
-        .output
-        .lines()
-        .filter(|line| line.len() > 3 && is_conflicted_status(&line[..2]))
-        .map(|line| line[3..].trim().to_string())
+    // Each record is `<mode> <object> <stage>\t<path>`, one per stage of a path.
+    let mut conflicted_paths = unmerged
+        .stdout
+        .split('\0')
+        .filter_map(|record| record.split_once('\t').map(|(_, path)| path.to_string()))
         .filter(|path| !path.is_empty())
         .collect::<Vec<_>>();
     conflicted_paths.sort();
@@ -677,11 +689,6 @@ pub(crate) fn resolve_operation(
     ];
 
     execute_git(root, &arguments, None)
-}
-
-/// The porcelain status pairs Git uses for an unresolved merge conflict.
-fn is_conflicted_status(code: &str) -> bool {
-    matches!(code, "UU" | "AA" | "DD" | "DU" | "UD" | "AU" | "UA")
 }
 
 /// Absolute paths of the working-tree files a Git operation may overwrite or remove, so

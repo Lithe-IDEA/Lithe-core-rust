@@ -105,6 +105,11 @@ pub(super) fn dispatch(
         PluginsCommand::InstalledLifecycle => {
             plugin_response(id, payload, lithe_plugin_lifecycle::command)
         }
+        PluginsCommand::InstalledContributions => plugin_response(
+            id,
+            payload,
+            lithe_plugin_manifest::installed_contributions_command,
+        ),
         PluginsCommand::SettingsCatalog => {
             plugin_response(id, payload, lithe_plugin_manifest::settings_catalog_command)
         }

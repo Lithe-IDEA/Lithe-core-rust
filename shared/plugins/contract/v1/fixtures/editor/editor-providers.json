@@ -67,6 +67,36 @@
       "name": "budgets are the host's",
       "params": { "id": "message-keys", "selector": { "fileExtensions": ["properties"] }, "providers": { "hover": { "function": "keys.hover", "budgetMs": 5000 } } },
       "expected": { "status": "rejected", "code": "plugin.host.invalidParams" }
+    },
+    {
+      "name": "a registration ID may be 128 bytes long",
+      "params": {"id": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "keys.hover"}}},
+      "expected": {"status": "accepted", "registration": {"id": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "selector": {"languages": [], "fileExtensions": ["properties"], "fileNames": []}, "providers": {"hover": {"function": "keys.hover", "budgetMs": 400}}}}
+    },
+    {
+      "name": "a registration ID longer than 128 bytes is refused",
+      "params": {"id": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "keys.hover"}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
+    },
+    {
+      "name": "a registration needs a nonempty ID",
+      "params": {"id": "", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "keys.hover"}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
+    },
+    {
+      "name": "a registration ID has no control characters",
+      "params": {"id": "message\u0007keys", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "keys.hover"}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
+    },
+    {
+      "name": "a provider function starts each segment lowercase",
+      "params": {"id": "message-keys", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "Keys.hover"}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
+    },
+    {
+      "name": "a provider function has no slash",
+      "params": {"id": "message-keys", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "keys/hover"}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
     }
   ],
   "results": [

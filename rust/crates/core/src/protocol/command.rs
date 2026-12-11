@@ -532,6 +532,9 @@ pub enum PluginsCommand {
     /// Reports installed plugins' enablement and plans a lifecycle action
     /// (`plugins.installed.lifecycle`).
     InstalledLifecycle,
+    /// Projects the contribution catalog of installed plugins from their
+    /// manifests (`plugins.installed.contributions`).
+    InstalledContributions,
     /// Validates an atomic plugin settings edit and preserves unrelated values.
     DeclarativeEditSettings,
     /// Expands a language server's `workspaceConfiguration` (`plugins.declarative.workspaceConfiguration`).
@@ -937,6 +940,12 @@ pub enum EditorCommand {
     /// default, from range kinds and the document symbol tree
     /// (`editor.folding.defaultCollapsed`).
     FoldingDefaultCollapsed,
+    /// Resolves the stored file tab limit and policy to their effective values
+    /// (`editor.tabLimit.resolve`).
+    TabLimitResolve,
+    /// Picks the documents to close so the open file tabs fit the limit
+    /// (`editor.tabLimit.plan`).
+    TabLimitPlan,
     /// Validates and normalizes global and project file type mappings (`editor.fileTypeMappings.normalize`).
     FileTypeMappingsNormalize,
     /// Resolves the mapped language identifier for one file path (`editor.fileTypeMappings.resolve`).
@@ -1635,6 +1644,9 @@ impl CoreCommand {
             "plugins.installed.lifecycle" => {
                 Some(Self::Plugins(PluginsCommand::InstalledLifecycle))
             }
+            "plugins.installed.contributions" => {
+                Some(Self::Plugins(PluginsCommand::InstalledContributions))
+            }
             "plugins.declarative.editSettings" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeEditSettings))
             }
@@ -1952,6 +1964,8 @@ impl CoreCommand {
             "editor.folding.defaultCollapsed" => {
                 Some(Self::Editor(EditorCommand::FoldingDefaultCollapsed))
             }
+            "editor.tabLimit.resolve" => Some(Self::Editor(EditorCommand::TabLimitResolve)),
+            "editor.tabLimit.plan" => Some(Self::Editor(EditorCommand::TabLimitPlan)),
             "editor.fileTypeMappings.normalize" => {
                 Some(Self::Editor(EditorCommand::FileTypeMappingsNormalize))
             }
