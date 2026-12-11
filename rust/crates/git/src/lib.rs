@@ -54,6 +54,7 @@ mod preflight;
 mod process;
 mod progress;
 mod push;
+mod push_rejection;
 mod rebase_session;
 mod reference_tree;
 mod references;

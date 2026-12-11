@@ -393,15 +393,18 @@ pub fn pull_preflight(
         ],
         input: None,
     })?;
-    // A non-zero exit here means "no upstream configured", not a failure.
+    // A non-zero exit here means "no upstream configured", not a failure. The
+    // working tree and configuration are still reported: a push that was
+    // rejected for a branch without an upstream integrates the remote branch it
+    // tried to create, and `git.updatePlan` needs both facts to plan that.
     if upstream.exit_code != 0 {
         return Ok(GitPullPreflightResponse {
             upstream: None,
             ahead: 0,
             behind: 0,
             diverged: false,
-            has_local_changes: false,
-            configured_strategy: None,
+            has_local_changes: has_tracked_changes(&root)?,
+            configured_strategy: configured_pull_strategy(&root)?,
         });
     }
     let upstream = upstream.output.trim().to_string();
@@ -427,8 +430,22 @@ pub fn pull_preflight(
     let behind = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let ahead = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
 
+    Ok(GitPullPreflightResponse {
+        upstream: Some(upstream),
+        ahead,
+        behind,
+        diverged: ahead > 0 && behind > 0,
+        has_local_changes: has_tracked_changes(&root)?,
+        configured_strategy: configured_pull_strategy(&root)?,
+    })
+}
+
+/// Whether tracked files differ from HEAD in the index or the working tree.
+/// Untracked files are left out: Git only refuses an integration over one that
+/// the incoming history would overwrite.
+pub(crate) fn has_tracked_changes(root: &str) -> Result<bool, CoreError> {
     let dirty = readonly_command(GitCommandRequest {
-        root: root.clone(),
+        root: root.to_string(),
         arguments: vec![
             "status".to_string(),
             "--porcelain".to_string(),
@@ -442,22 +459,25 @@ pub fn pull_preflight(
                 .with_details(dirty.output),
         );
     }
-
-    Ok(GitPullPreflightResponse {
-        upstream: Some(upstream),
-        ahead,
-        behind,
-        diverged: ahead > 0 && behind > 0,
-        has_local_changes: !dirty.output.trim().is_empty(),
-        configured_strategy: configured_pull_strategy(&root)?,
-    })
+    Ok(!dirty.output.trim().is_empty())
 }
 
-/// The pull strategy Git is explicitly configured for, or `None` when neither
-/// `pull.rebase` nor `pull.ff` says anything. `git.updatePlan` falls back to
-/// fast-forward only in that case.
+/// The pull strategy Git is explicitly configured for the checked-out branch,
+/// or `None` when neither `branch.<name>.rebase`, `pull.rebase` nor `pull.ff`
+/// says anything. `git.updatePlan` falls back to fast-forward only in that case.
+///
+/// `branch.<name>.rebase` wins over `pull.rebase`, as it does for `git pull`.
+/// Lithe integrates the fetched commit with a local merge or rebase instead of
+/// running `git pull`, so Git would not apply that precedence by itself.
 fn configured_pull_strategy(root: &str) -> Result<Option<&'static str>, CoreError> {
-    let rebase = read_git_config_value(root, "pull.rebase")?;
+    let branch_rebase = match optional_current_branch(root)? {
+        Some(branch) => read_git_config_value(root, &format!("branch.{branch}.rebase"))?,
+        None => None,
+    };
+    let rebase = match branch_rebase {
+        Some(value) => Some(value),
+        None => read_git_config_value(root, "pull.rebase")?,
+    };
     let fast_forward = read_git_config_value(root, "pull.ff")?;
     let enabled = |value: &Option<String>, accepted: &[&str]| {
         value

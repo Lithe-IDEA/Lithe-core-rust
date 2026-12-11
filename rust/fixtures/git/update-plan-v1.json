@@ -1,5 +1,5 @@
 {
-  "description": "git.updatePlan routes a branch Update and gates every pull. Hosts fetch and run git.pullPreflight for the returned checkout, ask only on chooseStrategy, and re-inspect before sending the confirmation.",
+  "description": "git.updatePlan routes a branch Update and gates every pull. Hosts fetch and run git.pullPreflight for the returned checkout, ask only on chooseStrategy, and re-inspect before sending the confirmation. After a push is rejected as fetchFirst or nonFastForward, the pushRejected stage says whether to ask (confirmPushUpdate) or run git.write pushUpdate directly.",
   "cases": [
     {
       "name": "current branch is inspected in its own worktree and may ask",
@@ -552,6 +552,208 @@
         "step": "defaultStrategy",
         "strategy": "rebase"
       }
+    },
+    {
+      "name": "rejected push asks with merge preselected when Git has no strategy",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false
+        },
+        "branchCheckedOut": true
+      },
+      "plan": {
+        "step": "confirmPushUpdate",
+        "strategies": [
+          "merge",
+          "rebase"
+        ],
+        "defaultStrategy": "merge",
+        "autoStash": false
+      }
+    },
+    {
+      "name": "rejected push preselects the configured rebase",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false,
+          "configuredStrategy": "rebase"
+        },
+        "branchCheckedOut": true
+      },
+      "plan": {
+        "step": "confirmPushUpdate",
+        "strategies": [
+          "merge",
+          "rebase"
+        ],
+        "defaultStrategy": "rebase",
+        "autoStash": false
+      }
+    },
+    {
+      "name": "fast-forward-only configuration cannot combine the diverged history, so merge is preselected",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false,
+          "configuredStrategy": "ffOnly"
+        },
+        "branchCheckedOut": true
+      },
+      "plan": {
+        "step": "confirmPushUpdate",
+        "strategies": [
+          "merge",
+          "rebase"
+        ],
+        "defaultStrategy": "merge",
+        "autoStash": false
+      }
+    },
+    {
+      "name": "automatic update runs the configured strategy without asking",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false,
+          "configuredStrategy": "rebase"
+        },
+        "branchCheckedOut": true,
+        "autoUpdate": true
+      },
+      "plan": {
+        "step": "pushUpdate",
+        "strategy": "rebase"
+      }
+    },
+    {
+      "name": "automatic update merges when Git has no strategy",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": null,
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false
+        },
+        "branchCheckedOut": true,
+        "autoUpdate": true
+      },
+      "plan": {
+        "step": "pushUpdate",
+        "strategy": "merge"
+      }
+    },
+    {
+      "name": "local changes are stashed only after the user agrees, even with automatic update",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": true,
+          "configuredStrategy": "merge"
+        },
+        "branchCheckedOut": true,
+        "autoUpdate": true
+      },
+      "plan": {
+        "step": "confirmPushUpdate",
+        "strategies": [
+          "merge",
+          "rebase"
+        ],
+        "defaultStrategy": "merge",
+        "autoStash": true
+      }
+    },
+    {
+      "name": "recorded local commits only offer merge",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false
+        },
+        "branchCheckedOut": true,
+        "keepLocalCommits": true
+      },
+      "plan": {
+        "step": "confirmPushUpdate",
+        "strategies": [
+          "merge"
+        ],
+        "defaultStrategy": "merge",
+        "autoStash": false
+      }
+    },
+    {
+      "name": "automatic update asks before overriding a configured rebase that recorded commits rule out",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false,
+          "configuredStrategy": "rebase"
+        },
+        "branchCheckedOut": true,
+        "keepLocalCommits": true,
+        "autoUpdate": true
+      },
+      "plan": {
+        "step": "confirmPushUpdate",
+        "strategies": [
+          "merge"
+        ],
+        "defaultStrategy": "merge",
+        "autoStash": false
+      }
+    },
+    {
+      "name": "a branch that is not checked out cannot be updated in place",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false
+        },
+        "branchCheckedOut": false,
+        "autoUpdate": true
+      },
+      "plan": {
+        "step": "blocked",
+        "blocker": "notCheckedOut"
+      }
     }
   ],
   "invalid": [
@@ -612,6 +814,19 @@
             "diverged": true,
             "hasLocalChanges": false
           }
+        }
+      }
+    },
+    {
+      "name": "rejected push without the checkout fact",
+      "request": {
+        "stage": "pushRejected",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 0,
+          "diverged": false,
+          "hasLocalChanges": false
         }
       }
     },

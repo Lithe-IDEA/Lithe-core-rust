@@ -11,6 +11,11 @@
 //! do (`pull.rebase`, `pull.ff`, reported by `git.pullPreflight`), then
 //! fast-forward only. A fast-forward never invents a merge commit or replays
 //! local history, so it is the default when nobody expressed a preference.
+//!
+//! The `pushRejected` stage plans the Update that follows a push the remote
+//! refused because it has commits the local branch lacks: whether the user is
+//! asked first, which strategies they may pick, and whether local changes are
+//! stashed around it. The host then runs `git.write` `pushUpdate`.
 
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -120,6 +125,23 @@ enum Request {
         /// The selected source can be fast-forwarded into the current branch.
         fast_forward_possible: bool,
     },
+    /// Plans updating a branch whose push was rejected as not fast-forward,
+    /// so it can be pushed again.
+    PushRejected {
+        /// `git.pullPreflight` of the checkout, read when the push was rejected.
+        preflight: Preflight,
+        /// The rejected branch is the one checked out; only it can be merged
+        /// or rebased in place.
+        branch_checked_out: bool,
+        /// Another repository's unpushed commit records the local commits, as
+        /// a superproject records a submodule, so they must stay reachable and
+        /// cannot be rebased.
+        #[serde(default)]
+        keep_local_commits: bool,
+        /// The user's preference to update without being asked first.
+        #[serde(default)]
+        auto_update: bool,
+    },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -136,6 +158,8 @@ enum Blocker {
     NotFastForward,
     /// The inspected history changed after the user confirmed a strategy.
     StateChanged,
+    /// The rejected branch is not checked out, so it cannot be updated in place.
+    NotCheckedOut,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,6 +195,19 @@ enum Plan {
     DefaultStrategy {
         strategy: Strategy,
     },
+    /// Ask before updating the rejected branch, offering `strategies` with
+    /// `defaultStrategy` preselected, then run `pushUpdate` with the answer.
+    ConfirmPushUpdate {
+        strategies: Vec<Strategy>,
+        default_strategy: Strategy,
+        /// Tracked local changes exist; `pushUpdate` stashes them around the
+        /// integration, so the question must say so.
+        auto_stash: bool,
+    },
+    /// Run `pushUpdate` with this strategy without asking.
+    PushUpdate {
+        strategy: Strategy,
+    },
 }
 
 fn invalid(message: &str) -> CoreError {
@@ -203,6 +240,17 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
         } => Plan::DefaultStrategy {
             strategy: default_strategy(&preflight, fast_forward_possible),
         },
+        Request::PushRejected {
+            preflight,
+            branch_checked_out,
+            keep_local_commits,
+            auto_update,
+        } => push_rejected(
+            &preflight,
+            branch_checked_out,
+            keep_local_commits,
+            auto_update,
+        ),
     };
     Ok(serde_json::to_value(plan).expect("Git update plan encodes"))
 }
@@ -297,6 +345,44 @@ fn inspect(
         }),
         Strategy::FfOnly if interactive => Ok(Plan::ChooseStrategy),
         Strategy::FfOnly => blocked(Blocker::NotFastForward),
+    }
+}
+
+/// The remote has commits the branch lacks while the branch has commits to push,
+/// so the history diverged and only merge or rebase can combine it. The user's
+/// automatic-update preference skips the question only when nothing else needs
+/// their consent: stashing local changes, or overriding a configured rebase that
+/// the recorded commits rule out.
+fn push_rejected(
+    preflight: &Preflight,
+    branch_checked_out: bool,
+    keep_local_commits: bool,
+    auto_update: bool,
+) -> Plan {
+    if !branch_checked_out {
+        return Plan::Blocked {
+            blocker: Blocker::NotCheckedOut,
+        };
+    }
+    let strategies = if keep_local_commits {
+        vec![Strategy::Merge]
+    } else {
+        vec![Strategy::Merge, Strategy::Rebase]
+    };
+    let configured = preflight.configured_strategy;
+    let default_strategy = configured
+        .filter(|strategy| strategies.contains(strategy))
+        .unwrap_or(Strategy::Merge);
+    let configured_unavailable = configured == Some(Strategy::Rebase) && keep_local_commits;
+    if !auto_update || preflight.has_local_changes || configured_unavailable {
+        return Plan::ConfirmPushUpdate {
+            strategies,
+            default_strategy,
+            auto_stash: preflight.has_local_changes,
+        };
+    }
+    Plan::PushUpdate {
+        strategy: default_strategy,
     }
 }
 

@@ -431,6 +431,64 @@ pub struct GitOperationStateResponse {
     pub(crate) conflicted_paths: Vec<String>,
 }
 
+/// Why the remote refused the ref a push sent, read from `git push --porcelain`.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GitPushRejectionReason {
+    /// The remote branch has commits that were never fetched (`fetch first`).
+    FetchFirst,
+    /// The fetched remote branch has commits the pushed commit does not contain
+    /// (`non-fast-forward`).
+    NonFastForward,
+    /// A `--force-with-lease` push found the remote branch somewhere other than
+    /// the commit it was reviewed against (`stale info`).
+    StaleInfo,
+    /// The remote's own checks refused the update, such as a hook or a branch
+    /// protection rule (`[remote rejected]`).
+    RemoteRejected,
+    /// Any other refusal, such as a tag that already exists.
+    Other,
+}
+
+/// The structured half of a `git_push_rejected` failure.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPushRejectionResponse {
+    /// Why the remote refused the pushed branch, or the first refused ref.
+    pub reason: GitPushRejectionReason,
+    /// The branch can be updated with the remote commits and pushed again:
+    /// `fetchFirst` and `nonFastForward` only.
+    pub updatable: bool,
+    /// The explanation Git printed in parentheses, such as
+    /// `pre-receive hook declined`; absent when it printed none. It comes from
+    /// Git or the remote, so hosts show it as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// How a `pushUpdate` ended when it did not fail.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GitPushUpdateOutcome {
+    /// The branch now contains the remote commits and was pushed.
+    Pushed,
+    /// The merge or rebase stopped on conflicts; nothing was pushed. After the
+    /// user resolves them and the operation completes, the same `pushUpdate`
+    /// pushes without integrating again.
+    Conflicts,
+}
+
+/// Result of `git.write` `pushUpdate` beside the usual command fields.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPushUpdateResponse {
+    /// Whether the branch was pushed or the integration stopped on conflicts.
+    pub outcome: GitPushUpdateOutcome,
+    /// The interrupted operation and its conflicted paths; only for `conflicts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<GitOperationStateResponse>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 /// Line-level blame attribution normalized for editor gutters.

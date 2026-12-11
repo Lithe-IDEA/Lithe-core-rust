@@ -153,6 +153,13 @@ pub struct GitCommandResponse {
     /// output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stash_restore: Option<GitStashRestoreResponse>,
+    /// Present when the remote refused the pushed branch, beside an
+    /// `operationError` with code `git_push_rejected`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_rejection: Option<crate::contracts::GitPushRejectionResponse>,
+    /// Present when a `pushUpdate` pushed or stopped on conflicts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_update: Option<crate::contracts::GitPushUpdateResponse>,
     /// Present when a tag deletion succeeded, carrying everything a host needs
     /// to offer a restore without re-querying the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -379,6 +386,10 @@ pub struct GitWriteRequest {
     pub push_target: Option<PushTargetChoiceRequest>,
     #[serde(default)]
     pub(crate) auto_stash: bool,
+    /// `pushUpdate`: another repository's unpushed commit records this branch's
+    /// local commits, so they must stay reachable and `rebase` is refused.
+    #[serde(default)]
+    pub keep_local_commits: bool,
     /// Mandatory immutable preview for undo, reword, squash, and drop.
     #[serde(default)]
     pub expected_state: Option<GitHistoryRewriteExpectation>,

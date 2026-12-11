@@ -124,6 +124,19 @@
       }
     },
     {
+      "operation": "pushUpdate",
+      "payload": {
+        "gitReference": {
+          "fullName": "refs/heads/feature/core",
+          "shortName": "feature/core",
+          "kind": "local"
+        },
+        "mode": "rebase",
+        "autoStash": true,
+        "pushTags": "none"
+      }
+    },
+    {
       "operation": "pull",
       "payload": {
         "gitReference": {
@@ -257,6 +270,19 @@
           "shortName": "main",
           "kind": "local"
         }
+      },
+      "errorCode": "invalid_request"
+    },
+    {
+      "operation": "pushUpdate",
+      "payload": {
+        "gitReference": {
+          "fullName": "refs/heads/feature/core",
+          "shortName": "feature/core",
+          "kind": "local"
+        },
+        "mode": "rebase",
+        "keepLocalCommits": true
       },
       "errorCode": "invalid_request"
     }

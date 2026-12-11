@@ -1,6 +1,7 @@
 //! Push previews, push target resolution and expectation checks, and publishing a branch.
 
 use super::*;
+use crate::contracts::{GitPushUpdateOutcome, GitPushUpdateResponse};
 
 #[derive(Clone)]
 struct PushTarget {
@@ -157,7 +158,9 @@ pub(crate) fn push(
         PushTargetKind::Publish => target.upstream.is_none(),
         PushTargetKind::Divergent => push_target == Some(PushTargetChoiceRequest::Publish),
     };
-    let mut arguments = vec!["push".to_string()];
+    // `--porcelain` adds a machine-readable status line per ref, which is how a
+    // refused branch is told apart from every other failure (push_rejection.rs).
+    let mut arguments = vec!["push".to_string(), "--porcelain".to_string()];
     if check_submodules {
         arguments.push("--recurse-submodules=check".into());
     }
@@ -195,7 +198,8 @@ pub(crate) fn push(
                 .map(|tag| format!("{}:{}", tag.object_id, tag.full_name)),
         );
     }
-    let pushed = execute_git(root, &arguments, None)?;
+    let mut pushed = execute_git(root, &arguments, None)?;
+    push_rejection::classify(&mut pushed, &remote_branch);
     if pushed.exit_code != 0 || !should_set_upstream {
         return Ok(pushed);
     }
@@ -204,6 +208,170 @@ pub(crate) fn push(
         configure_branch_upstream(root, &local_branch, &remote, &remote_branch)?
     {
         return Ok(push_with_upstream_warning(pushed, configuration));
+    }
+    Ok(pushed)
+}
+
+/// Updates the checked-out branch with the remote branch that refused its push,
+/// then pushes it again (`git.write` `pushUpdate`).
+///
+/// It runs under the caller's repository write lease: Fetch of the push
+/// destination alone, a merge or rebase of exactly the fetched commit, then the
+/// push. The integration is skipped when the branch already contains that
+/// commit, which is how the same request resumes once the user resolved the
+/// conflicts of an earlier attempt and the operation completed.
+pub(crate) fn push_update(
+    root: &str,
+    request: &GitWriteRequest,
+) -> Result<GitCommandResponse, CoreError> {
+    let strategy = match request.mode.as_deref() {
+        Some("merge") => "merge",
+        // Rebasing would replace commits another repository's unpushed commit
+        // records, and that repository's push would then be refused.
+        Some("rebase") if request.keep_local_commits => {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Local commits recorded by another repository cannot be rebased",
+            ))
+        }
+        Some("rebase") => "rebase",
+        _ => {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Updating before a push requires the merge or rebase strategy",
+            ))
+        }
+    };
+    let reference = optional_write_request_reference(root, request)?.ok_or_else(|| {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Updating before a push requires the local branch",
+        )
+    })?;
+    // Read silently: these guards are not commands the user asked for, so they
+    // stay out of the console and a refusal comes back as a plain error.
+    if optional_current_branch(root)? != Some(local_branch_name(&reference)?) {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Only the checked-out branch can be updated before a push",
+        ));
+    }
+    let operation = operation_state(GitOperationStateRequest {
+        root: root.to_string(),
+    })?;
+    if !operation.kind.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Finish or abort the Git operation in progress before pushing",
+        ));
+    }
+    let target = resolve_push_target(root, Some(&reference), request.push_target)?;
+    if target.target_kind == PushTargetKind::Divergent && request.push_target.is_none() {
+        return Err(push_destination_needs_confirmation(
+            &target.local_branch,
+            &target.remote,
+            target.upstream.as_deref().unwrap_or_default(),
+        ));
+    }
+
+    // Only the branch the push targets is fetched, into the remote-tracking ref
+    // the preview compares against; the forced refspec follows a remote that
+    // was rewound, as the default refspec does.
+    let tracking = format!("refs/remotes/{}/{}", target.remote, target.remote_branch);
+    let fetched = execute_git(
+        root,
+        &[
+            "fetch".into(),
+            target.remote.clone(),
+            format!("+refs/heads/{}:{tracking}", target.remote_branch),
+        ],
+        None,
+    )?;
+    if fetched.exit_code != 0 {
+        return Ok(fetched);
+    }
+    let source = resolve_commit_revision(root, &tracking)?;
+    let contained = execute_git_readonly(
+        root,
+        &[
+            "merge-base".into(),
+            "--is-ancestor".into(),
+            source.clone(),
+            "HEAD".into(),
+        ],
+        None,
+    )?;
+    if contained.exit_code > 1 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not compare the branch with the fetched remote branch",
+        )
+        .with_details(contained.output));
+    }
+    if contained.exit_code == 1 {
+        if !request.auto_stash && has_tracked_changes(root)? {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Commit or stash the local changes before updating",
+            ));
+        }
+        // Git's own autostash keeps the stash through a conflict and restores it
+        // when the operation is continued or aborted, so no Lithe state has to
+        // survive the conflict.
+        let mut arguments = vec![strategy.to_string()];
+        if strategy == "merge" {
+            // Git would title the merge after the full ref; name the remote
+            // branch the way `git merge <remote>/<branch>` does, since this
+            // commit is pushed for everyone to read.
+            arguments.extend([
+                "--no-edit".into(),
+                "-m".into(),
+                format!(
+                    "Merge remote-tracking branch '{}/{}'",
+                    target.remote, target.remote_branch
+                ),
+            ]);
+        }
+        if request.auto_stash {
+            arguments.push("--autostash".into());
+        }
+        // The tracking ref, not its commit, is what Git names in the conflict
+        // markers, so the user resolves against the remote branch rather than a
+        // hash. Only a fetch can move it in between, and that brings commits
+        // the update should take anyway.
+        arguments.push(tracking.clone());
+        let mut integrated = execute_git(root, &arguments, None)?;
+        if integrated.exit_code != 0 {
+            let operation = operation_state(GitOperationStateRequest {
+                root: root.to_string(),
+            })?;
+            if !operation.kind.is_empty() && !operation.conflicted_paths.is_empty() {
+                integrated.push_update = Some(GitPushUpdateResponse {
+                    outcome: GitPushUpdateOutcome::Conflicts,
+                    operation: Some(operation),
+                });
+                // The merge or rebase is the result; the state probe above
+                // must not replace it.
+                integrated.outcome_authoritative = true;
+            }
+            return Ok(integrated);
+        }
+    }
+
+    let mut pushed = push(
+        root,
+        Some(&reference),
+        false,
+        request.push_tags.as_deref(),
+        None,
+        request.check_submodules,
+        request.push_target,
+    )?;
+    if pushed.exit_code == 0 {
+        pushed.push_update = Some(GitPushUpdateResponse {
+            outcome: GitPushUpdateOutcome::Pushed,
+            operation: None,
+        });
     }
     Ok(pushed)
 }

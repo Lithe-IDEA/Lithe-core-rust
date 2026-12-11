@@ -38,6 +38,11 @@ pub enum ErrorCode {
     /// The Git remote refused the credentials, or none were available. Only
     /// `git.write` reports it, as `operationError.code` of a failed response.
     GitAuthenticationFailed,
+    /// The remote refused to update a ref a push sent, for example because it
+    /// has commits the local branch lacks. Only `git.write` reports it, as
+    /// `operationError.code` of a failed response, together with a structured
+    /// `pushRejection` that says why.
+    GitPushRejected,
     /// A `git.write` worktree mutation (`removeWorktree`, `lockWorktree`,
     /// `unlockWorktree`) names a path that is not a registered worktree of the
     /// repository, so the caller's worktree list is out of date.

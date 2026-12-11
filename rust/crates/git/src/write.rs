@@ -75,7 +75,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             "Fetch options require a fetch operation",
         ));
     }
-    if request.check_submodules && request.operation != "push" {
+    if request.check_submodules && !matches!(request.operation.as_str(), "push" | "pushUpdate") {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Submodule publication checks require a push operation",
@@ -485,6 +485,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
                 request.push_target,
             );
         }
+        "pushUpdate" => return push_update(&root, &request),
         "checkout" => return checkout(&root, request),
         "checkoutRevision" => {
             arguments = vec![

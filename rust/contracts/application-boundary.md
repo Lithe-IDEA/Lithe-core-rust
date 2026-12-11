@@ -448,6 +448,7 @@ meaning; `lithe_protocol::ErrorCode` documents when it is reported:
 - `git_checkout_changed`
 - `git_identity_changed`: the target Git identity or signing config entry changed externally after Settings loaded it; reload before saving
 - `git_authentication_failed`
+- `git_push_rejected`: the remote refused a pushed ref; `pushRejection.reason` says why
 - `git_worktree_not_registered`
 - `git_worktree_primary`
 - `git_worktree_current`
