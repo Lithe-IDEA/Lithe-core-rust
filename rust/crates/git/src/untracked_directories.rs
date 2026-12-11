@@ -69,6 +69,7 @@ impl UntrackedEntry {
             untracked: true,
             submodule: None,
             can_toggle_staging: true,
+            conflicted: false,
             untracked_file_count,
         }
     }

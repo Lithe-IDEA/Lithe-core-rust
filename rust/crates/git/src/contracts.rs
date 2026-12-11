@@ -57,6 +57,10 @@ pub struct GitChange {
     pub(crate) submodule: Option<GitSubmoduleStatus>,
     /// False for parent gitlinks with only uncommitted child content.
     pub can_toggle_staging: bool,
+    /// True for an unmerged path (`DD`, `AU`, `UD`, `UA`, `DU`, `AA`, `UU`).
+    /// Such a path also reports `staged` and `worktree`; platforms show it as a
+    /// conflict instead of reading `status`.
+    pub(crate) conflicted: bool,
     /// Present only on a summarized untracked directory (`path` ends with `/`):
     /// the number of non-ignored files below it. The directory contains no
     /// nested repository, so staging or cleaning `path` acts on exactly these files.

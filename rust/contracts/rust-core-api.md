@@ -7537,6 +7537,12 @@ repositories). Untracked paths owned by a nested root are excluded from the
 parent list. Each change returns `canToggleStaging`; platforms render that
 eligibility instead of reinterpreting submodule dirt.
 
+Each change also returns `conflicted`: `true` for an unmerged path (porcelain
+v2 `u` record: `DD`, `AU`, `UD`, `UA`, `DU`, `AA`, or `UU`) and `false`
+otherwise. Git reports such a path as both `staged` and `worktree`, so
+platforms show `conflicted` as its state instead of deriving one from those two
+fields or parsing `status`. See `rust/fixtures/git/status-conflicts-v1.json`.
+
 `git.status` accepts optional `summarizeUntrackedDirectories`. When true, Core
 reads Git's collapsed untracked view and reports a wholly untracked directory
 holding more than 100 non-ignored files as one change whose `path` ends with `/`

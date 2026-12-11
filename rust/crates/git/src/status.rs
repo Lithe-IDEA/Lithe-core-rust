@@ -418,6 +418,13 @@ pub(crate) fn pathspec_batches(paths: &[String], budget: usize) -> Vec<&[String]
     batches
 }
 
+/// Whether a two-character status is one of Git's unmerged pairs: both sides
+/// deleted (`DD`), added (`AA`) or modified (`UU`), or one side added or
+/// deleted what the other changed (`AU`, `UA`, `DU`, `UD`).
+pub(crate) fn unmerged_status(status: &str) -> bool {
+    matches!(status, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
+}
+
 pub(crate) fn parse_status(output: &[u8], include_index_only_changes: bool) -> Vec<GitChange> {
     let mut changes = Vec::new();
     let mut records = output
@@ -485,6 +492,7 @@ pub(crate) fn parse_status(output: &[u8], include_index_only_changes: bool) -> V
                 || (x == 'A' && y == 'A'));
         changes.push(GitChange {
             can_toggle_staging,
+            conflicted: unmerged_status(&status),
             path,
             original_path,
             status,

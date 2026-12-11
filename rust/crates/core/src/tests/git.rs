@@ -3743,6 +3743,28 @@ fn git_operation_state_reports_and_resolves_a_merge_conflict() {
         "{conflicted:?}"
     );
 
+    // git.status flags the unmerged path, which Git also reports as staged
+    // and changed in the worktree, so platforms need not read `status`.
+    let status = |id: &str| -> Value {
+        let value = execute_json(
+            &serde_json::to_string(&serde_json::json!({
+                "id": id,
+                "command": "git.status",
+                "payload": {"root": root, "includeIndexOnlyChanges": true}
+            }))
+            .expect("request should encode"),
+        );
+        serde_json::from_str(&value).expect("response should decode")
+    };
+    let unmerged = status("status-conflicted");
+    assert_eq!(unmerged["ok"], true, "{unmerged:?}");
+    let change = &unmerged["data"]["changes"][0];
+    assert_eq!(change["path"], "shared.txt", "{unmerged:?}");
+    assert_eq!(change["status"], "UU", "{unmerged:?}");
+    assert_eq!(change["staged"], true, "{unmerged:?}");
+    assert_eq!(change["worktree"], true, "{unmerged:?}");
+    assert_eq!(change["conflicted"], true, "{unmerged:?}");
+
     // Continuing with the conflict unresolved is refused, so the user cannot
     // commit conflict markers by clicking through the banner.
     let premature = write("operationContinue");
@@ -3763,6 +3785,15 @@ fn git_operation_state_reports_and_resolves_a_merge_conflict() {
     // Resolving the file and continuing completes the merge without opening an editor.
     fs::write(root.join("shared.txt"), "resolved\n").expect("file should be writable");
     assert!(run(&["add", "shared.txt"]).status.success());
+    let resolved = status("status-resolved");
+    assert_eq!(
+        resolved["data"]["changes"][0]["status"], "M ",
+        "{resolved:?}"
+    );
+    assert_eq!(
+        resolved["data"]["changes"][0]["conflicted"], false,
+        "{resolved:?}"
+    );
     let finished = write("operationContinue");
     assert_eq!(finished["ok"], true, "{finished:?}");
     assert_eq!(finished["data"]["exitCode"], 0, "{finished:?}");

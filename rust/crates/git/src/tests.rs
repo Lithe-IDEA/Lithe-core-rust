@@ -1180,3 +1180,39 @@ fn with_git_invocation_trace_classifies_authentication_failure_for_traced_comman
         "expected GitAuthenticationFailed classification: {response:?}"
     );
 }
+
+/// Unmerged records are flagged as conflicts; Git still reports them staged
+/// and changed in the worktree, which alone would read as partly staged.
+#[test]
+fn status_fixture_flags_every_unmerged_record_as_conflicted() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/git/status-conflicts-v1.json"
+    ))
+    .unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    let mut unmerged = Vec::new();
+    for case in cases {
+        let record = case["record"].as_str().unwrap();
+        let changes = super::parse_status(record.as_bytes(), true);
+        assert_eq!(changes.len(), 1, "{}", case["name"]);
+        let actual = serde_json::to_value(&changes[0]).unwrap();
+        assert_eq!(actual, case["change"], "{}", case["name"]);
+        if actual["conflicted"] == true {
+            unmerged.push(actual["status"].as_str().unwrap().to_string());
+        }
+    }
+    unmerged.sort();
+    assert_eq!(unmerged, ["AA", "AU", "DD", "DU", "UA", "UD", "UU"]);
+
+    // The same records read together, NUL-terminated as Git writes them.
+    let output = cases
+        .iter()
+        .map(|case| format!("{}\0", case["record"].as_str().unwrap()))
+        .collect::<String>();
+    let changes = super::parse_status(output.as_bytes(), false);
+    assert_eq!(changes.len(), cases.len());
+    assert_eq!(
+        changes.iter().filter(|change| change.conflicted).count(),
+        unmerged.len()
+    );
+}

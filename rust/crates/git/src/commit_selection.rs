@@ -181,13 +181,11 @@ fn snapshot(
             untracked: true,
             submodule: None,
             can_toggle_staging: true,
+            conflicted: false,
             untracked_file_count: item.path.ends_with('/').then_some(1),
         });
     }
     Ok(Snapshot { changes, expanded })
-}
-fn conflict(change: &GitChange) -> bool {
-    change.status.contains('U') || change.status == "AA" || change.status == "DD"
 }
 fn validate_selected(selected: &[Selected], changes: &[GitChange]) -> Result<(), CoreError> {
     let mut records: BTreeMap<&str, Vec<&GitChange>> = BTreeMap::new();
@@ -200,7 +198,7 @@ fn validate_selected(selected: &[Selected], changes: &[GitChange]) -> Result<(),
                 change.original_path == item.original_path
                     && change.status == item.status
                     && change.can_toggle_staging
-                    && !conflict(change)
+                    && !change.conflicted
             })
         });
         if !found {
@@ -221,7 +219,7 @@ fn steps(
         .iter()
         .filter(|change| change.staged && !chosen.contains(change.path.as_str()))
     {
-        if conflict(change) {
+        if change.conflicted {
             return Err(stale());
         }
         excluded.insert(change.path.clone());
@@ -507,6 +505,7 @@ mod tests {
                         staged: !status.starts_with([' ', '?']),
                         worktree: !status.ends_with([' ', '?']),
                         untracked: status == "??",
+                        conflicted: crate::status::unmerged_status(&status),
                         status,
                         submodule: None,
                         can_toggle_staging: true,
