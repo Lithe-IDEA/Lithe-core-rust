@@ -877,10 +877,6 @@ impl RuntimeSession {
         request_id: &str,
     ) -> Result<(), CoreError> {
         if let Err(error) = self.send_messages(outbound_order, messages) {
-            if matches!(error.code, ErrorCode::ProcessFailed) && self.is_stopping_or_disposable() {
-                self.kill_process();
-                return Err(error);
-            }
             self.complete_request_with_error(
                 request_id,
                 "transportFailed",
@@ -889,13 +885,23 @@ impl RuntimeSession {
                 Some(core_error_detail(&error)),
                 None,
             );
-            self.fail(
-                "transportFailed",
-                "request",
-                "Language-server stdin failed.",
-                Some(core_error_detail(&error)),
-                None,
-            );
+            if matches!(error.code, ErrorCode::ProcessFailed) {
+                self.fail_unless_stopping(
+                    "transportFailed",
+                    "request",
+                    "Language-server stdin failed.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            } else {
+                self.fail(
+                    "transportFailed",
+                    "request",
+                    "Language-server stdin failed.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            }
             self.kill_process();
             return Err(error);
         }

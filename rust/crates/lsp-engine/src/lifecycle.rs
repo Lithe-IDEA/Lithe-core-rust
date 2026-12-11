@@ -7,8 +7,13 @@ use super::*;
 /// wakes a blocked caller promptly instead of waiting out a multi-second timeout.
 const WAIT_EVENTS_CANCEL_POLL_SLICE: Duration = Duration::from_millis(100);
 
-/// Bounded grace window for draining buffered stderr output after process disposal.
 pub(crate) const STDERR_FLUSH_GRACE: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum ShutdownDelivery {
+    Immediate,
+    DeferToMaintenance,
+}
 
 impl RuntimeSession {
     #[cfg(test)]
@@ -70,7 +75,7 @@ impl RuntimeSession {
             Ok(outbound_order) => {
                 let (messages, force_kill) = {
                     let mut state = self.lock_state()?;
-                    self.prepare_stop_locked(&mut state, false)?
+                    self.prepare_stop_locked(&mut state, ShutdownDelivery::Immediate)?
                 };
                 if let Err(error) = self.send_messages(&outbound_order, messages) {
                     self.kill_process();
@@ -84,11 +89,9 @@ impl RuntimeSession {
                 Ok(())
             }
             Err(TryLockError::WouldBlock) => {
-                // Another writer holds `outbound_order` (for example a stalled stdin pipe).
-                // Transition to Stopping under `state` alone so shutdown never deadlocks.
                 let (_, force_kill) = {
                     let mut state = self.lock_state()?;
-                    self.prepare_stop_locked(&mut state, true)?
+                    self.prepare_stop_locked(&mut state, ShutdownDelivery::DeferToMaintenance)?
                 };
                 if force_kill {
                     self.kill_process();
@@ -105,7 +108,7 @@ impl RuntimeSession {
     fn prepare_stop_locked(
         &self,
         state: &mut SessionState,
-        queue_on_deadline: bool,
+        delivery: ShutdownDelivery,
     ) -> Result<(Vec<String>, bool), CoreError> {
         if state.lifecycle.is_disposable() || state.lifecycle == LspLifecycleState::Stopping {
             return Ok((Vec::new(), false));
@@ -117,10 +120,9 @@ impl RuntimeSession {
         } else {
             None
         };
-        let mut messages = if queue_on_deadline {
-            Vec::new()
-        } else {
-            std::mem::take(&mut state.deadline_messages)
+        let mut messages = match delivery {
+            ShutdownDelivery::DeferToMaintenance => Vec::new(),
+            ShutdownDelivery::Immediate => std::mem::take(&mut state.deadline_messages),
         };
         let shutdown_messages = if let Some(response) = shutdown {
             let request_id = (response.state.next_request_id - 1).to_string();
@@ -161,23 +163,18 @@ impl RuntimeSession {
         state.shutdown_deadline = Some(Instant::now() + state.shutdown_timeout);
         if let Some(shutdown_messages) = shutdown_messages {
             messages.extend(shutdown_messages);
-            if queue_on_deadline {
-                state.deadline_messages.extend(messages);
-                Ok((Vec::new(), false))
-            } else {
-                Ok((messages, false))
+            match delivery {
+                ShutdownDelivery::DeferToMaintenance => {
+                    state.deadline_messages.extend(messages);
+                    Ok((Vec::new(), false))
+                }
+                ShutdownDelivery::Immediate => Ok((messages, false)),
             }
         } else {
             state.client.pending_requests.clear();
             state.pending.clear();
             Ok((Vec::new(), true))
         }
-    }
-
-    pub(crate) fn is_stopping_or_disposable(&self) -> bool {
-        self.lock_state().is_ok_and(|state| {
-            state.lifecycle == LspLifecycleState::Stopping || state.lifecycle.is_disposable()
-        })
     }
 
     pub(crate) fn wait_stderr_reader(&self, timeout: Duration) {
@@ -327,11 +324,7 @@ impl RuntimeSession {
                         }
                     }
                     Err(error) => {
-                        if output_session.is_stopping_or_disposable() {
-                            output_session.kill_process();
-                            return;
-                        }
-                        output_session.fail(
+                        output_session.fail_unless_stopping(
                             "transportFailed",
                             "transport",
                             "Could not read language-server stdout.",
@@ -621,27 +614,23 @@ impl RuntimeSession {
             }
         }
         if maintenance_write_timeout {
-            if !self.is_stopping_or_disposable() {
-                self.fail(
-                    "transportFailed",
-                    "outboundMaintenance",
-                    "Language-server stdin write timed out.",
-                    None,
-                    None,
-                );
-            }
+            self.fail_unless_stopping(
+                "transportFailed",
+                "outboundMaintenance",
+                "Language-server stdin write timed out.",
+                None,
+                None,
+            );
             self.kill_process();
         } else if relay_write_timeout {
             // Killing the process releases the relay lane's blocked stdin write.
-            if !self.is_stopping_or_disposable() {
-                self.fail(
-                    "transportFailed",
-                    "relayWrite",
-                    "Language-server stdin write timed out.",
-                    None,
-                    None,
-                );
-            }
+            self.fail_unless_stopping(
+                "transportFailed",
+                "relayWrite",
+                "Language-server stdin write timed out.",
+                None,
+                None,
+            );
             self.kill_process();
         } else if initialize_timeout {
             // Timeout termination must not wait behind a blocked stdin write;
@@ -748,9 +737,35 @@ impl RuntimeSession {
         underlying: Option<String>,
         exit_code: Option<i32>,
     ) {
+        self.fail_inner(code, stage, message, underlying, exit_code, false);
+    }
+
+    pub(crate) fn fail_unless_stopping(
+        &self,
+        code: &str,
+        stage: &str,
+        message: &str,
+        underlying: Option<String>,
+        exit_code: Option<i32>,
+    ) -> bool {
+        self.fail_inner(code, stage, message, underlying, exit_code, true)
+    }
+
+    fn fail_inner(
+        &self,
+        code: &str,
+        stage: &str,
+        message: &str,
+        underlying: Option<String>,
+        exit_code: Option<i32>,
+        suppress_while_stopping: bool,
+    ) -> bool {
         if let Ok(mut state) = self.lock_state() {
-            if state.terminal_event_emitted {
-                return;
+            if state.terminal_event_emitted
+                || state.lifecycle.is_disposable()
+                || (suppress_while_stopping && state.lifecycle == LspLifecycleState::Stopping)
+            {
+                return false;
             }
             // Timeouts were already taken by their caller; every other terminal
             // failure before `initialize` succeeded is a handshake failure.
@@ -768,7 +783,9 @@ impl RuntimeSession {
             );
             transition_locked(self, &mut state, LspLifecycleState::Failed, Some(error));
             state.terminal_event_emitted = true;
+            return true;
         }
+        false
     }
 
     pub(crate) fn transition(
@@ -851,17 +868,23 @@ impl RuntimeSession {
             return Ok(());
         }
         if let Err(error) = self.send_messages(outbound_order, messages) {
-            if matches!(error.code, ErrorCode::ProcessFailed) && self.is_stopping_or_disposable() {
-                self.kill_process();
-                return Err(error);
+            if matches!(error.code, ErrorCode::ProcessFailed) {
+                self.fail_unless_stopping(
+                    "transportFailed",
+                    stage,
+                    "Could not write to language-server stdin.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            } else {
+                self.fail(
+                    "transportFailed",
+                    stage,
+                    "Could not write to language-server stdin.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
             }
-            self.fail(
-                "transportFailed",
-                stage,
-                "Could not write to language-server stdin.",
-                Some(core_error_detail(&error)),
-                None,
-            );
             self.kill_process();
             return Err(error);
         }

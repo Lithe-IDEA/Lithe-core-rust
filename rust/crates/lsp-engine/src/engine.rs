@@ -381,11 +381,11 @@ impl LspEngine {
         session.active.store(false, Ordering::Release);
         session.process.close_input();
         session.wait_stderr_reader(STDERR_FLUSH_GRACE);
-        session.destroyed.store(true, Ordering::Release);
         let removed = self
             .lock_sessions()?
             .remove(session_id)
             .ok_or_else(|| unknown_session(session_id))?;
+        removed.destroyed.store(true, Ordering::Release);
         let mut state = removed.lock_state()?;
         let state_value = state.lifecycle;
         let events = state.events.drain(..).collect();

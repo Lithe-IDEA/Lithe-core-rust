@@ -28,7 +28,6 @@ impl LspLifecycleState {
         matches!(self, Self::Stopped | Self::Failed)
     }
 
-    /// Reports whether transitioning from `self` to `next` preserves terminal monotonicity.
     pub(crate) fn can_transition_to(self, next: Self) -> bool {
         match self {
             Self::Stopped | Self::Failed => false,
@@ -41,7 +40,6 @@ impl LspLifecycleState {
     }
 }
 
-/// Upper bound for an optional `lsp.stopServer` terminal-state wait, in milliseconds.
 pub(crate) const MAX_STOP_WAIT_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, Deserialize)]

@@ -260,9 +260,6 @@ fn reconcile_post_dispatch_cancellation(
     response_id: Option<String>,
     response: CoreResponse,
 ) -> CoreResponse {
-    // Committed workspace steps and destructive or event-draining LSP lifecycle
-    // operations already reconciled their outcome. Preserve that response so
-    // late cancellation cannot hide drained events or a removed session receipt.
     if response.is_success() && !preserve_committed_outcome {
         match crate::protocol::cancellation::check() {
             Ok(()) => response,

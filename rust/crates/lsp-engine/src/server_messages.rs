@@ -523,15 +523,13 @@ impl RuntimeSession {
         }
 
         if let Some((code, detail)) = fail_initialize {
-            if !self.is_stopping_or_disposable() {
-                self.fail(
-                    &code,
-                    "initialize",
-                    "Language-server initialization failed.",
-                    detail,
-                    None,
-                );
-            }
+            self.fail_unless_stopping(
+                &code,
+                "initialize",
+                "Language-server initialization failed.",
+                detail,
+                None,
+            );
             self.kill_process();
             return Ok(());
         }
@@ -578,16 +576,34 @@ impl RuntimeSession {
         messages: Vec<String>,
         stage: &str,
     ) -> Result<(), CoreError> {
-        match self.send_messages_or_fail(outbound_order, messages, stage) {
-            Ok(()) => Ok(()),
-            Err(error)
-                if matches!(error.code, ErrorCode::ProcessFailed)
-                    && self.is_stopping_or_disposable() =>
-            {
-                Ok(())
-            }
-            Err(error) => Err(error),
+        if messages.is_empty() {
+            return Ok(());
         }
+        if let Err(error) = self.send_messages(outbound_order, messages) {
+            let suppressed = matches!(error.code, ErrorCode::ProcessFailed)
+                && !self.fail_unless_stopping(
+                    "transportFailed",
+                    stage,
+                    "Could not write to language-server stdin.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            if !matches!(error.code, ErrorCode::ProcessFailed) {
+                self.fail(
+                    "transportFailed",
+                    stage,
+                    "Could not write to language-server stdin.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            }
+            self.kill_process();
+            if suppressed {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn provider_configuration_response(
