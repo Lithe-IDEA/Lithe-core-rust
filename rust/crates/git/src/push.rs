@@ -327,11 +327,11 @@ pub(crate) fn push_update(
                 "Commit or stash the local changes before updating",
             ));
         }
-        let overwritten = ignored_files_overwritten_by(root, &tracking)?;
+        let overwritten = ignored_files_overwritten_by(root, strategy, &tracking)?;
         if !overwritten.is_empty() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
-                "The remote branch adds files that are ignored here; move them aside before updating",
+                "The update would replace files that are ignored here; move them aside before updating",
             )
             .with_details(overwritten.join("\n")));
         }
@@ -346,9 +346,9 @@ pub(crate) fn push_update(
         if strategy == "merge" {
             // Git would title the merge after the full ref; name the remote
             // branch the way `git merge <remote>/<branch>` does, since this
-            // commit is pushed for everyone to read. A merge would otherwise
-            // replace ignored files silently; the check above already refused
-            // known ones, and this keeps Git refusing any that appear since.
+            // commit is pushed for everyone to read. Git honours
+            // `--no-overwrite-ignore` only when the merge fast-forwards, so
+            // the check above is what keeps a merge commit off ignored files.
             arguments.extend([
                 "--no-edit".into(),
                 "--no-overwrite-ignore".into(),
@@ -462,11 +462,26 @@ fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
     Ok((tip.exit_code == 0).then(|| tip.stdout.trim().to_string()))
 }
 
-/// Ignored files in the working tree at paths the remote branch tracks and the
-/// checked-out branch does not. A merge or rebase would check those paths out
-/// over the files, Git's autostash never saves ignored files, and a rebase has
-/// no option to refuse, so the update stops before it starts.
-fn ignored_files_overwritten_by(root: &str, tracking: &str) -> Result<Vec<String>, CoreError> {
+/// Ignored files in the working tree at paths the integration checks out and
+/// the checked-out branch does not track. Git writes those paths over the
+/// files: a merge commit ignores `--no-overwrite-ignore`, a rebase has no such
+/// option, and autostash never saves ignored files, so the update stops before
+/// it starts.
+///
+/// A rebase first checks out the remote branch, so every path that branch
+/// tracks counts, including one a local commit stopped tracking. A merge only
+/// writes what its result adds, which leaves such a path alone unless the
+/// remote changed it too.
+fn ignored_files_overwritten_by(
+    root: &str,
+    strategy: &str,
+    tracking: &str,
+) -> Result<Vec<String>, CoreError> {
+    let checked_out = match strategy {
+        "merge" => merge_result_tree(root, tracking)?,
+        _ => None,
+    }
+    .unwrap_or_else(|| tracking.to_string());
     let added = execute_git_readonly(
         root,
         &[
@@ -476,7 +491,7 @@ fn ignored_files_overwritten_by(root: &str, tracking: &str) -> Result<Vec<String
             "--name-only".into(),
             "--diff-filter=A".into(),
             "HEAD".into(),
-            tracking.to_string(),
+            checked_out,
         ],
         None,
     )?;
@@ -521,6 +536,35 @@ fn ignored_files_overwritten_by(root: &str, tracking: &str) -> Result<Vec<String
         )
         .with_details(ignored.output)),
     }
+}
+
+/// The tree a merge of the remote branch would leave, conflicted paths
+/// included, computed without touching the working tree. `None` when Git
+/// cannot compute it, as before 2.38; the remote tip then stands in, which can
+/// refuse a merge that was safe but never lets one overwrite a file.
+fn merge_result_tree(root: &str, tracking: &str) -> Result<Option<String>, CoreError> {
+    let merged = execute_git_readonly(
+        root,
+        &[
+            "merge-tree".into(),
+            "--write-tree".into(),
+            "HEAD".into(),
+            tracking.to_string(),
+        ],
+        None,
+    )?;
+    // Exit 1 is a merge with conflicts, whose tree comes first all the same;
+    // errors exit with other codes or print no tree.
+    if merged.exit_code > 1 {
+        return Ok(None);
+    }
+    Ok(merged
+        .stdout
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|tree| !tree.is_empty() && tree.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(String::from))
 }
 
 fn push_with_upstream_warning(

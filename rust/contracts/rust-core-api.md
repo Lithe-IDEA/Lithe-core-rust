@@ -1852,12 +1852,18 @@ local refs. Unless the branch already contains the fetched commit, it runs
 `merge --no-edit --no-overwrite-ignore` (titled `Merge remote-tracking branch '<r>/<b>'`)
 or `rebase` onto that remote-tracking ref, which conflict markers then name.
 Before integrating it stops with `invalid_request`, changing nothing, when
-local tracked changes exist without `autoStash`; when the remote branch tracks
-a path the checked-out branch does not and the working tree holds an ignored
-file there (Git would overwrite it, and autostash never saves ignored files;
-`details` lists the paths); or when the checked-out branch or the operation
+local tracked changes exist without `autoStash`; when the integration would
+write a path the checked-out branch does not track over an ignored file in the
+working tree (`details` lists the paths); or when the checked-out branch or the operation
 state changed after the request was checked, for example by Git in a terminal
-during the Fetch. `autoStash` passes Git's `--autostash`, so Git keeps the stash
+during the Fetch. Git would overwrite those ignored files without asking (a
+merge commit ignores `--no-overwrite-ignore`) and autostash never saves them.
+For `rebase` every path the remote branch tracks counts, because Git checks
+that branch out before replaying local commits. For `merge` only the paths the
+merge result adds count, computed with `merge-tree --write-tree`, so a file a
+local commit stopped tracking is kept unless the remote changed it too; Git
+older than 2.38 cannot compute that result, and the remote branch's paths are
+used instead. `autoStash` passes Git's `--autostash`, so Git keeps the stash
 through a conflict and restores it when the operation is continued or aborted.
 A failed Fetch or integration returns Git's own result and exit code, including
 an integration Git refuses before any conflict, such as one that would

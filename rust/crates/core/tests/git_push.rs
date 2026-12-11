@@ -1958,6 +1958,67 @@ fn push_update_never_overwrites_ignored_files() {
     }
 }
 
+/// A branch can stop tracking a file and keep it as an ignored local copy (a
+/// `.env`, say). A merge leaves that copy alone unless the remote changed the
+/// file too, so only that merge is refused. A rebase checks out the remote
+/// branch, file included, before it replays the commit that stopped tracking
+/// it, so it is refused either way.
+#[test]
+fn push_update_keeps_a_file_the_branch_stopped_tracking() {
+    let scenario = |remote_file: &str| {
+        let fixture = GitFixture::new();
+        let (repository, remote) = initialize_repository(&fixture);
+        push_from_another_clone(&fixture, &remote, remote_file, "theirs\n");
+        require_git(&repository, &["rm", "-q", "--cached", "tracked.txt"]);
+        commit_contents(&repository, ".gitignore", "tracked.txt\n");
+        fs::write(repository.join("tracked.txt"), "private\n").expect("fixture should be writable");
+        (fixture, repository, remote)
+    };
+
+    let (_fixture, repository, remote) = scenario("other.txt");
+    let merged = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        merged["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {merged}"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.join("tracked.txt")).unwrap(),
+        "private\n"
+    );
+    let pushed = git(&remote, &["ls-tree", "--name-only", "refs/heads/main"]);
+    let pushed = String::from_utf8_lossy(&pushed.stdout);
+    assert!(
+        pushed.lines().any(|path| path == "other.txt")
+            && !pushed.lines().any(|path| path == "tracked.txt"),
+        "pushed tree: {pushed}"
+    );
+
+    for (mode, remote_file) in [("rebase", "other.txt"), ("merge", "tracked.txt")] {
+        let (_fixture, repository, remote) = scenario(remote_file);
+        let remote_before = rev_parse(&remote, "refs/heads/main");
+        let head_before = rev_parse(&repository, "HEAD");
+        let refused = push_update(&repository, mode, json!({}));
+        assert_eq!(
+            refused["data"]["operationError"]["code"], "invalid_request",
+            "{mode} with {remote_file}: {refused}"
+        );
+        assert!(
+            refused["data"]["operationError"]["details"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("tracked.txt"),
+            "{mode} with {remote_file}: {refused}"
+        );
+        assert_eq!(
+            fs::read_to_string(repository.join("tracked.txt")).unwrap(),
+            "private\n",
+            "{mode} with {remote_file}"
+        );
+        assert_eq!(rev_parse(&repository, "HEAD"), head_before);
+        assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+    }
+}
+
 /// The targeted Fetch updates the one remote-tracking ref and no other: it
 /// neither follows the remote's tags into the repository nor prunes local ones,
 /// whatever `fetch.prune`, `fetch.pruneTags` or the Git version would do.
