@@ -7153,6 +7153,16 @@
           }
         ]
       }
+    },
+    {
+      "name": "manifest is required (explicit null marks an unreadable package)",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.hello"
+          }
+        ]
+      }
     }
   ]
 }

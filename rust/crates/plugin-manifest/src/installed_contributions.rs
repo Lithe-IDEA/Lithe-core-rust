@@ -46,15 +46,14 @@ struct InstalledPlugin {
     plugin_id: String,
     /// The package's `plugin.json`, or `null` when the host could not read
     /// it. Such a plugin contributes nothing but keeps its summary row.
-    #[serde(default)]
-    manifest: Option<Value>,
+    manifest: Value,
 }
 
 /// `plugins.installed.contributions`: projects the contribution catalog of
 /// the installed plugins the host sends, in the shape the module
 /// documentation describes and `rust/contracts/rust-core-api.md` specifies.
-/// A malformed payload, an empty plugin ID or more than 4096
-/// plugins is `invalid_request`.
+/// A malformed payload, an empty plugin ID, a missing `manifest` key or more
+/// than 4096 plugins is `invalid_request`.
 pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreError> {
     let payload: ContributionsPayload = decode_payload(payload, COMMAND)?;
     if payload.plugins.len() > MAX_PLUGINS {
@@ -77,15 +76,17 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
     }
     let mut catalog = Catalog::default();
     for (index, plugin) in payload.plugins.into_iter().enumerate() {
-        let manifest = match plugin.manifest.map(validate_manifest_value) {
-            Some(Ok(manifest)) => Some(manifest),
-            Some(Err(error)) => {
-                catalog
-                    .rejected
-                    .push(json!({ "index": index, "error": error }));
-                None
-            }
-            None => None,
+        let manifest = match plugin.manifest {
+            Value::Null => None,
+            value => match validate_manifest_value(value) {
+                Ok(manifest) => Some(manifest),
+                Err(error) => {
+                    catalog
+                        .rejected
+                        .push(json!({ "index": index, "error": error }));
+                    None
+                }
+            },
         };
         catalog.add(index, &plugin.plugin_id, manifest.as_ref());
     }
