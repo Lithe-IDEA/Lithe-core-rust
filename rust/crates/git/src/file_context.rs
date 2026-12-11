@@ -2,7 +2,7 @@
 
 mod menu;
 
-pub use menu::{FileMenu, FileMenuActions};
+use menu::FileMenu;
 
 use lithe_platform::paths::slash_separated;
 use lithe_platform::Platform;
@@ -30,13 +30,13 @@ pub struct Request {
 /// An unapplied optimistic staging toggle queued in the host UI.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PendingStaging {
-    pub(super) root: String,
-    pub(super) stage: bool,
+struct PendingStaging {
+    root: String,
+    stage: bool,
     #[serde(default)]
-    pub(super) all: bool,
+    all: bool,
     #[serde(default)]
-    pub(super) paths: Vec<String>,
+    paths: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -410,6 +410,7 @@ impl IndexRecords {
 
 #[cfg(test)]
 mod tests {
+    use super::menu::FileMenuActions;
     use super::*;
     use std::fs;
     use std::process::Command;

@@ -8,6 +8,8 @@ use lithe_protocol::{CoreError, ErrorCode};
 use serde::Serialize;
 use std::path::Path;
 
+// Bounded frame limits keep streaming status/rename scans well under the 32 MiB
+// capture cap while rejecting malformed or oversized matching records.
 const MAX_RENAME_STATUS_BYTES: usize = 16;
 const MAX_RENAME_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_STATUS_HEADER_BYTES: usize = 512;
@@ -16,34 +18,34 @@ const MAX_MATCHED_STATUS_RECORDS: usize = 8;
 /// Single-file Git context menu state and action availability.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileMenu {
+pub(super) struct FileMenu {
     /// Whether the file is tracked in `HEAD` or has a non-addition change.
-    pub tracked: bool,
+    pub(super) tracked: bool,
     /// Whether Git ignores the file.
-    pub ignored: bool,
+    pub(super) ignored: bool,
     /// Active index or working-tree change for the file, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub change: Option<GitChange>,
+    pub(super) change: Option<GitChange>,
     /// Enabled standard Git context menu actions.
-    pub actions: FileMenuActions,
+    pub(super) actions: FileMenuActions,
 }
 
 /// Enabled standard Git context menu actions for one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileMenuActions {
+pub(super) struct FileMenuActions {
     /// Whether the file can be staged and committed.
-    pub stage_and_commit: bool,
+    pub(super) stage_and_commit: bool,
     /// Whether the file can be staged.
-    pub stage: bool,
+    pub(super) stage: bool,
     /// Whether the file can be unstaged.
-    pub unstage: bool,
+    pub(super) unstage: bool,
     /// Whether a diff can be opened for the file.
-    pub show_diff: bool,
+    pub(super) show_diff: bool,
     /// Whether Git blame annotation is available for the file.
-    pub annotate: bool,
+    pub(super) annotate: bool,
     /// Whether the file can be rolled back.
-    pub rollback: bool,
+    pub(super) rollback: bool,
 }
 
 impl FileMenuActions {
@@ -92,6 +94,8 @@ impl ObservedFile {
                 },
             },
             Self::Changed(change) => {
+                // Intent-to-add (`" A"`) and staged additions (`"A*"`) have no `HEAD`
+                // history yet, so blame annotation stays disabled alongside untracked files.
                 let tracked = !change.untracked
                     && change.status != "??"
                     && !change.status.starts_with('A')
@@ -168,6 +172,8 @@ fn query_status(root: &str, paths: &[&str], relative: &str) -> Result<Vec<GitCha
     Ok(crate::parse_status(&matched, true))
 }
 
+// `git rm --cached` emits both a staged deletion (`D `) and an untracked copy (`??`)
+// for the same path; prefer the tracked/staged record over untracked or ignored fallbacks.
 fn select_matching_change(changes: Vec<GitChange>, relative: &str) -> Option<GitChange> {
     let mut untracked = None;
     let mut ignored = None;
@@ -215,6 +221,10 @@ fn is_staged_add(status: &str) -> bool {
     matches!(status, "A " | "AM" | "AD" | "AT")
 }
 
+// Single-path `git status` reports a staged rename destination as an addition (`A*`).
+// Probe `HEAD` first (unborn `HEAD` cannot contain renames), stream staged renames in
+// bounded memory, then re-query `git status` with both paths so repository-local
+// `status.renames = false` configuration is still honored.
 fn recover_staged_rename(
     root: &str,
     relative: &str,
@@ -329,6 +339,9 @@ enum StatusField {
     Ended,
 }
 
+/// Streaming NUL-framed `git status --porcelain=v2 -z` filter that retains only
+/// matching records for `target` and requires a trailing empty NUL field to confirm
+/// complete stdout without truncation.
 struct StatusRecords<'a> {
     target: &'a [u8],
     max_entry_bytes: usize,
@@ -536,6 +549,9 @@ enum RenameField {
     Ended,
 }
 
+/// Streaming NUL-framed `git diff --cached --name-status -M --diff-filter=R -z`
+/// scanner that extracts the staged rename source for `target` in bounded memory and
+/// requires a trailing empty NUL field to confirm completion.
 struct RenameRecords<'a> {
     target: &'a [u8],
     field: RenameField,
