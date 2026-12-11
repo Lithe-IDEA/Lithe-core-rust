@@ -87,6 +87,11 @@ pub struct LanguageConfiguration {
 }
 
 impl GrammarDeclaration {
+    /// Package-relative grammar file the host reads for the editor.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Rejects a grammar path that leaves the plugin package; `field` names
     /// the declaration in the error.
     pub fn validate(&self, field: &str) -> Validation<()> {

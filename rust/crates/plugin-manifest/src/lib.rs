@@ -36,6 +36,7 @@ mod command_installers;
 mod commands;
 mod declarations;
 mod first_line;
+mod installed_contributions;
 mod launch;
 mod managed_runtimes;
 mod manifest;
@@ -56,6 +57,7 @@ pub use command_installers::{
 };
 pub use commands::*;
 pub use first_line::match_first_line;
+pub use installed_contributions::installed_contributions_command;
 pub use launch::*;
 pub use managed_runtimes::{managed_runtime_plan_command, managed_runtime_resolution_command};
 pub use manifest::*;

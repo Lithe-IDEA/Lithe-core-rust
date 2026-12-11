@@ -439,6 +439,21 @@ pub fn validate_declarations(generators: &[ProjectGeneratorDeclaration]) -> Vali
 }
 
 impl ProjectGeneratorDeclaration {
+    /// Plugin-local generator ID.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Name shown in the New Project window.
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    /// Optional one-line description shown under the name.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
     fn validate(&self, field: &str) -> Validation<()> {
         if !is_generator_id(&self.id) {
             return Err(invalid(

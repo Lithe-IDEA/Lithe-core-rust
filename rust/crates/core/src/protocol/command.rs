@@ -532,6 +532,9 @@ pub enum PluginsCommand {
     /// Reports installed plugins' enablement and plans a lifecycle action
     /// (`plugins.installed.lifecycle`).
     InstalledLifecycle,
+    /// Projects the contribution catalog of installed plugins from their
+    /// manifests (`plugins.installed.contributions`).
+    InstalledContributions,
     /// Validates an atomic plugin settings edit and preserves unrelated values.
     DeclarativeEditSettings,
     /// Expands a language server's `workspaceConfiguration` (`plugins.declarative.workspaceConfiguration`).
@@ -1634,6 +1637,9 @@ impl CoreCommand {
             "plugins.installed.select" => Some(Self::Plugins(PluginsCommand::InstalledSelect)),
             "plugins.installed.lifecycle" => {
                 Some(Self::Plugins(PluginsCommand::InstalledLifecycle))
+            }
+            "plugins.installed.contributions" => {
+                Some(Self::Plugins(PluginsCommand::InstalledContributions))
             }
             "plugins.declarative.editSettings" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeEditSettings))

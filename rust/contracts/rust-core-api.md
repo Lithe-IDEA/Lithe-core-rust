@@ -583,6 +583,7 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.declarative.settingsActionPlan` | Resolve an installed settings action and its native confirmation requirement |
 | `plugins.installed.select` | Select numeric installed versions from native facts without reading paths |
 | `plugins.installed.lifecycle` | Report installed plugins' enablement and plan confirming an install, enabling, disabling or uninstalling one |
+| `plugins.installed.contributions` | Project the contribution catalog of installed plugins from their manifests |
 | `plugins.declarative.editSettings` | Validate one atomic setting edit batch and return replacement text while preserving unrelated plugins and dormant values |
 | `plugins.declarative.workspaceConfiguration` | Expand a language server's `workspaceConfiguration` with the merged setting values |
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
@@ -5758,6 +5759,77 @@ what settles two plugins that choices made before the rule both enable. A
 order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in
 `rust/fixtures/plugins/installed-lifecycle.json`.
+
+`plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
+with at most 4096 plugins. `pluginID` is the installed identity the host keys
+the package by and must not be empty; `manifest` is the package's `plugin.json`,
+or `null` when the host could not read it. Either violation, or a malformed
+payload, is `invalid_request`. Core validates each manifest as
+`plugins.declarative.validate` does, without host capabilities, and returns
+`{ plugins, toolWindows, toolCommands, agentPlugins, summaries, rejected }`.
+A manifest that fails validation is listed in `rejected` as `{ index, error }`
+with the usual `plugin.*` rejection and contributes nothing else; a `null`
+manifest is not rejected, because the host already reported the read. Neither
+affects the other plugins. Empty lists and absent optional values are left out.
+
+`plugins[i]` answers request entry `i` in request order:
+`{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
+vcsProviders?, outputLinkMatchers?, functions? }`.
+
+- `languages[]` is `{ id, fileExtensions?, fileNames?, configuration?, grammar:
+  { path, maxBytes, required }, requiresFirstLineMatch? }`. `grammar` is the
+  file the host reads and passes to `plugins.declarative.decodeGrammar`: the
+  declared grammar (`maxBytes` 16 MiB, `required: true`), or else the optional
+  standalone metadata `grammars/<id>.first-line.json` (4096 bytes, `required:
+  false`, a missing file is not an error). `requiresFirstLineMatch: true` marks a
+  language that names no file extension or file name, so it matches nothing
+  unless the decoded file yields a first-line pattern.
+- `searchLanguages[]` is `{ languageId, fileExtensions, fileNames }`, one per
+  language server and the language it serves, in server order, with project
+  file names appended to `fileNames`: the `languageSources` of `workspace.search`.
+- `buildSystems[]` is `{ id, displayName, outermost?, provider?, tasks?, runs?,
+  entrypointRuns?, test?, dependencies? }`. A task is `{ id, displayName,
+  description?, group, category?, scopes?, targetTags?, requiresUserArguments?,
+  fromModel?, source? }`, with `source` left out for a command task. Only provider
+  runs are listed: an `entrypoints` run is in `entrypointRuns` with `execution:
+  "application"`, a `fromTargets` run is in `runs` with its `tags`, and either is
+  `{ id, name?, execution?, tags?, debugAdapter?, debugConfigurationType? }`.
+  `test` is `{ scopes, filters?, targetTags?, source?, discovery?,
+  discoveryCommand? }`, where `discovery` is true for provider or command
+  discovery. `dependencies` is `{ scopes, source }` with `source` `command` or
+  `provider`, present only when a scope is declared.
+- `debugAdapters[]` is `{ id, displayName, adapterID, transport, requests,
+  launchKind?, configurationTypes?, endpoint?, acceptsConnection?, features?,
+  defaults? }`. `adapterID` defaults to `id` and `requests` to `["launch"]`.
+  `launchKind` is the adapter process's `launch.kind`, absent for
+  `tcpLanguageServer`, which alone carries `endpoint: { languageID, command }`.
+  `acceptsConnection` says the attach configuration binds a remote host and port.
+- `vcsProviders[]` is `{ id, displayName }`; `outputLinkMatchers[]` are the
+  declared matchers; `functions` is `pluginFunctions` with `exports` and `calls`
+  always present.
+
+`toolWindows[]` is `{ pluginIndex, pluginID, pluginName, id, title, placement,
+order, text?, web?, view?, icon? }` and `toolCommands[]` is `{ pluginIndex,
+pluginID, id, title, order, placements, toolWindowID? }`; both are ordered by
+plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
+function and `icon` the declared icon. `agentPlugins[]` lists, ordered by plugin
+ID, each plugin that declares agents or holds `agents.usage.read` as
+`{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
+icons? }`: agent IDs in declaration order, session roots as written and listed
+once, and each agent icon that names a package file, by agent ID. `summaries[]`
+has one entry per request entry for the Installed tab, ordered by name
+compared after lowercasing, then by plugin ID, where a plugin without a valid
+manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
+permissions?, settings?, capabilities? }`. `settings` counts settings and
+setting actions. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
+packaged?, tasks?, description? }` in this order: each `language` with its
+`extensions`; each `languageServer`, titled by its language's display name,
+with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
+each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
+count, followed by its `run` when it declares runs and its `test` when it
+declares one; each `debugger`; each `projectTemplate` with its `description`;
+each `toolWindow`; each `command`; each `versionControl` provider; each `agent`.
+Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
 
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
 firstLineMatch}]}` and returns `{languageID}`, with `null` for no match. The

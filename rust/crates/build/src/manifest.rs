@@ -31,6 +31,7 @@ mod diagnostics;
 mod invocation;
 mod model;
 mod options;
+mod presentation;
 mod provider;
 mod run;
 mod run_types;
