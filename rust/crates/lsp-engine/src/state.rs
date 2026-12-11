@@ -152,6 +152,10 @@ pub(crate) struct RuntimeSession {
     pub(crate) event_signal: Condvar,
     pub(crate) process: Arc<dyn LspProcessHandle>,
     pub(crate) active: AtomicBool,
+    /// Tracks whether the spawned stderr reader thread is still draining pipe output.
+    pub(crate) stderr_reader_active: (Mutex<bool>, Condvar),
+    /// Set once `destroy` finishes bounded stderr flush so a detached reader stops emitting.
+    pub(crate) destroyed: AtomicBool,
     /// The engine's cross-plugin function relay; see `engine_function_relay`.
     pub(crate) relay: Arc<RelayHub>,
 }

@@ -88,7 +88,7 @@ impl RuntimeSession {
         }
         if method == Some("workspace/configuration") {
             if let Some(response) = self.provider_configuration_response(&value)? {
-                return self.send_messages_or_fail(
+                return self.send_server_response_messages(
                     &outbound_order,
                     vec![response],
                     "serverRequest",
@@ -96,8 +96,29 @@ impl RuntimeSession {
             }
         }
 
-        let reduced = {
+        let mut outbound;
+        let mut flush_documents = false;
+        let mut ready_server_info = None;
+        let mut fail_initialize: Option<(String, Option<String>)> = None;
+        {
             let mut state = self.lock_state()?;
+            if state.terminal_event_emitted || state.lifecycle.is_disposable() {
+                return Ok(());
+            }
+            if state.lifecycle == LspLifecycleState::Stopping
+                && matches!(
+                    pending_before.as_ref().map(|pending| pending.kind),
+                    Some(PendingKind::Initialize)
+                )
+            {
+                return Ok(());
+            }
+            if response_id
+                .as_ref()
+                .is_some_and(|id| !state.client.pending_requests.contains_key(id))
+            {
+                return Ok(());
+            }
             let redirected = if method == Some("textDocument/publishDiagnostics") {
                 let state = &mut *state;
                 diagnostics_addressed_to_open_document(
@@ -108,18 +129,12 @@ impl RuntimeSession {
             } else {
                 None
             };
-            client_apply_server_message_for_plugin(
+            let reduced = client_apply_server_message_for_plugin(
                 state.client.clone(),
                 redirected.as_ref().unwrap_or(&value),
                 self.plugin_id.is_some(),
-            )?
-        };
-        let mut outbound = reduced.messages;
-        let mut flush_documents = false;
-        let mut ready_server_info = None;
-        let mut fail_initialize: Option<(String, Option<String>)> = None;
-        {
-            let mut state = self.lock_state()?;
+            )?;
+            outbound = reduced.messages;
             state.client = reduced.state;
             if let Some(request_id) = response_id.as_ref() {
                 state.client.pending_requests.remove(request_id);
@@ -508,13 +523,15 @@ impl RuntimeSession {
         }
 
         if let Some((code, detail)) = fail_initialize {
-            self.fail(
-                &code,
-                "initialize",
-                "Language-server initialization failed.",
-                detail,
-                None,
-            );
+            if !self.is_stopping_or_disposable() {
+                self.fail(
+                    &code,
+                    "initialize",
+                    "Language-server initialization failed.",
+                    detail,
+                    None,
+                );
+            }
             self.kill_process();
             return Ok(());
         }
@@ -529,8 +546,11 @@ impl RuntimeSession {
                 // already starts with initialized, under the same outbound lock.
                 outbound.push(trace_notification(true));
             }
-            self.send_messages_or_fail(&outbound_order, outbound, "serverResponse")?;
+            self.send_server_response_messages(&outbound_order, outbound, "serverResponse")?;
             let mut state = self.lock_state()?;
+            if state.terminal_event_emitted || state.lifecycle != LspLifecycleState::Initializing {
+                return Ok(());
+            }
             state.detailed_diagnostics = diagnostics_enabled;
             if let Some(info) = ready_server_info {
                 push_server_info_event(self, &mut state, info);
@@ -548,8 +568,26 @@ impl RuntimeSession {
             push_features_event(self, &mut state, capabilities);
             return Ok(());
         }
-        self.send_messages_or_fail(&outbound_order, outbound, "serverResponse")?;
+        self.send_server_response_messages(&outbound_order, outbound, "serverResponse")?;
         Ok(())
+    }
+
+    fn send_server_response_messages(
+        &self,
+        outbound_order: &MutexGuard<'_, ()>,
+        messages: Vec<String>,
+        stage: &str,
+    ) -> Result<(), CoreError> {
+        match self.send_messages_or_fail(outbound_order, messages, stage) {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(error.code, ErrorCode::ProcessFailed)
+                    && self.is_stopping_or_disposable() =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn provider_configuration_response(

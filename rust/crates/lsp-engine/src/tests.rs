@@ -6741,3 +6741,887 @@ fn start_server_validates_and_forwards_initialize_locale() {
         harness.engine.destroy(&harness.session_id).unwrap();
     }
 }
+
+/// Waits on `wait_events` (backed by the session condvar, never sleeping) until
+/// a `stateChanged` event reports `target`.
+fn wait_for_lifecycle_event(
+    session: &RuntimeSession,
+    target: LspLifecycleState,
+) -> Vec<LspRuntimeEvent> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut collected: Vec<LspRuntimeEvent> = Vec::new();
+    loop {
+        if collected
+            .iter()
+            .any(|event| event.kind == "stateChanged" && event.state == Some(target))
+        {
+            return collected;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for lifecycle state {target:?}; events: {collected:?}"
+        );
+        let batch = session
+            .wait_events(remaining)
+            .expect("waiting for lifecycle event should succeed");
+        collected.extend(batch);
+    }
+}
+
+#[test]
+fn stop_server_without_wait_or_zero_wait_returns_stopping_immediately() {
+    let harness = Harness::ready();
+    let session = harness.session();
+
+    let first = session.stop_and_wait(None).unwrap();
+    assert_eq!(
+        first,
+        StopServerResponse {
+            state: LspLifecycleState::Stopping,
+            disposable: false,
+        }
+    );
+
+    let second = session.stop_and_wait(Some(0)).unwrap();
+    assert_eq!(
+        second,
+        StopServerResponse {
+            state: LspLifecycleState::Stopping,
+            disposable: false,
+        }
+    );
+
+    let shutdown_id = harness
+        .server
+        .await_request("shutdown")
+        .expect("stop should request shutdown");
+    let shutdown_count = harness
+        .server
+        .messages()
+        .iter()
+        .filter(|message| message.get("method").and_then(Value::as_str) == Some("shutdown"))
+        .count();
+    assert_eq!(shutdown_count, 1, "repeated stop must be idempotent");
+
+    harness.server.send(json!({
+        "jsonrpc": "2.0",
+        "id": shutdown_id,
+        "result": null
+    }));
+    assert!(harness.server.await_notification("exit"));
+    harness.server.exit(Some(0));
+
+    let terminal = session.stop_and_wait(Some(5_000)).unwrap();
+    assert_eq!(
+        terminal,
+        StopServerResponse {
+            state: LspLifecycleState::Stopped,
+            disposable: true,
+        }
+    );
+
+    let repeat_terminal = session.stop_and_wait(None).unwrap();
+    assert_eq!(
+        repeat_terminal,
+        StopServerResponse {
+            state: LspLifecycleState::Stopped,
+            disposable: true,
+        }
+    );
+    let receipt = harness.engine.destroy(&harness.session_id).unwrap();
+    assert!(receipt.destroyed);
+    assert_eq!(receipt.state, LspLifecycleState::Stopped);
+}
+
+#[test]
+fn stop_server_bounded_wait_observes_stopped_times_out_clamps_max_and_preserves_events() {
+    // Subcase A: positive wait blocks until Stopped and never drains queued events.
+    {
+        let harness = Harness::ready();
+        let session = harness.session();
+        let waiter = thread::spawn({
+            let session = Arc::clone(&session);
+            move || session.stop_and_wait(Some(5_000))
+        });
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("stop should send shutdown");
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(harness.server.await_notification("exit"));
+        harness.server.exit(Some(0));
+
+        let receipt = waiter.join().unwrap().unwrap();
+        assert_eq!(
+            receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        let events = session.poll_events().unwrap();
+        assert!(
+            events.iter().any(|event| event.kind == "stateChanged"
+                && event.state == Some(LspLifecycleState::Stopping)),
+            "stop_and_wait must not drain stateChanged(Stopping)"
+        );
+        assert!(
+            events.iter().any(|event| event.kind == "stateChanged"
+                && event.state == Some(LspLifecycleState::Stopped)),
+            "stop_and_wait must not drain stateChanged(Stopped)"
+        );
+        harness.engine.destroy(&harness.session_id).unwrap();
+    }
+
+    // Subcase B: bounded wait timeout returns disposable=false without draining events.
+    {
+        let harness = Harness::start(|request| {
+            request.shutdown_timeout_milliseconds = 60_000;
+        });
+        harness.server.complete_initialize(ready_capabilities());
+        wait_for_lifecycle_event(&harness.session(), LspLifecycleState::Ready);
+        let session = harness.session();
+
+        let receipt = session.stop_and_wait(Some(15)).unwrap();
+        assert_eq!(
+            receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopping,
+                disposable: false,
+            }
+        );
+        let events = session.poll_events().unwrap();
+        assert!(
+            events.iter().any(|event| event.kind == "stateChanged"
+                && event.state == Some(LspLifecycleState::Stopping)),
+            "timed-out stop_and_wait must preserve queued events"
+        );
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("shutdown should be sent");
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(harness.server.await_notification("exit"));
+        harness.server.exit(Some(0));
+        let final_receipt = session.stop_and_wait(Some(5_000)).unwrap();
+        assert!(final_receipt.disposable);
+        harness.engine.destroy(&harness.session_id).unwrap();
+    }
+
+    // Subcase C: u64::MAX clamps safely to MAX_STOP_WAIT_MS without Instant overflow.
+    {
+        let harness = Harness::ready();
+        let session = harness.session();
+        let waiter = thread::spawn({
+            let session = Arc::clone(&session);
+            move || session.stop_and_wait(Some(u64::MAX))
+        });
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("shutdown should be sent");
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(harness.server.await_notification("exit"));
+        harness.server.exit(Some(0));
+
+        let receipt = waiter.join().unwrap().unwrap();
+        assert_eq!(
+            receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        harness.engine.destroy(&harness.session_id).unwrap();
+    }
+
+    // Subcase D: cooperative cancellation wakes a bounded stop wait promptly.
+    {
+        let harness = Harness::start(|request| {
+            request.shutdown_timeout_milliseconds = 60_000;
+        });
+        harness.server.complete_initialize(ready_capabilities());
+        wait_for_lifecycle_event(&harness.session(), LspLifecycleState::Ready);
+        let session = harness.session();
+        let op_id = "stop-wait-cancel-test".to_string();
+        let waiter = thread::spawn({
+            let session = Arc::clone(&session);
+            let op_id = op_id.clone();
+            move || {
+                let _scope = lithe_protocol::cancellation::Scope::begin(Some(op_id), None);
+                session.stop_and_wait(Some(60_000))
+            }
+        });
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("shutdown should be sent before cancelling");
+        assert!(lithe_protocol::cancellation::cancel(&op_id));
+        let error = waiter
+            .join()
+            .unwrap()
+            .expect_err("cancelled stop wait should fail with Cancelled");
+        assert!(matches!(error.code, ErrorCode::Cancelled));
+
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(harness.server.await_notification("exit"));
+        harness.server.exit(Some(0));
+        assert!(session.stop_and_wait(Some(5_000)).unwrap().disposable);
+        harness.engine.destroy(&harness.session_id).unwrap();
+    }
+}
+
+#[test]
+fn stop_server_degrades_early_exit_broken_pipe_to_stopped_never_failed() {
+    // Subcase A: broken stdin pipe when writing the shutdown request.
+    {
+        let harness = Harness::ready();
+        harness.server.break_input();
+        let receipt = harness.session().stop_and_wait(Some(5_000)).unwrap();
+        assert_eq!(
+            receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+        assert!(destroyed.destroyed);
+        assert_eq!(destroyed.state, LspLifecycleState::Stopped);
+        assert!(!destroyed
+            .events
+            .iter()
+            .any(|event| event.state == Some(LspLifecycleState::Failed)));
+    }
+
+    // Subcase B: broken stdin pipe when writing the exit notification after shutdown reply.
+    {
+        let harness = Harness::ready();
+        let initial = harness.session().stop_and_wait(None).unwrap();
+        assert_eq!(
+            initial,
+            StopServerResponse {
+                state: LspLifecycleState::Stopping,
+                disposable: false,
+            }
+        );
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("shutdown should be sent");
+        harness.server.break_input();
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        let final_receipt = harness.session().stop_and_wait(Some(5_000)).unwrap();
+        assert_eq!(
+            final_receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+        assert!(destroyed.destroyed);
+        assert_eq!(destroyed.state, LspLifecycleState::Stopped);
+        assert!(!destroyed
+            .events
+            .iter()
+            .any(|event| event.state == Some(LspLifecycleState::Failed)));
+        assert!(!destroyed.events.iter().any(|event| {
+            event.error.as_ref().is_some_and(|error| {
+                error.code == "invalidServerMessage" || error.code == "transportFailed"
+            })
+        }));
+    }
+}
+
+#[test]
+fn stop_server_does_not_deadlock_when_frozen_stdin_holds_outbound_order() {
+    // Subcase A: uninitialized session whose stdout reader holds outbound_order on a frozen stdin write.
+    {
+        let harness = Harness::start(|request| {
+            request.plugin_id = Some("org.example.stop.frozen".to_string());
+            request.workspace_configuration = Some(json!({ "section": { "enabled": true } }));
+        });
+        harness
+            .server
+            .await_request("initialize")
+            .expect("initialize should be sent");
+        harness.server.pause_input();
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": "cfg-blocked",
+            "method": "workspace/configuration",
+            "params": { "items": [{ "section": "section" }] }
+        }));
+        assert!(
+            harness.server.await_input_pause(),
+            "configuration response should hold outbound_order inside write_input"
+        );
+
+        let receipt = harness.session().stop_and_wait(Some(5_000)).unwrap();
+        assert_eq!(
+            receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        assert!(
+            harness.server.await_input_resumed(),
+            "force-killing an uninitialized session must release the stalled writer"
+        );
+        let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+        assert_eq!(destroyed.state, LspLifecycleState::Stopped);
+        assert!(!destroyed
+            .events
+            .iter()
+            .any(|event| event.state == Some(LspLifecycleState::Failed)));
+    }
+
+    // Subcase B: initialized session whose sync_document holds outbound_order on a frozen stdin write.
+    {
+        let harness = Harness::ready();
+        let session = harness.session();
+        harness.server.pause_input();
+        let blocked_writer = thread::spawn({
+            let session = Arc::clone(&session);
+            let session_id = harness.session_id.clone();
+            move || {
+                session.sync_document(SyncDocumentRequest {
+                    session_id,
+                    uri: "file:///workspace/frozen.go".to_string(),
+                    language_id: "go".to_string(),
+                    text: "package main\n".to_string(),
+                    content_changes: Vec::new(),
+                })
+            }
+        });
+        assert!(
+            harness.server.await_input_pause(),
+            "sync_document should hold outbound_order inside write_input"
+        );
+
+        let receipt = session.stop_and_wait(None).unwrap();
+        assert_eq!(
+            receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopping,
+                disposable: false,
+            }
+        );
+        {
+            let state = session.lock_state().unwrap();
+            assert!(
+                state
+                    .deadline_messages
+                    .iter()
+                    .any(|message| message.contains("\"method\":\"shutdown\"")),
+                "WouldBlock stop on an initialized session must queue shutdown onto deadline_messages"
+            );
+            assert!(state.shutdown_deadline.is_some());
+        }
+
+        // Expiring the shutdown deadline kills the process and releases the stalled writer
+        // without corrupting Stopping into Failed.
+        session.expire_deadlines_at(Instant::now() + Duration::from_secs(60));
+        let writer_result = blocked_writer.join().unwrap();
+        assert!(matches!(
+            writer_result.unwrap_err().code,
+            ErrorCode::ProcessFailed
+        ));
+
+        let final_receipt = session.stop_and_wait(Some(5_000)).unwrap();
+        assert_eq!(
+            final_receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+        assert_eq!(destroyed.state, LspLifecycleState::Stopped);
+        assert!(!destroyed
+            .events
+            .iter()
+            .any(|event| event.state == Some(LspLifecycleState::Failed)));
+    }
+}
+
+#[test]
+fn late_initialize_reply_after_stopping_or_terminal_never_resurrects_ready() {
+    // Subcase A: stop interleaves inside handle_server_message before state update (TOCTOU window).
+    {
+        let harness = Harness::start(|_| {});
+        let init_id = harness
+            .server
+            .await_request("initialize")
+            .expect("initialize should be sent");
+        let session = harness.session();
+        let init_reply = json!({
+            "jsonrpc": "2.0",
+            "id": init_id,
+            "result": {
+                "capabilities": ready_capabilities(),
+                "serverInfo": { "name": "late-server", "version": "1.0.0" }
+            }
+        })
+        .to_string();
+
+        session
+            .handle_server_message_after_policy_check(init_reply, || {
+                let receipt = session.stop_and_wait(None).unwrap();
+                assert_eq!(receipt.state, LspLifecycleState::Stopping);
+                assert!(!receipt.disposable);
+            })
+            .unwrap();
+
+        let final_receipt = session.stop_and_wait(Some(5_000)).unwrap();
+        assert_eq!(
+            final_receipt,
+            StopServerResponse {
+                state: LspLifecycleState::Stopped,
+                disposable: true,
+            }
+        );
+        let snapshot = session.snapshot().unwrap();
+        assert_eq!(snapshot.state, LspLifecycleState::Stopped);
+        assert!(!snapshot.initialized);
+        let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+        assert!(!destroyed
+            .events
+            .iter()
+            .any(|event| event.state == Some(LspLifecycleState::Ready)));
+    }
+
+    // Subcase B: late initialize reply and manual transition attempts after Failed or Stopped are absorbed.
+    {
+        let harness = Harness::start(|_| {});
+        let init_id = harness
+            .server
+            .await_request("initialize")
+            .expect("initialize should be sent");
+        let session = harness.session();
+        session.fail(
+            "testCrash",
+            "initialize",
+            "Simulated failure",
+            None,
+            Some(1),
+        );
+        assert_eq!(session.snapshot().unwrap().state, LspLifecycleState::Failed);
+
+        let init_reply = json!({
+            "jsonrpc": "2.0",
+            "id": init_id,
+            "result": {
+                "capabilities": ready_capabilities(),
+                "serverInfo": { "name": "late-server", "version": "1.0.0" }
+            }
+        })
+        .to_string();
+        session.handle_server_message(init_reply).unwrap();
+        {
+            let mut state = session.lock_state().unwrap();
+            transition_locked(&session, &mut state, LspLifecycleState::Ready, None);
+            transition_locked(&session, &mut state, LspLifecycleState::Stopped, None);
+        }
+        assert_eq!(session.snapshot().unwrap().state, LspLifecycleState::Failed);
+        assert!(!session.snapshot().unwrap().initialized);
+        harness.server.exit(Some(1));
+        let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+        assert_eq!(destroyed.state, LspLifecycleState::Failed);
+        assert!(!destroyed
+            .events
+            .iter()
+            .any(|event| event.state == Some(LspLifecycleState::Ready)));
+    }
+}
+
+#[test]
+fn late_host_response_on_stopped_session_is_ok_and_clear_runtime_state_clears_host_requests() {
+    let harness = Harness::start(|request| {
+        request.plugin_id = Some("org.example.stop.host".to_string());
+        request.host_services = vec!["credentials".to_string()];
+    });
+    harness.server.complete_initialize(json!({
+        "experimental": { "litheFunctions": { "version": 0 } }
+    }));
+    wait_for_lifecycle_event(&harness.session(), LspLifecycleState::Ready);
+
+    harness.server.send(json!({
+        "jsonrpc": "2.0",
+        "id": "cred-get-1",
+        "method": "lithe/host/credentials/get",
+        "params": { "key": "api-token" }
+    }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let host_request_id = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for hostRequest");
+        let events = harness.session().wait_events(remaining).unwrap();
+        if let Some(event) = events.iter().find(|event| event.kind == "hostRequest") {
+            break event.result.as_ref().unwrap()["hostRequestID"]
+                .as_str()
+                .unwrap()
+                .to_string();
+        }
+    };
+    assert_eq!(
+        harness.session().lock_state().unwrap().host_requests.len(),
+        1
+    );
+
+    let session = harness.session();
+    let stop_waiter = thread::spawn({
+        let session = Arc::clone(&session);
+        move || session.stop_and_wait(Some(5_000))
+    });
+    let shutdown_id = harness
+        .server
+        .await_request("shutdown")
+        .expect("shutdown should be sent");
+    harness.server.send(json!({
+        "jsonrpc": "2.0",
+        "id": shutdown_id,
+        "result": null
+    }));
+    assert!(harness.server.await_notification("exit"));
+    harness.server.exit(Some(0));
+    assert_eq!(
+        stop_waiter.join().unwrap().unwrap(),
+        StopServerResponse {
+            state: LspLifecycleState::Stopped,
+            disposable: true,
+        }
+    );
+
+    assert!(
+        session.lock_state().unwrap().host_requests.is_empty(),
+        "clear_runtime_state must clear pending host_requests"
+    );
+    let written_before = harness.server.written_bytes().len();
+    host_response(
+        &harness,
+        &host_request_id,
+        Some(json!({ "value": null })),
+        None,
+    )
+    .expect("late host_response on a stopped session must succeed as a no-op");
+    assert_eq!(
+        harness.server.written_bytes().len(),
+        written_before,
+        "late host_response on a stopped session must not write to stdin"
+    );
+    harness.engine.destroy(&harness.session_id).unwrap();
+}
+
+struct ControlledStderrShared {
+    exit: Mutex<Option<Option<i32>>>,
+    exit_changed: Condvar,
+    stderr_state: Mutex<ControlledStderrState>,
+    stderr_changed: Condvar,
+    deliver_on_dispose: Mutex<Option<Vec<u8>>>,
+    close_stderr_on_dispose: AtomicBool,
+}
+
+#[derive(Default)]
+struct ControlledStderrState {
+    buffer: Vec<u8>,
+    closed: bool,
+}
+
+impl ControlledStderrShared {
+    fn new(deliver_on_dispose: Option<Vec<u8>>, close_stderr_on_dispose: bool) -> Arc<Self> {
+        Arc::new(Self {
+            exit: Mutex::new(None),
+            exit_changed: Condvar::new(),
+            stderr_state: Mutex::new(ControlledStderrState::default()),
+            stderr_changed: Condvar::new(),
+            deliver_on_dispose: Mutex::new(deliver_on_dispose),
+            close_stderr_on_dispose: AtomicBool::new(close_stderr_on_dispose),
+        })
+    }
+
+    fn exit(&self, code: Option<i32>) {
+        *self.exit.lock().unwrap() = Some(code);
+        self.exit_changed.notify_all();
+    }
+
+    fn close_stderr(&self) {
+        self.stderr_state.lock().unwrap().closed = true;
+        self.stderr_changed.notify_all();
+    }
+}
+
+struct ControlledStderrLauncher {
+    shared: Arc<ControlledStderrShared>,
+}
+
+impl LspProcessLauncher for ControlledStderrLauncher {
+    fn launch(
+        &self,
+        _spec: LspProcessSpec,
+    ) -> Result<lithe_lsp_transport::process::LspProcessStreams, CoreError> {
+        Ok(lithe_lsp_transport::process::LspProcessStreams {
+            handle: Arc::new(ControlledStderrProcess {
+                shared: Arc::clone(&self.shared),
+            }),
+            output: Box::new(ControlledStdoutReader {
+                shared: Arc::clone(&self.shared),
+            }),
+            errors: Box::new(ControlledStderrReader {
+                shared: Arc::clone(&self.shared),
+            }),
+        })
+    }
+}
+
+struct ControlledStderrProcess {
+    shared: Arc<ControlledStderrShared>,
+}
+
+impl LspProcessHandle for ControlledStderrProcess {
+    fn write_input(&self, _frame: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn close_input(&self) {}
+
+    fn exit_status(&self) -> Option<Option<i32>> {
+        *self.shared.exit.lock().unwrap()
+    }
+
+    fn terminate(&self) {
+        self.shared.exit(Some(9));
+    }
+
+    fn dispose(&self, _timeout: Duration) -> Result<(), CoreError> {
+        if self.exit_status().is_none() {
+            return Err(CoreError::new(
+                ErrorCode::ProcessFailed,
+                "Controlled process has not exited.",
+            ));
+        }
+        let mut stderr = self.shared.stderr_state.lock().unwrap();
+        if let Some(bytes) = self.shared.deliver_on_dispose.lock().unwrap().take() {
+            stderr.buffer.extend_from_slice(&bytes);
+        }
+        if self.shared.close_stderr_on_dispose.load(Ordering::Acquire) {
+            stderr.closed = true;
+        }
+        drop(stderr);
+        self.shared.stderr_changed.notify_all();
+        Ok(())
+    }
+}
+
+struct ControlledStdoutReader {
+    shared: Arc<ControlledStderrShared>,
+}
+
+impl Read for ControlledStdoutReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut exit = self.shared.exit.lock().unwrap();
+        while exit.is_none() {
+            exit = self.shared.exit_changed.wait(exit).unwrap();
+        }
+        Ok(0)
+    }
+}
+
+struct ControlledStderrReader {
+    shared: Arc<ControlledStderrShared>,
+}
+
+impl Read for ControlledStderrReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut state = self.shared.stderr_state.lock().unwrap();
+        loop {
+            if !state.buffer.is_empty() {
+                let count = state.buffer.len().min(buf.len());
+                buf[..count].copy_from_slice(&state.buffer[..count]);
+                state.buffer.drain(..count);
+                return Ok(count);
+            }
+            if state.closed {
+                return Ok(0);
+            }
+            state = self.shared.stderr_changed.wait(state).unwrap();
+        }
+    }
+}
+
+#[test]
+fn destroy_rejects_running_flushes_unterminated_stderr_bounds_open_stderr_and_is_atomic() {
+    // Subcase A: destroy rejects Ready and Stopping sessions with InvalidRequest.
+    {
+        let harness = Harness::ready();
+        let err = harness.engine.destroy(&harness.session_id).unwrap_err();
+        assert!(matches!(err.code, ErrorCode::InvalidRequest));
+
+        let stop_receipt = harness.session().stop_and_wait(None).unwrap();
+        assert_eq!(stop_receipt.state, LspLifecycleState::Stopping);
+        let err = harness.engine.destroy(&harness.session_id).unwrap_err();
+        assert!(matches!(err.code, ErrorCode::InvalidRequest));
+
+        let shutdown_id = harness
+            .server
+            .await_request("shutdown")
+            .expect("shutdown should be sent");
+        harness.server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(harness.server.await_notification("exit"));
+        harness.server.exit(Some(0));
+        assert!(
+            harness
+                .session()
+                .stop_and_wait(Some(5_000))
+                .unwrap()
+                .disposable
+        );
+        harness.engine.destroy(&harness.session_id).unwrap();
+    }
+
+    // Subcase B: trailing unterminated stderr crash line delivered after process exit is flushed into DestroyServerResponse.events.
+    {
+        let shared =
+            ControlledStderrShared::new(Some(b"fatal: unterminated crash line".to_vec()), true);
+        let engine = LspEngine::with_launcher(Arc::new(ControlledStderrLauncher {
+            shared: Arc::clone(&shared),
+        }));
+        let server_placeholder = ScriptedServer::new();
+        let started = engine
+            .start_server(start_request(&server_placeholder))
+            .unwrap();
+        let session = engine.session(&started.session_id).unwrap();
+        shared.exit(Some(1));
+        wait_for_lifecycle_event(&session, LspLifecycleState::Failed);
+
+        let receipt = engine.destroy(&started.session_id).unwrap();
+        assert!(receipt.destroyed);
+        assert_eq!(receipt.state, LspLifecycleState::Failed);
+        assert!(
+            receipt.events.iter().any(|event| {
+                event.event.as_deref() == Some("lsp.stderr.received")
+                    && event.detail.as_deref() == Some("fatal: unterminated crash line")
+            }),
+            "destroy receipt must include trailing unterminated stderr crash line: {:?}",
+            receipt.events
+        );
+        assert!(engine.session(&started.session_id).is_err());
+    }
+
+    // Subcase C: permanently open stderr pipe (breakaway child) returns within bounded grace.
+    {
+        let shared = ControlledStderrShared::new(None, false);
+        let engine = LspEngine::with_launcher(Arc::new(ControlledStderrLauncher {
+            shared: Arc::clone(&shared),
+        }));
+        let server_placeholder = ScriptedServer::new();
+        let started = engine
+            .start_server(start_request(&server_placeholder))
+            .unwrap();
+        let session = engine.session(&started.session_id).unwrap();
+        shared.exit(Some(1));
+        wait_for_lifecycle_event(&session, LspLifecycleState::Failed);
+
+        let before = Instant::now();
+        let receipt = engine.destroy(&started.session_id).unwrap();
+        let elapsed = before.elapsed();
+        assert!(receipt.destroyed);
+        assert_eq!(receipt.state, LspLifecycleState::Failed);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "destroy must stay bounded when stderr remains open (took {elapsed:?})"
+        );
+        shared.close_stderr();
+        session.wait_stderr_reader(Duration::from_secs(2));
+    }
+
+    // Subcase D: concurrent destroy succeeds for exactly one caller and returns unknown_session for the loser.
+    {
+        let server = ScriptedServer::new();
+        let engine = Arc::new(LspEngine::with_launcher(server.launcher()));
+        let started = engine.start_server(start_request(&server)).unwrap();
+        let session = engine.session(&started.session_id).unwrap();
+        server.complete_initialize(ready_capabilities());
+        wait_for_lifecycle_event(&session, LspLifecycleState::Ready);
+
+        let stop_waiter = thread::spawn({
+            let session = Arc::clone(&session);
+            move || session.stop_and_wait(Some(5_000))
+        });
+        let shutdown_id = server
+            .await_request("shutdown")
+            .expect("shutdown should be sent");
+        server.send(json!({
+            "jsonrpc": "2.0",
+            "id": shutdown_id,
+            "result": null
+        }));
+        assert!(server.await_notification("exit"));
+        server.exit(Some(0));
+        assert!(stop_waiter.join().unwrap().unwrap().disposable);
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let engine = Arc::clone(&engine);
+            let barrier = Arc::clone(&barrier);
+            let session_id = started.session_id.clone();
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                engine.destroy(&session_id)
+            }));
+        }
+        let mut successes = Vec::new();
+        let mut failures = Vec::new();
+        for handle in handles {
+            match handle.join().unwrap() {
+                Ok(receipt) => successes.push(receipt),
+                Err(error) => failures.push(error),
+            }
+        }
+        assert_eq!(
+            successes.len(),
+            1,
+            "exactly one concurrent destroy must win"
+        );
+        assert_eq!(failures.len(), 1, "loser must fail with unknown session");
+        assert!(successes[0].destroyed);
+        assert_eq!(successes[0].state, LspLifecycleState::Stopped);
+        assert!(
+            !successes[0].events.is_empty(),
+            "winning destroy must drain remaining stop lifecycle events"
+        );
+        assert!(matches!(failures[0].code, ErrorCode::InvalidRequest));
+        assert_eq!(
+            failures[0].details.as_deref(),
+            Some(started.session_id.as_str())
+        );
+    }
+}

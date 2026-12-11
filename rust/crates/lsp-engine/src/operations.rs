@@ -476,6 +476,9 @@ impl RuntimeSession {
         let outbound_order = self.lock_outbound_order()?;
         let message = {
             let mut state = self.lock_state()?;
+            if state.lifecycle.is_disposable() {
+                return Ok(());
+            }
             let backend_id = state
                 .host_requests
                 .remove(&response.host_request_id)
@@ -874,6 +877,10 @@ impl RuntimeSession {
         request_id: &str,
     ) -> Result<(), CoreError> {
         if let Err(error) = self.send_messages(outbound_order, messages) {
+            if matches!(error.code, ErrorCode::ProcessFailed) && self.is_stopping_or_disposable() {
+                self.kill_process();
+                return Err(error);
+            }
             self.complete_request_with_error(
                 request_id,
                 "transportFailed",
