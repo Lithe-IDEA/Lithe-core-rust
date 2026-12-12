@@ -366,9 +366,23 @@ impl CurrentUser {
 
 /// A security descriptor whose owner is the current user and whose protected
 /// DACL grants that user full access and nobody else any.
-struct Descriptor(Local);
+pub(crate) struct Descriptor(Local);
+
+// SAFETY: The self-relative security descriptor returned by
+// `ConvertStringSecurityDescriptorToSecurityDescriptorW` is an immutable
+// `LocalAlloc` buffer that is only read by Win32 security APIs until drop.
+unsafe impl Send for Descriptor {}
+unsafe impl Sync for Descriptor {}
 
 impl Descriptor {
+    pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+        self.0 .0
+    }
+
+    pub(crate) fn current_user_owner_only() -> io::Result<Self> {
+        Self::owner_only(&CurrentUser::query()?)
+    }
+
     fn owner_only(user: &CurrentUser) -> io::Result<Self> {
         let sid = user.sid_string()?;
         Self::from_sddl(&format!("O:{sid}D:P(A;;GA;;;{sid})"))

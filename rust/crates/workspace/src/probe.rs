@@ -122,9 +122,13 @@ fn probe_with(request: ProbeRequest, ssh_program: Option<&str>) -> Result<ProbeR
 
     let deadline = Instant::now() + PROBE_DEADLINE;
     let mut stop = None;
-    let output = lithe_git_host::run(
+    let output = lithe_git_host::run_with_options(
         &mut process,
         None,
+        lithe_git_host::RunOptions {
+            stdout_mode: lithe_git_host::StdoutMode::Capture,
+            inherit_environment: !chain.starts_with_ssh(),
+        },
         || {
             if let Err(error) = lithe_protocol::cancellation::check() {
                 stop = Some(error);

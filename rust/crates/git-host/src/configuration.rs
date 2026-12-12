@@ -2,17 +2,65 @@
 use lithe_platform::fs::is_launchable_file;
 use lithe_platform::paths::slash_separated;
 use lithe_platform::Platform;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+
+const WINDOWS_GIT_SIBLINGS: &[&str] = &[
+    "mingw64/bin/git.exe",
+    "clangarm64/bin/git.exe",
+    "mingw32/bin/git.exe",
+    "ucrt64/bin/git.exe",
+    "usr/bin/git.exe",
+];
 
 /// Resolves a user-selected executable or the first runnable Git on PATH.
+///
+/// On Windows, avoids double-spawning through the `Git\cmd\git.exe` wrapper
+/// when its real sibling binary (such as `mingw64\bin\git.exe` or
+/// `clangarm64\bin\git.exe`) exists under the same Git root and passes the
+/// same launchability and containment checks.
 pub fn executable(selected: Option<&str>) -> Option<PathBuf> {
     let platform = Platform::HOST;
-    let candidates = match selected {
+    if selected.is_some() {
+        return resolve_executable(selected, None, platform);
+    }
+    type ExecutableCache = Mutex<Option<(Option<OsString>, PathBuf)>>;
+    static CACHE: OnceLock<ExecutableCache> = OnceLock::new();
+    let path_env = std::env::var_os("PATH");
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((cached_env, cached_path)) = cache
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+    {
+        if *cached_env == path_env
+            && cached_path
+                .metadata()
+                .is_ok_and(|metadata| is_launchable_file(&metadata))
+        {
+            return Some(cached_path.clone());
+        }
+    }
+    let resolved = resolve_executable(None, path_env.as_deref(), platform);
+    if let Some(ref resolved_path) = resolved {
+        *cache.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some((path_env, resolved_path.clone()));
+    }
+    resolved
+}
+
+fn resolve_executable(
+    selected: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+    platform: Platform,
+) -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = match selected {
         Some(path) => vec![PathBuf::from(path)],
         None => {
             let name = platform.executable_name("git");
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            std::env::split_paths(path_env.unwrap_or_default())
                 .map(|directory| directory.join(&name))
                 .collect()
         }
@@ -23,7 +71,62 @@ pub fn executable(selected: Option<&str>) -> Option<PathBuf> {
             path.metadata()
                 .is_ok_and(|metadata| is_launchable_file(&metadata))
         })
-        .map(|path| launch_path(path, platform))
+        .map(|path| unwrap_git_launcher(launch_path(path, platform), platform))
+}
+
+/// Replaces a Windows `...\cmd\git.exe` wrapper path with the underlying
+/// real Git binary when present under the same Git installation root.
+fn unwrap_git_launcher(path: PathBuf, platform: Platform) -> PathBuf {
+    if !platform.is_windows() {
+        return path;
+    }
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return path;
+    };
+    if !file_name.eq_ignore_ascii_case("git.exe") {
+        return path;
+    }
+    let Some(cmd_dir) = path.parent() else {
+        return path;
+    };
+    let Some(cmd_name) = cmd_dir.file_name().and_then(|name| name.to_str()) else {
+        return path;
+    };
+    if !cmd_name.eq_ignore_ascii_case("cmd") {
+        return path;
+    }
+    let Some(root) = cmd_dir.parent() else {
+        return path;
+    };
+    for sibling in WINDOWS_GIT_SIBLINGS {
+        let candidate = root.join(sibling);
+        if is_trusted_sibling(&candidate, root) {
+            return launch_path(candidate, platform);
+        }
+    }
+    path
+}
+
+fn is_trusted_sibling(candidate: &Path, root: &Path) -> bool {
+    let Ok(symlink_meta) = candidate.symlink_metadata() else {
+        return false;
+    };
+    if !candidate
+        .metadata()
+        .is_ok_and(|metadata| is_launchable_file(&metadata))
+    {
+        return false;
+    }
+    if !symlink_meta.file_type().is_symlink() {
+        return true;
+    }
+    // Reject symlinks that escape the trusted Git installation root.
+    let (Ok(canonical_candidate), Ok(canonical_root)) =
+        (candidate.canonicalize(), root.canonicalize())
+    else {
+        return false;
+    };
+    canonical_candidate.starts_with(&canonical_root)
 }
 
 /// Some Windows hosts (disk-encryption or endpoint-security filters) make a Git started through a
@@ -163,5 +266,94 @@ mod tests {
     fn unix_launch_paths_keep_backslashes_as_name_characters() {
         let path = PathBuf::from(r"/opt/odd\name/git");
         assert_eq!(launch_path(path.clone(), Platform::Unix), path);
+    }
+
+    struct TempTree(PathBuf);
+    impl TempTree {
+        fn new(name: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "lithe-git-host-config-{name}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn write_file(&self, rel: &str) -> PathBuf {
+            let target = self.0.join(rel);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"").unwrap();
+            lithe_platform::fs::add_execute_bits(&target).unwrap();
+            target
+        }
+    }
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn windows_cmd_launcher_unwraps_to_real_sibling_while_unix_keeps_path() {
+        let root = TempTree::new("unwrap");
+        let cmd_git = root.write_file("cmd/git.exe");
+        let mingw_git = root.write_file("mingw64/bin/git.exe");
+
+        let resolved_win = unwrap_git_launcher(
+            launch_path(cmd_git.clone(), Platform::Windows),
+            Platform::Windows,
+        );
+        assert_eq!(resolved_win, launch_path(mingw_git, Platform::Windows));
+
+        // Platform::Unix never rewrites a Windows launcher path.
+        assert_eq!(
+            unwrap_git_launcher(cmd_git.clone(), Platform::Unix),
+            cmd_git
+        );
+    }
+
+    #[test]
+    fn windows_cmd_launcher_prefers_arch_sibling_order_and_falls_back() {
+        let root = TempTree::new("order");
+        let cmd_git = root.write_file("cmd/git.exe");
+        // Without siblings, the launcher itself stays selected.
+        assert_eq!(
+            unwrap_git_launcher(
+                launch_path(cmd_git.clone(), Platform::Windows),
+                Platform::Windows
+            ),
+            launch_path(cmd_git.clone(), Platform::Windows)
+        );
+
+        let usr_git = root.write_file("usr/bin/git.exe");
+        assert_eq!(
+            unwrap_git_launcher(
+                launch_path(cmd_git.clone(), Platform::Windows),
+                Platform::Windows
+            ),
+            launch_path(usr_git, Platform::Windows)
+        );
+
+        let clangarm64_git = root.write_file("clangarm64/bin/git.exe");
+        assert_eq!(
+            unwrap_git_launcher(launch_path(cmd_git, Platform::Windows), Platform::Windows),
+            launch_path(clangarm64_git, Platform::Windows)
+        );
+    }
+
+    #[test]
+    fn non_cmd_directory_is_not_rewritten_as_launcher() {
+        let root = TempTree::new("non-cmd");
+        let bin_git = root.write_file("bin/git.exe");
+        let _mingw_git = root.write_file("mingw64/bin/git.exe");
+        assert_eq!(
+            unwrap_git_launcher(
+                launch_path(bin_git.clone(), Platform::Windows),
+                Platform::Windows
+            ),
+            launch_path(bin_git, Platform::Windows)
+        );
     }
 }

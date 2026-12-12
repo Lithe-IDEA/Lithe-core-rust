@@ -7,7 +7,7 @@
 use lithe_platform_tests::{
     process_mark, ready_process_id, McpBehavior, Mode, ECHO_FILE_ENV, FAILURE_ERROR,
     FAILURE_EXIT_CODE, FAILURE_OUTPUT, LIFETIME_EXIT_CODE, LIFETIME_LIMIT, MCP_EXIT_CODE,
-    MCP_SECRET_ENV, MCP_TOOL, READY_PREFIX, STREAM_DURATION, STREAM_LINE,
+    MCP_SECRET_ENV, MCP_TOOL, QUICK_OUTPUT, READY_PREFIX, STREAM_DURATION, STREAM_LINE,
 };
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -41,6 +41,10 @@ fn main() -> ExitCode {
         Mode::AskPass => askpass(arguments),
         Mode::McpServer => mcp_server(arguments),
         Mode::Linger => linger(),
+        Mode::QuickExit => quick_exit(),
+        Mode::Burst => burst(arguments),
+        Mode::EchoEnv => echo_env(),
+        Mode::EchoInput => echo_input(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -114,6 +118,69 @@ fn linger() -> io::Result<()> {
     // Ends at the lifetime limit unless something ends it first.
     std::thread::sleep(LIFETIME_LIMIT);
     Ok(())
+}
+
+fn quick_exit() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    output.write_all(QUICK_OUTPUT.as_bytes())?;
+    output.flush()
+}
+
+fn burst(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let parse_count = |arg: Option<OsString>| -> io::Result<usize> {
+        arg.and_then(|value| value.into_string().ok())
+            .and_then(|value| value.parse::<usize>().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected byte count"))
+    };
+    let stdout_bytes = parse_count(arguments.next())?;
+    let stderr_bytes = parse_count(arguments.next())?;
+    let write_pattern =
+        |writer: &mut dyn Write, mut remaining: usize, byte: u8| -> io::Result<()> {
+            let chunk = [byte; 8192];
+            while remaining > 0 {
+                let len = remaining.min(chunk.len());
+                writer.write_all(&chunk[..len])?;
+                remaining -= len;
+            }
+            writer.flush()
+        };
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    // Interleave moderately-sized chunks so both streams exercise concurrent pipe draining.
+    let mut out_left = stdout_bytes;
+    let mut err_left = stderr_bytes;
+    while out_left > 0 || err_left > 0 {
+        let out_step = out_left.min(32768);
+        if out_step > 0 {
+            write_pattern(&mut stdout, out_step, b'O')?;
+            out_left -= out_step;
+        }
+        let err_step = err_left.min(16384);
+        if err_step > 0 {
+            write_pattern(&mut stderr, err_step, b'E')?;
+            err_left -= err_step;
+        }
+    }
+    Ok(())
+}
+
+fn echo_env() -> io::Result<()> {
+    let mut entries: Vec<String> = std::env::vars()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    entries.sort();
+    let mut output = io::stdout().lock();
+    for entry in entries {
+        writeln!(output, "{entry}")?;
+    }
+    output.flush()
+}
+
+fn echo_input() -> io::Result<()> {
+    let mut stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    io::copy(&mut stdin, &mut stdout)?;
+    stdout.flush()
 }
 
 /// The [`process_mark`] of the running process `process_id`, read from the

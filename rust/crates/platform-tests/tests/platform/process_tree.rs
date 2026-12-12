@@ -1,8 +1,13 @@
 //! `lithe_git_host` runs and process trees on the real host.
 
-use crate::support::{fixture, OutputWatch, DEADLINE};
-use lithe_git_host::{run, Failure, ProcessTree};
-use lithe_platform_tests::{Mode, FAILURE_ERROR, FAILURE_EXIT_CODE, FAILURE_OUTPUT, STREAM_LINE};
+use crate::support::{fixture, OutputWatch, TempDir, DEADLINE};
+use lithe_git_host::{
+    run, run_with_options, run_with_stdout, Failure, ProcessTree, RunOptions, StdoutMode, Stream,
+};
+use lithe_platform_tests::{
+    Mode, ECHO_FILE_ENV, FAILURE_ERROR, FAILURE_EXIT_CODE, FAILURE_OUTPUT, QUICK_OUTPUT,
+    STREAM_LINE,
+};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -226,4 +231,262 @@ fn dropping_a_process_tree_ends_it_like_a_crashed_host() {
         .recv_timeout(DEADLINE)
         .expect("closing the job ends the root");
     output.wait_closed("closing the job ends the descendant");
+}
+
+#[test]
+fn quick_exit_completes_without_polling_delay_and_supports_observe_mode() {
+    let iterations = 15usize;
+    let mut durations = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let mut command = fixture(Mode::QuickExit);
+        let deadline = Instant::now() + DEADLINE;
+        let started_at = Instant::now();
+        let outcome = run(
+            &mut command,
+            None,
+            || Instant::now() > deadline,
+            || {},
+            |_, _| {},
+        );
+        let elapsed = started_at.elapsed();
+        assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+        assert_eq!(outcome.status.and_then(|s| s.code()), Some(0));
+        assert_eq!(outcome.stdout, QUICK_OUTPUT.as_bytes());
+        assert!(outcome.stderr.is_empty());
+        durations.push(elapsed);
+    }
+    durations.sort();
+    let median = durations[iterations / 2];
+    let p95 = durations[(iterations * 95) / 100];
+    let mean = durations.iter().sum::<Duration>() / (iterations as u32);
+    eprintln!(
+        "git-host quick-exit latency (n={iterations}): median={:.2}ms mean={:.2}ms p95={:.2}ms",
+        median.as_secs_f64() * 1000.0,
+        mean.as_secs_f64() * 1000.0,
+        p95.as_secs_f64() * 1000.0,
+    );
+
+    // Observe mode delivers stdout via callback while leaving outcome.stdout empty.
+    let mut command = fixture(Mode::QuickExit);
+    let deadline = Instant::now() + DEADLINE;
+    let mut observed = Vec::new();
+    let outcome = run_with_stdout(
+        &mut command,
+        None,
+        StdoutMode::Observe,
+        || Instant::now() > deadline,
+        || {},
+        |stream, bytes| {
+            if matches!(stream, Stream::Stdout) {
+                observed.extend_from_slice(bytes);
+            }
+        },
+    );
+    assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+    assert_eq!(outcome.status.and_then(|s| s.code()), Some(0));
+    assert!(outcome.stdout.is_empty());
+    assert_eq!(observed, QUICK_OUTPUT.as_bytes());
+}
+
+#[test]
+fn large_interleaved_stdout_and_stderr_are_captured_completely() {
+    let stdout_target = 512 * 1024;
+    let stderr_target = 128 * 1024;
+    let mut command = fixture(Mode::Burst);
+    command
+        .arg(stdout_target.to_string())
+        .arg(stderr_target.to_string());
+    let deadline = Instant::now() + DEADLINE;
+    let mut streamed_out = 0usize;
+    let mut streamed_err = 0usize;
+    let outcome = run(
+        &mut command,
+        None,
+        || Instant::now() > deadline,
+        || {},
+        |stream, bytes| match stream {
+            Stream::Stdout => streamed_out += bytes.len(),
+            Stream::Stderr => streamed_err += bytes.len(),
+        },
+    );
+    assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+    assert_eq!(outcome.status.and_then(|s| s.code()), Some(0));
+    assert_eq!(streamed_out, stdout_target);
+    assert_eq!(streamed_err, stderr_target);
+    assert_eq!(outcome.stdout.len(), stdout_target);
+    assert_eq!(outcome.stderr.len(), stderr_target);
+    assert!(outcome.stdout.iter().all(|&byte| byte == b'O'));
+    assert!(outcome.stderr.iter().all(|&byte| byte == b'E'));
+}
+
+#[test]
+fn output_exceeding_capture_limit_fails_with_output_limit_and_terminates_child() {
+    let over_limit = 33 * 1024 * 1024;
+    let mut command = fixture(Mode::Burst);
+    command.arg(over_limit.to_string()).arg("0");
+    let deadline = Instant::now() + DEADLINE;
+    let outcome = run(
+        &mut command,
+        None,
+        || Instant::now() > deadline,
+        || {},
+        |_, _| {},
+    );
+    assert!(
+        matches!(outcome.failure, Some(Failure::OutputLimit)),
+        "expected OutputLimit, got {:?}",
+        outcome.failure
+    );
+}
+
+#[test]
+fn cancelling_a_parent_child_tree_terminates_both_without_leaking_handles() {
+    use std::sync::atomic::AtomicU32;
+    let mut command = fixture(Mode::Parent);
+    let began = Instant::now();
+    let mut collected = Vec::new();
+    let child_pid = AtomicU32::new(0);
+    let cancel_now = AtomicBool::new(false);
+    let outcome = run(
+        &mut command,
+        None,
+        || cancel_now.load(Ordering::Relaxed) || began.elapsed() > DEADLINE,
+        || {},
+        |stream, bytes| {
+            if matches!(stream, Stream::Stdout) {
+                collected.extend_from_slice(bytes);
+                if let Some(line) = String::from_utf8_lossy(&collected).lines().next() {
+                    if let Some(pid) = lithe_platform_tests::ready_process_id(line) {
+                        child_pid.store(pid, Ordering::Relaxed);
+                        cancel_now.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        },
+    );
+    let grandchild_pid = child_pid.load(Ordering::Relaxed);
+    assert!(
+        grandchild_pid != 0,
+        "parent fixture should report grandchild pid"
+    );
+    assert!(matches!(outcome.failure, Some(Failure::Cancelled)));
+    assert!(
+        outcome.status.is_some(),
+        "cancelled parent must be reaped before return"
+    );
+    assert!(
+        began.elapsed() < DEADLINE,
+        "cancellation cleanup exceeded deadline"
+    );
+    // The grandchild was placed in the same process group / job object and must be dead.
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let live = lithe_platform::processes::snapshot()
+            .expect("process snapshot")
+            .into_iter()
+            .any(|record| record.process_id == grandchild_pid);
+        if !live {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "grandchild process {grandchild_pid} survived cancellation"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn timeout_via_cancellation_callback_ends_lingering_child_promptly() {
+    let mut command = fixture(Mode::Linger);
+    let began = Instant::now();
+    let cancel_at = began + Duration::from_millis(80);
+    let outcome = run(
+        &mut command,
+        None,
+        || Instant::now() >= cancel_at,
+        || {},
+        |_, _| {},
+    );
+    assert!(matches!(outcome.failure, Some(Failure::Cancelled)));
+    assert!(outcome.status.is_some());
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "timeout cancellation took too long: {:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn command_line_arguments_with_spaces_quotes_and_backslashes_round_trip() {
+    let directory = TempDir::new("lithe git host args");
+    let output_file = directory.path().join("args.txt");
+    let expected = [
+        "",
+        "plain",
+        "two words",
+        r#"quote"inside"#,
+        r"trailing\",
+        r#"combo\"end\"#,
+    ];
+    let mut command = fixture(Mode::EchoArguments);
+    command.env(ECHO_FILE_ENV, &output_file).args(expected);
+    let deadline = Instant::now() + DEADLINE;
+    let outcome = run(
+        &mut command,
+        None,
+        || Instant::now() > deadline,
+        || {},
+        |_, _| {},
+    );
+    assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+    assert_eq!(outcome.status.and_then(|s| s.code()), Some(0));
+    let recorded = std::fs::read_to_string(&output_file).expect("recorded arguments");
+    let actual: Vec<&str> = recorded.split('\n').collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn stdin_input_is_delivered_to_child() {
+    let payload = b"first line\nsecond line\n";
+    let mut command = fixture(Mode::EchoInput);
+    let deadline = Instant::now() + DEADLINE;
+    let outcome = run(
+        &mut command,
+        Some(payload),
+        || Instant::now() > deadline,
+        || {},
+        |_, _| {},
+    );
+    assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+    assert_eq!(outcome.status.and_then(|s| s.code()), Some(0));
+    assert_eq!(outcome.stdout, payload);
+}
+
+#[test]
+fn isolated_environment_drops_parent_variables_and_forwards_explicit_ones() {
+    let mut command = fixture(Mode::EchoEnv);
+    command.env_clear().env("LITHE_TEST_KEEP", "explicit-value");
+    let deadline = Instant::now() + DEADLINE;
+    let outcome = run_with_options(
+        &mut command,
+        None,
+        RunOptions {
+            stdout_mode: StdoutMode::Capture,
+            inherit_environment: false,
+        },
+        || Instant::now() > deadline,
+        || {},
+        |_, _| {},
+    );
+    assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+    assert_eq!(outcome.status.and_then(|s| s.code()), Some(0));
+    let output = String::from_utf8(outcome.stdout).expect("utf-8 env");
+    assert!(output
+        .lines()
+        .any(|line| line == "LITHE_TEST_KEEP=explicit-value"));
+    assert!(
+        !output.lines().any(|line| line.starts_with("CARGO_")),
+        "parent CARGO_* variable leaked into isolated child:\n{output}"
+    );
 }

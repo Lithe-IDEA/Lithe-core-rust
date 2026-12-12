@@ -43,6 +43,15 @@ pub enum Mode {
     /// until [`LIFETIME_LIMIT`] whatever happens to its streams: a process
     /// that only ends when it is ended.
     Linger,
+    /// Writes [`QUICK_OUTPUT`] to standard output and exits with status 0.
+    QuickExit,
+    /// Writes deterministic bytes to standard output and standard error, sized
+    /// by its two integer arguments (`<stdout_bytes> <stderr_bytes>`), then exits 0.
+    Burst,
+    /// Writes sorted `KEY=VALUE` lines of its process environment to standard output.
+    EchoEnv,
+    /// Copies standard input to standard output until EOF and exits with status 0.
+    EchoInput,
 }
 
 /// How a [`Mode::McpServer`] fixture behaves.
@@ -105,7 +114,7 @@ pub fn parse_process_mark(mark: &str) -> Option<(u32, u64)> {
 
 impl Mode {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Hold,
         Self::Parent,
         Self::Failure,
@@ -114,6 +123,10 @@ impl Mode {
         Self::AskPass,
         Self::McpServer,
         Self::Linger,
+        Self::QuickExit,
+        Self::Burst,
+        Self::EchoEnv,
+        Self::EchoInput,
     ];
 
     /// The argument that selects this mode.
@@ -127,6 +140,10 @@ impl Mode {
             Self::AskPass => "askpass",
             Self::McpServer => "mcp-server",
             Self::Linger => "linger",
+            Self::QuickExit => "quick-exit",
+            Self::Burst => "burst",
+            Self::EchoEnv => "echo-env",
+            Self::EchoInput => "echo-input",
         }
     }
 
@@ -138,6 +155,9 @@ impl Mode {
 
 /// Starts the line a [`Mode::Hold`] fixture writes once it runs.
 pub const READY_PREFIX: &str = "ready ";
+
+/// Standard output of a [`Mode::QuickExit`] fixture.
+pub const QUICK_OUTPUT: &str = "fixture-quick-ok\n";
 
 /// Standard output of a [`Mode::Failure`] fixture.
 pub const FAILURE_OUTPUT: &str = "fixture output";
