@@ -726,7 +726,7 @@ pub fn host_request(
             details: None,
         });
     }
-    if params.is_some_and(|value| value.to_string().len() > MAX_RESULT_BYTES) {
+    if params.is_some_and(|value| value.to_string().len() > request_bytes(entry.method)) {
         return Err(HostRequestRefusal {
             rpc_code: host_rpc_code(codes::HOST_LIMIT_EXCEEDED),
             code: codes::HOST_LIMIT_EXCEEDED,
@@ -749,6 +749,17 @@ pub fn host_request(
         return Ok(HostRoute::Agents);
     }
     Ok(HostRoute::Forward(entry.service))
+}
+
+/// Bound of one serialized request of `method`: `hostRequestBytes`, except
+/// that an agent write carries a prompt's images to the CLI and has a bound of
+/// its own.
+fn request_bytes(method: &str) -> usize {
+    if method == AGENTS_WRITE {
+        MAX_AGENT_WRITE_REQUEST_BYTES
+    } else {
+        MAX_RESULT_BYTES
+    }
 }
 
 /// The params the host receives for an accepted request: the backend's own,
@@ -1055,5 +1066,39 @@ mod workspace_read_tests {
                 "{method}: {params}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_write_tests {
+    use super::*;
+
+    /// A write request of `bytes` bytes of line text.
+    fn write_of(bytes: usize) -> Value {
+        json!({ "session": "agent-1", "lines": ["x".repeat(bytes)] })
+    }
+
+    #[test]
+    fn an_agent_write_takes_more_than_the_host_request_bound() {
+        let granted = BTreeSet::from([AGENTS_WRITE.to_owned(), AGENTS_REPORT.to_owned()]);
+        // A prompt line with a few screenshots in base64 is several MiB.
+        let screenshots = write_of(4 * MAX_RESULT_BYTES);
+        assert_eq!(
+            host_request(AGENTS_WRITE, Some(&screenshots), Some(0), &granted).unwrap(),
+            HostRoute::Agents
+        );
+        // Every other method keeps the host request bound.
+        let refusal =
+            host_request(AGENTS_REPORT, Some(&screenshots), Some(0), &granted).unwrap_err();
+        assert_eq!(refusal.code, codes::HOST_LIMIT_EXCEEDED);
+        // The write keeps a bound of its own.
+        let refusal = host_request(
+            AGENTS_WRITE,
+            Some(&write_of(MAX_AGENT_WRITE_REQUEST_BYTES)),
+            Some(0),
+            &granted,
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, codes::HOST_LIMIT_EXCEEDED);
     }
 }
