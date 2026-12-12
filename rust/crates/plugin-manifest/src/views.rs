@@ -52,15 +52,47 @@ pub fn apply_result_command(payload: Value) -> Result<Value, CoreError> {
             let tools = manifest.view_tools();
             let context = Context {
                 surface,
+                agent_relays: surface == Surface::ToolWindow
+                    && manifest.permissions.iter().any(|p| p == "documents.read"),
                 settings: &manifest.settings,
                 actions: &manifest.setting_actions,
                 tools: &tools,
             };
             let (view, changed) =
                 lithe_plugin_ui::apply(&context, payload.view.as_ref(), &payload.result)?;
-            Ok(("view", json!({"view": view, "changed": changed})))
+            // A host can ask with an empty view before it advertises the optional
+            // button to the backend. Older cores omit the support flag.
+            Ok((
+                "view",
+                json!({
+                    "view": view, "changed": changed, "agentDrafts": surface == Surface::ToolWindow,
+                    "agentPicker": surface == Surface::ToolWindow,
+                    "agentRelays": context.agent_relays,
+                    "releaseOnClose": surface == Surface::ToolWindow && view_only_backend(&manifest),
+                }),
+            ))
         },
     )))
+}
+
+/// Only a backend dedicated to native tool windows can offer to shut down.
+/// A backend used by a command, another provider or an exported function
+/// may have owners outside the host's visible-view registry.
+fn view_only_backend(manifest: &DeclarativePluginManifest) -> bool {
+    manifest.backend.is_some()
+        && manifest.plugin_functions.is_none()
+        && manifest
+            .requires
+            .keys()
+            .all(|name| matches!(name.as_str(), "backend" | "ui"))
+        && manifest.ui.as_ref().is_some_and(|ui| {
+            ui.commands.is_empty() && ui.tool_windows.iter().all(|window| window.view.is_some())
+        })
+        && !manifest.activation_events.is_empty()
+        && manifest
+            .activation_events
+            .iter()
+            .all(|event| event.starts_with("onView:"))
 }
 
 /// The surface the request names, which must be a declared place that draws
@@ -168,7 +200,10 @@ mod tests {
             json!({"view": drawn}),
         );
         assert_eq!(outcome["status"], "ok", "{outcome}");
-        assert_eq!(outcome["view"], json!({"view": drawn, "changed": true}));
+        assert_eq!(
+            outcome["view"],
+            json!({"view": drawn, "changed": true, "agentDrafts": true, "agentPicker": true, "agentRelays": false, "releaseOnClose": false})
+        );
 
         let outcome = apply(
             json!({"toolWindowID": "io.github.example.views.panel"}),
@@ -177,6 +212,70 @@ mod tests {
         );
         assert_eq!(outcome["view"]["view"][0]["text"], "Bye", "{outcome}");
         assert_eq!(outcome["view"]["changed"], true);
+    }
+
+    #[test]
+    fn relay_controls_need_document_access_even_after_patching() {
+        let surface = json!({"toolWindowID":"io.github.example.views.panel"});
+        let relay = json!({"run":"r","step":1,"documentID":"d","version":1,"text":"Read"});
+        let button = json!({"type":"button","id":"b","text":"Run"});
+        for (field, value) in [("agentRelay", relay), ("agentPreview", json!("relay"))] {
+            let mut offered = button.clone();
+            offered[field] = value;
+            let full = apply(surface.clone(), None, json!({"view":[offered]}));
+            assert_eq!(
+                full["error"]["field"],
+                format!("result.view[0].{field}"),
+                "{full}"
+            );
+            let patched = apply(
+                surface.clone(),
+                Some(json!([button])),
+                json!({
+                    "patches":[{"op":"set","id":"b","fields":{(field):offered[field]}}]
+                }),
+            );
+            assert_eq!(
+                patched["error"]["field"],
+                format!("view[0].{field}"),
+                "{patched}"
+            );
+        }
+        let manual = apply(
+            surface,
+            None,
+            json!({"view":[
+                {"type":"button","id":"draft","text":"Plan","agentPreview":"draft"}
+            ]}),
+        );
+        assert_eq!(manual["status"], "ok", "{manual}");
+    }
+
+    #[test]
+    fn only_a_view_only_backend_may_offer_to_end_on_close() {
+        let mut plugin = manifest();
+        plugin["requires"] = json!({"backend": 0, "ui": 0});
+        plugin["settings"] = json!([]);
+        plugin["settingRegions"] = json!([]);
+        plugin["activationEvents"] = json!(["onView:io.github.example.views.panel"]);
+        plugin["ui"]["toolWindows"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        let policy = |manifest: &Value| {
+            let outcome = apply_result_command(json!({
+                "manifest": manifest, "surface": {"toolWindowID": "io.github.example.views.panel"},
+                "result": {"view": []}
+            }))
+            .unwrap();
+            assert_eq!(outcome["status"], "ok", "{outcome}");
+            outcome["view"]["releaseOnClose"].clone()
+        };
+        assert_eq!(policy(&plugin), true);
+        assert_eq!(policy(&manifest()), false);
+        plugin["activationEvents"] =
+            json!(["onWorkspaceOpen", "onView:io.github.example.views.panel"]);
+        assert_eq!(policy(&plugin), false);
     }
 
     #[test]

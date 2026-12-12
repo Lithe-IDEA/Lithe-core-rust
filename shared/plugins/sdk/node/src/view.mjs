@@ -6,7 +6,7 @@ import { PluginSdkError } from './errors.mjs';
 
 const KINDS = new Set([
   'open', 'close', 'click', 'change', 'select', 'activate', 'viewport', 'resize', 'settings',
-  'refresh', 'expand', 'loadMore',
+  'refresh', 'expand', 'loadMore', 'agentReply', 'agentRelayStart', 'agentRelayReply', 'agentRelayStop',
 ]);
 const OPTIONAL_TEXT = ['node', 'canvas', 'setting', 'item', 'cursor'];
 
@@ -36,5 +36,17 @@ export function checkViewEvent(params) {
     throw invalid();
   }
   if (!isAbsent(width) && typeof width !== 'number') throw invalid();
+  if (!isAbsent(params.agentDrafts) && typeof params.agentDrafts !== 'boolean') throw invalid();
+  if (params.agentDrafts && isAbsent(surface.toolWindowID)) throw invalid();
+  if (!isAbsent(params.agentPicker) && typeof params.agentPicker !== 'boolean') throw invalid();
+  if (params.agentPicker && !params.agentDrafts) throw invalid();
+  if (!isAbsent(params.agentRelays) && typeof params.agentRelays !== 'boolean') throw invalid();
+  if (params.agentRelays && isAbsent(surface.toolWindowID)) throw invalid();
+  if (['agentRelayStart', 'agentRelayReply', 'agentRelayStop'].includes(params.event)) {
+    const valid = params.event === 'agentRelayReply' ? typeof value === 'string' && value.trim() !== '' : isAbsent(value);
+    if (!params.agentRelays || !params.node || !valid) throw invalid();
+  }
+  if (params.event === 'agentReply'
+      && (!params.agentDrafts || !params.node || typeof value !== 'string' || !value)) throw invalid();
   return params;
 }

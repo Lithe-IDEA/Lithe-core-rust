@@ -38,12 +38,28 @@ const MAX_KEY_VALUE_ITEMS: usize = 64;
 const MAX_TABLE_COLUMNS: usize = 16;
 const MAX_TABLE_ROWS: usize = 256;
 
+/// Only the host can match a slot to the current selection. The syntax keeps
+/// session IDs, tool arguments and arbitrary names out of this field.
+fn recipient(value: &str) -> bool {
+    value.split_once('.').is_some_and(|(slot, key)| {
+        matches!(slot, "first" | "second")
+            && key.len() == 24
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 /// One pass over a view: identifiers seen and budgets spent so far.
 pub(crate) struct Walk<'c> {
     pub(crate) context: &'c Context<'c>,
     ids: BTreeSet<String>,
     nodes: usize,
     pub(crate) canvases: usize,
+    // Two proposals in one result would make the next recipient ambiguous.
+    has_relay: bool,
+    // All targets in the view refer to one host-owned pair.
+    has_pair: bool,
 }
 
 impl<'c> Walk<'c> {
@@ -53,6 +69,8 @@ impl<'c> Walk<'c> {
             ids: BTreeSet::new(),
             nodes: 0,
             canvases: 0,
+            has_relay: false,
+            has_pair: false,
         }
     }
 
@@ -62,6 +80,19 @@ impl<'c> Walk<'c> {
             .as_array()
             .ok_or_else(|| fail(path, "Expected an array of view nodes."))?;
         for (index, node) in nodes.iter().enumerate() {
+            if node.get("type").and_then(Value::as_str) == Some("section")
+                && node.get("style").and_then(Value::as_str) == Some("footer")
+                && (depth != 1
+                    || index + 1 != nodes.len()
+                    || nodes
+                        .iter()
+                        .any(|n| n.get("type").and_then(Value::as_str) == Some("tree")))
+            {
+                return Err(fail(
+                    format!("{path}[{index}].style"),
+                    "A footer ends a tool window without a top-level tree.",
+                ));
+            }
             self.node(node, &format!("{path}[{index}]"), depth)?;
         }
         Ok(())
@@ -96,8 +127,20 @@ impl<'c> Walk<'c> {
                 self.children(map, path, depth)
             }
             "section" => {
-                let map = object(value, path, &["type", "id", "title", "info", "children"])?;
+                let map = object(
+                    value,
+                    path,
+                    &["type", "id", "title", "info", "children", "style"],
+                )?;
                 self.id(map, path, false)?;
+                if choice(map, path, "style", &["card", "footer"], false)?.is_some()
+                    && self.context.surface != Surface::ToolWindow
+                {
+                    return Err(fail(
+                        at(path, "style"),
+                        "Only a tool window can style a section.",
+                    ));
+                }
                 line(map, path, "title", MAX_LABEL_CHARS, false)?;
                 info(map, path)?;
                 self.children(map, path, depth)
@@ -131,6 +174,46 @@ impl<'c> Walk<'c> {
                 Ok(())
             }
             "button" => self.button(value, path),
+            "agentPair" => {
+                if self.context.surface != Surface::ToolWindow || self.has_pair || depth != 1 {
+                    return Err(fail(
+                        at(path, "type"),
+                        "A tool window may have one top-level agent pair.",
+                    ));
+                }
+                let map = object(
+                    value,
+                    path,
+                    &["type", "id", "label", "peerLabel", "enabled"],
+                )?;
+                self.id(map, path, true)?;
+                line(map, path, "label", MAX_LABEL_CHARS, true)?;
+                line(map, path, "peerLabel", MAX_LABEL_CHARS, true)?;
+                boolean(map, path, "enabled")?;
+                self.has_pair = true;
+                Ok(())
+            }
+            "agentTarget" => {
+                if !self.has_pair {
+                    return Err(fail(
+                        at(path, "type"),
+                        "An agent target follows a native agent pair.",
+                    ));
+                }
+                let map = object(value, path, &["type", "id", "text", "value", "enabled"])?;
+                self.id(map, path, true)?;
+                let room = line(map, path, "text", MAX_LABEL_CHARS, false)?.is_some();
+                if let Some(target) = string(map, path, "value", false)? {
+                    if !(recipient(target) || (room && target == "room")) {
+                        return Err(fail(
+                            at(path, "value"),
+                            "Expected a selected recipient or a declared shared channel.",
+                        ));
+                    }
+                }
+                boolean(map, path, "enabled")?;
+                Ok(())
+            }
             "keyValue" => {
                 let map = object(value, path, &["type", "id", "items"])?;
                 self.id(map, path, false)?;
@@ -295,12 +378,125 @@ impl<'c> Walk<'c> {
         let map = object(
             value,
             path,
-            &["type", "id", "text", "tone", "enabled", "action", "icon"],
+            &[
+                "type",
+                "id",
+                "text",
+                "tone",
+                "enabled",
+                "action",
+                "icon",
+                "agentDraft",
+                "agentRelay",
+                "agentPreview",
+                "width",
+            ],
         )?;
         self.id(map, path, true)?;
         line(map, path, "text", MAX_LABEL_CHARS, true)?;
         choice(map, path, "tone", &["primary"], false)?;
         boolean(map, path, "enabled")?;
+        if choice(map, path, "width", &["fill"], false)?.is_some()
+            && self.context.surface != Surface::ToolWindow
+        {
+            return Err(fail(
+                at(path, "width"),
+                "Only tool window buttons can fill their row.",
+            ));
+        }
+        let preview = choice(map, path, "agentPreview", &["draft", "relay"], false)?;
+        if preview == Some("relay") && !self.context.agent_relays {
+            return Err(fail(
+                at(path, "agentPreview"),
+                "A relay preview needs a tool window with documents.read permission.",
+            ));
+        }
+        if preview.is_some()
+            && (self.context.surface != Surface::ToolWindow
+                || ["action", "agentDraft", "agentRelay"]
+                    .iter()
+                    .any(|k| map.contains_key(*k)))
+        {
+            return Err(fail(
+                at(path, "agentPreview"),
+                "Only an ordinary tool-window click can request a native preview.",
+            ));
+        }
+        if let Some(relay) = map.get("agentRelay") {
+            let field = at(path, "agentRelay");
+            if !self.context.agent_relays {
+                return Err(fail(
+                    field,
+                    "A relay needs a tool window with documents.read permission.",
+                ));
+            }
+            if self.context.surface != Surface::ToolWindow
+                || self.has_relay
+                || map.contains_key("action")
+                || map.contains_key("agentDraft")
+            {
+                return Err(fail(
+                    field,
+                    "A tool window may offer one exclusive relay button.",
+                ));
+            }
+            // A proposal is inert. Only the host can grant a bounded run and choose
+            // both agents. No plugin-supplied executable, session or approval policy.
+            let proposal = object(
+                relay,
+                &field,
+                &["run", "step", "documentID", "version", "text"],
+            )?;
+            identifier(proposal, &field, "run", true)?;
+            identifier(proposal, &field, "documentID", true)?;
+            integer(proposal, &field, "step", (1, 6), true)?;
+            integer(
+                proposal,
+                &field,
+                "version",
+                (0, 9_007_199_254_740_991),
+                true,
+            )?;
+            let body = text(proposal, &field, "text", crate::MAX_AGENT_DRAFT_CHARS, true)?;
+            if body.is_none_or(|s| s.trim().is_empty()) {
+                return Err(fail(at(&field, "text"), "Relay input cannot be blank."));
+            }
+            self.has_relay = true;
+        }
+        if let Some(draft) = map.get("agentDraft") {
+            let draft_path = at(path, "agentDraft");
+            if self.context.surface != Surface::ToolWindow || map.contains_key("action") {
+                return Err(fail(
+                    draft_path,
+                    "Only a tool-window button can offer an agent draft.",
+                ));
+            }
+            // The plugin can supply plain text and a conversation affinity, never
+            // a destination session, CLI arguments, permissions or file paths.
+            let draft = object(draft, &draft_path, &["thread", "text", "recipient"])?;
+            identifier(draft, &draft_path, "thread", true)?;
+            if let Some(key) = string(draft, &draft_path, "recipient", false)? {
+                if !self.has_pair || !recipient(key) {
+                    return Err(fail(
+                        at(&draft_path, "recipient"),
+                        "Expected a recipient from the preceding native agent pair.",
+                    ));
+                }
+            }
+            let body = text(
+                draft,
+                &draft_path,
+                "text",
+                crate::MAX_AGENT_DRAFT_CHARS,
+                true,
+            )?;
+            if body.is_none_or(|s| s.trim().is_empty()) {
+                return Err(fail(
+                    at(&draft_path, "text"),
+                    "An agent draft cannot be blank.",
+                ));
+            }
+        }
         if let Some(action) = string(map, path, "action", false)? {
             self.settings_only(&at(path, "action"), "settingAction button")?;
             if !self

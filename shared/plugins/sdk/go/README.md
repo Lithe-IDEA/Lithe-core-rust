@@ -141,6 +141,34 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o package/bin/backen
 
 ## Plugin views
 
+Check `event.AgentPicker` before using the
+[native pair and recipient controls](../../contract/v1/README.md#native-agent-picker).
+Handle `change` on `agentTarget`, keep private histories separate by
+opaque key and pass the selected individual value in `AgentDraft.Recipient`.
+A click with `agentPreview` can preview a single matching proposal.
+The native sheet still requires user confirmation.
+
+For [bounded paired sessions](../../contract/v1/README.md#bounded-agent-relays),
+check `event.AgentRelays` before adding a button field `agentRelay`
+(`lithe.AgentRelay`). Require `documents.read` and bind one saved document.
+Reply to `agentRelayStart` with the exact authorized first proposal and
+to each `agentRelayReply` with at most one consecutive step. Both use
+the proposal button ID in `node`. Only the latter includes final text in
+`value`. On `agentRelayStop`, `node` names the run ID. Never resume a
+grant after close or log its messages. Omit this field on older hosts.
+
+Check `event.AgentDrafts` before offering a tool-window button with
+[`agentDraft`](../../contract/v1/README.md#user-directed-agent-drafts)
+(`lithe.AgentDraft`). The host opens an editable draft. Only if the user
+explicitly shares a reply does the handler receive `lithe.ViewAgentReply`.
+Read the original button ID from `node` and the shared text from `value`.
+Do not reuse request IDs or log either message.
+
+A backend dedicated to native tool windows can return `lithe.ReleaseBackend()`
+from a successful `close` after cleanup. The host may
+[release the idle process](../../contract/v1/README.md#idle-view-backends).
+Do not request release if any work needs to outlive the last view.
+
 A tool window or settings region whose manifest entry has
 `view: { function }` is drawn by that backend function
 ([Plugin views](../../contract/v1/README.md#plugin-views)). Declare it with

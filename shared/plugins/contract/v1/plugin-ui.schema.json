@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Lithe-IDEA/Lithe-core-rust/main/shared/plugins/contract/v1/plugin-ui.schema.json",
-  "title": "Lithe plugin view result (plugin contract v1)",
-  "description": "What a view function returns for each view event: a whole view, a batch of patches, or {} when nothing changed. A view is an array of nodes. Host-control nodes carry meaning only and every host draws them with its own native controls; canvas nodes carry a bounded vector scene the host draws natively. Rules JSON Schema cannot express (identifiers unique per namespace, the 512 control-node, 2000 tree-item, 8 canvas and 2000 canvas-node budgets, 3 MiB per view and 256 KiB per canvas scene, 16 levels of nesting, one table cell per column, select values among the options, references to declared settings, setting actions and tools, nodes that belong to one surface, patches whose targets exist) are defined in README.md and enforced by plugins.ui.applyResult, which refuses the whole result with plugin.ui.invalidView and the JSON path of the first offending value.",
+  "title": "Lithe plugin view drawing result (plugin contract v1)",
+  "description": "What a view function returns for an event other than close (see $defs.closeResult): a whole view, a batch of patches, or {} when nothing changed. A view is an array of nodes. Host-control nodes carry meaning only and every host draws them with its own native controls; canvas nodes carry a bounded vector scene the host draws natively. Rules JSON Schema cannot express (identifiers unique per namespace, the 512 control-node, 2000 tree-item, 8 canvas and 2000 canvas-node budgets, 3 MiB per view and 256 KiB per canvas scene, 16 levels of nesting, one table cell per column, select values among the options, references to declared settings, setting actions and tools, nodes that belong to one surface, patches whose targets exist) are defined in README.md and enforced by plugins.ui.applyResult, which refuses the whole result with plugin.ui.invalidView and the JSON path of the first offending value.",
   "type": "object",
   "additionalProperties": false,
   "maxProperties": 1,
@@ -16,6 +16,12 @@
     }
   },
   "$defs": {
+    "closeResult": {
+      "description": "A close acknowledgment for the owning host. This never goes through plugins.ui.applyResult. An eligible tool-window backend can offer release after cleanup.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "releaseBackend": { "const": true } }
+    },
     "view": {
       "description": "View nodes, top to bottom.",
       "type": "array",
@@ -85,6 +91,8 @@
         { "$ref": "#/$defs/segmented" },
         { "$ref": "#/$defs/toggle" },
         { "$ref": "#/$defs/button" },
+        { "$ref": "#/$defs/agentPair" },
+        { "$ref": "#/$defs/agentTarget" },
         { "$ref": "#/$defs/keyValue" },
         { "$ref": "#/$defs/table" },
         { "$ref": "#/$defs/banner" },
@@ -112,6 +120,7 @@
       "required": ["type", "children"],
       "properties": {
         "type": { "const": "section" },
+        "style": { "enum": ["card", "footer"], "description": "Tool windows only. A footer must be the last top-level node, without a top-level tree." },
         "id": { "$ref": "#/$defs/id" },
         "title": { "$ref": "#/$defs/label" },
         "info": { "$ref": "#/$defs/info" },
@@ -207,17 +216,83 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "recipient": {
+      "description": "A current native selection, opaque to the backend. Never a session or provider ID.",
+      "type": "string", "pattern": "^(first|second)\\.[a-f0-9]{24}(?![\\s\\S])"
+    },
+    "agentPair": {
+      "description": "One top-level, host-owned pair of participants, when agentPicker is true.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "label", "peerLabel"],
+      "properties": {
+        "type": { "const": "agentPair" },
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "$ref": "#/$defs/label" },
+        "peerLabel": { "$ref": "#/$defs/label" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "agentTarget": {
+      "description": "Select one of the preceding pair. Supplying text adds a shared channel.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "agentTarget" },
+        "id": { "$ref": "#/$defs/id" },
+        "text": { "$ref": "#/$defs/label" },
+        "value": { "oneOf": [{ "const": "room" }, { "$ref": "#/$defs/recipient" }] },
+        "enabled": { "type": "boolean" }
+      },
+      "if": { "required": ["value"], "properties": { "value": { "const": "room" } } },
+      "then": { "required": ["text"] }
+    },
     "button": {
-      "description": "A button. A click sends the click event, or, with action, runs that declared setting action through the host's confirmation flow.",
+      "description": "A button sends click, runs a settings action, or offers a user-reviewed agent draft in a tool window.",
+      "not": { "anyOf": [
+        { "required": ["action", "agentDraft"] },
+        { "required": ["action", "agentRelay"] },
+        { "required": ["agentDraft", "agentRelay"] },
+        { "required": ["agentPreview", "agentDraft"] },
+        { "required": ["agentPreview", "agentRelay"] },
+        { "required": ["agentPreview", "action"] }
+      ] },
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "id", "text"],
       "properties": {
         "type": { "const": "button" },
+        "width": { "const": "fill" },
+        "agentPreview": { "enum": ["draft", "relay"], "description": "A user click may preview one matching proposal in its direct reply. Does not authorize or send." },
         "id": { "$ref": "#/$defs/id" },
         "text": { "$ref": "#/$defs/label" },
         "tone": { "const": "primary" },
         "enabled": { "type": "boolean" },
+        "agentRelay": {
+          "description": "One proposal per tool-window view when agentRelays is true. The host owns the grant and both fresh sessions.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run", "step", "documentID", "version", "text"],
+          "properties": {
+            "run": { "$ref": "#/$defs/id" },
+            "documentID": { "$ref": "#/$defs/id" },
+            "step": { "type": "integer", "minimum": 1, "maximum": 6 },
+            "version": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "text": { "$ref": "#/$defs/button/properties/agentDraft/properties/text" }
+          }
+        },
+        "agentDraft": {
+          "description": "Tool windows only, when agentDrafts is true. Offers text for the user to review in an agent composer. Does not send it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["thread", "text"],
+          "properties": {
+            "thread": { "$ref": "#/$defs/id" },
+            "recipient": { "$ref": "#/$defs/recipient" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 32768, "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*(?![\\s\\S])" }
+          }
+        },
         "action": { "description": "settings only: a settingActions[] ID.", "type": "string", "pattern": "^[a-z][A-Za-z0-9]*(?![\\s\\S])", "maxLength": 120 },
         "icon": { "$ref": "#/$defs/hostIcon" }
       }

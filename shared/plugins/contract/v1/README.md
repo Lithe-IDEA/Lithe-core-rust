@@ -9997,8 +9997,11 @@ take one, such as [`run/start`](#run-and-debug-sessions) in answer to a
 
 | Field | Meaning |
 | --- | --- |
-| `event` | `open`, `close`, `click`, `change`, `select`, `activate`, `viewport`, `resize`, or `settings` (below) |
+| `event` | The view event name, including `agentReply`, `agentRelayStart`, `agentRelayReply` and `agentRelayStop` when supported (below) |
 | `instance` | Host-chosen string naming this showing of the view. A new `open` gets a new instance; the same tool window open in two workspaces has two. |
+| `agentRelays` | Optional boolean. Only true for tool windows on a host supporting [bounded agent relays](#bounded-agent-relays). Absent or false disables these proposals and events. |
+| `agentPicker` | Optional boolean. Requires `agentDrafts`. Enables the [native agent picker](#native-agent-picker) and preview controls in the tool window. |
+| `agentDrafts` | Optional boolean. Only true for tool-window hosts supporting [user-directed drafts](#user-directed-agent-drafts). Missing or false means do not offer draft buttons. |
 | `surface` | `{toolWindowID}` or `{settingRegionID}`: the declaration being drawn |
 | `language` | Interface language tag, such as `en` or `zh-Hans`. View text is plugin content; the backend returns it in this language. |
 | `settings` | `{effective, draft}`: the plugin's setting values by ID. `effective` is what is saved and in force; `draft` holds the values changed in the open settings window but not yet applied, and is `{}` in a tool window. |
@@ -10013,8 +10016,12 @@ take one, such as [`run/start`](#run-and-debug-sessions) in answer to a
 | Event | Sent when | Result |
 | --- | --- | --- |
 | `open` | The view becomes visible | A whole view |
-| `close` | The view is hidden, its page or window closes, or the plugin is disabled, updated, or removed | Ignored |
-| `click` | A `button` without `action` is pressed, or a canvas group with `on: ["click"]` is clicked, or focused and activated with Enter or Space | Any |
+| `close` | The view is hidden, its page or window closes, or the plugin is disabled, updated, or removed | No display update. Optional [release hint](#idle-view-backends). |
+| `click` | A `button` without `action`, `agentDraft` or `agentRelay` is pressed, or a canvas group with `on: ["click"]` is clicked, or focused and activated with Enter or Space | Any |
+| `agentRelayStart` | User authorized an exchange. `node` names the first proposal. No value. | Tool window |
+| `agentRelayReply` | One successfully completed final assistant text in `value`. `node` names the submitted proposal. | Tool window |
+| `agentRelayStop` | Revoke the run ID in `node`, even if an answer was in flight. No value. | Tool window |
+| `agentReply` | The user shared one final answer back with the originating tool window. Requires `agentDrafts: true`, `node` (original draft button ID) and `value` (nonempty text). | Tool window |
 | `change` | A `textField` commits on Enter, focus loss, or submit; a `select`, `segmented`, or `toggle` changes | Any |
 | `select`, `activate` | A tree item is selected; double-clicked or activated with Return | Any |
 | `viewport` | 400 ms after a pan or zoom stops, only for a canvas whose `on` lists `viewport` | Any |
@@ -10030,7 +10037,7 @@ has no way for a plugin to push a view on its own.
 
 #### Results and patches
 
-The function returns `{view}` (a whole view), `{patches}` (edits to the drawn
+For events other than `close`, the function returns `{view}` (a whole view), `{patches}` (edits to the drawn
 view), or `{}` (nothing changed). The first result of an instance returns a
 view. Before drawing anything, the host passes the result to Core's
 `plugins.ui.applyResult` with the manifest, the surface, and the view it drew
@@ -10059,13 +10066,15 @@ view must pass every rule a whole view does.
 | `type` | Fields | Notes |
 | --- | --- | --- |
 | `row` | `children` | Children side by side |
-| `section` | `title`, `info`, `children` | A titled group |
+| `section` | `title`, `info`, `children`, `style` | A titled group. Optional `card` and `footer` on [supporting hosts](#native-agent-picker). |
+| `agentPair` | `id`, `label`, `peerLabel`, `enabled` | [Native agent picker](#native-agent-picker) in a tool window |
+| `agentTarget` | `id`, `text`, `value`, `enabled` | Select a member of that pair or the optional shared channel |
 | `label` | `text`, `tone`, `style` (`title`, `strong`, `body`, `caption`, `mono`), `width` | `width` reserves that many characters (1–120) |
 | `textField` | `id`, `label`, `info`, `value` or `setting`, `placeholder`, `width` (`fill` or 1–120 characters), `mono`, `enabled` | Binds a `text`, `file`, `directory`, or `integer` setting |
 | `select` | `id`, `label`, `info`, `value` and 1–128 `options` `{value, label}`, or `setting`, `enabled` | Binds an `enum` setting, which supplies the options; `value` is one of the options |
 | `segmented` | As `select`, with 2–8 options | Binds an `enum` setting with 2–8 options |
 | `toggle` | `id`, `label`, `info`, `value` or `setting`, `enabled` | Binds a `boolean` setting |
-| `button` | `id`, `text`, `tone` (`primary`), `enabled`, `icon`, `action` | Sends `click`; with `action`, runs that [setting action](#placement-scope-effect-and-page-buttons) through the host's confirmation flow instead |
+| `button` | `id`, `text`, `tone` (`primary`), `enabled`, `icon`, `action`, `width`, [`agentPreview`](#native-agent-picker), [`agentDraft`](#user-directed-agent-drafts), [`agentRelay`](#bounded-agent-relays) | Sends `click` unless a host action handles it; with `action`, runs that [setting action](#placement-scope-effect-and-page-buttons) through the host's confirmation flow instead |
 | `keyValue` | 1–64 `items` `{label, value, tone}` | Label and value pairs |
 | `table` | 1–16 `columns` `{title, align}`, up to 256 `rows` | Read-only; each row has one single-line cell per column |
 | `banner` | `text`, `tone` | A message across the view |
@@ -10090,6 +10099,192 @@ which the host's Apply commits and Cancel discards, exactly as for the
 declared rows; a region never stores values of its own. Writing a tool's own
 configuration, such as a build file, stays a setting action of the plugin and
 follows [source-backed settings](#source-backed-settings-editors).
+
+#### Idle view backends
+
+The host reads a [close acknowledgment](plugin-ui.schema.json#/$defs/closeResult)
+directly. It never submits this response to `plugins.ui.applyResult`, whose
+input is a drawing result. Sending a release hint as a drawing result fails
+with `plugin.ui.invalidView` at `result.releaseBackend`.
+
+On `close` only, a native tool-window function may return exactly
+`{"releaseBackend":true}` after cleanup if no background work needs to
+outlive its last visible view. The host may then shut down the same backend
+using the ordinary bounded lifecycle. A close never starts a process and
+never renders controls. The backend cannot select another process to stop.
+No new permission or host method is involved.
+
+The signal is advisory. Older hosts ignore close answers. Hosts must retain
+the ordinary lifetime unless Core reports `releaseOnClose: true` for the
+surface, the caller owns the current process, no other view of this plugin
+is registered, and no request or replacement start is pending. Core allows
+only native view backends activated exclusively by `onView:`, with no UI
+commands, exported plugin functions or required capabilities outside
+`backend` and `ui`. A mixed provider must use its normal lifecycle. Other
+close answers, including malformed data, do not authorize release. A new
+view may receive a fresh process. Persist confirmed work before returning.
+
+#### Native agent picker
+
+A trusted local tool window with `agentPicker: true` and `agentDrafts: true`
+can place one `agentPair` at the top level, before any `agentTarget` or
+recipient-bound draft. Use a unique node ID for each control. An example
+using only synthetic labels follows.
+
+```json
+{"view":[
+  {"type":"agentPair","id":"roles","label":"Author","peerLabel":"Reader"},
+  {"type":"button","id":"plan","text":"Prepare exchange","agentPreview":"relay","width":"fill"},
+  {"type":"agentTarget","id":"audience","text":"Shared","value":"room"},
+  {"type":"section","style":"footer","children":[
+    {"type":"textField","id":"message","label":"Message","width":"fill"},
+    {"type":"button","id":"preview","text":"Preview","agentPreview":"draft"}
+  ]}
+]}
+```
+
+Omit the exchange action unless `agentRelays` is also true. Core rejects
+both `agentPreview: "relay"` and `agentRelay` without `documents.read`,
+including when a patch adds the field. No declaration
+can start a session, send text, choose an executable, read an account or
+grant tool permission. Provider names and available choices stay in the
+native UI. This is an optional extension of API-13, `ui` 0.
+
+- The host initializes the pair from available native conversation providers.
+  The user can choose the same provider twice. Each seat then has a separate
+  identity. With no eligible provider, the shared channel remains usable.
+  Swapping or changing the pair sends one `change` on its ID with the
+  string `<first-key>.<second-key>`. No event is generated on first paint.
+  Use the two keys to remap a private channel after an explicit swap. If
+  its key left the pair, leave that channel without reassigning its data.
+- A target shows both choices. Supplying `text` adds the shared option
+  with value `room` and marks individual options as private. Otherwise
+  there are just two unselected recipients until one is chosen. A user
+  selection sends `change` with the target ID and a string value of
+  `room`, `first.<key>` or `second.<key>`. Echo it as `value`.
+  Both nodes allow `enabled: false`. Labels use the usual 120-character
+  limit. Each opaque key is 24 lowercase hexadecimal characters. Keys
+  correlate selections within this plugin, window and local project.
+  They are neither account identifiers nor proof of authorization.
+- A draft may set `recipient` to the full individual choice string.
+  Keep the thread, private storage and acknowledgment cursor separate
+  by recipient key, independent of the role's position. Keep legacy
+  role-only records separate. The host checks the current selection
+  before opening the sheet and again on confirmation. A mismatch stops
+  the handoff. A relay uses both selected participants in order. With a
+  pair, the native sheet shows their exact identities. To edit a choice,
+  return to the picker. Without the control, the native sheet offers the
+  existing destination selectors.
+- An ordinary button may include `agentPreview: "draft"` or `"relay"`.
+  Its user click sends a normal `click`. The direct, changed response may
+  offer **one** enabled matching draft button or first relay step. The
+  host can immediately show its native confirmation. Keep the proposal
+  button available for explicit review on dismissal. A missing or ambiguous
+  proposal, an unchanged result, a retry, a refresh or revoked trust cannot
+  open the sheet this way. Do not combine this hint with an `action`,
+  `agentDraft` or `agentRelay` on the same button. Preview never sends
+  a prompt and does not acknowledge a message.
+- Hosts advertising this flag support `width: "fill"` on tool-window
+  buttons and `style: "card"` or `"footer"` on a section. A footer must
+  be the last top-level node in a window without a top-level tree. Keep
+  it short. Earlier content scrolls separately when space allows.
+  Omit these extensions on older hosts. Violating the structural rules
+  rejects the complete result as `plugin.ui.invalidView`.
+
+#### User-directed agent drafts
+
+Within `ui` 0 a tool-window button may include
+`"agentDraft": {"thread": "review.1", "text": "Check this change."}`.
+This is a UI action, not a backend request to start an agent. It uses the
+view's existing `backend.launch` and `ui.contribute` permissions. It grants
+no read access to agents, files, credentials or conversation history.
+
+- Use a fresh button ID per request and a distinct `thread` per conversation
+  audience. Both use the node ID syntax. A thread is private to this showing
+  of this plugin's tool window in this project. It is not a session handle.
+  `text` is nonblank, at most 32,768 Unicode scalar values, with LF and tab
+  the only controls. With the [native picker](#native-agent-picker) a draft
+  also accepts an optional `recipient`. No other draft fields, settings surfaces or simultaneous
+  `action` are allowed. As for other view fields, Core rejects the whole
+  result with `plugin.ui.invalidView` and the offending field before display.
+- Check `agentDrafts` on each view event. A change in workspace trust can
+  refresh the same instance with different flags. Drop pending drafts on
+  revocation. Old hosts omit the flag and may reject
+  unknown fields. Omit the button or explain the limitation in that case.
+  Without `agentDraft` a button keeps its prior behavior.
+- Only an explicit user click offers a draft in a trusted local workspace.
+  It does not emit `click`. The host lets the user choose the agent or
+  return to the same thread's live conversation. It must preserve existing
+  user input. The user can edit, send or abandon the draft. All native
+  session prompts, permissions and stop controls keep their existing rules.
+- Sharing one completed assistant reply is a separate user confirmation
+  naming the recipient. The first nonblank line of the proposed draft can
+  identify the original destination in this confirmation. It sends
+  `agentReply` with the original `node` and
+  `value` to that view instance only. No prompts, tools, attachments or
+  session identifiers accompany the reply. Cancellation, project closure,
+  plugin replacement and view closure do not deliver a reply. The user may
+  never share an answer. Do not assume delivery from the click or retry
+  an agent send after a timeout.
+- Apply normal view call limits and SDK diagnostics. Malformed events use
+  `sdk.view.invalidEvent`. Correlate by request ID, reject stale revisions
+  and consume a given reply at most once even on a view retry. Do not log
+  prompt or reply content.
+
+#### Bounded agent relays
+
+A tool-window button may propose exactly one step in a pair of new native
+conversations. This extension of `ui` 0 requires `ui.contribute`,
+`backend.launch` and `documents.read`. A host must advertise
+`agentRelays: true` on the event. Old hosts and settings surfaces omit it.
+Do not use `agentDrafts` as a substitute. Without support, keep user-directed
+drafts or local-only actions available.
+
+```json
+{"type":"button","id":"check.1","text":"Start",
+ "agentRelay":{"run":"check","step":1,"documentID":"d4","version":3,"text":"Check the selected change."}}
+```
+
+- At most one relay button in the entire result. It cannot contain
+  `agentDraft` or `action`. All five fields are required. `run` is a fresh
+  node-style ID per proposal series. Use a fresh button ID for each step.
+  `documentID` is an open document ID in node ID syntax. `version` is
+  its nonnegative snapshot revision, at most 9007199254740991. `text`
+  follows the draft text limits. `step` is an integer from 1 to 6.
+  Core rejects malformed results with `plugin.ui.invalidView` and field.
+- Clicking the enabled first button opens a native confirmation, with the
+  plugin ID, actual saved project file, first input, two agent choices,
+  automatic sharing, costs and limits. Each participant gets a new session,
+  even if both use the same provider. The grant is local, trusted, limited
+  to that showing, plugin, document and selected pair. It is never restored.
+  Tool approvals and CLI permissions are unchanged. The file binds the
+  exchange and does not confine the CLI's filesystem permissions.
+- On `agentRelayStart`, recheck the task and answer with the identical
+  first proposal and button ID, now disabled. Returning no proposal ends
+  the exchange. One `agentRelayReply` delivers one final, successful answer
+  for that exact step. Return a disabled button with the next consecutive
+  step for the same run and document and its current saved revision, or omit
+  it to finish. Odd steps go to the first participant and even steps to
+  the second. Recheck the saved document before each delivery. A change
+  during the second participant's turn invalidates the result.
+- An ordinary render, refresh, retry, duplicate event, manual draft, or
+  unsolicited proposal never grants a send. A backend cannot address an
+  arbitrary session or choose a command, grant, agent or tool permission.
+  Never initiate work from a persisted run. Correlate and consume each
+  completed step at most once. Suppress transfer on failed, cancelled,
+  incomplete, ambiguous, or oversized answers.
+- Stop on revocation, expiry (at most 15 minutes or six sends), view or
+  project closure, replacement, or stale identity. The host ends dedicated
+  sessions, discards late answers and, when still connected, sends
+  `agentRelayStop` for revocation. This final event retains the run's
+  `agentRelays: true` flag only to deliver cancellation. It carries no text
+  and cannot grant another send. A refresh can disable the capability in
+  the same instance. Also release leases on close. A stop
+  does not undo file writes. Review feedback never constitutes user
+  acceptance. No automatic commit, merge or push is authorized.
+- Invalid relay events are rejected as `sdk.view.invalidEvent`. Reuse
+  the normal view-call diagnostics and log no prompts, replies, file
+  contents, credentials or session identifiers.
 
 #### Tool rows and pickers
 

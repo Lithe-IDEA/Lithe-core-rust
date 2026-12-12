@@ -2,6 +2,57 @@
   "manifest": "view-panel.plugin.json",
   "cases": [
     {
+      "name": "a close acknowledgment cannot be used as a drawing result",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"releaseBackend":true},
+      "expected": {"status":"rejected","field":"result.releaseBackend"}
+    },
+    {
+      "name": "select a participant and preview an editable draft in a tool window",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[
+        {"type":"agentPair","id":"pair","label":"Author","peerLabel":"Reader"},
+        {"type":"button","id":"start","text":"Begin","width":"fill","agentPreview":"relay"},
+        {"type":"agentTarget","id":"target","text":"Shared","value":"first.0123456789abcdef00000000"},
+        {"type":"section","style":"card","children":[{"type":"label","text":"Diagnostic"}]},
+        {"type":"section","style":"footer","children":[{"type":"button","id":"check","text":"Check","agentDraft":{"thread":"report","text":"Explain","recipient":"first.0123456789abcdef00000000"}}]}
+      ]},
+      "expected": {"status":"ok","view":"result.view","changed":true}
+    },
+    {
+      "name": "a draft cannot use a provider name as a recipient",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[
+        {"type":"agentPair","id":"pair","label":"Author","peerLabel":"Reader"},
+        {"type":"button","id":"check","text":"Check","agentDraft":{"thread":"report","text":"Explain","recipient":"provider"}}
+      ]},
+      "expected": {"status":"rejected","field":"result.view[1].agentDraft.recipient"}
+    },
+    {
+      "name": "relay proposals bind text to an open document and a step",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[{"type":"button","id":"drive.1","text":"Start","agentRelay":{"run":"run.1","step":1,"documentID":"d3","version":12,"text":"Review changes"}}]},
+      "expected": {"status":"ok","view":"result.view","changed":true}
+    },
+    {
+      "name": "a relay cannot request another step beyond its budget",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[{"type":"button","id":"drive.7","text":"Continue","agentRelay":{"run":"run.1","step":7,"documentID":"d3","version":12,"text":"Again"}}]},
+      "expected": {"status":"rejected","field":"result.view[0].agentRelay.step"}
+    },
+    {
+      "name": "agent drafts require an explicit tool-window button",
+      "surface": {"toolWindowID": "dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view": [{"type":"button","id":"report.1","text":"Discuss","agentDraft":{"thread":"diagnostic","text":"Review the selected diagnostic."}}]},
+      "expected": {"status":"ok","view":"result.view","changed":true}
+    },
+    {
+      "name": "settings cannot send a draft to an agent",
+      "surface": {"settingRegionID":"overview"},
+      "result": {"view": [{"type":"button","id":"report.1","text":"Discuss","agentDraft":{"thread":"diagnostic","text":"Review the selected diagnostic."}}]},
+      "expected": {"status":"rejected","field":"result.view[0].agentDraft"}
+    },
+    {
       "name": "the first result is a whole tool-window view",
       "surface": {"toolWindowID": "dev.lithe.fixture.view-panel.explorer"},
       "result": {
