@@ -492,7 +492,7 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
                 session.last_access = Instant::now();
                 lease.store(session)?;
             } else {
-                session.stop();
+                drop(session);
             }
             Ok(GitHistoryPageResponse {
                 commits,
@@ -505,7 +505,7 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             })
         }
         Err(error) => {
-            session.stop();
+            drop(session);
             Err(error)
         }
     }
@@ -839,9 +839,7 @@ pub fn close_history_cursor(
         registry.sessions.remove(&request.cursor)
     };
     let closed = session.is_some();
-    if let Some(session) = session {
-        session.stop();
-    }
+    drop(session);
     Ok(GitHistoryCursorCloseResponse { closed })
 }
 
@@ -1354,17 +1352,6 @@ impl HistorySession {
         }
         validate_history_exit(status, &stderr, terminate)
     }
-
-    fn stop(mut self) {
-        if let Err(error) = self.finish_process(true) {
-            // This owner stops the cursor without failing the completed page.
-            lithe_diagnostics::core_events::core_failed(
-                "vcs.history.cleanup_failed",
-                "wait",
-                &error,
-            );
-        }
-    }
 }
 
 impl Drop for HistorySession {
@@ -1517,9 +1504,8 @@ fn cleanup_expired_history_sessions() {
     let expired = history_sessions().lock().ok().map(|mut registry| {
         take_expired_history_sessions(&mut registry, Instant::now(), HISTORY_CURSOR_IDLE_TTL)
     });
-    for session in expired.unwrap_or_default() {
-        session.stop();
-    }
+    // Release the registry lock before waiting for Git processes to exit.
+    drop(expired);
 }
 
 fn take_expired_history_sessions(
@@ -1556,9 +1542,7 @@ fn reserve_history_session_slot(reopening: Option<&str>) -> Result<HistorySessio
         evicted
     };
     let lease = HistorySessionLease::new(reopening.map(str::to_owned));
-    for session in evicted {
-        session.stop();
-    }
+    drop(evicted);
     Ok(lease)
 }
 
