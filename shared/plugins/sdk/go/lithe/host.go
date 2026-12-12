@@ -1651,6 +1651,20 @@ func (w *Workspace) SetDirectoryMarks(context WorkspaceContext, params any) (jso
 	return w.host.scoped(methodWorkspaceSetDirectoryMarks, context, params)
 }
 
+// RegisterSearchProvider registers a custom Search Everywhere provider
+// (id, title, function, icon?, includeInAll?) backed by one of this session's
+// functions; disposing the subscription removes it. Permission workspace.searchProviders.
+func (w *Workspace) RegisterSearchProvider(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return w.host.subscribe(methodWorkspaceRegisterSearchProvider, value)
+}
+
 // Network provides context-scoped network services.
 type Network struct{ host *Host }
 

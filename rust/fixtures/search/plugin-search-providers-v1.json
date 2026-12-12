@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "description": "Shared conformance cases for plugins.searchProviders.decode (API-08 custom Search Everywhere providers).",
+  "cases": [
+    {
+      "id": "ranks-endpoints-with-highlights-and-deduplicates",
+      "request": {
+        "query": "/system/client/list",
+        "limit": 10,
+        "result": {
+          "items": [
+            {
+              "id": "other-route",
+              "title": "/admin/accounts",
+              "subtitle": "AdminController#accounts",
+              "badge": "GET",
+              "target": {
+                "kind": "file",
+                "path": "src/main/java/com/example/AdminController.java",
+                "line": 18
+              }
+            },
+            {
+              "id": "client-list",
+              "title": "/system/client/list",
+              "subtitle": "SystemClientController#list",
+              "badge": "GET",
+              "target": {
+                "kind": "file",
+                "path": "src/main/java/com/example/SystemClientController.java",
+                "line": 42,
+                "column": 5
+              }
+            },
+            {
+              "id": "client-list",
+              "title": "/duplicate/ignored",
+              "target": {
+                "kind": "function",
+                "function": "search.open"
+              }
+            },
+            {
+              "id": "client-export",
+              "title": "/system/client/list/export",
+              "subtitle": "SystemClientController#export",
+              "badge": "POST",
+              "target": {
+                "kind": "function",
+                "function": "endpoints.openPreview",
+                "data": { "method": "POST" }
+              }
+            }
+          ]
+        }
+      },
+      "expectedIds": ["client-list", "client-export", "other-route"]
+    },
+    {
+      "id": "ranks-non-file-database-tables-and-truncates-after-ranking",
+      "request": {
+        "query": "users",
+        "limit": 1,
+        "result": {
+          "items": [
+            {
+              "id": "tbl-orders",
+              "title": "orders",
+              "subtitle": "public.orders",
+              "badge": "TABLE",
+              "target": {
+                "kind": "function",
+                "function": "db.openTable",
+                "data": { "schema": "public", "table": "orders" }
+              }
+            },
+            {
+              "id": "tbl-users",
+              "title": "users",
+              "subtitle": "public.users",
+              "badge": "TABLE",
+              "target": {
+                "kind": "function",
+                "function": "db.openTable",
+                "data": { "schema": "public", "table": "users" }
+              }
+            }
+          ]
+        }
+      },
+      "expectedIds": ["tbl-users"]
+    }
+  ],
+  "invalidRequests": [
+    {
+      "id": "traversal-path-refused",
+      "request": {
+        "query": "x",
+        "result": {
+          "items": [
+            {
+              "id": "bad",
+              "title": "Secret",
+              "target": { "kind": "file", "path": "../secret.txt" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "column-without-line-refused",
+      "request": {
+        "query": "x",
+        "result": {
+          "items": [
+            {
+              "id": "bad",
+              "title": "Bad",
+              "target": { "kind": "file", "path": "src/Main.java", "column": 3 }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "invalid-function-id-refused",
+      "request": {
+        "query": "x",
+        "result": {
+          "items": [
+            {
+              "id": "bad",
+              "title": "Bad",
+              "target": { "kind": "function", "function": "bad_func" }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

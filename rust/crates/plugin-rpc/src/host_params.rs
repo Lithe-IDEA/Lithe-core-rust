@@ -112,6 +112,9 @@ pub(crate) fn check_host_params(
             "cursor",
             "limit",
         ],
+        HostParams::WorkspaceSearchProvider => {
+            &["context", "id", "title", "function", "icon", "includeInAll"]
+        }
         HostParams::Object => {
             return match params.get("context") {
                 Some(context) if !is_context_reference(context) => {
@@ -399,6 +402,53 @@ pub(crate) fn check_host_params(
         | HostParams::WorkspaceWatch
         | HostParams::WorkspaceFindFiles
         | HostParams::WorkspaceFindText => check_workspace_read_params(rule, params, &invalid)?,
+        HostParams::WorkspaceSearchProvider => {
+            if !params.get("context").is_some_and(is_context_reference) {
+                return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+            }
+            if !params
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(is_credential_key)
+            {
+                return Err(invalid(
+                    "A search provider ID is 1-128 ASCII letters, digits, '.', '_', ':' or '-'.",
+                ));
+            }
+            let title = params.get("title").and_then(Value::as_str);
+            if !title.is_some_and(|value| {
+                let trimmed = value.trim();
+                !trimmed.is_empty()
+                    && value.len() <= MAX_SEARCH_PROVIDER_TITLE_BYTES
+                    && !value.chars().any(char::is_control)
+            }) {
+                return Err(invalid(
+                    "A search provider title is a non-empty string of at most 64 UTF-8 bytes without control characters.",
+                ));
+            }
+            if !params
+                .get("function")
+                .and_then(Value::as_str)
+                .is_some_and(is_function_id)
+            {
+                return Err(invalid(
+                    "The search provider function must be a plugin function ID.",
+                ));
+            }
+            if let Some(icon) = params.get("icon") {
+                if !icon
+                    .as_str()
+                    .is_some_and(|value| SEARCH_PROVIDER_ICON_IDS.contains(&value))
+                {
+                    return Err(invalid(
+                        "A search provider icon must name a supported host icon.",
+                    ));
+                }
+            }
+            if !optional_bool(params, "includeInAll") {
+                return Err(invalid("`includeInAll`, when present, must be a boolean."));
+            }
+        }
         HostParams::Empty | HostParams::Object | HostParams::Workflow => {}
     }
     Ok(())

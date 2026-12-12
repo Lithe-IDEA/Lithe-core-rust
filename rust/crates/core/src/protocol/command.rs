@@ -509,6 +509,8 @@ pub enum PluginsCommand {
     ManagedRuntimesDecodeResolution,
     /// Checks a plugin content provider's answer (`plugins.contentProviders.decode`).
     ContentProvidersDecode,
+    /// Validates and ranks a plugin search provider's answer (`plugins.searchProviders.decode`).
+    SearchProvidersDecode,
     /// Merges a plugin's stored setting layers into effective values (`plugins.declarative.resolveSettings`).
     DeclarativeResolveSettings,
     /// Projects stored documents into plugin setting rows and launch layers.
@@ -1602,6 +1604,9 @@ impl CoreCommand {
             "plugins.contentProviders.decode" => {
                 Some(Self::Plugins(PluginsCommand::ContentProvidersDecode))
             }
+            "plugins.searchProviders.decode" => {
+                Some(Self::Plugins(PluginsCommand::SearchProvidersDecode))
+            }
             "debug.adapters.startArguments" => {
                 Some(Self::Debug(DebugCommand::AdaptersStartArguments))
             }
@@ -2376,6 +2381,7 @@ mod tests {
             "plugins.managedRuntimes.plan",
             "plugins.managedRuntimes.decodeResolution",
             "plugins.contentProviders.decode",
+            "plugins.searchProviders.decode",
             "lsp.cancelOperation",
             "lsp.pollEvents",
             "lsp.waitEvents",

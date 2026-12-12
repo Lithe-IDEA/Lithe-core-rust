@@ -103,6 +103,8 @@ pub(crate) mod methods {
     pub const WORKSPACE_REVEAL: &str = "lithe/host/workspace/reveal";
     pub const WORKSPACE_SET_DIRECTORY_TYPES: &str = "lithe/host/workspace/setDirectoryTypes";
     pub const WORKSPACE_SET_DIRECTORY_MARKS: &str = "lithe/host/workspace/setDirectoryMarks";
+    pub const WORKSPACE_REGISTER_SEARCH_PROVIDER: &str =
+        "lithe/host/workspace/registerSearchProvider";
     pub const NETWORK_REQUEST: &str = "lithe/host/network/request";
     pub const PREVIEW_OPEN_HTML: &str = "lithe/host/preview/openHTML";
     pub const BROWSER_OPEN_EXTERNAL: &str = "lithe/host/browser/openExternal";

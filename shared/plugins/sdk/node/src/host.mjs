@@ -282,6 +282,13 @@ export function createHost(channel, callSignal, parentOperationId) {
       reveal: scoped(HOST_METHODS.workspaceReveal),
       setDirectoryTypes: scoped(HOST_METHODS.workspaceSetDirectoryTypes),
       setDirectoryMarks: scoped(HOST_METHODS.workspaceSetDirectoryMarks),
+      registerSearchProvider: async (context, params, options) =>
+        subscribe(
+          HOST_METHODS.workspaceRegisterSearchProvider,
+          { ...params, context: contextReference(context) },
+          undefined,
+          options,
+        ),
 
       listContexts: async (options) => request(HOST_METHODS.workspaceListContexts, {}, options),
       getContext: async (context, options) =>

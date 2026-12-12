@@ -1494,3 +1494,45 @@ fn progress_cancellation_and_end_release_the_subscription() {
     );
     session.close();
 }
+
+#[test]
+fn workspace_register_search_provider_sends_params_and_disposes_subscription() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let registering = {
+        let host = host.clone();
+        background(move || {
+            host.workspace().register_search_provider(
+                &context(),
+                json!({
+                    "id": "endpoints",
+                    "title": "Endpoints",
+                    "function": "search.endpoints",
+                    "icon": "services",
+                    "includeInAll": true,
+                }),
+            )
+        })
+    };
+    let req = session.take("lithe/host/workspace/registerSearchProvider");
+    assert_eq!(
+        req["params"],
+        json!({
+            "context": context().to_value(),
+            "id": "endpoints",
+            "title": "Endpoints",
+            "function": "search.endpoints",
+            "icon": "services",
+            "includeInAll": true,
+        })
+    );
+    session.reply(&req, json!({ "subscriptionID": "sp-1" }));
+    let subscription = done(&registering).unwrap();
+    let disposing = background(move || subscription.dispose());
+    let dispose = session.take("lithe/host/subscriptions/dispose");
+    assert_eq!(dispose["params"], json!({ "subscriptionID": "sp-1" }));
+    session.reply(&dispose, Value::Null);
+    done(&disposing).unwrap();
+    session.close();
+}

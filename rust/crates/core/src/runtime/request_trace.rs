@@ -205,6 +205,7 @@ pub(crate) fn is_hot(method: &str) -> bool {
                 | "agents.composerAnalyze"
                 | "agents.composerSuggest"
                 | "agents.composerReconcile"
+                | "plugins.searchProviders.decode"
                 | "workspace.search"
                 | "workspace.searchEverywhere"
                 | "workspace.searchPresentation"

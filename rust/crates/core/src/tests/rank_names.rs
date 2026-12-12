@@ -119,3 +119,31 @@ fn symbol_query_splits_qualified_names() {
         );
     }
 }
+
+#[test]
+fn plugin_search_providers_decode_matches_the_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/search/plugin-search-providers-v1.json"
+    ))
+    .expect("plugin search providers fixture should be JSON");
+    for case in fixture["cases"].as_array().unwrap() {
+        let response = execute_command("plugins.searchProviders.decode", case["request"].clone());
+        assert_eq!(response["ok"], true, "{}: {response}", case["id"]);
+        let ids: Vec<Value> = response["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].clone())
+            .collect();
+        assert_eq!(Value::Array(ids), case["expectedIds"], "{}", case["id"]);
+    }
+    for case in fixture["invalidRequests"].as_array().unwrap() {
+        let response = execute_command("plugins.searchProviders.decode", case["request"].clone());
+        assert_eq!(response["ok"], false, "{}: {response}", case["id"]);
+        assert_eq!(
+            response["error"]["code"], "invalid_request",
+            "{}",
+            case["id"]
+        );
+    }
+}

@@ -8250,6 +8250,7 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | `workspace/copy` | `workspace.files.write` | `resource,target` | `{resource}` of the copy; never overwrites |
 | `workspace/trash` | `workspace.files.write` | `resource` | `null` after moving it to the system trash |
 | `workspace/findText` | `workspace.search` | root `resource,pattern,fileMask?,caseSensitive?,wholeWords?,regularExpression?,cursor?,limit?` | same envelope, matches `{resource,line,preview,range:null}`; the upstream search owner currently reports lines, not exact match spans |
+| `workspace/registerSearchProvider` | `workspace.searchProviders` | `id,title,function,icon?,includeInAll?` | `{subscriptionID}`; registers a custom Search Everywhere provider for the workspace context (local only; see below) |
 | `editor/open`, `editor/reveal` | `editor.open` | `resource,activation?` (`select` or `background`), `range?,tab?` (`regular` only) | document identity/version and state, `wasAlreadyOpen,windowIsForeground,appliedSelection` |
 | `preview/openHTML`, `preview/openMarkdown` | `preview.open` | `resource` or inline `id,title,text`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation`; see [Workflow host methods](#workflow-host-methods) |
 | `browser/openExternal` | `browser.open` | exactly one of HTTP(S) `url` or HTML `resource`; `unsaved?` (`openSavedFile` or `requireSaved`) for a resource | `{opened:true,source:"web"|"disk",hasUnsavedChanges?}` |
@@ -8283,6 +8284,60 @@ most 4096 UTF-8 bytes, uses `/`, and has no empty, `.` or `..` component,
 backslash, absolute prefix or NUL. On Windows, reserved device names, alternate
 data streams, trailing dots/spaces and other non-storable names are refused.
 `path:""` names the root for `readDirectory` and `stat`, but not `readFile`.
+
+#### Custom search providers (`workspace/registerSearchProvider`, API-08)
+
+A plugin backend with permission `workspace.searchProviders` (requires `backend`)
+may register up to 8 custom Search Everywhere providers per workspace context via
+`lithe/host/workspace/registerSearchProvider`:
+
+- `context`: workspace context reference (`{contextID,generation}`). Remote
+  contexts are currently rejected with `plugin.host.authorityUnsupported` (-32017).
+- `id`: registration ID (1–128 ASCII letters, digits, `.`, `_`, `:` or `-`),
+  unique per `(plugin, context)`. Duplicate IDs fail with
+  `plugin.host.preconditionFailed` (-32012); exceeding 8 registrations fails with
+  `plugin.host.limitExceeded` (-32013).
+- `title`: non-empty display name of at most 64 UTF-8 bytes without control
+  characters, localized by the plugin for the host UI locale.
+- `function`: a function ID registered on the calling backend session (otherwise
+  `plugin.host.preconditionFailed`).
+- `icon` (optional): one of the host icon IDs (`search`, `plugin`, `database`,
+  `services`, `terminal`, `run`, `debug`, `settings`, `git`, `problems`,
+  `tool-window`); omitted defaults to `search`.
+- `includeInAll` (optional boolean, default `true`): whether items also merge into
+  the `All` tab of Search Everywhere (toggleable in `All`'s filter).
+
+Registration returns `{subscriptionID}`. Disposing the subscription via
+`lithe/host/subscriptions/dispose`, ending the backend session, or closing/replacing
+the workspace context removes the provider.
+
+When the user searches in Search Everywhere (on `All` with the provider enabled or
+on the provider's tab), the host invokes `function` via `lithe/function/invoke`
+with `{query, limit, locale}` under a host-owned timeout (1500 ms) and cancels the
+call when the query changes or Search Everywhere closes. The function answers
+`{items: [...]}` (at most 100 items), where each item has:
+
+- `id`: non-empty opaque ID (≤ 256 UTF-8 bytes, no control characters; duplicates
+  keep the first occurrence).
+- `title`: non-empty primary display label (≤ 256 UTF-8 bytes, no control characters).
+- `subtitle` (optional): secondary context (≤ 512 UTF-8 bytes, no control characters).
+- `badge` (optional): short prefix badge (≤ 24 UTF-8 bytes, no control characters).
+- `target`: either
+  - `{kind:"file", path, line?, column?}` where `path` is a `/`-separated
+    workspace-relative path (≤ 1024 bytes, no leading/trailing `/`, `\`, `:`, `.`,
+    `..`, or control characters) and `line`/`column` are 1-based positive integers
+    (`column` requires `line`); or
+  - `{kind:"function", function, data?}` naming a function on the same plugin
+    session with optional opaque JSON `data` (≤ 16 KiB serialized), invoked by the
+    host via an opaque key with `{itemID, data}` when the user activates the item.
+
+Core (`plugins.searchProviders.decode`) validates the answer, computes deterministic
+matching degrees and UTF-16 `nameMatchRanges` against `query` using the shared
+Search Everywhere matcher (keeping provider semantic matches below lexical hits),
+and truncates to `limit`. Timeouts, errors, stale answers, and malformed replies
+are dropped from the UI and recorded at the host boundary. No new protocol version
+or error codes are introduced; backends check `lithe/host/getCapabilities` before
+calling, and older hosts return `plugin.host.unavailable` (-32601).
 Unknown top-level or resource fields return `unsupportedOption`; malformed
 paths, cursors and bounds return `invalidParams`. Missing roots/entries return
 `notFound`, filesystem access failures and attempted link traversal return

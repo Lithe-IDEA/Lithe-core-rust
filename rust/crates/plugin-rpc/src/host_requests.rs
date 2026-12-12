@@ -101,6 +101,9 @@ pub(crate) enum HostParams {
     WorkspaceFindFiles,
     /// A bounded text search at the workspace root (plan API-08).
     WorkspaceFindText,
+    /// `{ context, id, title, function, icon?, includeInAll? }`: registers a
+    /// custom Search Everywhere provider for a workspace context (plan API-08).
+    WorkspaceSearchProvider,
     /// Strict, bounded interactive, presentation and managed-network requests.
     Workflow,
     /// Any object whose `context`, when present, is a well-formed
@@ -461,6 +464,12 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: "workspace",
         permission: Some("workspace.search"),
         params: HostParams::WorkspaceFindText,
+    },
+    HostMethod {
+        method: WORKSPACE_REGISTER_SEARCH_PROVIDER,
+        service: HOST_SERVICE_WORKSPACE,
+        permission: Some(PERMISSION_WORKSPACE_SEARCH_PROVIDERS),
+        params: HostParams::WorkspaceSearchProvider,
     },
     // Plan API-11: file changes the host makes on the backend's behalf. The
     // host never overwrites a file, saves an open document before it moves

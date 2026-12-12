@@ -873,6 +873,20 @@ impl Workspace {
             .scoped(methods::WORKSPACE_SET_DIRECTORY_MARKS, context, params)
     }
 
+    /// Registers a custom Search Everywhere provider (`id, title, function, icon?, includeInAll?`)
+    /// backed by one of this session's functions. Disposing the subscription unregisters it.
+    /// Permission `workspace.searchProviders`.
+    pub fn register_search_provider(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host.subscribe(
+            methods::WORKSPACE_REGISTER_SEARCH_PROVIDER,
+            with_context(context, params)?,
+        )
+    }
+
     /// `{ revision, contexts }`.
     pub fn list_contexts(&self) -> Result<Value, SdkError> {
         self.host
