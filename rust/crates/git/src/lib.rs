@@ -205,9 +205,13 @@ const INTERNAL_REF_PREFIX: &str = "refs/lithe/";
 /// displayed `date` keeps its `%Y/%m/%d %H:%M` shape.
 const GIT_COMMIT_DATE_ARGUMENT: &str = "--date=format:%Y/%m/%d %H:%M %z";
 
-const DEFAULT_REPOSITORY_SCAN_MAX_DIRECTORIES: usize = usize::MAX;
+/// Default directory-visit budget for `workspace.repositories` when a caller
+/// omits `maxDirectories`, preventing unbounded scans across massive trees.
+const DEFAULT_REPOSITORY_SCAN_MAX_DIRECTORIES: usize = 4_096;
 
-const DEFAULT_REPOSITORY_SCAN_MAX_DEPTH: usize = usize::MAX;
+/// Default traversal depth below the workspace root for `workspace.repositories`
+/// when a caller omits `maxDepth`.
+const DEFAULT_REPOSITORY_SCAN_MAX_DEPTH: usize = 16;
 
 const FULL_FILE_CONTEXT_LINES: usize = 1_073_741_823;
 

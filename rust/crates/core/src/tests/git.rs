@@ -656,6 +656,21 @@ fn workspace_repositories_discovers_multiple_child_repositories() {
         .status
         .success());
 
+    let first_json = serde_json::json!({
+        "path": reported_repository_path(&first),
+        "id": "service-a", "name": "service-a", "role": "nested"
+    });
+    let second_json = serde_json::json!({
+        "path": reported_repository_path(&second),
+        "id": "service-b", "name": "service-b", "role": "nested"
+    });
+    let nested_id = format!("service-a/vendor{}", "/d".repeat(40));
+    let nested_json = serde_json::json!({
+        "path": reported_repository_path(&nested),
+        "id": nested_id, "name": nested_id, "role": "nested"
+    });
+
+    // Default bounded scan stops at the default depth limit (16) and reports truncation.
     let request = serde_json::json!({
         "id": "workspace-repositories",
         "command": "workspace.repositories",
@@ -667,25 +682,37 @@ fn workspace_repositories_discovers_multiple_child_repositories() {
     .expect("workspace repositories response should be JSON");
 
     assert_eq!(response["ok"], true, "{response:?}");
-    // The opened folder is no repository itself, so every entry is nested and keyed
-    // by its path below the folder.
-    let nested_id = format!("service-a/vendor{}", "/d".repeat(40));
+    assert_eq!(response["data"]["truncated"], true, "{response:?}");
+    assert_eq!(response["data"]["maxDepth"], 16, "{response:?}");
+    assert_eq!(response["data"]["maxDirectories"], 4096, "{response:?}");
     assert_eq!(
         response["data"]["repositories"],
-        serde_json::json!([
-            {
-                "path": reported_repository_path(&first),
-                "id": "service-a", "name": "service-a", "role": "nested"
-            },
-            {
-                "path": reported_repository_path(&second),
-                "id": "service-b", "name": "service-b", "role": "nested"
-            },
-            {
-                "path": reported_repository_path(&nested),
-                "id": nested_id, "name": nested_id, "role": "nested"
-            }
-        ])
+        serde_json::json!([first_json, second_json])
+    );
+
+    // Explicit maxDepth allows discovering deep nested worktree markers below dependency folders.
+    let deep_request = serde_json::json!({
+        "id": "workspace-repositories-deep",
+        "command": "workspace.repositories",
+        "payload": {"root": root, "maxDepth": 64}
+    });
+    let deep_response: Value = serde_json::from_str(&execute_json(
+        &serde_json::to_string(&deep_request)
+            .expect("workspace repositories request should encode"),
+    ))
+    .expect("workspace repositories response should be JSON");
+
+    assert_eq!(deep_response["ok"], true, "{deep_response:?}");
+    assert_eq!(
+        deep_response["data"]["truncated"], false,
+        "{deep_response:?}"
+    );
+    assert_eq!(deep_response["data"]["maxDepth"], 64, "{deep_response:?}");
+    // The opened folder is no repository itself, so every entry is nested and keyed
+    // by its path below the folder.
+    assert_eq!(
+        deep_response["data"]["repositories"],
+        serde_json::json!([first_json, second_json, nested_json])
     );
 
     fs::remove_dir_all(root).expect("temporary workspace should be removable");

@@ -8,10 +8,10 @@ use super::*;
 pub struct WorkspaceRepositoriesRequest {
     /// Absolute workspace root directory to scan.
     pub root: String,
-    /// Optional traversal budget; defaults to all eligible directories below the workspace.
+    /// Optional traversal budget; defaults to `DEFAULT_REPOSITORY_SCAN_MAX_DIRECTORIES`.
     #[serde(default = "default_repository_scan_max_directories")]
     pub max_directories: usize,
-    /// Optional traversal depth; defaults to the complete eligible workspace tree.
+    /// Optional traversal depth; defaults to `DEFAULT_REPOSITORY_SCAN_MAX_DEPTH`.
     #[serde(default = "default_repository_scan_max_depth")]
     pub max_depth: usize,
     /// Workspace-relative directories (or path prefixes) to exclude from nested discovery.

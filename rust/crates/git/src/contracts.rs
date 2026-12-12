@@ -39,6 +39,13 @@ pub enum WorkspaceRepositoryRole {
 /// Deterministically ordered Git repositories discovered below a workspace root.
 pub struct WorkspaceRepositoriesResponse {
     pub(crate) repositories: Vec<WorkspaceRepositoryResponse>,
+    /// True when traversal stopped at `maxDirectories` or `maxDepth` while
+    /// eligible directories remained unexplored.
+    pub(crate) truncated: bool,
+    /// Effective directory-visit budget applied to this scan.
+    pub(crate) max_directories: usize,
+    /// Effective traversal depth limit applied to this scan.
+    pub(crate) max_depth: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -8,24 +8,103 @@ use lithe_platform::paths::{
     simplify_verbatim_path, slash_separated, slash_separated_path,
 };
 use lithe_platform::Platform;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
-/// Directory queued for repository discovery at one BFS depth.
+/// Maximum `.gitignore` or `info/exclude` file size read for conservative
+/// pre-pruning; larger files still use Git's `check-ignore --stdin -z`.
+const MAX_IGNORE_PREPRUNE_BYTES: u64 = 1 << 20;
+
+/// Persistent stack of ignore lists from an active repository's `info/exclude`
+/// and `.gitignore` files, ordered from deepest directory outward.
+struct IgnoreLayer {
+    list: gix_ignore::glob::search::pattern::List<gix_ignore::search::Ignore>,
+    parent: Option<Rc<IgnoreLayer>>,
+}
+
+impl IgnoreLayer {
+    fn from_file(
+        path: &Path,
+        repo_root: Option<&Path>,
+        parent: Option<Rc<IgnoreLayer>>,
+    ) -> Result<Option<Rc<IgnoreLayer>>, CoreError> {
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if fs::is_transport_failure(&error) => return Err(CoreError::from(error)),
+            Err(_) => return Ok(parent),
+        };
+        if !metadata.is_file() || metadata.len() > MAX_IGNORE_PREPRUNE_BYTES {
+            return Ok(parent);
+        }
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if fs::is_transport_failure(&error) => return Err(CoreError::from(error)),
+            Err(_) => return Ok(parent),
+        };
+        let Ok(list) =
+            gix_ignore::glob::search::pattern::List::<gix_ignore::search::Ignore>::from_bytes(
+                &bytes,
+                path.to_path_buf(),
+                repo_root,
+                gix_ignore::search::Ignore::default(),
+            )
+        else {
+            return Ok(parent);
+        };
+        if list.patterns.is_empty() {
+            return Ok(parent);
+        }
+        Ok(Some(Rc::new(Self { list, parent })))
+    }
+}
+
+/// Directory queued for BFS traversal during repository discovery.
 struct ScanDirectory {
+    node_index: Option<usize>,
     path: PathBuf,
     relative_workspace: String,
     active_repo: Option<PathBuf>,
     repo_prefix: String,
+    depth: usize,
+    ignore_layer: Option<Rc<IgnoreLayer>>,
 }
 
-/// Visible child directory awaiting exclusion and `.gitignore` filtering.
-struct CandidateDirectory {
+/// Candidate directory discovered below the workspace root awaiting batched
+/// `git check-ignore --stdin -z` verification across all walked levels.
+struct CandidateNode {
     path: PathBuf,
-    name: String,
     relative_workspace: String,
     active_repo: Option<PathBuf>,
     repo_pathspec: String,
     in_worktree_container: bool,
+    depth: usize,
+    parent: Option<usize>,
+    ignore_layer: Option<Rc<IgnoreLayer>>,
+    tentatively_pruned: bool,
+    manually_excluded: bool,
+    included_or_ancestor: bool,
+    is_worktree_container: bool,
+    pruned: bool,
+}
+
+/// Discovered `.git` root bound to its tree node so ancestor pruning also drops it.
+struct CandidateRepository {
+    path: PathBuf,
+    node_index: Option<usize>,
+}
+
+/// Directory stopped by `max_depth` or `max_directories` without being opened,
+/// verified in the same ignore batch so `truncated` only fires for eligible trees.
+struct StoppedCandidate {
+    path: PathBuf,
+    relative_workspace: String,
+    active_repo: Option<PathBuf>,
+    repo_pathspec: String,
+    in_worktree_container: bool,
+    parent_node: Option<usize>,
+    manually_excluded: bool,
+    included_or_ancestor: bool,
+    is_worktree_container: bool,
 }
 
 /// Discovers Git repositories for an opened workspace using shared traversal rules.
@@ -63,25 +142,52 @@ pub fn workspace_repositories(
             }
         })
         .unwrap_or_default();
+    let initial_ignore_layer = if respect_git_ignore {
+        if let Some(repo) = &initial_active_repo {
+            load_initial_ignore_layer(repo, &workspace_root)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
-    let mut frontier = vec![ScanDirectory {
-        path: workspace_root.clone(),
-        relative_workspace: String::new(),
-        active_repo: initial_active_repo,
-        repo_prefix: initial_repo_prefix,
-    }];
-    let mut depth = 0usize;
+    let mut nodes: Vec<CandidateNode> = Vec::new();
+    let mut candidate_repositories: Vec<CandidateRepository> = Vec::new();
     let mut visited_directories = HashSet::new();
     let mut tracked_submodules_cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
     // Read once per scan: a plugin enabled during the scan applies from the next one.
     let hidden_directories = lithe_core_rules::visibility::default_hidden_directories();
+    let mut truncated = false;
+    let mut resume_frontier = VecDeque::from([ScanDirectory {
+        node_index: None,
+        path: workspace_root.clone(),
+        relative_workspace: String::new(),
+        active_repo: initial_active_repo,
+        repo_prefix: initial_repo_prefix,
+        depth: 0,
+        ignore_layer: initial_ignore_layer,
+    }]);
+    let mut processed_node_count = 0usize;
 
-    while !frontier.is_empty() {
-        let mut candidates = Vec::new();
-        for scan_dir in frontier {
+    while !resume_frontier.is_empty() {
+        let mut frontier = std::mem::take(&mut resume_frontier);
+        let mut budget_stopped_nodes: Vec<usize> = Vec::new();
+        let mut depth_stopped_candidates: Vec<StoppedCandidate> = Vec::new();
+
+        while let Some(scan_dir) = frontier.pop_front() {
             lithe_protocol::cancellation::check()?;
             if visited_directories.len() >= max_directories {
-                candidates.clear();
+                match scan_dir.node_index {
+                    None => truncated = true,
+                    Some(idx) => budget_stopped_nodes.push(idx),
+                }
+                for remaining in frontier.drain(..) {
+                    match remaining.node_index {
+                        None => truncated = true,
+                        Some(idx) => budget_stopped_nodes.push(idx),
+                    }
+                }
                 break;
             }
 
@@ -100,6 +206,7 @@ pub fn workspace_repositories(
             let entries = fs::read_dir(&canonical_directory).map_err(repository_scan_error)?;
             let mut child_directories = Vec::new();
             let mut opens_as_repository = false;
+            let mut has_gitignore = false;
             for entry in entries {
                 lithe_protocol::cancellation::check()?;
                 let entry = entry.map_err(repository_scan_error)?;
@@ -108,9 +215,16 @@ pub fn workspace_repositories(
                     // Only openable repositories join the workspace list; a dangling gitfile
                     // entry must not poison status and reference loads for sibling roots.
                     if git_entry_opens_as_repository(&entry.path()) {
-                        discovered_repositories.insert(canonical_directory.clone());
+                        candidate_repositories.push(CandidateRepository {
+                            path: canonical_directory.clone(),
+                            node_index: scan_dir.node_index,
+                        });
                         opens_as_repository = true;
                     }
+                    continue;
+                }
+                if name == ".gitignore" {
+                    has_gitignore = true;
                     continue;
                 }
                 if !repository_scan_directory_is_visible(&name, &hidden_directories) {
@@ -121,7 +235,7 @@ pub fn workspace_repositories(
                     child_directories.push((entry.path(), name));
                 }
             }
-            if depth >= max_depth {
+            if child_directories.is_empty() {
                 continue;
             }
             child_directories.sort_by(|(left, _), (right, _)| {
@@ -131,16 +245,36 @@ pub fn workspace_repositories(
             });
 
             // A discovered nested repository owns its own `.gitignore` and submodules.
-            let (child_active_repo, child_repo_prefix) = if opens_as_repository {
-                (Some(canonical_directory.clone()), String::new())
+            let (child_active_repo, child_repo_prefix, base_ignore_layer) = if opens_as_repository {
+                let layer = if respect_git_ignore {
+                    load_repo_exclude_layer(&canonical_directory)?
+                } else {
+                    None
+                };
+                (Some(canonical_directory.clone()), String::new(), layer)
             } else {
-                (scan_dir.active_repo, scan_dir.repo_prefix)
+                (
+                    scan_dir.active_repo,
+                    scan_dir.repo_prefix,
+                    scan_dir.ignore_layer,
+                )
             };
+            let child_ignore_layer =
+                if respect_git_ignore && has_gitignore && child_active_repo.is_some() {
+                    IgnoreLayer::from_file(
+                        &canonical_directory.join(".gitignore"),
+                        child_active_repo.as_deref(),
+                        base_ignore_layer,
+                    )?
+                } else {
+                    base_ignore_layer
+                };
             let in_worktree_container = scan_dir
                 .relative_workspace
                 .rsplit('/')
                 .next()
                 .is_some_and(is_worktree_container_name);
+
             for (child_path, name) in child_directories {
                 let relative_workspace = if scan_dir.relative_workspace.is_empty() {
                     name.clone()
@@ -148,33 +282,214 @@ pub fn workspace_repositories(
                     format!("{}/{}", scan_dir.relative_workspace, name)
                 };
                 let repo_pathspec = format!("{child_repo_prefix}{name}");
-                candidates.push(CandidateDirectory {
-                    path: child_path,
-                    name,
-                    relative_workspace,
+                let manually_excluded =
+                    is_directory_excluded(&relative_workspace, &excluded_directories, platform);
+                let included_or_ancestor = is_directory_included_or_ancestor(
+                    &relative_workspace,
+                    &included_directories,
+                    platform,
+                );
+                let is_worktree_container = is_worktree_container_name(&name);
+
+                if scan_dir.depth >= max_depth {
+                    if manually_excluded {
+                        let keep_for_submodule = if let Some(active_repo) = &child_active_repo {
+                            let submodules = load_tracked_submodules(
+                                active_repo,
+                                &workspace_root,
+                                &mut tracked_submodules_cache,
+                                platform,
+                            )?;
+                            is_or_leads_to_submodule(&relative_workspace, submodules, platform)
+                        } else {
+                            false
+                        };
+                        if !keep_for_submodule {
+                            continue;
+                        }
+                    }
+                    depth_stopped_candidates.push(StoppedCandidate {
+                        path: child_path,
+                        relative_workspace,
+                        active_repo: child_active_repo.clone(),
+                        repo_pathspec,
+                        in_worktree_container,
+                        parent_node: scan_dir.node_index,
+                        manually_excluded,
+                        included_or_ancestor,
+                        is_worktree_container,
+                    });
+                    continue;
+                }
+
+                if manually_excluded {
+                    let keep_for_submodule = if let Some(active_repo) = &child_active_repo {
+                        let submodules = load_tracked_submodules(
+                            active_repo,
+                            &workspace_root,
+                            &mut tracked_submodules_cache,
+                            platform,
+                        )?;
+                        is_or_leads_to_submodule(&relative_workspace, submodules, platform)
+                    } else {
+                        false
+                    };
+                    if !keep_for_submodule {
+                        continue;
+                    }
+                }
+
+                let check_ignore = respect_git_ignore
+                    && !manually_excluded
+                    && child_active_repo.is_some()
+                    && !is_worktree_container
+                    && !included_or_ancestor;
+                // Conservative pre-pruning skips walking huge `.gitignore`-d trees such as
+                // `target/` or `node_modules/` while still verifying the boundary directory
+                // in the single batched `git check-ignore --stdin -z` call below.
+                let tentatively_pruned = check_ignore
+                    && is_conservatively_ignored(child_ignore_layer.as_ref(), &repo_pathspec)
+                    && !(in_worktree_container
+                        && git_entry_opens_as_repository(&child_path.join(".git")));
+
+                let node_index = nodes.len();
+                nodes.push(CandidateNode {
+                    path: child_path.clone(),
+                    relative_workspace: relative_workspace.clone(),
                     active_repo: child_active_repo.clone(),
-                    repo_pathspec,
+                    repo_pathspec: repo_pathspec.clone(),
                     in_worktree_container,
+                    depth: scan_dir.depth + 1,
+                    parent: scan_dir.node_index,
+                    ignore_layer: child_ignore_layer.clone(),
+                    tentatively_pruned,
+                    manually_excluded,
+                    included_or_ancestor,
+                    is_worktree_container,
+                    pruned: false,
                 });
+
+                if !tentatively_pruned {
+                    frontier.push_back(ScanDirectory {
+                        node_index: Some(node_index),
+                        path: child_path,
+                        relative_workspace,
+                        active_repo: child_active_repo.clone(),
+                        repo_prefix: format!("{repo_pathspec}/"),
+                        depth: scan_dir.depth + 1,
+                        ignore_layer: child_ignore_layer.clone(),
+                    });
+                }
             }
         }
 
-        if candidates.is_empty()
-            || depth >= max_depth
-            || visited_directories.len() >= max_directories
-        {
+        let ignored_by_repo = batch_check_ignored_directories(
+            &nodes[processed_node_count..],
+            &depth_stopped_candidates,
+            respect_git_ignore,
+        )?;
+
+        for index in processed_node_count..nodes.len() {
+            lithe_protocol::cancellation::check()?;
+            if let Some(parent_idx) = nodes[index].parent {
+                if nodes[parent_idx].pruned {
+                    nodes[index].pruned = true;
+                    continue;
+                }
+            }
+
+            let node = &nodes[index];
+            let git_ignored = !node.manually_excluded
+                && respect_git_ignore
+                && !node.is_worktree_container
+                && !node.included_or_ancestor
+                && node.active_repo.as_ref().is_some_and(|repo| {
+                    ignored_by_repo
+                        .get(repo)
+                        .is_some_and(|ignored| ignored.contains(&node.repo_pathspec))
+                });
+            // Linked worktrees placed inside `.worktree`/`.worktrees` often match an
+            // ignore pattern for that container; keep openable linked worktree checkouts.
+            let keep_linked_worktree = git_ignored
+                && node.in_worktree_container
+                && git_entry_opens_as_repository(&node.path.join(".git"));
+
+            if git_ignored && !keep_linked_worktree {
+                let keep_for_submodule = if let Some(active_repo) = &node.active_repo {
+                    let submodules = load_tracked_submodules(
+                        active_repo,
+                        &workspace_root,
+                        &mut tracked_submodules_cache,
+                        platform,
+                    )?;
+                    is_or_leads_to_submodule(&node.relative_workspace, submodules, platform)
+                } else {
+                    false
+                };
+                if !keep_for_submodule {
+                    nodes[index].pruned = true;
+                    continue;
+                }
+            }
+
+            if nodes[index].tentatively_pruned {
+                let node = &mut nodes[index];
+                node.tentatively_pruned = false;
+                resume_frontier.push_back(ScanDirectory {
+                    node_index: Some(index),
+                    path: node.path.clone(),
+                    relative_workspace: node.relative_workspace.clone(),
+                    active_repo: node.active_repo.clone(),
+                    repo_prefix: format!("{}/", node.repo_pathspec),
+                    depth: node.depth,
+                    ignore_layer: node.ignore_layer.clone(),
+                });
+            }
+        }
+        processed_node_count = nodes.len();
+
+        if !truncated {
+            for idx in budget_stopped_nodes {
+                if !nodes[idx].pruned {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+        if !truncated {
+            for stopped in &depth_stopped_candidates {
+                if stopped
+                    .parent_node
+                    .is_some_and(|parent_idx| nodes[parent_idx].pruned)
+                {
+                    continue;
+                }
+                if stopped_candidate_is_eligible(
+                    stopped,
+                    &workspace_root,
+                    respect_git_ignore,
+                    &ignored_by_repo,
+                    &mut tracked_submodules_cache,
+                    platform,
+                )? {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+        if !resume_frontier.is_empty() && visited_directories.len() >= max_directories {
+            truncated = true;
             break;
         }
-        frontier = filter_candidate_directories(
-            candidates,
-            &workspace_root,
-            &excluded_directories,
-            &included_directories,
-            respect_git_ignore,
-            &mut tracked_submodules_cache,
-            platform,
-        )?;
-        depth += 1;
+    }
+
+    for candidate in candidate_repositories {
+        if candidate
+            .node_index
+            .is_none_or(|node_index| !nodes[node_index].pruned)
+        {
+            discovered_repositories.insert(candidate.path);
+        }
     }
 
     let mut repositories = discovered_repositories
@@ -193,112 +508,192 @@ pub fn workspace_repositories(
                 workspace_repository_entry(&path, &workspace_root, containing_repository.as_ref())
             })
             .collect(),
+        truncated,
+        max_directories,
+        max_depth,
     })
 }
 
-fn filter_candidate_directories(
-    candidates: Vec<CandidateDirectory>,
+fn load_repo_exclude_layer(repo_root: &Path) -> Result<Option<Rc<IgnoreLayer>>, CoreError> {
+    let git_entry = repo_root.join(".git");
+    let gitdir = if fs::is_dir(&git_entry).unwrap_or(false) {
+        Some(git_entry)
+    } else {
+        match fs::read_to_string(&git_entry) {
+            Ok(contents) => resolve_gitfile_gitdir(&git_entry, &contents).map(|dir| {
+                let commondir_path = dir.join("commondir");
+                if let Ok(common) = fs::read_to_string(&commondir_path) {
+                    if let Some(target) = common
+                        .lines()
+                        .next()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                    {
+                        let target_path = Path::new(target);
+                        if target_path.is_absolute() {
+                            return target_path.to_path_buf();
+                        }
+                        return dir.join(target_path);
+                    }
+                }
+                dir
+            }),
+            Err(error) if fs::is_transport_failure(&error) => return Err(CoreError::from(error)),
+            Err(_) => None,
+        }
+    };
+    if let Some(gitdir) = gitdir {
+        IgnoreLayer::from_file(&gitdir.join("info").join("exclude"), None, None)
+    } else {
+        Ok(None)
+    }
+}
+
+fn load_initial_ignore_layer(
+    repo_root: &Path,
     workspace_root: &Path,
-    excluded_directories: &[String],
-    included_directories: &[String],
+) -> Result<Option<Rc<IgnoreLayer>>, CoreError> {
+    let mut layer = load_repo_exclude_layer(repo_root)?;
+    if let Ok(relative) = workspace_root.strip_prefix(repo_root) {
+        let mut cursor = repo_root.to_path_buf();
+        let mut ancestors = Vec::new();
+        for component in relative.components() {
+            ancestors.push(cursor.clone());
+            cursor.push(component);
+        }
+        for ancestor in ancestors {
+            layer = IgnoreLayer::from_file(&ancestor.join(".gitignore"), Some(repo_root), layer)?;
+        }
+    }
+    Ok(layer)
+}
+
+fn is_conservatively_ignored(layer: Option<&Rc<IgnoreLayer>>, repo_pathspec: &str) -> bool {
+    let Some(mut current) = layer else {
+        return false;
+    };
+    let bytes = repo_pathspec.as_bytes();
+    let basename_pos = bytes
+        .iter()
+        .rposition(|&byte| byte == b'/')
+        .map(|pos| pos + 1);
+    loop {
+        if let Some(matched) = gix_ignore::search::pattern_matching_relative_path(
+            &current.list,
+            bytes.into(),
+            basename_pos,
+            Some(true),
+            gix_ignore::glob::pattern::Case::Sensitive,
+        ) {
+            return !matched.pattern.is_negative();
+        }
+        let Some(parent) = current.parent.as_ref() else {
+            return false;
+        };
+        current = parent;
+    }
+}
+
+fn batch_check_ignored_directories(
+    nodes: &[CandidateNode],
+    stopped_candidates: &[StoppedCandidate],
     respect_git_ignore: bool,
-    tracked_submodules_cache: &mut HashMap<PathBuf, Vec<String>>,
-    platform: Platform,
-) -> Result<Vec<ScanDirectory>, CoreError> {
-    let mut git_ignore_groups: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for candidate in &candidates {
+) -> Result<HashMap<PathBuf, HashSet<String>>, CoreError> {
+    let mut ignored_by_repo: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    if !respect_git_ignore {
+        return Ok(ignored_by_repo);
+    }
+
+    let mut groups: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    let mut seen_per_repo: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    let mut push_candidate = |repo: &PathBuf, pathspec: &str| {
+        let seen = seen_per_repo.entry(repo.clone()).or_default();
+        if seen.insert(pathspec.to_string()) {
+            groups
+                .entry(repo.clone())
+                .or_default()
+                .push(pathspec.to_string());
+        }
+    };
+
+    for node in nodes {
         lithe_protocol::cancellation::check()?;
-        if !respect_git_ignore {
+        if node.manually_excluded || node.is_worktree_container || node.included_or_ancestor {
             continue;
         }
-        let Some(active_repo) = &candidate.active_repo else {
-            continue;
-        };
-        if is_worktree_container_name(&candidate.name)
-            || is_directory_excluded(
-                &candidate.relative_workspace,
-                excluded_directories,
-                platform,
-            )
-            || is_directory_included_or_ancestor(
-                &candidate.relative_workspace,
-                included_directories,
-                platform,
-            )
+        if let Some(active_repo) = &node.active_repo {
+            push_candidate(active_repo, &node.repo_pathspec);
+        }
+    }
+    for stopped in stopped_candidates {
+        lithe_protocol::cancellation::check()?;
+        if stopped.manually_excluded
+            || stopped.is_worktree_container
+            || stopped.included_or_ancestor
         {
             continue;
         }
-        git_ignore_groups
-            .entry(active_repo.clone())
-            .or_default()
-            .push(candidate.repo_pathspec.clone());
+        if let Some(active_repo) = &stopped.active_repo {
+            push_candidate(active_repo, &stopped.repo_pathspec);
+        }
     }
 
-    let mut ignored_by_repo: HashMap<PathBuf, HashSet<String>> = HashMap::new();
-    let mut repos: Vec<PathBuf> = git_ignore_groups.keys().cloned().collect();
-    repos.sort();
+    let mut repos: Vec<PathBuf> = groups.keys().cloned().collect();
+    repos.sort_by(|left, right| {
+        left.components()
+            .count()
+            .cmp(&right.components().count())
+            .then_with(|| left.cmp(right))
+    });
     for repo in repos {
         lithe_protocol::cancellation::check()?;
-        if let Some(pathspecs) = git_ignore_groups.get(&repo) {
+        if let Some(pathspecs) = groups.get(&repo) {
             if let Some(ignored) = ignored_paths(&repo, pathspecs)? {
                 ignored_by_repo.insert(repo, ignored);
             }
         }
     }
+    Ok(ignored_by_repo)
+}
 
-    let mut next_frontier = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
-        lithe_protocol::cancellation::check()?;
-        let manually_excluded = is_directory_excluded(
-            &candidate.relative_workspace,
-            excluded_directories,
-            platform,
-        );
-        let git_ignored = !manually_excluded
-            && respect_git_ignore
-            && !is_worktree_container_name(&candidate.name)
-            && !is_directory_included_or_ancestor(
-                &candidate.relative_workspace,
-                included_directories,
-                platform,
-            )
-            && candidate.active_repo.as_ref().is_some_and(|repo| {
-                ignored_by_repo
-                    .get(repo)
-                    .is_some_and(|ignored| ignored.contains(&candidate.repo_pathspec))
-            });
-        // Linked worktrees placed inside `.worktree`/`.worktrees` often match an
-        // ignore pattern for that container; keep openable linked worktree checkouts.
-        let keep_linked_worktree = git_ignored
-            && candidate.in_worktree_container
-            && git_entry_opens_as_repository(&candidate.path.join(".git"));
-
-        if (manually_excluded || git_ignored) && !keep_linked_worktree {
-            let keep_for_submodule = if let Some(active_repo) = &candidate.active_repo {
-                let submodules = load_tracked_submodules(
-                    active_repo,
-                    workspace_root,
-                    tracked_submodules_cache,
-                    platform,
-                )?;
-                is_or_leads_to_submodule(&candidate.relative_workspace, submodules, platform)
-            } else {
-                false
-            };
-            if !keep_for_submodule {
-                continue;
-            }
-        }
-
-        next_frontier.push(ScanDirectory {
-            path: candidate.path,
-            relative_workspace: candidate.relative_workspace,
-            active_repo: candidate.active_repo,
-            repo_prefix: format!("{}/", candidate.repo_pathspec),
+fn stopped_candidate_is_eligible(
+    stopped: &StoppedCandidate,
+    workspace_root: &Path,
+    respect_git_ignore: bool,
+    ignored_by_repo: &HashMap<PathBuf, HashSet<String>>,
+    tracked_submodules_cache: &mut HashMap<PathBuf, Vec<String>>,
+    platform: Platform,
+) -> Result<bool, CoreError> {
+    let git_ignored = !stopped.manually_excluded
+        && respect_git_ignore
+        && !stopped.is_worktree_container
+        && !stopped.included_or_ancestor
+        && stopped.active_repo.as_ref().is_some_and(|repo| {
+            ignored_by_repo
+                .get(repo)
+                .is_some_and(|ignored| ignored.contains(&stopped.repo_pathspec))
         });
-    }
+    let keep_linked_worktree = git_ignored
+        && stopped.in_worktree_container
+        && git_entry_opens_as_repository(&stopped.path.join(".git"));
 
-    Ok(next_frontier)
+    if (stopped.manually_excluded || git_ignored) && !keep_linked_worktree {
+        let Some(active_repo) = &stopped.active_repo else {
+            return Ok(false);
+        };
+        let submodules = load_tracked_submodules(
+            active_repo,
+            workspace_root,
+            tracked_submodules_cache,
+            platform,
+        )?;
+        return Ok(is_or_leads_to_submodule(
+            &stopped.relative_workspace,
+            submodules,
+            platform,
+        ));
+    }
+    Ok(true)
 }
 
 fn normalize_relative_directories(
@@ -1079,5 +1474,330 @@ mod tests {
             &submodules,
             Platform::Windows
         ));
+    }
+
+    struct TempWorkspace(PathBuf);
+
+    impl TempWorkspace {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "lithe-git-{name}-{}-{}",
+                std::process::id(),
+                crate::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).expect("temporary workspace should be created");
+            Self(root)
+        }
+
+        fn init_repo(&self, relative: &str) -> PathBuf {
+            let path = if relative.is_empty() || relative == "." {
+                self.0.clone()
+            } else {
+                self.0.join(relative)
+            };
+            std::fs::create_dir_all(&path).expect("repo directory should be created");
+            let output = crate::execute_git_readonly(
+                &path.to_string_lossy(),
+                &[
+                    "init".into(),
+                    "--template=".into(),
+                    "-q".into(),
+                    "-b".into(),
+                    "main".into(),
+                ],
+                None,
+            )
+            .expect("git init should execute");
+            assert_eq!(output.exit_code, 0, "git init failed: {}", output.stderr);
+            path
+        }
+
+        fn git(&self, repo: &Path, arguments: &[&str]) {
+            let args: Vec<String> = arguments.iter().map(|s| (*s).to_string()).collect();
+            let output = crate::execute_git_readonly(&repo.to_string_lossy(), &args, None)
+                .expect("git command should execute");
+            assert_eq!(output.exit_code, 0, "{arguments:?}: {}", output.stderr);
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                eprintln!("Could not remove temporary workspace: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn default_repository_scan_bounds_truncate_deep_and_wide_trees() {
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+        const {
+            assert!(
+                crate::DEFAULT_REPOSITORY_SCAN_MAX_DEPTH < usize::MAX,
+                "default scan max depth must be bounded"
+            );
+            assert!(
+                crate::DEFAULT_REPOSITORY_SCAN_MAX_DIRECTORIES < usize::MAX,
+                "default scan max directories must be bounded"
+            );
+        }
+
+        let workspace = TempWorkspace::new("scan-bounds");
+        let root = workspace.init_repo(".");
+        let _shallow = workspace.init_repo("shallow");
+        let deep_rel = (0..=crate::DEFAULT_REPOSITORY_SCAN_MAX_DEPTH.min(32) + 1)
+            .map(|i| format!("d{i}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        let _deep = workspace.init_repo(&deep_rel);
+
+        let request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": root })).unwrap();
+        let response = super::workspace_repositories(request).unwrap();
+        let encoded = serde_json::to_value(&response).unwrap();
+        assert_eq!(encoded["truncated"], serde_json::json!(true), "{encoded}");
+        assert_eq!(
+            encoded["maxDepth"],
+            serde_json::json!(crate::DEFAULT_REPOSITORY_SCAN_MAX_DEPTH),
+            "{encoded}"
+        );
+        assert_eq!(
+            encoded["maxDirectories"],
+            serde_json::json!(crate::DEFAULT_REPOSITORY_SCAN_MAX_DIRECTORIES),
+            "{encoded}"
+        );
+        let ids: Vec<&str> = response
+            .repositories
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(ids, vec![".", "shallow"]);
+
+        // Explicit maxDepth reaching the deep repo clears truncation.
+        let deep_request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({
+                "root": root,
+                "maxDepth": crate::DEFAULT_REPOSITORY_SCAN_MAX_DEPTH.min(32).saturating_add(4)
+            }))
+            .unwrap();
+        let full = super::workspace_repositories(deep_request).unwrap();
+        let full_encoded = serde_json::to_value(&full).unwrap();
+        assert_eq!(
+            full_encoded["truncated"],
+            serde_json::json!(false),
+            "{full_encoded}"
+        );
+        assert!(full.repositories.iter().any(|entry| entry.id == deep_rel));
+
+        // Explicit directory-count limit marks truncation when eligible siblings remain.
+        for name in ["alpha", "beta", "gamma", "delta"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let wide_request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": root, "maxDirectories": 3 })).unwrap();
+        let wide = super::workspace_repositories(wide_request).unwrap();
+        let wide_encoded = serde_json::to_value(&wide).unwrap();
+        assert_eq!(
+            wide_encoded["truncated"],
+            serde_json::json!(true),
+            "{wide_encoded}"
+        );
+        assert_eq!(wide_encoded["maxDirectories"], serde_json::json!(3));
+
+        // A zero directory budget stops before visiting the workspace root and reports truncation.
+        let zero_dirs_request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": root, "maxDirectories": 0 })).unwrap();
+        let zero_dirs = super::workspace_repositories(zero_dirs_request).unwrap();
+        assert!(zero_dirs.truncated);
+        assert_eq!(zero_dirs.repositories.len(), 1);
+
+        // `maxDepth: 0` reports truncated when eligible subdirectories exist, and non-truncated
+        // when only ignored directories sit below the workspace root.
+        let zero_depth_request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": root, "maxDepth": 0 })).unwrap();
+        assert!(
+            super::workspace_repositories(zero_depth_request)
+                .unwrap()
+                .truncated
+        );
+
+        let ignored_only = TempWorkspace::new("ignored-only-depth-zero");
+        let ignored_root = ignored_only.init_repo(".");
+        std::fs::create_dir_all(ignored_root.join("ignored-sub/deep")).unwrap();
+        std::fs::write(ignored_root.join(".gitignore"), "ignored-sub/\n").unwrap();
+        let ignored_zero_depth: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": ignored_root, "maxDepth": 0 }))
+                .unwrap();
+        assert!(
+            !super::workspace_repositories(ignored_zero_depth)
+                .unwrap()
+                .truncated
+        );
+
+        // Ignored subtrees with many subdirectories must not exhaust `maxDirectories`.
+        let huge_ignored = TempWorkspace::new("ignored-budget");
+        let huge_root = huge_ignored.init_repo(".");
+        for idx in 0..25 {
+            std::fs::create_dir_all(huge_root.join(format!("a_ignored/sub{idx}/nested"))).unwrap();
+        }
+        let visible = huge_ignored.init_repo("z_visible");
+        std::fs::write(huge_root.join(".gitignore"), "a_ignored/\n").unwrap();
+        let budget_request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": huge_root, "maxDirectories": 10 }))
+                .unwrap();
+        let budget_resp = super::workspace_repositories(budget_request).unwrap();
+        assert!(!budget_resp.truncated);
+        assert_eq!(budget_resp.repositories.len(), 2);
+        assert_eq!(
+            budget_resp.repositories[1].path,
+            super::slash_separated_path(
+                &super::canonicalize_simplified(&visible).unwrap(),
+                lithe_platform::Platform::HOST
+            )
+        );
+    }
+
+    #[test]
+    fn batched_git_check_ignore_batches_across_levels_and_preserves_equivalence() {
+        use crate::console::QueryCategory;
+        use std::sync::{Arc, Mutex};
+
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+        let workspace = TempWorkspace::new("batched-check-ignore");
+        let root = workspace.init_repo(".");
+        workspace.git(&root, &["config", "user.name", "Test"]);
+        workspace.git(&root, &["config", "user.email", "test@example.invalid"]);
+        workspace.git(&root, &["config", "commit.gpgsign", "false"]);
+
+        // Deep non-ignored chain (6 levels below root) plus spaces and non-ASCII paths.
+        workspace.init_repo("a/b/c/d/e/deep-repo");
+        workspace.init_repo("dir with spaces/nested space repo");
+        workspace.init_repo("中文目录/子仓库");
+
+        // Ignored subtrees (by .gitignore and .git/info/exclude) containing nested repos.
+        workspace.init_repo("ignored dir/hidden-repo");
+        workspace.init_repo("ignored_parent/nested/deep-hidden-repo");
+        workspace.init_repo("中文忽略/隐藏仓库");
+        workspace.init_repo("local-excluded/excluded-repo");
+
+        std::fs::write(
+            root.join(".gitignore"),
+            "ignored dir/\nignored_parent/\n中文忽略/\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "local-excluded/\n").unwrap();
+
+        let git_commands = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = git_commands.clone();
+        let response = lithe_request_context::events::with_sink(
+            Arc::new(move |event| {
+                let event: serde_json::Value = serde_json::from_str(event).unwrap();
+                if event["type"] == "started" {
+                    for argument in event["arguments"].as_array().unwrap() {
+                        if let Some(command @ ("check-ignore" | "ls-files" | "rev-parse")) =
+                            argument.as_str()
+                        {
+                            recorded.lock().unwrap().push(command.to_owned());
+                        }
+                    }
+                }
+            }),
+            || {
+                let _policy = crate::execution_policy::Scope::begin(Some(
+                    crate::execution_policy::GitExecutionOptions {
+                        console_queries: vec![QueryCategory::Checks],
+                        query_category: Some(QueryCategory::Checks),
+                        ..Default::default()
+                    },
+                ))
+                .unwrap();
+                let request: crate::WorkspaceRepositoriesRequest =
+                    crate::test_request(serde_json::json!({ "root": root })).unwrap();
+                super::workspace_repositories(request).unwrap()
+            },
+        );
+
+        let ids: Vec<&str> = response
+            .repositories
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ".",
+                "dir with spaces/nested space repo",
+                "中文目录/子仓库",
+                "a/b/c/d/e/deep-repo",
+            ]
+        );
+        let encoded = serde_json::to_value(&response).unwrap();
+        assert_eq!(encoded["truncated"], serde_json::json!(false));
+
+        let commands = git_commands.lock().unwrap();
+        let check_ignore_count = commands
+            .iter()
+            .filter(|cmd| cmd.as_str() == "check-ignore")
+            .count();
+        assert_eq!(
+            check_ignore_count, 1,
+            "expected a single batched check-ignore across all directory levels, got {check_ignore_count}: {commands:?}"
+        );
+
+        // Tracked submodules inside an ignored directory are still preserved.
+        let submod_workspace = TempWorkspace::new("batched-submod-source");
+        let submod_source = submod_workspace.init_repo(".");
+        workspace.git(&submod_source, &["config", "user.name", "Test"]);
+        workspace.git(
+            &submod_source,
+            &["config", "user.email", "test@example.invalid"],
+        );
+        workspace.git(&submod_source, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(submod_source.join("lib.txt"), "submod\n").unwrap();
+        workspace.git(&submod_source, &["add", "lib.txt"]);
+        workspace.git(&submod_source, &["commit", "-qm", "submod initial"]);
+
+        std::fs::write(root.join("README.md"), "root\n").unwrap();
+        workspace.git(&root, &["add", "README.md"]);
+        workspace.git(&root, &["commit", "-qm", "root initial"]);
+        workspace.git(
+            &root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &submod_source.to_string_lossy(),
+                "deps/submod",
+            ],
+        );
+        workspace.git(&root, &["commit", "-qm", "add submodule"]);
+        workspace.init_repo("deps/independent");
+        std::fs::write(
+            root.join(".gitignore"),
+            "ignored dir/\nignored_parent/\n中文忽略/\ndeps/\n",
+        )
+        .unwrap();
+
+        let with_submod_request: crate::WorkspaceRepositoriesRequest =
+            crate::test_request(serde_json::json!({ "root": root })).unwrap();
+        let with_submod = super::workspace_repositories(with_submod_request).unwrap();
+        let with_submod_ids: Vec<&str> = with_submod
+            .repositories
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(
+            with_submod_ids,
+            vec![
+                ".",
+                "deps/submod",
+                "dir with spaces/nested space repo",
+                "中文目录/子仓库",
+                "a/b/c/d/e/deep-repo",
+            ]
+        );
     }
 }

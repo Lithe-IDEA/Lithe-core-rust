@@ -1234,8 +1234,14 @@ repository status/reference aggregation on both hosts. Examples live in
 `rust/fixtures/workspace/repository-visibility-v1.json`.
 Git metadata itself is not traversed.
 Symbolic directory links are not followed, preventing cycles and traversal
-outside the workspace. Callers may explicitly supply `maxDirectories` and
-`maxDepth` to request a bounded scan; product consumers omit these limits.
+outside the workspace. When `maxDirectories` or `maxDepth` is omitted, Core
+bounds the scan to `4096` visited directories and depth `16`; callers may
+explicitly supply `maxDirectories` and `maxDepth` to request another bound.
+Directory ignore checks are batched via `git check-ignore --stdin -z` per
+active repository rather than spawning one process per directory level. The
+response includes `{ repositories, truncated, maxDirectories, maxDepth }`, where
+`truncated` is `true` when traversal stopped at `maxDirectories` or `maxDepth`
+while eligible directories remained unexplored.
 Traversal checks cancellation between directories and entries.
 `git.worktrees.worktrees` is ordered with the primary worktree first and then
 by path. Each entry contains `path`, `head`, nullable `branch`, `isCurrent`,

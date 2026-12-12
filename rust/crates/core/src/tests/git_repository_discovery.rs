@@ -184,11 +184,14 @@ fn discovery_respects_explicit_depth_limits() {
     let workspace = Workspace::new();
     let root = workspace.initialize(".");
     workspace.initialize("source/nested");
+    let response = data(
+        "workspace.repositories",
+        json!({"root": root, "maxDepth": 0}),
+    );
+    assert_eq!(response["truncated"], true, "{response}");
+    assert_eq!(response["maxDepth"], 0, "{response}");
     assert_eq!(
-        data(
-            "workspace.repositories",
-            json!({"root": root, "maxDepth": 0})
-        )["repositories"],
+        response["repositories"],
         json!([{
             "path": canonical(&root), "id": ".",
             "name": folder_name(&root), "role": "workspace"
