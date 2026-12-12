@@ -84,6 +84,16 @@ const MAX_MESSAGE_BYTES: usize = 1024;
 /// domain protocol with its own decoder, not in a plugin-private reply.
 pub const MAX_RESULT_BYTES: usize = 1 << 20;
 
+/// Bound of the lines one `lithe/host/agents/write` carries, in UTF-8 bytes
+/// together. A prompt with images is one line of base64 to the agent CLI, so
+/// the write has a bound of its own instead of `hostRequestBytes`.
+pub const MAX_AGENT_WRITE_BYTES: usize = 16 << 20;
+
+/// Bound of one serialized `lithe/host/agents/write` request: the lines of
+/// [`MAX_AGENT_WRITE_BYTES`] with room for their JSON escapes, which can
+/// double a line of JSON. The agent runtime then checks the lines themselves.
+pub const MAX_AGENT_WRITE_REQUEST_BYTES: usize = 2 * MAX_AGENT_WRITE_BYTES;
+
 /// Upper bound of one invocation's deadline, matching build-provider requests.
 pub const MAX_FUNCTION_TIMEOUT_MS: u64 = 60 * 60_000;
 
