@@ -41,7 +41,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -72,7 +73,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -103,7 +105,8 @@
             "staged": true,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -134,7 +137,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -165,7 +169,8 @@
             "staged": true,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -196,7 +201,8 @@
             "staged": true,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -227,7 +233,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -259,7 +266,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -291,7 +299,8 @@
             "staged": true,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -323,7 +332,8 @@
             "staged": true,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -354,7 +364,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -385,7 +396,8 @@
             "staged": false,
             "worktree": false,
             "untracked": true,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -416,7 +428,8 @@
             "staged": false,
             "worktree": false,
             "untracked": true,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -562,7 +575,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -598,7 +612,8 @@
               "trackedChanges": true,
               "untrackedChanges": false
             },
-            "canToggleStaging": false
+            "canToggleStaging": false,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -629,7 +644,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -683,7 +699,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -769,7 +786,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -809,7 +827,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -849,7 +868,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -896,7 +916,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -934,7 +955,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -974,7 +996,8 @@
             "staged": true,
             "worktree": false,
             "untracked": true,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -1015,7 +1038,8 @@
             "staged": true,
             "worktree": false,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
@@ -1053,7 +1077,8 @@
             "staged": false,
             "worktree": true,
             "untracked": false,
-            "canToggleStaging": true
+            "canToggleStaging": true,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": true,
@@ -1096,7 +1121,8 @@
               "trackedChanges": true,
               "untrackedChanges": false
             },
-            "canToggleStaging": false
+            "canToggleStaging": false,
+            "conflicted": false
           },
           "actions": {
             "stageAndCommit": false,
