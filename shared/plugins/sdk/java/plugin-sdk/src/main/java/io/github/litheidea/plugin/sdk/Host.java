@@ -572,6 +572,21 @@ public final class Host {
         public CompletableFuture<Map<String,Object>> setDirectoryTypes(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WORKSPACE_SET_DIRECTORY_TYPES,context,params);}
         public CompletableFuture<Map<String,Object>> setDirectoryMarks(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WORKSPACE_SET_DIRECTORY_MARKS,context,params);}
 
+        /**
+         * Registers a custom Search Everywhere provider ({@code id, title, function, icon?, includeInAll?})
+         * backed by one of this session's functions; disposing the subscription removes it.
+         * Permission {@code workspace.searchProviders}.
+         */
+        public CompletableFuture<Subscription> registerSearchProvider(Map<String, ?> context, Map<String, ?> params) {
+            Map<String, Object> message;
+            try {
+                message = withContext(context, params);
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_WORKSPACE_REGISTER_SEARCH_PROVIDER, message, null, scope);
+        }
+
         private Workspace() {}
 
         /** {@code { revision, contexts }}. */

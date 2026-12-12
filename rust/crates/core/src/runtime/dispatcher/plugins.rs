@@ -96,6 +96,11 @@ pub(super) fn dispatch(
             payload,
             lithe_plugin_content_providers::decode_content_command,
         ),
+        PluginsCommand::SearchProvidersDecode => plugin_response(
+            id,
+            payload,
+            lithe_project::plugin_search::decode_search_provider_results_command,
+        ),
         PluginsCommand::DeclarativeResolveSettings => {
             plugin_response(id, payload, lithe_plugin_manifest::resolve_settings_command)
         }

@@ -565,6 +565,7 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.managedRuntimes.plan` | Validate pinned dependencies and select exact platform artifacts with plugin-version-independent cache identities |
 | `plugins.managedRuntimes.decodeResolution` | Validate a plugin resolver's complete partition of qualified native homes and missing dependency IDs |
 | `plugins.contentProviders.decode` | Bound the answer of a plugin content provider function and return the document text |
+| `plugins.searchProviders.decode` | Validate, deduplicate, and rank a plugin search provider's Search Everywhere items (API-08) |
 | `debug.adapters.startArguments` | Check one debug start against a plugin's `debugAdapters[]` entry and return its DAP launch arguments |
 | `debug.validateAdapterEndpoint` | Validate an IDE-to-DAP TCP endpoint and classify whether remote consent is required; performs no DNS or network I/O |
 | `debug.adapters.executablePlan` | Say where to look for the program a launch debugs: the user's setting and the adapter's candidate paths |
@@ -5563,6 +5564,16 @@ function returned for a document of its content scheme, and returns
 `content: string`; anything else is `invalid_request`, and so is text of more
 than 1 MiB (1,048,576 UTF-8 bytes). The host opens `content` as a read-only
 document and never interprets it.
+
+`plugins.searchProviders.decode` accepts `{ query, limit?, result }`, validates
+the plugin search provider's `{ items }` reply (at most 100 items, safe
+workspace-relative `file` targets or same-plugin `function` targets with up to
+16 KiB opaque `data`), deduplicates by `id`, computes `matchingDegree` and UTF-16
+`nameMatchRanges` against `query` with the shared Search Everywhere matcher
+(retaining provider semantic hits at degree `1`), stable-sorts highest degree
+first, and truncates to `limit` (1–100, default 50). Malformed shapes, unsafe
+paths, control characters, and out-of-range limits fail with `invalid_request`
+(fixture `rust/fixtures/search/plugin-search-providers-v1.json`).
 
 A `debugAdapterID` selects a `debugAdapters[]` entry with an adapter process
 or a `tcpLanguageServer` transport (naming it together with another selector is

@@ -82,6 +82,7 @@ export const HOST_METHODS = Object.freeze({
   workspaceWatch: 'lithe/host/workspace/watch',
   workspaceFindFiles: 'lithe/host/workspace/findFiles',
   workspaceFindText: 'lithe/host/workspace/findText',
+  workspaceRegisterSearchProvider: 'lithe/host/workspace/registerSearchProvider',
   workspaceCreate: 'lithe/host/workspace/create',
   workspaceRename: 'lithe/host/workspace/rename',
   workspaceCopy: 'lithe/host/workspace/copy',

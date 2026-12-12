@@ -23,6 +23,7 @@ mod markdown_outline;
 mod markdown_reference;
 mod name_matching;
 pub mod name_ranking;
+pub mod plugin_search;
 pub mod recent_projects;
 mod search_index;
 mod search_languages;
