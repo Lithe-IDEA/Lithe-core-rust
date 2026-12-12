@@ -180,6 +180,16 @@ pub fn agent_backend_session(
         .map(|session| session.id.clone())
 }
 
+/// Whether a backend session is still ready. A backend that is stopping, has
+/// stopped or is gone holds no agent sessions any more.
+pub fn agent_backend_ready(session_id: &str) -> bool {
+    engine().session(session_id).is_ok_and(|session| {
+        session
+            .lock_state()
+            .is_ok_and(|state| state.lifecycle == LspLifecycleState::Ready)
+    })
+}
+
 /// Sends one agent-session notification to a backend that holds the agents
 /// grant. The write is bounded like a relayed call's: a backend that stops
 /// reading its input fails and its process is killed.

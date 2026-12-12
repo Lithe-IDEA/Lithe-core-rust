@@ -1016,12 +1016,15 @@ fn finish(runtime: &Arc<Runtime>, session: &Arc<LiveSession>) {
         if let Some(code) = exit_code {
             params["exitCode"] = json!(code);
         }
+        // A backend that missed the exit keeps the session as running until it
+        // stops. One that is already stopping, as when the host closes a
+        // project and then stops the plugin servers, holds no session to fix.
         if runtime
             .link
             .notify(&session.backend, AGENTS_DID_EXIT, params)
             .is_err()
+            && runtime.link.backend_ready(&session.backend)
         {
-            // The backend keeps the session as running until it stops.
             crate::interaction::failed(session, AGENTS_DID_EXIT, "agents.backendUnavailable");
         }
     }
