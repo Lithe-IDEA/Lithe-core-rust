@@ -2642,6 +2642,19 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "vcs.index_refresh.failed",
+        channel: "vcs",
+        level: LogLevel::Warn,
+        message: "Silent Git index stat refresh skipped due to I/O failure",
+        fields: &[
+            FieldMetadata { name: "error", field_type: FieldType::Error, required: true, description: "Stable I/O error kind from inspecting repository index metadata before silent refresh", reason: None },
+            FieldMetadata { name: "stage", field_type: FieldType::Token, required: true, description: "Index refresh preflight stage that failed: metadata, gitfile, commondir, canonicalize, index, or index_lock", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
         id: "vcs.indexing.exclusions_failed",
         channel: "vcs/{provider}",
         level: LogLevel::Warn,

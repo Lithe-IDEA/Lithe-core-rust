@@ -331,6 +331,26 @@
       "owner": "lithe-core"
     },
     {
+      "id": "vcs.index_refresh.failed",
+      "channel": "vcs",
+      "level": "warn",
+      "message": "Silent Git index stat refresh skipped due to I/O failure",
+      "fields": {
+        "stage": {
+          "type": "token",
+          "required": true,
+          "description": "Index refresh preflight stage that failed: metadata, gitfile, commondir, canonicalize, index, or index_lock"
+        },
+        "error": {
+          "type": "error",
+          "required": true,
+          "description": "Stable I/O error kind from inspecting repository index metadata before silent refresh"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "vcs.process.cleanup_failed",
       "channel": "vcs/{provider}",
       "level": "warn",

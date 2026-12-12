@@ -637,6 +637,103 @@ fn real_remote_git_status_stage_commit_and_history_never_touch_the_placeholder()
 }
 
 #[test]
+fn remote_git_status_refreshes_stale_index_stat_cache_without_touching_placeholder() {
+    let host = HostFixture::new();
+    let remote_dir = host.root.join("host");
+    let placeholder_dir = host.root.join("placeholder");
+
+    host.git(&["init", "-q", "-b", "main"]);
+    host.git(&["config", "user.name", "Lithe Remote Test"]);
+    host.git(&["config", "user.email", "remote@example.invalid"]);
+    host.git(&["config", "commit.gpgsign", "false"]);
+    host.git(&["config", "core.autocrlf", "false"]);
+    let remote_first = remote_dir.join("remote.txt");
+    let remote_second = remote_dir.join("second.txt");
+    std::fs::write(&remote_first, b"remote-one\n").unwrap();
+    std::fs::write(&remote_second, b"remote-two\n").unwrap();
+    host.git(&["add", "remote.txt", "second.txt"]);
+    host.git(&["commit", "-qm", "remote initial"]);
+
+    // Give the local placeholder its own Git repository to confirm remote status
+    // refresh never touches local placeholder metadata.
+    let local_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&placeholder_dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    local_git(&["init", "-q", "-b", "main"]);
+    local_git(&["config", "user.name", "Placeholder"]);
+    local_git(&["config", "user.email", "placeholder@example.invalid"]);
+    local_git(&["config", "commit.gpgsign", "false"]);
+    let placeholder_file = placeholder_dir.join("local.txt");
+    std::fs::write(&placeholder_file, b"local\n").unwrap();
+    local_git(&["add", "local.txt"]);
+    local_git(&["commit", "-qm", "local initial"]);
+    let placeholder_index = std::fs::read(placeholder_dir.join(".git/index")).unwrap();
+
+    let touch = |path: &std::path::Path, secs: u64| {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    let remote_mtime = |path: &str| -> String {
+        let out = host.git(&["ls-files", "--debug", "--", path]);
+        out["stdout"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("mtime: ").map(str::to_string))
+            .unwrap()
+    };
+
+    touch(&remote_first, 1_700_000_000);
+    touch(&placeholder_file, 1_700_000_000);
+    assert_ne!(remote_mtime("remote.txt"), "1700000000:0");
+
+    // Held `.git/index.lock` on the remote host skips refresh cleanly without error.
+    let lock_path = remote_dir.join(".git/index.lock");
+    let index_before_lock = std::fs::read(remote_dir.join(".git/index")).unwrap();
+    std::fs::write(&lock_path, b"remote-user-lock").unwrap();
+    let locked_status = host.call("git.status", json!({}));
+    assert_eq!(locked_status["changes"], json!([]));
+    assert_eq!(
+        std::fs::read(&lock_path).unwrap(),
+        b"remote-user-lock",
+        "locked remote index must remain intact"
+    );
+    assert_eq!(
+        std::fs::read(remote_dir.join(".git/index")).unwrap(),
+        index_before_lock
+    );
+    assert_ne!(remote_mtime("remote.txt"), "1700000000:0");
+    std::fs::remove_file(&lock_path).unwrap();
+
+    // Once unlocked, remote status refreshes the host index via `remote_process::capture`.
+    let refreshed_status = host.call("git.status", json!({}));
+    assert_eq!(refreshed_status["changes"], json!([]));
+    assert_eq!(remote_mtime("remote.txt"), "1700000000:0");
+    assert_eq!(
+        std::fs::read(placeholder_dir.join(".git/index")).unwrap(),
+        placeholder_index,
+        "remote refresh must never touch local placeholder index"
+    );
+
+    // Subsequent rapid read within cooldown does not re-trigger `update-index` on host.
+    let refreshed_index = std::fs::read(remote_dir.join(".git/index")).unwrap();
+    touch(&remote_second, 1_700_000_123);
+    let cooldown_status = host.call("git.status", json!({}));
+    assert_eq!(cooldown_status["changes"], json!([]));
+    assert_ne!(remote_mtime("second.txt"), "1700000123:0");
+    assert_eq!(
+        std::fs::read(remote_dir.join(".git/index")).unwrap(),
+        refreshed_index
+    );
+}
+
+#[test]
 fn remote_file_context_uses_host_repository_and_preserves_placeholder_identity() {
     let host = HostFixture::new();
     host.git(&["init", "-q", "-b", "main"]);

@@ -51,12 +51,32 @@ impl RefreshCoordinator {
         }
     }
 
-    fn evaluate(
+    fn is_due(entry: &WorktreeRefreshState, overhead_detected: bool, now: Instant) -> bool {
+        if entry.in_flight {
+            return false;
+        }
+        match entry.last_attempt {
+            None => true,
+            Some(last) => {
+                let since_last = now.saturating_duration_since(last);
+                since_last >= IDLE_REFRESH_COOLDOWN
+                    || (overhead_detected && since_last >= OVERHEAD_REFRESH_COOLDOWN)
+            }
+        }
+    }
+
+    fn overhead_detected(entry: &WorktreeRefreshState, status_elapsed: Duration) -> bool {
+        entry.baseline_status.is_some_and(|baseline| {
+            status_elapsed >= OVERHEAD_SPIKE_FLOOR && status_elapsed >= baseline.saturating_mul(2)
+        })
+    }
+
+    /// Updates `baseline_status` once per status read and reports whether a refresh is due.
+    fn record_and_should_refresh(
         &mut self,
         key: &Path,
         status_elapsed: Duration,
         now: Instant,
-        reserve: bool,
     ) -> bool {
         if !self.ensure_capacity(key) {
             return false;
@@ -71,20 +91,8 @@ impl RefreshCoordinator {
                     last_touched: now,
                 });
         entry.last_touched = now;
-        if entry.in_flight {
-            return false;
-        }
-        let overhead_detected = entry.baseline_status.is_some_and(|baseline| {
-            status_elapsed >= OVERHEAD_SPIKE_FLOOR && status_elapsed >= baseline.saturating_mul(2)
-        });
-        let should_run = match entry.last_attempt {
-            None => true,
-            Some(last) => {
-                let since_last = now.saturating_duration_since(last);
-                since_last >= IDLE_REFRESH_COOLDOWN
-                    || (overhead_detected && since_last >= OVERHEAD_REFRESH_COOLDOWN)
-            }
-        };
+        let overhead_detected = Self::overhead_detected(entry, status_elapsed);
+        let should_run = Self::is_due(entry, overhead_detected, now);
         if !overhead_detected {
             entry.baseline_status = Some(match entry.baseline_status {
                 None => status_elapsed,
@@ -92,31 +100,55 @@ impl RefreshCoordinator {
                 Some(baseline) => baseline + status_elapsed.saturating_sub(baseline) / 8,
             });
         }
-        if should_run && reserve {
-            entry.in_flight = true;
-            entry.last_attempt = Some(now);
-        }
         should_run
     }
 
-    fn finish(&mut self, key: &Path, completed_at: Instant) {
+    /// Reserves the in-flight slot without mutating `baseline_status` again.
+    /// Returns the previous `last_attempt` so a cancelled or skipped lease restores it.
+    fn try_reserve(
+        &mut self,
+        key: &Path,
+        status_elapsed: Duration,
+        now: Instant,
+    ) -> Option<Option<Instant>> {
+        let entry = self.worktrees.get_mut(key)?;
+        entry.last_touched = now;
+        let overhead_detected = Self::overhead_detected(entry, status_elapsed);
+        if !Self::is_due(entry, overhead_detected, now) {
+            return None;
+        }
+        let previous_last_attempt = entry.last_attempt;
+        entry.in_flight = true;
+        entry.last_attempt = Some(now);
+        Some(previous_last_attempt)
+    }
+
+    fn finish(&mut self, key: &Path, last_attempt: Option<Instant>, finished_at: Instant) {
         if let Some(entry) = self.worktrees.get_mut(key) {
             entry.in_flight = false;
-            entry.last_attempt = Some(completed_at);
-            entry.last_touched = completed_at;
+            entry.last_attempt = last_attempt;
+            entry.last_touched = finished_at;
         }
     }
 }
 
 struct RefreshLease {
     key: PathBuf,
+    previous_last_attempt: Option<Instant>,
+    executed: bool,
 }
 
 impl Drop for RefreshLease {
     fn drop(&mut self) {
         if let Some(coordinator) = INDEX_REFRESH_COORDINATOR.get() {
             if let Ok(mut coordinator) = coordinator.lock() {
-                coordinator.finish(&self.key, Instant::now());
+                let now = Instant::now();
+                let last_attempt = if self.executed {
+                    Some(now)
+                } else {
+                    self.previous_last_attempt
+                };
+                coordinator.finish(&self.key, last_attempt, now);
             }
         }
     }
@@ -135,31 +167,91 @@ fn coordinator() -> Option<std::sync::MutexGuard<'static, RefreshCoordinator>> {
         .ok()
 }
 
-fn resolve_git_directories(repository_root: &Path) -> Option<GitDirectories> {
+fn transport_core_error(error: std::io::Error) -> CoreError {
+    if let Err(cancelled) = lithe_protocol::cancellation::check() {
+        return cancelled;
+    }
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        CoreError::new(ErrorCode::TimedOut, error.to_string())
+    } else {
+        CoreError::from(error)
+    }
+}
+
+fn log_io_failure(stage: &str, error: &std::io::Error) {
+    lithe_diagnostics::core_events::recovery_failed(
+        "vcs.index_refresh.failed",
+        stage,
+        &format!("{:?}", error.kind()),
+        "io",
+    );
+}
+
+fn canonicalize_git_dir(path: &Path, stage: &str) -> Result<Option<PathBuf>, CoreError> {
+    match canonicalize_simplified(path) {
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(error) if fs::is_transport_failure(&error) => Err(transport_core_error(error)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            // log-exempt: Expected absence: missing or unresolvable Git directory skips optional refresh.
+            Ok(None)
+        }
+        Err(error) => {
+            log_io_failure(stage, &error);
+            Ok(None)
+        }
+    }
+}
+
+fn resolve_git_directories(repository_root: &Path) -> Result<Option<GitDirectories>, CoreError> {
     let dot_git = repository_root.join(".git");
     let metadata = match fs::metadata(&dot_git) {
         Ok(metadata) => metadata,
-        // log-exempt: Expected absence: custom GIT_DIR setups without a root .git entry skip optional refresh.
-        Err(_) => return None,
+        Err(error) if fs::is_transport_failure(&error) => return Err(transport_core_error(error)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            // log-exempt: Expected absence: custom GIT_DIR setups without a root .git entry skip optional refresh.
+            return Ok(None);
+        }
+        Err(error) => {
+            log_io_failure("metadata", &error);
+            return Ok(None);
+        }
     };
     let (git_dir, git_common_dir) = if metadata.is_dir() {
-        let dir = match canonicalize_or_original(&dot_git) {
-            Ok(path) => path,
-            // log-exempt: Expected absence: unresolvable .git directory skips optional refresh.
-            Err(_) => return None,
+        let Some(dir) = canonicalize_git_dir(&dot_git, "canonicalize")? else {
+            return Ok(None);
         };
         (dir.clone(), dir)
     } else if metadata.is_file() {
         let contents = match fs::read_to_string(&dot_git) {
             Ok(text) => text,
-            // log-exempt: Expected absence: unreadable gitfile skips optional refresh.
-            Err(_) => return None,
+            Err(error) if fs::is_transport_failure(&error) => {
+                return Err(transport_core_error(error));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // log-exempt: Expected absence: removed gitfile skips optional refresh.
+                return Ok(None);
+            }
+            Err(error) => {
+                log_io_failure("gitfile", &error);
+                return Ok(None);
+            }
         };
-        let raw_git_dir = super::repository::resolve_gitfile_gitdir(&dot_git, &contents)?;
-        let git_dir = match canonicalize_or_original(&raw_git_dir) {
-            Ok(path) => path,
-            // log-exempt: Expected absence: broken gitfile target skips optional refresh.
-            Err(_) => return None,
+        let Some(raw_git_dir) = super::repository::resolve_gitfile_gitdir(&dot_git, &contents)
+        else {
+            return Ok(None);
+        };
+        let Some(git_dir) = canonicalize_git_dir(&raw_git_dir, "canonicalize")? else {
+            return Ok(None);
         };
         let commondir_file = git_dir.join("commondir");
         let git_common_dir = match fs::read_to_string(&commondir_file) {
@@ -174,27 +266,56 @@ fn resolve_git_directories(repository_root: &Path) -> Option<GitDirectories> {
                     } else {
                         git_dir.join(target)
                     };
-                    canonicalize_or_original(&resolved).unwrap_or_else(|_| git_dir.clone())
+                    let Some(common) = canonicalize_git_dir(&resolved, "commondir")? else {
+                        return Ok(None);
+                    };
+                    common
                 }
             }
-            // log-exempt: Expected absence: standalone gitdir checkouts have no commondir file.
-            Err(_) => git_dir.clone(),
+            Err(error) if fs::is_transport_failure(&error) => {
+                return Err(transport_core_error(error));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // log-exempt: Expected absence: standalone gitdir checkouts have no commondir file.
+                git_dir.clone()
+            }
+            Err(error) => {
+                log_io_failure("commondir", &error);
+                return Ok(None);
+            }
         };
         (git_dir, git_common_dir)
     } else {
-        return None;
+        return Ok(None);
     };
 
-    Some(GitDirectories {
+    Ok(Some(GitDirectories {
         index_path: git_dir.join("index"),
         index_lock: git_dir.join("index.lock"),
         git_common_dir,
-    })
+    }))
 }
 
-fn index_lock_exists(index_lock: &Path) -> bool {
-    // log-exempt: Expected absence: unreadable lock metadata conservatively skips optional refresh.
-    fs::try_exists(index_lock).unwrap_or(true)
+fn index_exists(index_path: &Path) -> Result<bool, CoreError> {
+    match fs::try_exists(index_path) {
+        Ok(exists) => Ok(exists),
+        Err(error) if fs::is_transport_failure(&error) => Err(transport_core_error(error)),
+        Err(error) => {
+            log_io_failure("index", &error);
+            Ok(false)
+        }
+    }
+}
+
+fn index_lock_exists(index_lock: &Path) -> Result<bool, CoreError> {
+    match fs::try_exists(index_lock) {
+        Ok(exists) => Ok(exists),
+        Err(error) if fs::is_transport_failure(&error) => Err(transport_core_error(error)),
+        Err(error) => {
+            log_io_failure("index_lock", &error);
+            Ok(true)
+        }
+    }
 }
 
 /// Refreshes stale stat metadata in `.git/index` at most once per cooldown when
@@ -207,65 +328,92 @@ pub(crate) fn maybe_refresh_index(
     repository_root: &Path,
     status_elapsed: Duration,
 ) -> Result<(), CoreError> {
+    lithe_protocol::cancellation::check()?;
     let key = lithe_workspace::identity_key(repository_root);
     let now = Instant::now();
     {
         let Some(mut guard) = coordinator() else {
             return Ok(());
         };
-        if !guard.evaluate(&key, status_elapsed, now, false) {
+        if !guard.record_and_should_refresh(&key, status_elapsed, now) {
             return Ok(());
         }
     }
 
-    let Some(dirs) = resolve_git_directories(repository_root) else {
+    lithe_protocol::cancellation::check()?;
+    let Some(dirs) = resolve_git_directories(repository_root)? else {
         return Ok(());
     };
-    match fs::try_exists(&dirs.index_path) {
-        Ok(true) => {}
-        Ok(false) => return Ok(()),
-        // log-exempt: Expected absence: missing or unreadable index needs no optional stat refresh.
-        Err(_) => return Ok(()),
+    if !index_exists(&dirs.index_path)? {
+        return Ok(());
     }
-    if super::rewrite::is_active(&dirs.git_common_dir) || index_lock_exists(&dirs.index_lock) {
+    if super::rewrite::is_active(&dirs.git_common_dir)? || index_lock_exists(&dirs.index_lock)? {
         return Ok(());
     }
 
-    let _lease = {
+    lithe_protocol::cancellation::check()?;
+    let mut lease = {
         let Some(mut guard) = coordinator() else {
             return Ok(());
         };
-        if !guard.evaluate(&key, status_elapsed, Instant::now(), true) {
+        let Some(previous_last_attempt) = guard.try_reserve(&key, status_elapsed, Instant::now())
+        else {
             return Ok(());
+        };
+        RefreshLease {
+            key,
+            previous_last_attempt,
+            executed: false,
         }
-        RefreshLease { key }
     };
 
-    if super::rewrite::is_active(&dirs.git_common_dir) || index_lock_exists(&dirs.index_lock) {
+    lithe_protocol::cancellation::check()?;
+    if super::rewrite::is_active(&dirs.git_common_dir)? || index_lock_exists(&dirs.index_lock)? {
         return Ok(());
     }
 
+    lease.executed = true;
     run_update_index_refresh(repository_root)
 }
 
-fn run_update_index_refresh(repository_root: &Path) -> Result<(), CoreError> {
-    match super::process::run_git_silent_with_locks(
-        repository_root,
-        &["update-index", "-q", "--refresh"],
-    ) {
+fn handle_update_index_result(
+    result: Result<GitProcessOutput, CoreError>,
+) -> Result<(), CoreError> {
+    match result {
         Ok(_output) => {
             // Exit 0 (refreshed) and 1 (dirty worktree; clean entries still refreshed)
             // are normal. Exit 128 from a racing `.git/index.lock` is silently skipped.
             // log-exempt: Already logged: command_trace records the Git process outcome.
             Ok(())
         }
-        Err(error) if matches!(error.code, ErrorCode::Cancelled) => Err(error),
+        // Propagate cancellations, timeouts, and pre-trace rejections (before Trace::begin)
+        // rather than treating them as logged optional process failures.
+        Err(error)
+            if matches!(
+                error.code,
+                ErrorCode::Cancelled
+                    | ErrorCode::TimedOut
+                    | ErrorCode::GitUntrustedWorkspace
+                    | ErrorCode::InvalidRequest
+                    | ErrorCode::WorkspaceNotFound
+            ) =>
+        {
+            Err(error)
+        }
         Err(_) => {
-            // Optional stat-cache maintenance must never surface an error on status reads.
+            // Post-trace runner/process failures on optional stat maintenance must not
+            // break read-only status queries.
             // log-exempt: Already logged: command_trace records the Git process outcome.
             Ok(())
         }
     }
+}
+
+fn run_update_index_refresh(repository_root: &Path) -> Result<(), CoreError> {
+    handle_update_index_result(super::process::run_git_silent_with_locks(
+        repository_root,
+        &["update-index", "-q", "--refresh"],
+    ))
 }
 
 #[cfg(test)]
@@ -349,57 +497,90 @@ mod tests {
         let repo = PathBuf::from("/repo/one");
         let start = Instant::now();
 
-        // First read triggers refresh and sets in_flight.
-        assert!(coord.evaluate(&repo, Duration::from_millis(2), start, true));
+        // First read triggers refresh and reserves in_flight without double-updating baseline.
+        assert!(coord.record_and_should_refresh(&repo, Duration::from_millis(2), start));
+        assert_eq!(
+            coord.worktrees.get(&repo).unwrap().baseline_status,
+            Some(Duration::from_millis(2))
+        );
+        let prev = coord
+            .try_reserve(&repo, Duration::from_millis(2), start)
+            .expect("initial reservation should succeed");
+        assert_eq!(prev, None);
+        assert_eq!(
+            coord.worktrees.get(&repo).unwrap().baseline_status,
+            Some(Duration::from_millis(2))
+        );
+
         // Concurrent read while in_flight is skipped.
-        assert!(!coord.evaluate(
+        assert!(!coord.record_and_should_refresh(
             &repo,
             Duration::from_millis(2),
             start + Duration::from_millis(1),
-            true
         ));
-        coord.finish(&repo, start + Duration::from_millis(5));
+        assert!(coord
+            .try_reserve(
+                &repo,
+                Duration::from_millis(2),
+                start + Duration::from_millis(1)
+            )
+            .is_none());
+        let finished_at = start + Duration::from_millis(5);
+        coord.finish(&repo, Some(finished_at), finished_at);
 
         // Rapid reads within 5s/30s cooldown are skipped even if latency spikes.
-        assert!(!coord.evaluate(
+        assert!(!coord.record_and_should_refresh(
             &repo,
             Duration::from_millis(20),
             start + Duration::from_secs(2),
-            true
         ));
 
         // After OVERHEAD_REFRESH_COOLDOWN (5s), a latency spike triggers refresh.
-        assert!(coord.evaluate(
+        assert!(coord.record_and_should_refresh(
             &repo,
             Duration::from_millis(20),
             start + Duration::from_secs(6),
-            true
         ));
-        coord.finish(&repo, start + Duration::from_secs(6));
+        assert!(coord
+            .try_reserve(
+                &repo,
+                Duration::from_millis(20),
+                start + Duration::from_secs(6)
+            )
+            .is_some());
+        let second_finish = start + Duration::from_secs(6);
+        coord.finish(&repo, Some(second_finish), second_finish);
 
         // Without a latency spike, reads within IDLE_REFRESH_COOLDOWN (30s) are skipped.
-        assert!(!coord.evaluate(
+        assert!(!coord.record_and_should_refresh(
             &repo,
             Duration::from_millis(2),
             start + Duration::from_secs(20),
-            true
         ));
 
         // After IDLE_REFRESH_COOLDOWN (30s), routine idle refresh is allowed.
-        assert!(coord.evaluate(
+        assert!(coord.record_and_should_refresh(
             &repo,
             Duration::from_millis(2),
             start + Duration::from_secs(37),
-            true
         ));
-        coord.finish(&repo, start + Duration::from_secs(37));
+        assert!(coord
+            .try_reserve(
+                &repo,
+                Duration::from_millis(2),
+                start + Duration::from_secs(37)
+            )
+            .is_some());
+        let third_finish = start + Duration::from_secs(37);
+        coord.finish(&repo, Some(third_finish), third_finish);
 
         // Capacity stays bounded by MAX_TRACKED_WORKTREES.
         for i in 0..(MAX_TRACKED_WORKTREES + 16) {
             let p = PathBuf::from(format!("/repo/cap-{i}"));
             let t = start + Duration::from_secs(100 + i as u64);
-            assert!(coord.evaluate(&p, Duration::from_millis(2), t, true));
-            coord.finish(&p, t);
+            assert!(coord.record_and_should_refresh(&p, Duration::from_millis(2), t));
+            assert!(coord.try_reserve(&p, Duration::from_millis(2), t).is_some());
+            coord.finish(&p, Some(t), t);
         }
         assert_eq!(coord.worktrees.len(), MAX_TRACKED_WORKTREES);
     }
@@ -624,5 +805,71 @@ mod tests {
             index_entry_mtime(&worktree.0, "tracked.txt"),
             "1700000000:0"
         );
+    }
+
+    #[test]
+    fn maybe_refresh_index_respects_cancelled_scope_without_burning_cooldown() {
+        let repo = temp_repo("cancelled-refresh");
+        let a = repo.0.join("a.txt");
+        std::fs::write(&a, "alpha\n").unwrap();
+        git_ok(&repo.0, &["add", "a.txt"]);
+        git_ok(&repo.0, &["commit", "-qm", "initial"]);
+
+        touch_with_epoch_seconds(&a, 1_700_000_000);
+        let original_index = std::fs::read(repo.0.join(".git/index")).unwrap();
+        let canonical_root = canonicalize_simplified(&repo.0).unwrap();
+
+        let operation_id = format!("index-refresh-cancel-{}", std::process::id());
+        {
+            let _scope = lithe_protocol::cancellation::Scope::begin(
+                Some(operation_id.clone()),
+                Some(10_000),
+            );
+            assert!(lithe_protocol::cancellation::cancel(&operation_id));
+            let err = maybe_refresh_index(&canonical_root, Duration::from_millis(2)).unwrap_err();
+            assert!(matches!(err.code, ErrorCode::Cancelled), "{err:?}");
+        }
+        assert_eq!(
+            std::fs::read(repo.0.join(".git/index")).unwrap(),
+            original_index,
+            "cancelled refresh must not spawn update-index"
+        );
+
+        // Once the cancelled scope ends, the next status read can still refresh
+        // because cancellation did not burn the cooldown.
+        let _scope = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+        let status = super::super::status(GitStatusRequest {
+            root: repo.0.to_string_lossy().into_owned(),
+            include_index_only_changes: true,
+            repository_roots: Vec::new(),
+            summarize_untracked_directories: false,
+        })
+        .unwrap();
+        assert!(status.changes.is_empty(), "{status:?}");
+        assert_eq!(index_entry_mtime(&repo.0, "a.txt"), "1700000000:0");
+    }
+
+    #[test]
+    fn handle_update_index_result_propagates_timeout_and_pre_trace_errors() {
+        for code in [
+            ErrorCode::Cancelled,
+            ErrorCode::TimedOut,
+            ErrorCode::GitUntrustedWorkspace,
+            ErrorCode::InvalidRequest,
+            ErrorCode::WorkspaceNotFound,
+        ] {
+            let err = handle_update_index_result(Err(CoreError::new(code.clone(), "propagate")))
+                .unwrap_err();
+            assert_eq!(
+                std::mem::discriminant(&err.code),
+                std::mem::discriminant(&code),
+                "{err:?}"
+            );
+        }
+        assert!(handle_update_index_result(Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "lock conflict after trace"
+        )))
+        .is_ok());
     }
 }

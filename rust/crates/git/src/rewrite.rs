@@ -174,19 +174,47 @@ impl Drop for RewriteLease {
 }
 
 /// Reports whether any Lithe write lease is currently active for `common_dir`.
-pub(super) fn is_active(common_dir: &Path) -> bool {
-    let Ok(canonical) = fs::canonicalize(common_dir) else {
-        // log-exempt: Expected absence: missing git common directory has no active lease.
-        return false;
+pub(super) fn is_active(common_dir: &Path) -> Result<bool, CoreError> {
+    let has_active = {
+        let Some(active) = ACTIVE_REWRITES.get() else {
+            return Ok(false);
+        };
+        let Ok(active) = active.lock() else {
+            return Ok(true);
+        };
+        !active.is_empty()
+    };
+    if !has_active {
+        return Ok(false);
+    }
+    let canonical = match fs::canonicalize(common_dir) {
+        Ok(path) => path,
+        Err(error) if fs::is_transport_failure(&error) => {
+            lithe_protocol::cancellation::check()?;
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                return Err(CoreError::new(ErrorCode::TimedOut, error.to_string()));
+            }
+            return Err(CoreError::from(error));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            // log-exempt: Expected absence: missing git common directory has no active lease.
+            return Ok(false);
+        }
+        Err(error) => return Err(snapshot_io_error(error)),
     };
     let key = lithe_workspace::identity_key(&canonical);
     let Some(active) = ACTIVE_REWRITES.get() else {
-        return false;
+        return Ok(false);
     };
     let Ok(active) = active.lock() else {
-        return true;
+        return Ok(true);
     };
-    active.contains_key(&key)
+    Ok(active.contains_key(&key))
 }
 
 #[derive(Deserialize)]
