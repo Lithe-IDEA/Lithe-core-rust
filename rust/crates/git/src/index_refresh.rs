@@ -246,7 +246,9 @@ fn resolve_git_directories(repository_root: &Path) -> Result<Option<GitDirectori
                 return Ok(None);
             }
         };
-        let Some(raw_git_dir) = super::repository::resolve_gitfile_gitdir(&dot_git, &contents)
+        let platform = super::repository::git_path_platform();
+        let Some(raw_git_dir) =
+            super::repository::resolve_gitfile_gitdir(&dot_git, &contents, platform)
         else {
             return Ok(None);
         };
@@ -260,12 +262,8 @@ fn resolve_git_directories(repository_root: &Path) -> Result<Option<GitDirectori
                 if trimmed.is_empty() {
                     git_dir.clone()
                 } else {
-                    let target = Path::new(trimmed);
-                    let resolved = if target.is_absolute() {
-                        target.to_path_buf()
-                    } else {
-                        git_dir.join(target)
-                    };
+                    let resolved =
+                        super::repository::resolve_git_dir_target(&git_dir, trimmed, platform);
                     let Some(common) = canonicalize_git_dir(&resolved, "commondir")? else {
                         return Ok(None);
                     };
