@@ -30,9 +30,37 @@ negotiation, cancellation, and error mapping; your code supplies only
 handlers. It uses only the Go standard library, runs every call on a
 goroutine of its own, and needs Go 1.27.4 or newer.
 
-This SDK has no build provider or VCS provider API; write build providers with
-the [Node.js](../node/README.md) or [Java](../java/README.md) SDK, and VCS
-providers with the Node.js SDK.
+The Go SDK does not implement VCS providers.
+
+## Build providers
+
+Register one non-empty provider before Listen. A build-only process needs no
+litheFunctions offer. The manifest still declares the provider and its permissions.
+The highest common litheBuild version is selected (0 or 1); only 1 allows
+RunEntrypoints. No common version means no build methods. Unregistered methods
+return MethodNotFound. No changes to the wire protocol are required.
+
+```go
+backend := lithe.NewBackend("sample")
+err := backend.Build(lithe.BuildProvider{
+    Model: func(r lithe.BuildRequest, c *lithe.Context) (lithe.BuildModel, error) {
+        return lithe.BuildModel{Projects: []lithe.BuildProject{
+            {Name: "sample", Path: r.Root},
+        }}, c.CheckCancelled()
+    },
+})
+if err != nil { os.Exit(1) }
+os.Exit(backend.Listen())
+```
+
+Model, Dependencies, DiscoverTests and RunEntrypoints return typed documents;
+the SDK stamps their format and version 0. Execute and Test return BuildResult
+(exit code and complete output). PrepareRun and PrepareDebug return launch facts,
+not running processes. Use BuildContext.Report for bounded build progress and
+Cancellation().Context() to stop upstream work. Handlers own subprocess cleanup.
+The encoded build result limit is 32 MiB; function results remain limited to 1 MiB.
+Core retains workspace containment and domain validation. See the
+[build contract](../../contract/v1/README.md#build-providers).
 
 ## What the Lithe desktop serves
 

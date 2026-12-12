@@ -58,6 +58,8 @@ type running struct {
 }
 
 type state struct {
+	buildHandlers           map[string]buildHandler
+	buildVersion            int
 	phase                   phase
 	functions               map[string]FunctionHandler
 	keymapProviders         map[string]KeymapImportHandler
@@ -489,6 +491,8 @@ func (b *Backend) handleRequest(id any, method string, params any) {
 		switch method {
 		case methodInvoke:
 			s.invoke(id, params)
+		case buildModel, buildDependencies, buildDiscover, buildEntrypoints, buildExecute, buildTest, buildRun, buildDebug:
+			s.invokeBuild(id, method, params)
 		case methodKeymapImport:
 			s.invokeKeymap(id, params)
 		default:
@@ -626,6 +630,16 @@ func (b *Backend) initialize(id, params any) {
 	}
 	s.state.functionsNegotiated = functions
 	experimental := map[string]any{"litheLogging": map[string]any{"version": LoggingVersion}}
+	s.state.buildVersion = -1
+	if len(s.state.buildHandlers) > 0 {
+		for version := BuildVersion; version >= 0; version-- {
+			if offers(field(experimentalOffer, "litheBuild"), int64(version)) {
+				s.state.buildVersion = version
+				experimental["litheBuild"] = map[string]any{"version": version}
+				break
+			}
+		}
+	}
 	if hasKeymapOffer && offers(keymapOffer, KeymapImportVersion) {
 		if providers, ok := field(keymapOffer, "providers").([]any); ok && len(providers) <= 8 {
 			var selected []string
@@ -850,7 +864,11 @@ func (s *shared) functionAnswer(call *Context, function string, ended outcome, s
 		return answer{err: responseError(ended.err)}
 	}
 	body, err := encodeJSON(ended.result)
-	if err != nil || len(body) > maxResultBytes {
+	limit := maxResultBytes
+	if call.build {
+		limit = maxBuildResultBytes
+	}
+	if err != nil || len(body) > limit {
 		diagnostics.terminal(function, errors.New("result_limit"), started)
 		return answer{err: internalResponse()}
 	}
@@ -977,6 +995,7 @@ func fileURIPath(uri string) (string, bool) {
 
 // Context is one running function call.
 type Context struct {
+	build                 bool
 	shared                *shared
 	functionID            string
 	operationID           any
