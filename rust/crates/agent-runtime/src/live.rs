@@ -19,7 +19,7 @@ use lithe_lsp_engine::agent_host::{AgentBackend, AgentHostFailure};
 use lithe_lsp_transport::process::{LspProcessHandle, LspProcessSpec};
 use lithe_plugin_rpc::{
     codes, AGENTS_DID_CANCEL, AGENTS_DID_DECIDE_PERMISSION, AGENTS_DID_EXIT, AGENTS_DID_OUTPUT,
-    AGENTS_DID_PROMPT, AGENTS_DID_SET_CONFIG_OPTION, AGENTS_DID_START,
+    AGENTS_DID_PROMPT, AGENTS_DID_SET_CONFIG_OPTION, AGENTS_DID_START, MAX_AGENT_WRITE_BYTES,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
@@ -38,9 +38,6 @@ pub(crate) const MAX_SESSIONS_PER_AGENT: usize = 4;
 
 /// Most lines one `lithe/host/agents/write` carries.
 const MAX_LINES_PER_WRITE: usize = 256;
-
-/// Most bytes one `lithe/host/agents/write` carries.
-const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Writes the input thread holds before `lithe/host/agents/write` answers
 /// that the CLI is not keeping up.
@@ -313,7 +310,7 @@ impl Live {
         let session = self.owned(&backend, &params.session)?;
         if params.lines.is_empty()
             || params.lines.len() > MAX_LINES_PER_WRITE
-            || params.lines.iter().map(String::len).sum::<usize>() > MAX_WRITE_BYTES
+            || params.lines.iter().map(String::len).sum::<usize>() > MAX_AGENT_WRITE_BYTES
             || params.lines.iter().any(|line| line.contains(['\n', '\r']))
         {
             return Err(AgentHostFailure::new(

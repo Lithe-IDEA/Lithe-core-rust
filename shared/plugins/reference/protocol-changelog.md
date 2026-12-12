@@ -18,6 +18,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agents/write` 的请求不再受通用的 `hostRequestBytes`（1 MiB）限制，改按它自己的上限：各行合计不超过 16 MiB（超出仍是 `-32602`），序列化后的请求超过 32 MiB 才以 `plugin.host.limitExceeded` 拒绝，给 JSON 转义留出余量。以前契约写的 16 MiB 实际达不到：带图片的提示以 base64 写成一行交给 CLI，请求超过 1 MiB 就被 Core 以 `plugin.host.limitExceeded` 拒绝，这一轮失败。`getCapabilities` 报告的 `hostRequestBytes` 和其他宿主方法的限制不变；没有新增宿主方法、通知、错误码或能力版本，四语 SDK 不改。 |
 | [#315](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/315)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-12、API-25、API-27 | 现有协议内的说明修正（无版本升版） | 补充 `documents/registerContentProvider`、`editor/registerActions`、`editor/registerProviders` 已有校验的契约边界：`fixtures/backend/function-protocol.json` 覆盖 64/65 字节 scheme、全部 13 个保留 scheme 与 128/129 字节函数 ID；`fixtures/editor/editor-actions.json`（新增 `registration` 类用例）和 `editor-providers.json` 覆盖 0/128/129 字节及含控制字符的注册 ID、格式错误的函数 ID。README 写明 Core 在宿主之前检查 scheme、注册 ID 和函数 ID，不合格返回 `plugin.host.invalidParams`。规则、错误码和 wire 格式不变，宿主可以不再自带这些规则（见 1lck/Lithe-IDEA#1892）；四语 SDK 不改代码。 |
 | [#312](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/312)（待合入） | [@Yager-42](https://github.com/Yager-42) | API-37 | 现有协议内的补充（无版本升版） | `lsp.startServer` 新增可选 `locale`（RFC 5646 §2.1 格式且不超过 64 字节 ASCII 的 BCP 47 标签；缺省或 `null` 时省略 wire 字段 `locale`，非法取值在派生进程前以 `InvalidRequest` / `details: "locale"` 拒绝），随标准 LSP `initialize.locale` 传入所有会话角色，见 `rust/fixtures/lsp/initialize-locale-v1.json`。四语官方 SDK（Rust / Go / Node / Java）同步只读访问 `initialize.locale`（未提供或非非空字符串归一为空，就绪后提交、退出或失败后清空）。不提升 `pluginAPIVersion` 或任何能力/协议版本，旧后端忽略未识别字段即兼容。 |
 | [#307](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/307)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 宿主命令 `agents.updateQueue` 新增可选 `move: {input, to}`（按去掉该项后的从零位置调整排队顺序，超出末尾即放到最后）和 `steer` + `expectedTurn`（把一条排队输入按 `mode: "steer"` 的规则立即补充给当前轮，沿用原 `input` ID，被 Core 拒绝时仍留在队列，CLI 拒绝时交回草稿）。一次只改一项，组合非法时返回新错误 `agents.invalidQueueUpdate`。插件通知不变，没有提升 API、能力、清单或函数协议版本；旧 Core 严格拒绝新字段。 |
@@ -225,6 +226,7 @@
 | API-38 | `network/request` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-40 | `workspace/getHostPaths` | 0 | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-45 | `agents/write` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
+| API-45 | `agents/write` | 0（请求按自己的 16 MiB 行上限校验，不再受 `hostRequestBytes` 限制） | 待合入 | [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331) |
 | API-45 | `agents/report` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/report` | 0（事件新增 `configOptions`） | 2026-11-28 | [#220](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/220) |
 | API-45 | `agents/report` | 0（交互能力、提问/撤回、回答交付与立即补充确认；封闭失败分类；停止中抑制当前轮次问题，保留整批结束） | 2026-12-01 | [#239](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/239) |

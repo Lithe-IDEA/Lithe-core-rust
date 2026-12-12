@@ -4230,7 +4230,10 @@ host never sees them):
 | `lithe/host/agents/usage` | `agents.usage.read` | `{sinceMs?, untilMs?, groupBy, utcOffsetSeconds?, hourAnchorMs?}` | `{sinceMs, untilMs, summaries, speeds, rateLimits}` |
 
 - `write` takes 1–256 lines of at most 16 MiB together, none with a line
-  break; Core adds the newline. More than 64 writes waiting for the CLI is
+  break; Core adds the newline. Lines over 16 MiB are `-32602`. This bound
+  replaces `hostRequestBytes`, so one line can carry a prompt's images in
+  base64. The serialized request is refused with `-32014` only above 32 MiB,
+  which leaves room for JSON escapes. More than 64 writes waiting for the CLI is
   `-32014`; a session that ended, or one another backend owns, is `-32016`.
 - `report` takes exactly `session` and 1–256 `events`. The events are
   checked together: when one is refused, none is applied (`-32602`). An
@@ -7932,7 +7935,9 @@ notifications.
   grants only the services it has handlers for, so a listed method never
   fails for want of one. `backendAuthority` is `"local"`: the backend runs on
   the machine that runs Lithe. `limits` gives `pendingHostRequests`,
-  `functionResultBytes`, `hostRequestBytes`, `hostResultBytes`, `errorMessageBytes` (the cut of a host failure's
+  `functionResultBytes`, `hostRequestBytes` (the bound of one request's serialized
+  params, except `lithe/host/agents/write`, which has
+  [its own](#native-sessions)), `hostResultBytes`, `errorMessageBytes` (the cut of a host failure's
   message), `errorDetailsBytes`, and `notificationBytes`. A backend must
   check `services` before it calls a method.
 - A service entry may also carry `options`: what the host declared for that
