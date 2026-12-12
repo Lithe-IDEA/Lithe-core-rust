@@ -29,6 +29,44 @@ class ViewTest {
     }
 
     @Test
+    void relayRequiresToolWindowOptInAndScopedValues() {
+        assertEquals(2L, ViewEvent.agentRelay("r", 1, "d1", 2, "edit").get("version"));
+        for (String name : Arrays.asList("agentRelayStart", "agentRelayReply", "agentRelayStop")) {
+            Map<String, Object> data = new LinkedHashMap<>(event("event", name, "agentRelays", true,
+                    "surface", map("toolWindowID", "x"), "node", "n"));
+            if (name.equals("agentRelayReply")) {
+                data.put("value", "reply");
+            }
+            assertEquals(true, ViewEvent.parse(data).agentRelays());
+            for (String key : Arrays.asList("agentRelays", "node", "value", "surface")) {
+                Map<String, Object> bad = new LinkedHashMap<>(data);
+                bad.put(key, key.equals("surface") ? map("settingRegionID", "s") : false);
+                assertThrows(PluginSdkError.class, () -> ViewEvent.parse(bad));
+            }
+        }
+    }
+
+    @Test
+    void replyRequiresHostOptInAndText() {
+        Map<String, Object> reply = event("event", "agentReply", "agentDrafts", true,
+                "surface", map("toolWindowID", "x"), "node", "ask", "value", "answer");
+        ViewEvent parsed = ViewEvent.parse(reply);
+        assertEquals(ViewEvent.Kind.AGENT_REPLY, parsed.kind());
+        assertEquals(true, parsed.agentDrafts());
+        assertEquals("answer", parsed.value());
+        assertEquals(map("thread", "t", "text", "check"), ViewEvent.agentDraft("t", "check"));
+        assertEquals(map("releaseBackend", true), ViewResult.releaseBackend().toJson());
+        assertEquals(Collections.emptyMap(), ViewResult.unchanged().toJson());
+        for (String field : Arrays.asList("agentDrafts", "node", "value")) {
+            Map<String, Object> invalid = new LinkedHashMap<>(reply);
+            invalid.remove(field);
+            assertThrows(PluginSdkError.class, () -> ViewEvent.parse(invalid));
+        }
+        reply.put("surface", map("settingRegionID", "x"));
+        assertThrows(PluginSdkError.class, () -> ViewEvent.parse(reply));
+    }
+
+    @Test
     void readsEveryFieldTheHostSends() {
         ViewEvent parsed = ViewEvent.parse(event(
                 "node", "otp", "setting", "otpRelease", "value", "27",

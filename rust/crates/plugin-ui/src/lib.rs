@@ -49,6 +49,8 @@ pub const MAX_COORDINATE: f64 = 1e6;
 pub const MAX_LABEL_CHARS: usize = 120;
 /// Longest body text, value or cell, in characters.
 pub const MAX_TEXT_CHARS: usize = 1024;
+/// Maximum Unicode scalar count of one user-reviewed agent draft.
+pub const MAX_AGENT_DRAFT_CHARS: usize = 32 * 1024;
 /// Longest ⓘ explanation or tooltip, in characters.
 pub const MAX_INFO_CHARS: usize = 480;
 
@@ -176,6 +178,88 @@ mod tests {
     fn scene(nodes: Value) -> Value {
         json!([{"type":"canvas","id":"map","label":"Dependency map","height":240,
                 "viewBox":[0,0,400,240],"nodes":nodes}])
+    }
+
+    #[test]
+    fn agent_drafts_are_bounded_text_for_tool_window_buttons_only() {
+        let fixture = Fixture::new();
+        let tool = fixture.context(Surface::ToolWindow);
+        let settings = fixture.context(Surface::Settings);
+        let make = |draft: Value| {
+            json!([{
+                "type": "button", "id": "review.v1", "text": "Review", "agentDraft": draft
+            }])
+        };
+        let valid = make(json!({"thread":"a.1", "text":"a\n\tb"}));
+        check(&tool, &valid).expect("user can inspect a draft");
+        assert_eq!(field(&settings, valid), "view[0].agentDraft");
+        for (draft, path) in [
+            (json!(null), "agentDraft"),
+            (json!({"text":"explain"}), "agentDraft.thread"),
+            (json!({"thread":"../a","text":"x"}), "agentDraft.thread"),
+            (json!({"thread":"t","text":"  \n"}), "agentDraft.text"),
+            (json!({"thread":"t","text":"a\u{0}b"}), "agentDraft.text"),
+            (
+                json!({"thread":"t","text":"x","send":true}),
+                "agentDraft.send",
+            ),
+            (json!({"thread":"t","text":"x","cwd":"/"}), "agentDraft.cwd"),
+            (
+                json!({"thread":"t","text":"界".repeat(MAX_AGENT_DRAFT_CHARS+1)}),
+                "agentDraft.text",
+            ),
+        ] {
+            assert_eq!(field(&tool, make(draft)), format!("view[0].{path}"));
+        }
+        check(
+            &tool,
+            &make(json!({"thread":"t","text":"界".repeat(MAX_AGENT_DRAFT_CHARS)})),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn relays_pin_one_document_and_bound_the_number_of_steps() {
+        let fixture = Fixture::new();
+        let tool = fixture.context(Surface::ToolWindow);
+        let good = json!([{"type":"button","id":"next","text":"Run",
+            "agentRelay":{"run":"run.1","step":1,"text":"check","documentID":"d8","version":0}}]);
+        check(&tool, &good).unwrap();
+        assert_eq!(
+            field(&fixture.context(Surface::Settings), good.clone()),
+            "view[0].agentRelay"
+        );
+        for (key, value) in [
+            ("run", json!("../x")),
+            ("documentID", json!("/file")),
+            ("step", json!(0)),
+            ("step", json!(7)),
+            ("step", json!(2.5)),
+            ("version", json!(-1)),
+            ("text", json!(" \n")),
+            ("text", json!("x".repeat(MAX_AGENT_DRAFT_CHARS + 1))),
+            ("command", json!("run")),
+            ("provider", json!("other")),
+            ("session", json!("live.3")),
+        ] {
+            let mut bad = good.clone();
+            bad[0]["agentRelay"][key] = value;
+            assert_eq!(field(&tool, bad), format!("view[0].agentRelay.{key}"));
+        }
+        let mut doubles = good.clone();
+        let mut other = good[0].clone();
+        other["id"] = json!("another");
+        doubles.as_array_mut().unwrap().push(other);
+        assert_eq!(field(&tool, doubles), "view[1].agentRelay");
+        for key in ["action", "agentDraft"] {
+            let mut bad = good.clone();
+            bad[0][key] = if key == "action" {
+                json!("run")
+            } else {
+                json!({"thread":"t","text":"x"})
+            };
+            assert_eq!(field(&tool, bad), "view[0].agentRelay");
+        }
     }
 
     #[test]

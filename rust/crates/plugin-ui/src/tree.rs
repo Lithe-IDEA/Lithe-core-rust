@@ -44,6 +44,8 @@ pub(crate) struct Walk<'c> {
     ids: BTreeSet<String>,
     nodes: usize,
     pub(crate) canvases: usize,
+    // Two proposals in one result would make the next recipient ambiguous.
+    has_relay: bool,
 }
 
 impl<'c> Walk<'c> {
@@ -53,6 +55,7 @@ impl<'c> Walk<'c> {
             ids: BTreeSet::new(),
             nodes: 0,
             canvases: 0,
+            has_relay: false,
         }
     }
 
@@ -295,12 +298,83 @@ impl<'c> Walk<'c> {
         let map = object(
             value,
             path,
-            &["type", "id", "text", "tone", "enabled", "action", "icon"],
+            &[
+                "type",
+                "id",
+                "text",
+                "tone",
+                "enabled",
+                "action",
+                "icon",
+                "agentDraft",
+                "agentRelay",
+            ],
         )?;
         self.id(map, path, true)?;
         line(map, path, "text", MAX_LABEL_CHARS, true)?;
         choice(map, path, "tone", &["primary"], false)?;
         boolean(map, path, "enabled")?;
+        if let Some(relay) = map.get("agentRelay") {
+            let field = at(path, "agentRelay");
+            if self.context.surface != Surface::ToolWindow
+                || self.has_relay
+                || map.contains_key("action")
+                || map.contains_key("agentDraft")
+            {
+                return Err(fail(
+                    field,
+                    "A tool window may offer one exclusive relay button.",
+                ));
+            }
+            // A proposal is inert. Only the host can grant a bounded run and choose
+            // both agents. No plugin-supplied executable, session or approval policy.
+            let proposal = object(
+                relay,
+                &field,
+                &["run", "step", "documentID", "version", "text"],
+            )?;
+            identifier(proposal, &field, "run", true)?;
+            identifier(proposal, &field, "documentID", true)?;
+            integer(proposal, &field, "step", (1, 6), true)?;
+            integer(
+                proposal,
+                &field,
+                "version",
+                (0, 9_007_199_254_740_991),
+                true,
+            )?;
+            let body = text(proposal, &field, "text", crate::MAX_AGENT_DRAFT_CHARS, true)?;
+            if body.is_none_or(|s| s.trim().is_empty()) {
+                return Err(fail(at(&field, "text"), "Relay input cannot be blank."));
+            }
+            self.has_relay = true;
+        }
+        if let Some(draft) = map.get("agentDraft") {
+            let draft_path = at(path, "agentDraft");
+            if self.context.surface != Surface::ToolWindow || map.contains_key("action") {
+                return Err(fail(
+                    draft_path,
+                    "Only a tool-window button can offer an agent draft.",
+                ));
+            }
+            // The plugin can supply plain text and a conversation affinity, never
+            // a destination session, CLI arguments, permissions or file paths.
+            let draft = object(draft, &draft_path, &["thread", "text"])?;
+            identifier(draft, &draft_path, "thread", true)?;
+            let body = text(
+                draft,
+                &draft_path,
+                "text",
+                crate::MAX_AGENT_DRAFT_CHARS,
+                true,
+            )?;
+            if body.is_none_or(|s| s.trim().is_empty()) {
+                return Err(fail(
+                    at(&draft_path, "text"),
+                    "An agent draft cannot be blank.",
+                ));
+            }
+        }
         if let Some(action) = string(map, path, "action", false)? {
             self.settings_only(&at(path, "action"), "settingAction button")?;
             if !self

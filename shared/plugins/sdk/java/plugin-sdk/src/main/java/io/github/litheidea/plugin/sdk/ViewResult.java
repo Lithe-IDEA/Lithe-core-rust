@@ -12,6 +12,8 @@ import java.util.Map;
 public final class ViewResult {
     private static final ViewResult UNCHANGED = new ViewResult(null, null);
 
+    private static final ViewResult RELEASE = new ViewResult(null, null);
+
     private final List<Object> view;
     private final List<Object> patches;
 
@@ -45,9 +47,17 @@ public final class ViewResult {
         return UNCHANGED;
     }
 
-    /** The result as the contract names it: {@code {view}}, {@code {patches}}, or {@code {}}. */
+    /** Offers release on tool-window close when no work outlives the last visible view. */
+    public static ViewResult releaseBackend() {
+        return RELEASE;
+    }
+
+    /** The view result or the optional close acknowledgement. */
     public Map<String, Object> toJson() {
         Map<String, Object> result = new LinkedHashMap<>();
+        if (this == RELEASE) {
+            result.put("releaseBackend", true);
+        }
         if (view != null) {
             result.put("view", new ArrayList<>(view));
         }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"strconv"
+	"strings"
 )
 
 // Plugin views: the event a view function receives and the result it
@@ -22,7 +23,7 @@ type ViewEventKind string
 const (
 	// ViewOpen: the view became visible; answer a whole view.
 	ViewOpen ViewEventKind = "open"
-	// ViewClose: the view went away; the result is ignored.
+	// ViewClose: the view went away. A scoped handler may return [ReleaseBackend].
 	ViewClose    ViewEventKind = "close"
 	ViewClick    ViewEventKind = "click"
 	ViewChange   ViewEventKind = "change"
@@ -37,11 +38,17 @@ const (
 	ViewRefresh  ViewEventKind = "refresh"
 	ViewExpand   ViewEventKind = "expand"
 	ViewLoadMore ViewEventKind = "loadMore"
+	// ViewAgentReply carries the button ID in Node and the shared reply in Value.
+	ViewAgentReply ViewEventKind = "agentReply"
+	// A relay begins and ends only under a tool-window host's control.
+	ViewAgentRelayStart ViewEventKind = "agentRelayStart"
+	ViewAgentRelayReply ViewEventKind = "agentRelayReply"
+	ViewAgentRelayStop  ViewEventKind = "agentRelayStop"
 )
 
 func parseViewEventKind(name string) (ViewEventKind, bool) {
 	switch kind := ViewEventKind(name); kind {
-	case ViewOpen, ViewClose, ViewClick, ViewChange, ViewSelect, ViewActivate, ViewViewport, ViewResize, ViewSettings, ViewRefresh, ViewExpand, ViewLoadMore:
+	case ViewOpen, ViewClose, ViewClick, ViewChange, ViewSelect, ViewActivate, ViewViewport, ViewResize, ViewSettings, ViewRefresh, ViewExpand, ViewLoadMore, ViewAgentReply, ViewAgentRelayStart, ViewAgentRelayReply, ViewAgentRelayStop:
 		return kind, true
 	}
 	return "", false
@@ -67,10 +74,29 @@ type Viewport struct {
 	X, Y, Width, Height float64
 }
 
+// AgentDraft is a tool-window button's agentDraft field. The user owns sending.
+type AgentDraft struct {
+	Thread string `json:"thread"`
+	Text   string `json:"text"`
+}
+
+// AgentRelay is a proposed step. Only a host-granted pair can send it.
+type AgentRelay struct {
+	Run        string `json:"run"`
+	Step       int    `json:"step"`
+	DocumentID string `json:"documentID"`
+	Version    uint64 `json:"version"`
+	Text       string `json:"text"`
+}
+
 // ViewEvent is the params of one call to a view function. An optional
 // string field is "" when the host did not send it.
 type ViewEvent struct {
 	Kind ViewEventKind
+	// AgentDrafts permits draft buttons in this tool-window view.
+	AgentDrafts bool
+	// AgentRelays permits proposing scoped automatic exchanges.
+	AgentRelays bool
 	// Instance is host-chosen; each ViewOpen starts a new instance.
 	Instance string
 	Surface  ViewSurface
@@ -224,6 +250,31 @@ func parseViewEvent(params any) (*ViewEvent, error) {
 			return nil, err
 		}
 	}
+	if v := object["agentDrafts"]; v != nil {
+		if event.AgentDrafts, ok = v.(bool); !ok || event.AgentDrafts && surface.Kind != SurfaceToolWindow {
+			return nil, invalidViewEvent()
+		}
+	}
+	if v := object["agentRelays"]; v != nil {
+		if event.AgentRelays, ok = v.(bool); !ok || event.AgentRelays && surface.Kind != SurfaceToolWindow {
+			return nil, invalidViewEvent()
+		}
+	}
+	if kind == ViewAgentRelayStart || kind == ViewAgentRelayReply || kind == ViewAgentRelayStop {
+		valid := event.Value == nil
+		if kind == ViewAgentRelayReply {
+			value, isText := event.Value.(string)
+			valid = isText && strings.TrimSpace(value) != ""
+		}
+		if !event.AgentRelays || event.Node == "" || !valid {
+			return nil, invalidViewEvent()
+		}
+	}
+	if kind == ViewAgentReply {
+		if text, ok := event.Value.(string); !ok || text == "" || !event.AgentDrafts || event.Node == "" {
+			return nil, invalidViewEvent()
+		}
+	}
 	return event, nil
 }
 
@@ -241,6 +292,7 @@ const (
 	resultUnchanged resultKind = iota
 	resultView
 	resultPatches
+	resultReleaseBackend
 )
 
 // View answers the whole view: its nodes, top to bottom.
@@ -256,9 +308,15 @@ func Patches(patches ...Patch) ViewResult {
 // Unchanged answers that nothing changed.
 func Unchanged() ViewResult { return ViewResult{} }
 
-// MarshalJSON writes {"view": [...]}, {"patches": [...]}, or {}.
+// ReleaseBackend offers a clean shutdown on a tool-window close. Use only
+// when no task needs the backend after its last visible view closes.
+func ReleaseBackend() ViewResult { return ViewResult{kind: resultReleaseBackend} }
+
+// MarshalJSON writes a view result or the optional close acknowledgement.
 func (r ViewResult) MarshalJSON() ([]byte, error) {
 	switch r.kind {
+	case resultReleaseBackend:
+		return []byte(`{"releaseBackend":true}`), nil
 	case resultView:
 		nodes := r.nodes
 		if nodes == nil {

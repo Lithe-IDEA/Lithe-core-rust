@@ -8,6 +8,10 @@
   "maxProperties": 1,
   "properties": {
     "view": { "$ref": "#/$defs/view" },
+    "releaseBackend": {
+      "description": "Close only. Advisory release after cleanup for a backend dedicated to native tool windows.",
+      "const": true
+    },
     "patches": {
       "description": "Edits to the view the host is drawing, applied in order. The first result after open returns a view instead.",
       "type": "array",
@@ -208,7 +212,12 @@
       }
     },
     "button": {
-      "description": "A button. A click sends the click event, or, with action, runs that declared setting action through the host's confirmation flow.",
+      "description": "A button sends click, runs a settings action, or offers a user-reviewed agent draft in a tool window.",
+      "not": { "anyOf": [
+        { "required": ["action", "agentDraft"] },
+        { "required": ["action", "agentRelay"] },
+        { "required": ["agentDraft", "agentRelay"] }
+      ] },
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "id", "text"],
@@ -218,6 +227,29 @@
         "text": { "$ref": "#/$defs/label" },
         "tone": { "const": "primary" },
         "enabled": { "type": "boolean" },
+        "agentRelay": {
+          "description": "One proposal per tool-window view when agentRelays is true. The host owns the grant and both fresh sessions.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run", "step", "documentID", "version", "text"],
+          "properties": {
+            "run": { "$ref": "#/$defs/id" },
+            "documentID": { "$ref": "#/$defs/id" },
+            "step": { "type": "integer", "minimum": 1, "maximum": 6 },
+            "version": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "text": { "$ref": "#/$defs/button/properties/agentDraft/properties/text" }
+          }
+        },
+        "agentDraft": {
+          "description": "Tool windows only, when agentDrafts is true. Offers text for the user to review in an agent composer. Does not send it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["thread", "text"],
+          "properties": {
+            "thread": { "$ref": "#/$defs/id" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 32768, "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*(?![\\s\\S])" }
+          }
+        },
         "action": { "description": "settings only: a settingActions[] ID.", "type": "string", "pattern": "^[a-z][A-Za-z0-9]*(?![\\s\\S])", "maxLength": 120 },
         "icon": { "$ref": "#/$defs/hostIcon" }
       }

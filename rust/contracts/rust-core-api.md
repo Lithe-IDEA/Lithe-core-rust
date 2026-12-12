@@ -8133,6 +8133,27 @@ of the first problem (`result.view[0].type`, `result.patches[1].id`, or
 `view[...]` for a patched view). After a refusal the host keeps drawing the
 previous view. Malformed envelopes remain Core `invalid_request` failures.
 
+The optional `view.agentRelays` flag is true only for a tool window
+declaring `documents.read`. It lets an opted-in client advertise [bounded
+agent relays](../../shared/plugins/contract/v1/README.md#bounded-agent-relays).
+Core validates the single proposal and its step, ID and text bounds. The
+host must separately obtain a single-use user grant. Absence disables the
+feature. This does not change the API-45 permission model.
+
+The successful `view` object also reports `agentDrafts` for hosts that can
+open an editable agent composer from a tool-window button. Before telling
+a view function it may return this field, the host can validate an empty
+`{"view":[]}` for the declared surface and require `agentDrafts: true`.
+An older Core omits the flag. Settings regions report false. This check
+does not read sessions, start a CLI or send a message. See the
+[view contract](../../shared/plugins/contract/v1/README.md#user-directed-agent-drafts).
+
+`view.releaseOnClose` is true only for eligible native view backends. A
+missing or false flag keeps normal ownership. The flag alone never
+authorizes shutdown. On close, require the process's own explicit consent,
+check for other live owners and follow the [idle view backend
+contract](../../shared/plugins/contract/v1/README.md#idle-view-backends).
+
 Core checks the node vocabulary, the budgets, which nodes each surface
 allows, and every reference to the manifest: bound controls and setting rows
 name declared settings of a type the control edits, setting-action buttons

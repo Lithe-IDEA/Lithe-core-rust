@@ -312,6 +312,27 @@ with the scenario in
 
 ## Plugin views
 
+For [bounded paired sessions](../../contract/v1/README.md#bounded-agent-relays),
+check `event.agent_relays` before adding a button field `agentRelay`
+(`view::AgentRelay`). Require `documents.read` and bind one saved document.
+Reply to `agentRelayStart` with the exact authorized first proposal and
+to each `agentRelayReply` with at most one consecutive step. Both use
+the proposal button ID in `node`. Only the latter includes final text in
+`value`. On `agentRelayStop`, `node` names the run ID. Never resume a
+grant after close or log its messages. Omit this field on older hosts.
+
+Check `event.agent_drafts` before offering a tool-window button with
+[`agentDraft`](../../contract/v1/README.md#user-directed-agent-drafts)
+(`view::AgentDraft`). The host opens an editable draft. Only if the user
+explicitly shares a reply does the handler receive `ViewEventKind::AgentReply`.
+
+For a process dedicated to its visible native tool windows, register with
+`Backend::scoped_view`. It answers a successful tool-window close with the
+[release hint](../../contract/v1/README.md#idle-view-backends). Keep using
+`Backend::view` for persistent tasks. Finish cleanup even on hosts ignoring the hint.
+Read the original button ID from `node` and the shared text from `value`.
+Do not reuse request IDs or log either message.
+
 A tool window or settings region whose manifest entry has
 `view: { function }` is drawn by that backend function
 ([Plugin views](../../contract/v1/README.md#plugin-views)). Declare it with

@@ -110,6 +110,7 @@ test('a view function gets the view event and answers {} when it returns nothing
   const backend = createBackend().view('explorer.draw', (event) => {
     events.push(event);
     if (event.event === 'open') return { view: [{ type: 'label', text: event.language }] };
+    if (event.event === 'close') return { releaseBackend: true };
     return undefined;
   });
   assert.deepEqual(backend.functionIDs, ['explorer.draw']);
@@ -137,6 +138,10 @@ test('a view function gets the view event and answers {} when it returns nothing
   });
   assert.equal(refused.error.code, -32603);
   assert.equal(events.length, 3);
+  const closed = await host.request('lithe/function/invoke', {
+    functionID: 'explorer.draw', operationID: 'op-5', params: { event: 'close', ...base },
+  });
+  assert.deepEqual(closed.result, { releaseBackend: true });
   await host.close();
   assert.throws(() => createBackend().view('Bad-ID', () => {}), (error) => error.code === 'sdk.function.invalidID');
   assert.throws(() => createBackend().view('explorer.draw', null), TypeError);
@@ -155,6 +160,20 @@ test('a view event without its required shape is refused', () => {
   assert.equal(checkViewEvent(parsed), parsed);
   const resize = event({ event: 'resize', width: 340 });
   assert.equal(checkViewEvent(resize), resize);
+  const reply = event({ event: 'agentReply', agentDrafts: true, surface: { toolWindowID: 'x' }, node: 'ask', value: 'answer' });
+  assert.equal(checkViewEvent(reply), reply);
+  for (const invalid of [{ agentDrafts: false }, { agentDrafts: 'yes' }, { node: null }, { value: true },
+    { surface: { settingRegionID: 'other' } }]) {
+    assert.throws(() => checkViewEvent({ ...reply, ...invalid }), (error) => error.code === 'sdk.view.invalidEvent');
+  }
+  for (const kind of ['agentRelayStart', 'agentRelayReply', 'agentRelayStop']) {
+    const relay = event({event:kind,agentRelays:true,node:'n1',surface:{toolWindowID:'x'},
+      ...(kind === 'agentRelayReply' ? {value:'review'} : {})});
+    assert.equal(checkViewEvent(relay),relay);
+    for (const bad of [{agentRelays:false},{value:true},{node:''},{surface:{settingRegionID:'x'}}]) {
+      assert.throws(()=>checkViewEvent({...relay,...bad}),e=>e.code==='sdk.view.invalidEvent');
+    }
+  }
   // Tree events, as the Rust, Go and Java SDKs parse them.
   for (const tree of [
     event({ event: 'refresh' }),

@@ -2,6 +2,30 @@
   "manifest": "view-panel.plugin.json",
   "cases": [
     {
+      "name": "relay proposals bind text to an open document and a step",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[{"type":"button","id":"drive.1","text":"Start","agentRelay":{"run":"run.1","step":1,"documentID":"d3","version":12,"text":"Review changes"}}]},
+      "expected": {"status":"ok","view":"result.view","changed":true}
+    },
+    {
+      "name": "a relay cannot request another step beyond its budget",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[{"type":"button","id":"drive.7","text":"Continue","agentRelay":{"run":"run.1","step":7,"documentID":"d3","version":12,"text":"Again"}}]},
+      "expected": {"status":"rejected","field":"result.view[0].agentRelay.step"}
+    },
+    {
+      "name": "agent drafts require an explicit tool-window button",
+      "surface": {"toolWindowID": "dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view": [{"type":"button","id":"report.1","text":"Discuss","agentDraft":{"thread":"diagnostic","text":"Review the selected diagnostic."}}]},
+      "expected": {"status":"ok","view":"result.view","changed":true}
+    },
+    {
+      "name": "settings cannot send a draft to an agent",
+      "surface": {"settingRegionID":"overview"},
+      "result": {"view": [{"type":"button","id":"report.1","text":"Discuss","agentDraft":{"thread":"diagnostic","text":"Review the selected diagnostic."}}]},
+      "expected": {"status":"rejected","field":"result.view[0].agentDraft"}
+    },
+    {
       "name": "the first result is a whole tool-window view",
       "surface": {"toolWindowID": "dev.lithe.fixture.view-panel.explorer"},
       "result": {

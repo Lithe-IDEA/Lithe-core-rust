@@ -19,7 +19,7 @@ const INVALID_EVENT: &str = "sdk.view.invalidEvent";
 pub enum ViewEventKind {
     /// The view became visible; answer a whole view.
     Open,
-    /// The view went away; the result is ignored.
+    /// The view went away. A scoped view may offer release after cleanup.
     Close,
     Click,
     Change,
@@ -37,6 +37,14 @@ pub enum ViewEventKind {
     Expand,
     /// The viewport reached the next page.
     LoadMore,
+    /// The user shared a final reply with the originating tool-window button.
+    AgentReply,
+    /// The user authorized the first proposal in a pair of dedicated sessions.
+    AgentRelayStart,
+    /// A single completed answer, addressed to its proposal.
+    AgentRelayReply,
+    /// The user or host revoked the run, addressed to its run ID.
+    AgentRelayStop,
 }
 
 impl ViewEventKind {
@@ -54,6 +62,10 @@ impl ViewEventKind {
             "refresh" => Self::Refresh,
             "expand" => Self::Expand,
             "loadMore" => Self::LoadMore,
+            "agentReply" => Self::AgentReply,
+            "agentRelayStart" => Self::AgentRelayStart,
+            "agentRelayReply" => Self::AgentRelayReply,
+            "agentRelayStop" => Self::AgentRelayStop,
             _ => return None,
         })
     }
@@ -75,11 +87,41 @@ pub struct Viewport {
     pub height: f64,
 }
 
+/// An `agentDraft` button field. The host owns agent choice, sending and sharing back.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AgentDraft {
+    /// Opaque to the host. Use distinct keys for conversations with different readers.
+    pub thread: String,
+    /// Editable text, at most 32,768 characters.
+    pub text: String,
+}
+
+/// An inert proposal for one step of a host-authorized tool-window exchange.
+/// The host selects and owns both sessions. See the UI contract for bounds.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AgentRelay {
+    /// One fresh ID per authorization, unchanged through at most six steps.
+    pub run: String,
+    /// Starting at 1, alternate between the selected participants.
+    pub step: u8,
+    /// Bind the request to an open document, never a filesystem path.
+    #[serde(rename = "documentID")]
+    pub document_id: String,
+    /// The snapshot used for this request.
+    pub version: u64,
+    /// Exact input for this step.
+    pub text: String,
+}
+
 /// The params of one call to a view function.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ViewEvent {
     pub kind: ViewEventKind,
+    /// Offer an agent draft only on tool-window views where the host opts in.
+    pub agent_drafts: bool,
+    /// True only when the host offers scoped, user-authorized relays.
+    pub agent_relays: bool,
     /// Host-chosen; each [`ViewEventKind::Open`] starts a new instance.
     pub instance: String,
     pub surface: ViewSurface,
@@ -93,7 +135,7 @@ pub struct ViewEvent {
     pub node: Option<String>,
     /// A click inside a canvas, and a viewport event: the canvas ID.
     pub canvas: Option<String>,
-    /// A change: a string, a boolean for a toggle, or the bound setting's new draft value.
+    /// A change's new control value, or user-shared text on an AgentReply event.
     pub value: Option<Value>,
     /// A change of a control bound to a setting: the setting ID.
     pub setting: Option<String>,
@@ -176,14 +218,57 @@ impl ViewEvent {
             }
             Some(_) => return Err(invalid()),
         };
+        let agent_drafts = match object.get("agentDrafts") {
+            None | Some(Value::Null) => false,
+            Some(flag) => flag.as_bool().ok_or_else(invalid)?,
+        };
+        let agent_relays = match object.get("agentRelays") {
+            None | Some(Value::Null) => false,
+            Some(flag) => flag.as_bool().ok_or_else(invalid)?,
+        };
+        let node = optional("node")?;
+        if agent_relays && !matches!(surface, ViewSurface::ToolWindow(_)) {
+            return Err(invalid());
+        }
+        if matches!(
+            kind,
+            ViewEventKind::AgentRelayStart
+                | ViewEventKind::AgentRelayStop
+                | ViewEventKind::AgentRelayReply
+        ) {
+            let valid_value = if kind == ViewEventKind::AgentRelayReply {
+                value
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            } else {
+                value.is_none()
+            };
+            if !agent_relays || node.as_deref().is_none_or(str::is_empty) || !valid_value {
+                return Err(invalid());
+            }
+        }
+        if (agent_drafts && !matches!(surface, ViewSurface::ToolWindow(_)))
+            || (kind == ViewEventKind::AgentReply
+                && (!agent_drafts
+                    || node.as_deref().is_none_or(str::is_empty)
+                    || value
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)))
+        {
+            return Err(invalid());
+        }
         Ok(Self {
             kind,
+            agent_drafts,
+            agent_relays,
             instance: text("instance").ok_or_else(invalid)?,
             surface,
             language: text("language").ok_or_else(invalid)?,
             effective: values("effective")?,
             draft: values("draft")?,
-            node: optional("node")?,
+            node,
             canvas: optional("canvas")?,
             value,
             setting: optional("setting")?,
@@ -308,6 +393,71 @@ mod tests {
             params[key] = value.clone();
         }
         params
+    }
+
+    #[test]
+    fn relay_events_are_scoped_and_payloads_are_distinct() {
+        let proposal = AgentRelay {
+            run: "r1".into(),
+            step: 1,
+            document_id: "d1".into(),
+            version: 2,
+            text: "Record".into(),
+        };
+        assert_eq!(
+            json!(proposal),
+            json!({"run":"r1","step":1,"documentID":"d1","version":2,"text":"Record"})
+        );
+        assert!(!ViewEvent::parse(&event(json!({}))).unwrap().agent_relays);
+        for name in ["agentRelayStart", "agentRelayReply", "agentRelayStop"] {
+            let mut payload = event(
+                json!({"event":name,"agentRelays":true,"node":"n1","surface":{"toolWindowID":"test"}}),
+            );
+            if name == "agentRelayReply" {
+                payload["value"] = json!("a");
+            }
+            assert!(ViewEvent::parse(&payload).unwrap().agent_relays);
+            for (field, value) in [
+                ("node", json!("")),
+                ("agentRelays", json!(false)),
+                ("agentRelays", json!(1)),
+                ("value", json!(true)),
+                ("surface", json!({"settingRegionID":"test"})),
+            ] {
+                let mut wrong = payload.clone();
+                wrong[field] = value;
+                assert!(ViewEvent::parse(&wrong).is_err());
+            }
+            payload["value"] = if name == "agentRelayReply" {
+                json!("   ")
+            } else {
+                json!("wrong")
+            };
+            assert!(ViewEvent::parse(&payload).is_err());
+        }
+    }
+
+    #[test]
+    fn agent_reply_is_an_explicit_tool_window_event() {
+        let mut reply = event(json!({"event":"agentReply","agentDrafts":true,
+            "surface":{"toolWindowID":"example"},"node":"question.1","value":"answer"}));
+        let parsed = ViewEvent::parse(&reply).unwrap();
+        assert!(parsed.agent_drafts);
+        assert_eq!(parsed.kind, ViewEventKind::AgentReply);
+        assert_eq!(parsed.value, Some(json!("answer")));
+        let draft = AgentDraft {
+            thread: "review".into(),
+            text: "ask".into(),
+        };
+        assert_eq!(json!(draft), json!({"thread":"review","text":"ask"}));
+        for name in ["agentDrafts", "value", "node"] {
+            let mut bad = reply.clone();
+            bad[name] = Value::Null;
+            assert!(ViewEvent::parse(&bad).is_err());
+        }
+        reply["surface"] = json!({"settingRegionID":"other"});
+        assert!(ViewEvent::parse(&reply).is_err());
+        assert!(!ViewEvent::parse(&event(json!({}))).unwrap().agent_drafts);
     }
 
     #[test]

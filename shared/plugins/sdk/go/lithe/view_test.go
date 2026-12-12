@@ -6,6 +6,54 @@ import (
 	"testing"
 )
 
+func TestRelayRequiresScopedToolWindowAndCompletedText(t *testing.T) {
+	for _, kind := range []ViewEventKind{ViewAgentRelayStart, ViewAgentRelayReply, ViewAgentRelayStop} {
+		var e map[string]any
+		if err := json.Unmarshal(viewEvent(t, `{"surface":{"toolWindowID":"panel"},"agentRelays":true,"node":"n1"}`), &e); err != nil {
+			t.Fatal(err)
+		}
+		e["event"] = string(kind)
+		if kind == ViewAgentRelayReply {
+			e["value"] = "reply"
+		}
+		parsed, err := ParseViewEvent(raw(e))
+		if err != nil || !parsed.AgentRelays || parsed.Kind != kind {
+			t.Fatalf("bad relay %q: %v", kind, err)
+		}
+		for name, v := range map[string]any{"value": true, "agentRelays": false, "node": "", "surface": map[string]any{"settingRegionID": "r"}} {
+			old := e[name]
+			e[name] = v
+			if _, err := ParseViewEvent(raw(e)); err == nil {
+				t.Fatalf("%q accepted bad %s", kind, name)
+			}
+			e[name] = old
+		}
+	}
+}
+
+func TestOfferReleaseOnClose(t *testing.T) {
+	data, err := json.Marshal(ReleaseBackend())
+	if err != nil || string(data) != `{"releaseBackend":true}` {
+		t.Fatalf("close result: %s, %v", data, err)
+	}
+}
+
+func TestAgentReplyEvent(t *testing.T) {
+	event, err := ParseViewEvent(viewEvent(t, `{"event":"agentReply","agentDrafts":true,"surface":{"toolWindowID":"test"},"node":"ask.1","value":"reply"}`))
+	if err != nil || event.Kind != ViewAgentReply || event.Value != "reply" || !event.AgentDrafts {
+		t.Fatalf("shared reply: %+v, %v", event, err)
+	}
+	for _, bad := range []string{
+		`{"agentDrafts":true}`, `{"agentDrafts":"true"}`,
+		`{"event":"agentReply","surface":{"toolWindowID":"test"},"node":"ask","value":"text"}`,
+		`{"event":"agentReply","agentDrafts":true,"surface":{"toolWindowID":"test"},"node":"ask","value":true}`,
+	} {
+		if _, err := ParseViewEvent(viewEvent(t, bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 // viewEvent is a change event with extra fields merged over it.
 func viewEvent(t *testing.T, extra string) json.RawMessage {
 	t.Helper()

@@ -756,11 +756,16 @@ export interface VcsTraits {
 // the result it returns. contract/v1/plugin-ui.schema.json is the authority;
 // Core's plugins.ui.applyResult enforces the rules a type cannot express.
 
-export type ViewEventKind = 'open' | 'close' | 'click' | 'change' | 'select' | 'activate' | 'viewport' | 'resize' | 'settings' | 'refresh' | 'expand' | 'loadMore';
+export type ViewEventKind = 'open' | 'close' | 'click' | 'change' | 'select' | 'activate' | 'viewport' | 'resize' | 'settings' | 'refresh' | 'expand' | 'loadMore' | 'agentReply' | 'agentRelayStart' | 'agentRelayReply' | 'agentRelayStop';
 
 /** Params of one call to a view function. */
 export interface ViewEvent {
   event: ViewEventKind;
+  /** Tool windows may offer draft buttons only when the host sets this flag.
+   * On agentReply, node identifies the originating button and value is the shared text. */
+  agentDrafts?: boolean;
+  /** Optional, tool windows only. Start and stop have no value. Replies contain only final text. */
+  agentRelays?: boolean;
   /** Host-chosen; each `open` starts a new instance. */
   instance: string;
   /** The declaration being drawn. */
@@ -793,9 +798,11 @@ export interface ViewEvent {
 
 /** A whole view, a batch of patches, or `{}` when nothing changed. The first result after `open` is a view. */
 export type ViewResult =
-  | { view: ViewNode[]; patches?: never }
-  | { patches: ViewPatch[]; view?: never }
-  | { view?: never; patches?: never };
+  | { view: ViewNode[]; patches?: never; releaseBackend?: never }
+  | { patches: ViewPatch[]; view?: never; releaseBackend?: never }
+  | { view?: never; patches?: never; releaseBackend?: never }
+  /** Optional close result for a backend dedicated to native tool windows. */
+  | { releaseBackend: true; view?: never; patches?: never };
 /** `undefined` and `null` answer `{}`. */
 export type ViewHandler = (event: ViewEvent, context: FunctionContext) =>
   ViewResult | null | undefined | Promise<ViewResult | null | undefined>;
@@ -836,6 +843,9 @@ export interface ViewButton {
   text: string;
   tone?: 'primary';
   enabled?: boolean;
+  /** Draft in a user-selected agent composer. Never sends a prompt automatically. */
+  agentDraft?: { thread: string; text: string };
+  agentRelay?: { run: string; step: number; documentID: string; version: number; text: string };
   /** settings only: a settingActions[] ID, run through the host's confirmation flow instead of sending `click`. */
   action?: string;
   /** A host icon name. */

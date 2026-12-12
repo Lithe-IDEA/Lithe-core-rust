@@ -19,6 +19,7 @@
   },
   "permissions": [
     "backend.launch",
+    "documents.read",
     "ui.contribute"
   ],
   "activationEvents": [
