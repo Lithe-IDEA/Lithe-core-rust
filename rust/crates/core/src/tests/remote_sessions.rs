@@ -1124,6 +1124,16 @@ fn remote_git_worktree_and_clone_destinations_use_the_host_filesystem() {
         .root
         .join("host/.worktrees/topic with spaces/.git")
         .is_file());
+    let discovered = host.call("workspace.repositories", json!({}));
+    assert!(
+        discovered["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|repo| repo["id"] == ".worktrees/topic with spaces"
+                && repo["path"] == json!(destination)),
+        "discovery must read the worktree gitfile and HEAD on the host: {discovered}"
+    );
     let entries = host.call("git.worktrees", json!({}));
     let entry = entries["worktrees"]
         .as_array()
