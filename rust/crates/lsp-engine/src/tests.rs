@@ -5061,6 +5061,22 @@ fn a_granted_host_service_request_round_trips_through_the_host() {
     assert_eq!(reply["error"]["message"], "The keychain is locked.");
 }
 
+/// A prompt with images is one agent write of several MiB. It reaches the
+/// agent route past `hostRequestBytes`; this engine runs no agent sessions,
+/// so the answer is that refusal, not the byte limit's.
+#[test]
+fn an_agent_write_of_a_prompt_with_images_reaches_the_agent_route() {
+    let harness = host_service_backend(&[lithe_plugin_rpc::AGENTS_WRITE]);
+    let line = "x".repeat(4 * lithe_plugin_rpc::MAX_RESULT_BYTES);
+    harness.server.send(json!({
+        "jsonrpc": "2.0", "id": "write",
+        "method": lithe_plugin_rpc::AGENTS_WRITE,
+        "params": { "session": "agent-1", "lines": [line] }
+    }));
+    let reply = await_reply(&harness, "write");
+    assert_eq!(reply["error"]["data"]["code"], "plugin.host.unavailable");
+}
+
 /// Host services are offered only for the services the plugin's
 /// permissions grant; a refusal never reaches the host.
 #[test]

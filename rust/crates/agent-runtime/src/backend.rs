@@ -40,6 +40,10 @@ pub(crate) trait BackendLink: Send + Sync {
     /// Sends an agent-session notification to a backend.
     fn notify(&self, session_id: &str, method: &str, params: Value) -> Result<(), CoreError>;
 
+    /// Whether a backend session is still ready. A backend that is stopping
+    /// or has stopped holds no agent sessions any more.
+    fn backend_ready(&self, session_id: &str) -> bool;
+
     /// Starts agent CLI processes.
     fn launcher(&self) -> Arc<dyn LspProcessLauncher>;
 
@@ -110,6 +114,10 @@ impl BackendLink for EngineLink {
 
     fn notify(&self, session_id: &str, method: &str, params: Value) -> Result<(), CoreError> {
         agent_host::notify_agent_backend(session_id, method, params)
+    }
+
+    fn backend_ready(&self, session_id: &str) -> bool {
+        agent_host::agent_backend_ready(session_id)
     }
 
     fn launcher(&self) -> Arc<dyn LspProcessLauncher> {

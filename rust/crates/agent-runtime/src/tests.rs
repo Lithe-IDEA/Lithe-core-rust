@@ -305,6 +305,9 @@ struct FakeLink {
     notices_changed: Condvar,
     /// A notification method the backend refuses, as a backend that stopped.
     refused: Mutex<Option<&'static str>>,
+    /// Whether the backend has begun to stop: it still serves the session
+    /// that is starting but is no longer ready.
+    stopping: AtomicBool,
     launcher: Arc<RecordingLauncher>,
     /// What starts the servers library checks run.
     check_launcher: Mutex<Arc<dyn LspProcessLauncher>>,
@@ -366,6 +369,7 @@ impl FakeLink {
             notices: Mutex::new(Vec::new()),
             notices_changed: Condvar::new(),
             refused: Mutex::new(None),
+            stopping: AtomicBool::new(false),
             launcher: Arc::new(RecordingLauncher::default()),
             check_launcher: Mutex::new(Arc::new(lithe_mcp_probe::scripted::ScriptedLauncher::new(
                 lithe_mcp_probe::scripted::Script::serving(Vec::new()),
@@ -528,6 +532,11 @@ impl BackendLink for FakeLink {
         });
         self.notices_changed.notify_all();
         Ok(())
+    }
+
+    fn backend_ready(&self, session_id: &str) -> bool {
+        !self.stopping.load(Ordering::Acquire)
+            && self.backend.lock().unwrap().as_deref() == Some(session_id)
     }
 
     fn launcher(&self) -> Arc<dyn LspProcessLauncher> {
@@ -1770,6 +1779,32 @@ fn an_exit_the_backend_cannot_take_is_logged() {
     assert_eq!(failure.fields["session"], json!(session));
     assert_eq!(failure.fields["method"], AGENTS_DID_EXIT);
     assert_eq!(failure.fields["code"], "agents.backendUnavailable");
+}
+
+#[test]
+fn an_exit_a_stopping_backend_cannot_take_is_not_a_failure() {
+    let harness = Harness::new("exit-backend-stopping", ALL_GRANTS);
+    // The host closes a project's sessions and then stops its plugin
+    // servers, so the backend may stop before the exit reaches it.
+    harness.link.refuse(Some(AGENTS_DID_EXIT));
+    harness.link.stopping.store(true, Ordering::Release);
+    // Without its output thread the session ends while it starts, on this
+    // thread, where its logs can be captured.
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-output"));
+    let (session, logs) = capture::run(false, || harness.start());
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
+    assert!(harness.sessions().is_empty());
+    assert!(
+        !logs
+            .iter()
+            .any(|log| log.event == "agent.interaction.failed"),
+        "a stopping backend holds no session to fix"
+    );
+    let finished = logs
+        .iter()
+        .find(|log| log.event == "agent.session.finished")
+        .expect("the session's end is logged");
+    assert_eq!(finished.fields["session"], json!(session));
 }
 
 #[test]
