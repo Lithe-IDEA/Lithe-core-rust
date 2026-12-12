@@ -764,6 +764,8 @@ export interface ViewEvent {
   /** Tool windows may offer draft buttons only when the host sets this flag.
    * On agentReply, node identifies the originating button and value is the shared text. */
   agentDrafts?: boolean;
+  /** Native participant controls and click-to-preview buttons. */
+  agentPicker?: boolean;
   /** Optional, tool windows only. Start and stop have no value. Replies contain only final text. */
   agentRelays?: boolean;
   /** Host-chosen; each `open` starts a new instance. */
@@ -813,7 +815,9 @@ export interface ViewOption { value: string; label: string }
 /** Host controls carry meaning only; the host draws them with its own controls. */
 export type ViewNode =
   | { type: 'row'; id?: string; children: ViewNode[] }
-  | { type: 'section'; id?: string; title?: string; info?: string; children: ViewNode[] }
+  | { type: 'section'; id?: string; title?: string; info?: string; style?: 'card' | 'footer'; children: ViewNode[] }
+  | { type: 'agentPair'; id: string; label: string; peerLabel: string; enabled?: boolean }
+  | { type: 'agentTarget'; id: string; text?: string; value?: string; enabled?: boolean }
   | { type: 'label'; id?: string; text: string; tone?: ViewTone; style?: 'title' | 'strong' | 'body' | 'caption' | 'mono'; width?: number; info?: string }
   | ViewTextField
   | ViewChoice
@@ -844,7 +848,9 @@ export interface ViewButton {
   tone?: 'primary';
   enabled?: boolean;
   /** Draft in a user-selected agent composer. Never sends a prompt automatically. */
-  agentDraft?: { thread: string; text: string };
+  agentDraft?: { thread: string; text: string; recipient?: string };
+  agentPreview?: 'draft' | 'relay';
+  width?: 'fill';
   agentRelay?: { run: string; step: number; documentID: string; version: number; text: string };
   /** settings only: a settingActions[] ID, run through the host's confirmation flow instead of sending `click`. */
   action?: string;

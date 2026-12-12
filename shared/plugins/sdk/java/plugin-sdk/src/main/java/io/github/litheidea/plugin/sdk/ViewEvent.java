@@ -112,6 +112,7 @@ public final class ViewEvent {
     private final Viewport viewport;
     private final Double width;
     private final boolean agentDrafts;
+    private final boolean agentPicker;
     private final boolean agentRelays;
 
     private ViewEvent(Map<String, Object> params) {
@@ -153,6 +154,14 @@ public final class ViewEvent {
         }
         agentDrafts = Boolean.TRUE.equals(flag);
         if (agentDrafts && toolWindowId == null) {
+            throw invalid();
+        }
+        Object picker = params.get("agentPicker");
+        if (picker != null && !(picker instanceof Boolean)) {
+            throw invalid();
+        }
+        agentPicker = Boolean.TRUE.equals(picker);
+        if (agentPicker && !agentDrafts) {
             throw invalid();
         }
         Object relays = params.get("agentRelays");
@@ -199,9 +208,22 @@ public final class ViewEvent {
 
     /** Button field for a draft the user can inspect and edit before sending. */
     public static Map<String, String> agentDraft(String thread, String text) {
+        return agentDraft(thread, text, null);
+    }
+
+    /** Whether native participant controls and click-to-preview buttons are available. */
+    public boolean agentPicker() {
+        return agentPicker;
+    }
+
+    /** Bind the draft to the opaque value selected in an agentTarget. */
+    public static Map<String, String> agentDraft(String thread, String text, String recipient) {
         Map<String, String> draft = new LinkedHashMap<>();
         draft.put("thread", thread);
         draft.put("text", text);
+        if (recipient != null) {
+            draft.put("recipient", recipient);
+        }
         return Collections.unmodifiableMap(draft);
     }
 

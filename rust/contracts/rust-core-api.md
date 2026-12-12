@@ -8125,7 +8125,8 @@ view the host drew last and is absent before the first result. `result` is
 what the plugin's view function returned: `{ view }` (a whole view),
 `{ patches }` (edits to `view`) or `{}` (nothing changed).
 
-It returns `{ status: "ok", view: { view, changed } }`, where `view` is the
+It returns `{ status: "ok", view: { view, changed, agentDrafts, agentPicker,
+agentRelays, releaseOnClose } }`, where `view` is the
 complete checked view to draw and `changed` tells whether it differs from
 the one drawn, or `{ status: "rejected", error: { code:
 "plugin.ui.invalidView", message, field } }`, where `field` is the JSON path
@@ -8133,10 +8134,17 @@ of the first problem (`result.view[0].type`, `result.patches[1].id`, or
 `view[...]` for a patched view). After a refusal the host keeps drawing the
 previous view. Malformed envelopes remain Core `invalid_request` failures.
 
+These optional flags describe manifest and surface eligibility. A host must
+also support the feature and check current trust and ownership before use.
+Missing flags disable their corresponding extensions. `view.agentPicker`
+requires `view.agentDrafts` and enables [native participant selection and
+preview](../../shared/plugins/contract/v1/README.md#native-agent-picker).
+
 The optional `view.agentRelays` flag is true only for a tool window
 declaring `documents.read`. It lets an opted-in client advertise [bounded
 agent relays](../../shared/plugins/contract/v1/README.md#bounded-agent-relays).
-Core validates the single proposal and its step, ID and text bounds. The
+Core rejects both a relay proposal and a relay preview when the permission
+is missing. It validates the single proposal and its step, ID and text bounds. The
 host must separately obtain a single-use user grant. Absence disables the
 feature. This does not change the API-45 permission model.
 
@@ -8153,6 +8161,9 @@ missing or false flag keeps normal ownership. The flag alone never
 authorizes shutdown. On close, require the process's own explicit consent,
 check for other live owners and follow the [idle view backend
 contract](../../shared/plugins/contract/v1/README.md#idle-view-backends).
+The host reads the close acknowledgment directly. Core neither validates
+it nor renders it. Passing `{"releaseBackend":true}` as a drawing result
+is rejected at `result.releaseBackend`.
 
 Core checks the node vocabulary, the budgets, which nodes each surface
 allows, and every reference to the manifest: bound controls and setting rows
@@ -8160,7 +8171,7 @@ name declared settings of a type the control edits, setting-action buttons
 name declared setting actions, and tool rows name tools the plugin defines
 or requires. Patches apply in order to a copy of `view`; a patch whose target
 is missing refuses the whole result. Hosts call this operation for every
-result and only render; they keep no second validator or patch engine. The
+drawing result and keep no second validator or patch engine. The
 vocabulary and budgets are in the plugin contract README and
 `plugin-ui.schema.json`.
 

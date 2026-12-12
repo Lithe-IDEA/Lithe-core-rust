@@ -38,6 +38,8 @@ export function checkViewEvent(params) {
   if (!isAbsent(width) && typeof width !== 'number') throw invalid();
   if (!isAbsent(params.agentDrafts) && typeof params.agentDrafts !== 'boolean') throw invalid();
   if (params.agentDrafts && isAbsent(surface.toolWindowID)) throw invalid();
+  if (!isAbsent(params.agentPicker) && typeof params.agentPicker !== 'boolean') throw invalid();
+  if (params.agentPicker && !params.agentDrafts) throw invalid();
   if (!isAbsent(params.agentRelays) && typeof params.agentRelays !== 'boolean') throw invalid();
   if (params.agentRelays && isAbsent(surface.toolWindowID)) throw invalid();
   if (['agentRelayStart', 'agentRelayReply', 'agentRelayStop'].includes(params.event)) {

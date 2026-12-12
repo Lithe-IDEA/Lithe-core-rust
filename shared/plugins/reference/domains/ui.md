@@ -19,6 +19,7 @@
 ### 规则
 
 - **关闭窗口后释放空闲进程**。只依赖 `backend` 和 `ui`、仅由原生工具窗口激活的独立后端可以在关闭完成时返回[释放声明](../../contract/v1/README.md#idle-view-backends)。仍有可见视图、请求或进程替换时宿主保留进程。旧宿主忽略该声明。
+- **在侧栏选人**。当宿主声明 `agentPicker: true`，可用 [agentPair 和 agentTarget](../../contract/v1/README.md#native-agent-picker) 选择两位成员和单独的收件人。只按用户选中的代号隔离草稿与历史。普通按钮的 `agentPreview` 允许直接预览该次点击的提案，仍需原生确认。
 - **成对交接**。当工具窗口收到 `agentRelays: true`，可以提出[两条独立会话的有界交接](../../contract/v1/README.md#bounded-agent-relays)。用户确认两位参与者和关联文件后，宿主最多发送 6 次，15 分钟后失效。每次仅在相应事件里返回一个下一步。停止、关闭、出错和超时都要释放任务占用，不能用磁盘记录恢复授权。
 - **用户向 Agent 咨询**。工具窗口拿到 `agentDrafts: true` 后，可以给按钮提供 [Agent 草稿](../../contract/v1/README.md#user-directed-agent-drafts)。例如诊断视图可以让用户把报错摘要送到可编辑的输入框。每次请求使用新按钮 ID，按读者区分线程。只有用户主动分享最终回复时才会收到 `agentReply`。
 
@@ -80,6 +81,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 
 - **Release an idle process.** A backend dedicated to native tool windows can [offer release on close](../../contract/v1/README.md#idle-view-backends). A visible sibling, pending request or replacement start keeps the process. Older hosts ignore the offer.
 
+- **Choose participants.** Use [agentPair and agentTarget](../../contract/v1/README.md#native-agent-picker) only with `agentPicker: true`. Keep histories separate by opaque selection. A click with `agentPreview` may open a confirmation sheet for its direct response.
 - **Pair two sessions.** Check `agentRelays: true` before proposing a [bounded exchange](../../contract/v1/README.md#bounded-agent-relays). The user selects two participants for the saved document. Propose one step per response, never more than six sends or 15 minutes. Release task ownership on stop, closure, failure and expiry. Stored records do not grant another send.
 - **Ask an agent.** When a tool window receives `agentDrafts: true`, a button can offer an [editable agent draft](../../contract/v1/README.md#user-directed-agent-drafts), for example to explain a diagnostic. Use distinct thread keys per audience and a fresh button ID per request. Only an explicit user share can produce an `agentReply`.
 

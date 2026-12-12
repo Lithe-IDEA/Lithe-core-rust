@@ -76,8 +76,9 @@ type Viewport struct {
 
 // AgentDraft is a tool-window button's agentDraft field. The user owns sending.
 type AgentDraft struct {
-	Thread string `json:"thread"`
-	Text   string `json:"text"`
+	Recipient string `json:"recipient,omitempty"`
+	Thread    string `json:"thread"`
+	Text      string `json:"text"`
 }
 
 // AgentRelay is a proposed step. Only a host-granted pair can send it.
@@ -95,6 +96,8 @@ type ViewEvent struct {
 	Kind ViewEventKind
 	// AgentDrafts permits draft buttons in this tool-window view.
 	AgentDrafts bool
+	// AgentPicker permits native participant controls and click-to-preview buttons.
+	AgentPicker bool
 	// AgentRelays permits proposing scoped automatic exchanges.
 	AgentRelays bool
 	// Instance is host-chosen; each ViewOpen starts a new instance.
@@ -252,6 +255,11 @@ func parseViewEvent(params any) (*ViewEvent, error) {
 	}
 	if v := object["agentDrafts"]; v != nil {
 		if event.AgentDrafts, ok = v.(bool); !ok || event.AgentDrafts && surface.Kind != SurfaceToolWindow {
+			return nil, invalidViewEvent()
+		}
+	}
+	if v := object["agentPicker"]; v != nil {
+		if event.AgentPicker, ok = v.(bool); !ok || event.AgentPicker && !event.AgentDrafts {
 			return nil, invalidViewEvent()
 		}
 	}

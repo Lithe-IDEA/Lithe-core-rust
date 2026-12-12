@@ -47,6 +47,20 @@ class ViewTest {
     }
 
     @Test
+    void pickerRequiresADraftCapableToolWindow() {
+        String value = "second.abcdef012345678900000000";
+        Map<String, Object> choice = event("agentPicker", true, "agentDrafts", true,
+                "surface", map("toolWindowID", "x"), "node", "recipient", "value", value);
+        ViewEvent parsed = ViewEvent.parse(choice);
+        assertEquals(true, parsed.agentPicker());
+        assertEquals(parsed.value(), ViewEvent.agentDraft("t", "ask", value).get("recipient"));
+        choice.put("agentDrafts", false);
+        assertThrows(PluginSdkError.class, () -> ViewEvent.parse(choice));
+        choice.put("agentPicker", "true");
+        assertThrows(PluginSdkError.class, () -> ViewEvent.parse(choice));
+    }
+
+    @Test
     void replyRequiresHostOptInAndText() {
         Map<String, Object> reply = event("event", "agentReply", "agentDrafts", true,
                 "surface", map("toolWindowID", "x"), "node", "ask", "value", "answer");

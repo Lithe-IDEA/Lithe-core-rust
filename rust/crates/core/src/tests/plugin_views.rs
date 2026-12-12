@@ -62,6 +62,11 @@ fn shared_view_results_match_the_fixture() {
                 "{name}"
             );
             assert_eq!(
+                outcome["view"]["agentPicker"],
+                case["surface"].get("toolWindowID").is_some(),
+                "{name}"
+            );
+            assert_eq!(
                 outcome["view"]["agentDrafts"],
                 case["surface"].get("toolWindowID").is_some(),
                 "{name}"

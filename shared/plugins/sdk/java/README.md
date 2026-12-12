@@ -85,6 +85,13 @@ Node.js sample answers.
 
 ## Plugin views
 
+Check `event.agentPicker()` before using the
+[native pair and recipient controls](../../contract/v1/README.md#native-agent-picker).
+Handle `change` on `agentTarget`, keep private histories separate by
+opaque key and pass the selected individual value in `ViewEvent.agentDraft(thread, text, recipient)`.
+A click with `agentPreview` can preview a single matching proposal.
+The native sheet still requires user confirmation.
+
 For [bounded paired sessions](../../contract/v1/README.md#bounded-agent-relays),
 check `event.agentRelays()` before adding a button field `agentRelay`
 (`ViewEvent.agentRelay(...)`). Require `documents.read` and bind one saved document.

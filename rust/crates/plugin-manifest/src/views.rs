@@ -52,6 +52,8 @@ pub fn apply_result_command(payload: Value) -> Result<Value, CoreError> {
             let tools = manifest.view_tools();
             let context = Context {
                 surface,
+                agent_relays: surface == Surface::ToolWindow
+                    && manifest.permissions.iter().any(|p| p == "documents.read"),
                 settings: &manifest.settings,
                 actions: &manifest.setting_actions,
                 tools: &tools,
@@ -64,7 +66,8 @@ pub fn apply_result_command(payload: Value) -> Result<Value, CoreError> {
                 "view",
                 json!({
                     "view": view, "changed": changed, "agentDrafts": surface == Surface::ToolWindow,
-                    "agentRelays": surface == Surface::ToolWindow && manifest.permissions.iter().any(|p| p == "documents.read"),
+                    "agentPicker": surface == Surface::ToolWindow,
+                    "agentRelays": context.agent_relays,
                     "releaseOnClose": surface == Surface::ToolWindow && view_only_backend(&manifest),
                 }),
             ))
@@ -199,7 +202,7 @@ mod tests {
         assert_eq!(outcome["status"], "ok", "{outcome}");
         assert_eq!(
             outcome["view"],
-            json!({"view": drawn, "changed": true, "agentDrafts": true, "agentRelays": false, "releaseOnClose": false})
+            json!({"view": drawn, "changed": true, "agentDrafts": true, "agentPicker": true, "agentRelays": false, "releaseOnClose": false})
         );
 
         let outcome = apply(
@@ -209,6 +212,43 @@ mod tests {
         );
         assert_eq!(outcome["view"]["view"][0]["text"], "Bye", "{outcome}");
         assert_eq!(outcome["view"]["changed"], true);
+    }
+
+    #[test]
+    fn relay_controls_need_document_access_even_after_patching() {
+        let surface = json!({"toolWindowID":"io.github.example.views.panel"});
+        let relay = json!({"run":"r","step":1,"documentID":"d","version":1,"text":"Read"});
+        let button = json!({"type":"button","id":"b","text":"Run"});
+        for (field, value) in [("agentRelay", relay), ("agentPreview", json!("relay"))] {
+            let mut offered = button.clone();
+            offered[field] = value;
+            let full = apply(surface.clone(), None, json!({"view":[offered]}));
+            assert_eq!(
+                full["error"]["field"],
+                format!("result.view[0].{field}"),
+                "{full}"
+            );
+            let patched = apply(
+                surface.clone(),
+                Some(json!([button])),
+                json!({
+                    "patches":[{"op":"set","id":"b","fields":{(field):offered[field]}}]
+                }),
+            );
+            assert_eq!(
+                patched["error"]["field"],
+                format!("view[0].{field}"),
+                "{patched}"
+            );
+        }
+        let manual = apply(
+            surface,
+            None,
+            json!({"view":[
+                {"type":"button","id":"draft","text":"Plan","agentPreview":"draft"}
+            ]}),
+        );
+        assert_eq!(manual["status"], "ok", "{manual}");
     }
 
     #[test]

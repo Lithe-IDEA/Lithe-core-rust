@@ -38,6 +38,26 @@ func TestOfferReleaseOnClose(t *testing.T) {
 	}
 }
 
+func TestAgentPickerRequiresToolWindowDrafts(t *testing.T) {
+	event, err := ParseViewEvent(viewEvent(t, `{"agentPicker":true,"agentDrafts":true,"surface":{"toolWindowID":"panel"},"value":"second.abcdef012345678900000000"}`))
+	if err != nil || !event.AgentPicker {
+		t.Fatalf("picker: %+v, %v", event, err)
+	}
+	data, err := json.Marshal(AgentDraft{Thread: "t", Text: "check", Recipient: event.Value.(string)})
+	if err != nil || !json.Valid(data) {
+		t.Fatalf("recipient: %s, %v", data, err)
+	}
+	var draft map[string]string
+	if err := json.Unmarshal(data, &draft); err != nil || draft["recipient"] != event.Value {
+		t.Fatalf("recipient: %v, %v", draft, err)
+	}
+	for _, bad := range []string{`{"agentPicker":"true"}`, `{"agentPicker":true,"surface":{"toolWindowID":"panel"}}`} {
+		if _, err := ParseViewEvent(viewEvent(t, bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
 func TestAgentReplyEvent(t *testing.T) {
 	event, err := ParseViewEvent(viewEvent(t, `{"event":"agentReply","agentDrafts":true,"surface":{"toolWindowID":"test"},"node":"ask.1","value":"reply"}`))
 	if err != nil || event.Kind != ViewAgentReply || event.Value != "reply" || !event.AgentDrafts {

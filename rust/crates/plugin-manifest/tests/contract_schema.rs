@@ -62,6 +62,24 @@ fn schema(name: &str) -> Validator {
         .unwrap_or_else(|error| panic!("{name} does not compile: {error}"))
 }
 
+#[test]
+fn release_consent_is_a_close_acknowledgement_only() {
+    let file = "plugin-ui.schema.json";
+    let draw = schema(file);
+    let hint = json!({"releaseBackend": true});
+    assert!(!draw.is_valid(&hint));
+    let doc = read_json(&contract_dir().join(file));
+    let close = jsonschema::draft202012::new(&doc["$defs"]["closeResult"]).expect("close schema");
+    assert!(close.is_valid(&hint) && close.is_valid(&json!({})));
+    for invalid in [
+        json!({"releaseBackend":false}),
+        json!({"releaseBackend":true,"view":[]}),
+        json!({"patches":[]}),
+    ] {
+        assert!(!close.is_valid(&invalid), "{invalid}");
+    }
+}
+
 /// The schema's complaints about `instance`, empty when it is valid.
 fn schema_errors(validator: &Validator, instance: &Value) -> Vec<String> {
     validator

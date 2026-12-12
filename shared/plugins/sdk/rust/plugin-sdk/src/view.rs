@@ -92,6 +92,9 @@ pub struct Viewport {
 pub struct AgentDraft {
     /// Opaque to the host. Use distinct keys for conversations with different readers.
     pub thread: String,
+    /// Optional opaque agentTarget selection. Omit to choose in the native sheet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
     /// Editable text, at most 32,768 characters.
     pub text: String,
 }
@@ -120,6 +123,8 @@ pub struct ViewEvent {
     pub kind: ViewEventKind,
     /// Offer an agent draft only on tool-window views where the host opts in.
     pub agent_drafts: bool,
+    /// True for native participant controls and click-to-preview buttons.
+    pub agent_picker: bool,
     /// True only when the host offers scoped, user-authorized relays.
     pub agent_relays: bool,
     /// Host-chosen; each [`ViewEventKind::Open`] starts a new instance.
@@ -222,6 +227,13 @@ impl ViewEvent {
             None | Some(Value::Null) => false,
             Some(flag) => flag.as_bool().ok_or_else(invalid)?,
         };
+        let agent_picker = match object.get("agentPicker") {
+            None | Some(Value::Null) => false,
+            Some(flag) => flag.as_bool().ok_or_else(invalid)?,
+        };
+        if agent_picker && !agent_drafts {
+            return Err(invalid());
+        }
         let agent_relays = match object.get("agentRelays") {
             None | Some(Value::Null) => false,
             Some(flag) => flag.as_bool().ok_or_else(invalid)?,
@@ -262,6 +274,7 @@ impl ViewEvent {
         Ok(Self {
             kind,
             agent_drafts,
+            agent_picker,
             agent_relays,
             instance: text("instance").ok_or_else(invalid)?,
             surface,
@@ -438,6 +451,27 @@ mod tests {
     }
 
     #[test]
+    fn picker_requires_a_draft_capable_tool_window() {
+        let mut choice = event(
+            json!({"event":"change","agentDrafts":true,"agentPicker":true,
+            "surface":{"toolWindowID":"station"},"node":"recipient","value":"second.abcdef012345678900000000"}),
+        );
+        let parsed = ViewEvent::parse(&choice).unwrap();
+        assert!(parsed.agent_picker);
+        let selected = AgentDraft {
+            thread: "diagnostic".into(),
+            text: "Explain".into(),
+            recipient: parsed.value.and_then(|v| v.as_str().map(str::to_owned)),
+        };
+        assert_eq!(json!(selected)["recipient"], choice["value"]);
+        choice["agentPicker"] = json!("true");
+        assert!(ViewEvent::parse(&choice).is_err());
+        choice["agentPicker"] = json!(true);
+        choice["agentDrafts"] = json!(false);
+        assert!(ViewEvent::parse(&choice).is_err());
+    }
+
+    #[test]
     fn agent_reply_is_an_explicit_tool_window_event() {
         let mut reply = event(json!({"event":"agentReply","agentDrafts":true,
             "surface":{"toolWindowID":"example"},"node":"question.1","value":"answer"}));
@@ -446,6 +480,7 @@ mod tests {
         assert_eq!(parsed.kind, ViewEventKind::AgentReply);
         assert_eq!(parsed.value, Some(json!("answer")));
         let draft = AgentDraft {
+            recipient: None,
             thread: "review".into(),
             text: "ask".into(),
         };

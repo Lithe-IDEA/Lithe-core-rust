@@ -162,6 +162,12 @@ test('a view event without its required shape is refused', () => {
   assert.equal(checkViewEvent(resize), resize);
   const reply = event({ event: 'agentReply', agentDrafts: true, surface: { toolWindowID: 'x' }, node: 'ask', value: 'answer' });
   assert.equal(checkViewEvent(reply), reply);
+  const picker = event({ event: 'change', agentDrafts: true, agentPicker: true, surface: { toolWindowID: 'x' },
+    node: 'recipient', value: 'first.0123456789abcdef00000000' });
+  assert.equal(checkViewEvent(picker), picker);
+  for (const invalid of [{ agentPicker: 1 }, { agentDrafts: false }, { surface: { settingRegionID: 'x' } }]) {
+    assert.throws(() => checkViewEvent({ ...picker, ...invalid }), (error) => error.code === 'sdk.view.invalidEvent');
+  }
   for (const invalid of [{ agentDrafts: false }, { agentDrafts: 'yes' }, { node: null }, { value: true },
     { surface: { settingRegionID: 'other' } }]) {
     assert.throws(() => checkViewEvent({ ...reply, ...invalid }), (error) => error.code === 'sdk.view.invalidEvent');

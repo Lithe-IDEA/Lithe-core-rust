@@ -312,6 +312,13 @@ with the scenario in
 
 ## Plugin views
 
+Check `event.agent_picker` before using the
+[native pair and recipient controls](../../contract/v1/README.md#native-agent-picker).
+Handle `change` on `agentTarget`, keep private histories separate by
+opaque key and pass the selected individual value in `AgentDraft.recipient`.
+A click with `agentPreview` can preview a single matching proposal.
+The native sheet still requires user confirmation.
+
 For [bounded paired sessions](../../contract/v1/README.md#bounded-agent-relays),
 check `event.agent_relays` before adding a button field `agentRelay`
 (`view::AgentRelay`). Require `documents.read` and bind one saved document.
@@ -325,13 +332,13 @@ Check `event.agent_drafts` before offering a tool-window button with
 [`agentDraft`](../../contract/v1/README.md#user-directed-agent-drafts)
 (`view::AgentDraft`). The host opens an editable draft. Only if the user
 explicitly shares a reply does the handler receive `ViewEventKind::AgentReply`.
+Read the original button ID from `node` and the shared text from `value`.
+Do not reuse request IDs or log either message.
 
 For a process dedicated to its visible native tool windows, register with
 `Backend::scoped_view`. It answers a successful tool-window close with the
 [release hint](../../contract/v1/README.md#idle-view-backends). Keep using
 `Backend::view` for persistent tasks. Finish cleanup even on hosts ignoring the hint.
-Read the original button ID from `node` and the shared text from `value`.
-Do not reuse request IDs or log either message.
 
 A tool window or settings region whose manifest entry has
 `view: { function }` is drawn by that backend function
