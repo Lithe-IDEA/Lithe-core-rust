@@ -28,6 +28,7 @@ pub(super) struct CaptureOptions<'a> {
     pub(super) disable_optional_locks: bool,
     pub(super) environment: &'a [(String, String)],
     pub(super) visible: bool,
+    pub(super) suppress_invocation: bool,
     pub(super) repository_scope: Option<&'a mut GitRepositoryScope>,
     /// An index consumer expects an empty NUL field after successful output.
     pub(super) index_stdout: Option<IndexStdout<'a>>,
@@ -516,7 +517,11 @@ fn capture_local_git_process(
         )
         .with_details(error.to_string())
     })?;
-    let invocation = RefCell::new(execution_events::Invocation::reported(visible));
+    let invocation = RefCell::new(if options.suppress_invocation {
+        None
+    } else {
+        execution_events::Invocation::reported(visible)
+    });
     let mut authentication = if visible && execution_policy::current().interactive {
         let session = lithe_git_host::authentication::Session::new().map_err(|error| {
             CoreError::new(
@@ -914,6 +919,30 @@ pub(crate) fn run_git(directory: &Path, arguments: &[&str]) -> Result<GitProcess
         None,
         CaptureOptions {
             disable_optional_locks: true,
+            ..CaptureOptions::default()
+        },
+    )
+    .map(|attempt| attempt.output)
+}
+
+/// Runs one silent internal Git invocation without `GIT_OPTIONAL_LOCKS=0` or
+/// request-channel console events, so index stat maintenance can update `.git/index`
+/// without surfacing in the Git console.
+pub(crate) fn run_git_silent_with_locks(
+    directory: &Path,
+    arguments: &[&str],
+) -> Result<GitProcessOutput, CoreError> {
+    let arguments = arguments
+        .iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>();
+    capture_git_attempt_at(
+        directory,
+        &arguments,
+        None,
+        CaptureOptions {
+            disable_optional_locks: false,
+            suppress_invocation: true,
             ..CaptureOptions::default()
         },
     )

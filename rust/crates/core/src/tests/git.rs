@@ -900,7 +900,7 @@ fn git_diff_worktree_snapshot_matches_selected_path_commit_semantics() {
 }
 
 #[test]
-fn git_status_does_not_refresh_the_index() {
+fn git_status_keeps_optional_locks_disabled_and_bounds_index_refresh() {
     let root = temporary_root("git-status-index");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");
     let run = |arguments: &[&str]| {
@@ -948,28 +948,52 @@ fn git_status_does_not_refresh_the_index() {
         "the fixture should require an index refresh"
     );
 
+    // While `.git/index.lock` is held, `git.status` must still succeed via
+    // `GIT_OPTIONAL_LOCKS=0` without contending on the lock or rewriting `.git/index`.
     make_cached_stat_stale(978_307_200);
-    let before = fs::metadata(&index)
-        .and_then(|metadata| metadata.modified())
-        .expect("index timestamp should be readable");
-    let request = serde_json::json!({
-        "id": "git-status-readonly",
-        "command": "git.status",
-        "payload": {"root": root}
-    });
-    let response: Value = serde_json::from_str(&execute_json(
-        &serde_json::to_string(&request).expect("Git request should encode"),
-    ))
-    .expect("Git response should be JSON");
-    let after = fs::metadata(&index)
-        .and_then(|metadata| metadata.modified())
-        .expect("index timestamp should be readable");
-
-    assert_eq!(response["ok"], true, "{response:?}");
-    assert_eq!(response["data"]["changes"], serde_json::json!([]));
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, b"user-git-lock").expect("lock file should be writable");
+    let locked_before = fs::read(&index).expect("index should be readable");
+    let send_status = |id: &str| -> Value {
+        let request = serde_json::json!({
+            "id": id,
+            "command": "git.status",
+            "payload": {"root": root}
+        });
+        serde_json::from_str(&execute_json(
+            &serde_json::to_string(&request).expect("Git request should encode"),
+        ))
+        .expect("Git response should be JSON")
+    };
+    let locked_response = send_status("git-status-locked");
+    assert_eq!(locked_response["ok"], true, "{locked_response:?}");
+    assert_eq!(locked_response["data"]["changes"], serde_json::json!([]));
     assert_eq!(
-        before, after,
-        "a read-only status query must not rewrite the index"
+        fs::read(&index).expect("index should be readable"),
+        locked_before,
+        "a read-only status query must not contend on or rewrite a locked index"
+    );
+    fs::remove_file(&lock).expect("lock file should be removable");
+
+    // Once unlocked, one bounded silent refresh updates the stale stat cache,
+    // and rapid subsequent status reads within cooldown do not rewrite `.git/index`.
+    let unlocked_response = send_status("git-status-refresh");
+    assert_eq!(unlocked_response["ok"], true, "{unlocked_response:?}");
+    assert_eq!(unlocked_response["data"]["changes"], serde_json::json!([]));
+    let refreshed_index = fs::read(&index).expect("index should be readable");
+    assert_ne!(
+        refreshed_index, locked_before,
+        "an unlocked status read should refresh stale stat entries once"
+    );
+
+    make_cached_stat_stale(1_009_843_200);
+    let cooldown_response = send_status("git-status-cooldown");
+    assert_eq!(cooldown_response["ok"], true, "{cooldown_response:?}");
+    assert_eq!(cooldown_response["data"]["changes"], serde_json::json!([]));
+    assert_eq!(
+        fs::read(&index).expect("index should be readable"),
+        refreshed_index,
+        "rapid status reads within cooldown must not rewrite the index"
     );
 
     fs::remove_dir_all(root).expect("temporary repository should be removable");

@@ -173,6 +173,22 @@ impl Drop for RewriteLease {
     }
 }
 
+/// Reports whether any Lithe write lease is currently active for `common_dir`.
+pub(super) fn is_active(common_dir: &Path) -> bool {
+    let Ok(canonical) = fs::canonicalize(common_dir) else {
+        // log-exempt: Expected absence: missing git common directory has no active lease.
+        return false;
+    };
+    let key = lithe_workspace::identity_key(&canonical);
+    let Some(active) = ACTIVE_REWRITES.get() else {
+        return false;
+    };
+    let Ok(active) = active.lock() else {
+        return true;
+    };
+    active.contains_key(&key)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryActionCapabilitiesRequest {

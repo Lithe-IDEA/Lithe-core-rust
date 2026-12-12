@@ -215,6 +215,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
     } else {
         "--untracked-files=all"
     };
+    let status_started = std::time::Instant::now();
     let status_output = run_git(
         &repository_root,
         &[
@@ -231,6 +232,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
             untracked_files,
         ],
     )?;
+    let status_elapsed = status_started.elapsed();
     if status_output.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git status failed")
@@ -257,6 +259,9 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         &repository_root,
         &request.repository_roots,
     )?;
+    // Refresh stale index stat entries silently while keeping `git status`
+    // read-only (`GIT_OPTIONAL_LOCKS=0`), bounded by cooldown and lock checks.
+    index_refresh::maybe_refresh_index(&repository_root, status_elapsed)?;
     Ok(GitStatusResponse {
         repository_root: Some(relative_or_absolute(&repository_root, &root)),
         branch: Some(branch),

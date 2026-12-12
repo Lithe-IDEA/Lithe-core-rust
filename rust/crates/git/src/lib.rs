@@ -45,6 +45,7 @@ mod history_edits;
 mod history_query;
 mod history_window;
 mod ignore;
+mod index_refresh;
 mod line_history;
 mod metadata_watch;
 mod mutations;

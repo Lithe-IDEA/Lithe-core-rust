@@ -47,7 +47,11 @@ pub(super) fn capture(
                 ],
             );
         }
-        let mut invocation = execution_events::Invocation::reported(visible);
+        let mut invocation = if options.suppress_invocation {
+            None
+        } else {
+            execution_events::Invocation::reported(visible)
+        };
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let result = workspace_host::process_observing(

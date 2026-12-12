@@ -194,6 +194,7 @@ pub(super) fn exit_is_answer(arguments: &[String], code: i32) -> bool {
         ("show-ref", 1) => has(&["--verify", "--quiet", "-q"]),
         ("show-ref", 2) => has(&["--exists"]),
         ("check-ignore" | "check-ref-format" | "grep", 1) => true,
+        ("update-index", 1) => has(&["--refresh"]),
         ("ls-remote", 2) => has(&["--exit-code"]),
         // Repository discovery outside a work tree and counts without an upstream.
         ("rev-parse", 128) => has(&[
@@ -389,6 +390,7 @@ mod tests {
             ),
             (args(&["show-ref", "--exists", "refs/heads/x"]), 2),
             (args(&["check-ignore", "-q", "file"]), 1),
+            (args(&["update-index", "-q", "--refresh"]), 1),
             (args(&["ls-remote", "--exit-code", "origin"]), 2),
             (args(&["rev-parse", "--show-toplevel"]), 128),
             (args(&["rev-list", "--count", "@{upstream}...HEAD"]), 128),

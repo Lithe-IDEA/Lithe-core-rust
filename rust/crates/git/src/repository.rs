@@ -1035,7 +1035,7 @@ fn repository_scan_error(error: std::io::Error) -> CoreError {
 /// Resolves the gitdir a `.git` gitfile points at, mirroring Git's `read_gitfile`:
 /// the target may be absolute or relative to the gitfile's own directory.
 /// Returns `None` when the file is not a valid gitfile Git would open.
-fn resolve_gitfile_gitdir(gitfile: &Path, contents: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_gitfile_gitdir(gitfile: &Path, contents: &str) -> Option<PathBuf> {
     let line = contents.lines().next()?;
     let target = line.strip_prefix("gitdir:")?.trim().trim_matches('"');
     if target.is_empty() {
