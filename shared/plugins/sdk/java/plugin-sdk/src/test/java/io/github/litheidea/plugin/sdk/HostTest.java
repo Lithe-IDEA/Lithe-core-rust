@@ -1111,4 +1111,27 @@ class HostTest {
         }
     }
 
+    @Test
+    void workspaceRegisterSearchProviderRegistersAndDisposesSubscription() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            CompletableFuture<Host.Subscription> registering = backend.host().workspace().registerSearchProvider(
+                    CONTEXT, map("id", "endpoints", "title", "Endpoints", "function", "search.endpoints",
+                            "icon", "services", "includeInAll", true));
+            Map<String, Object> req = nextRequest(host, Protocol.HOST_WORKSPACE_REGISTER_SEARCH_PROVIDER);
+            assertEquals(map("context", CONTEXT, "id", "endpoints", "title", "Endpoints",
+                    "function", "search.endpoints", "icon", "services", "includeInAll", true), req.get("params"));
+            host.send(map("id", req.get("id"), "result", map("subscriptionID", "sp-1")));
+            Host.Subscription subscription = value(registering);
+            CompletableFuture<Void> disposing = subscription.dispose();
+            Map<String, Object> dispose = nextRequest(host, Protocol.HOST_SUBSCRIPTIONS_DISPOSE);
+            assertEquals(map("subscriptionID", "sp-1"), dispose.get("params"));
+            host.send(map("id", dispose.get("id"), "result", null));
+            value(disposing);
+        } finally {
+            host.close();
+        }
+    }
+
 }

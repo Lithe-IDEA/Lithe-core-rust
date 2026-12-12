@@ -113,6 +113,7 @@ public final class Protocol {
     public static final String HOST_WORKSPACE_REVEAL = "lithe/host/workspace/reveal";
     public static final String HOST_WORKSPACE_SET_DIRECTORY_TYPES = "lithe/host/workspace/setDirectoryTypes";
     public static final String HOST_WORKSPACE_SET_DIRECTORY_MARKS = "lithe/host/workspace/setDirectoryMarks";
+    public static final String HOST_WORKSPACE_REGISTER_SEARCH_PROVIDER = "lithe/host/workspace/registerSearchProvider";
     public static final String HOST_NETWORK_REQUEST = "lithe/host/network/request";
     public static final String HOST_PREVIEW_OPEN_HTML = "lithe/host/preview/openHTML";
     public static final String HOST_BROWSER_OPEN_EXTERNAL = "lithe/host/browser/openExternal";

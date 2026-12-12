@@ -1368,3 +1368,31 @@ func TestProgressCancellationAndEndReleaseSubscription(t *testing.T) {
 	}
 	s.close()
 }
+
+func TestWorkspaceRegisterSearchProviderAndDispose(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	registering := background(func() (*lithe.Subscription, error) {
+		return host.Workspace().RegisterSearchProvider(testContext(), map[string]any{
+			"id":           "endpoints",
+			"title":        "Endpoints",
+			"function":     "search.endpoints",
+			"icon":         "services",
+			"includeInAll": true,
+		})
+	})
+	req := s.take("lithe/host/workspace/registerSearchProvider")
+	eq(t, req["params"], `{"context":{"contextID":"w1","generation":2},"id":"endpoints","title":"Endpoints","function":"search.endpoints","icon":"services","includeInAll":true}`)
+	s.reply(req, map[string]any{"subscriptionID": "sp-1"})
+	result := done(t, registering)
+	must(t, result.err)
+	disposing := background(func() (struct{}, error) {
+		return struct{}{}, result.value.Dispose()
+	})
+	dispose := s.take("lithe/host/subscriptions/dispose")
+	eq(t, dispose["params"], `{"subscriptionID":"sp-1"}`)
+	s.reply(dispose, nil)
+	must(t, done(t, disposing).err)
+	s.close()
+}

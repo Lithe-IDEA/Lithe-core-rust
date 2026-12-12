@@ -903,3 +903,34 @@ test('progress cancellation is delivered and ending releases its subscription', 
     await host.close();
   }
 });
+
+test('workspace.registerSearchProvider registers a provider and disposes its subscription', async () => {
+  const { backend, host } = await session();
+  try {
+    const registering = backend.host.workspace.registerSearchProvider(CONTEXT, {
+      id: 'endpoints',
+      title: 'Endpoints',
+      function: 'search.endpoints',
+      icon: 'services',
+      includeInAll: true,
+    });
+    const req = await nextRequest(host, 'lithe/host/workspace/registerSearchProvider');
+    assert.deepEqual(req.params, {
+      context: CONTEXT,
+      id: 'endpoints',
+      title: 'Endpoints',
+      function: 'search.endpoints',
+      icon: 'services',
+      includeInAll: true,
+    });
+    host.send({ id: req.id, result: { subscriptionID: 'sp-1' } });
+    const subscription = await registering;
+    const disposing = subscription.dispose();
+    const dispose = await nextRequest(host, 'lithe/host/subscriptions/dispose');
+    assert.deepEqual(dispose.params, { subscriptionID: 'sp-1' });
+    host.send({ id: dispose.id, result: null });
+    await disposing;
+  } finally {
+    await host.close();
+  }
+});

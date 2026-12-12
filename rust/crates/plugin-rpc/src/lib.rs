@@ -166,6 +166,7 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     "build.options.read",
     "build.configuration.watch",
     "workspace.search",
+    PERMISSION_WORKSPACE_SEARCH_PROVIDERS,
     "documents.read",
     "editor.edit",
     "editor.actions",
@@ -204,6 +205,33 @@ pub const PERMISSION_AGENTS_USAGE: &str = "agents.usage.read";
 /// may send requests and notifications to, and report the status of, the
 /// language servers its own plugin declares.
 pub const PERMISSION_LANGUAGE_SERVER_REQUEST: &str = "languageServer.request";
+
+/// Permission of `workspace/registerSearchProvider` (plan API-08): the
+/// backend registers custom Search Everywhere providers for a workspace
+/// context.
+pub(crate) const PERMISSION_WORKSPACE_SEARCH_PROVIDERS: &str = "workspace.searchProviders";
+
+/// Registers a backend function as a custom Search Everywhere provider for a
+/// workspace context (plan API-08).
+pub const WORKSPACE_REGISTER_SEARCH_PROVIDER: &str = "lithe/host/workspace/registerSearchProvider";
+
+/// Host icon IDs admitted for a search provider's tab and rows.
+pub const SEARCH_PROVIDER_ICON_IDS: &[&str] = &[
+    "search",
+    "plugin",
+    "database",
+    "services",
+    "terminal",
+    "run",
+    "debug",
+    "settings",
+    "git",
+    "problems",
+    "tool-window",
+];
+
+/// Maximum UTF-8 byte length of a search provider's localized display title.
+pub const MAX_SEARCH_PROVIDER_TITLE_BYTES: usize = 64;
 
 /// Permission of `documents/registerContentProvider` (plan API-12): the
 /// backend supplies the read-only text of URIs of a scheme it registers.
@@ -1450,5 +1478,98 @@ mod tests {
             apply_registration(&current, Some(&json!({ "functions": [{ "id": "extra" }] })))
                 .expect_err("the session limit holds");
         assert!(error.contains("Too many"));
+    }
+
+    #[test]
+    fn search_provider_registration_requires_permission_and_valid_params() {
+        let context = json!({ "contextID": "ctx-1", "generation": 1 });
+        let valid = json!({
+            "context": context,
+            "id": "endpoints",
+            "title": "Endpoints",
+            "function": "search.endpoints",
+            "icon": "services",
+            "includeInAll": true,
+        });
+        // Aggregate workspace.metadata grant must not admit workspace.searchProviders.
+        let metadata_only: BTreeSet<String> = [HOST_SERVICE_WORKSPACE.to_string()].into();
+        let denied = host_request(
+            WORKSPACE_REGISTER_SEARCH_PROVIDER,
+            Some(&valid),
+            Some(0),
+            &metadata_only,
+        )
+        .expect_err("workspace service grant alone must not admit registerSearchProvider");
+        assert_eq!(denied.code, codes::HOST_PERMISSION_DENIED);
+
+        let granted: BTreeSet<String> =
+            methods_for_permission(PERMISSION_WORKSPACE_SEARCH_PROVIDERS)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+        assert_eq!(
+            host_request(
+                WORKSPACE_REGISTER_SEARCH_PROVIDER,
+                Some(&valid),
+                Some(0),
+                &granted,
+            ),
+            Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE))
+        );
+
+        // Optional icon and includeInAll may be omitted.
+        let minimal = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "id": "mappers",
+            "title": "MyBatis Mappers",
+            "function": "search.mappers",
+        });
+        assert_eq!(
+            host_request(
+                WORKSPACE_REGISTER_SEARCH_PROVIDER,
+                Some(&minimal),
+                Some(0),
+                &granted,
+            ),
+            Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE))
+        );
+
+        // Unknown fields return unsupportedOption naming the field.
+        let extra = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "id": "endpoints",
+            "title": "Endpoints",
+            "function": "search.endpoints",
+            "priority": 10,
+        });
+        let unsupported = host_request(
+            WORKSPACE_REGISTER_SEARCH_PROVIDER,
+            Some(&extra),
+            Some(0),
+            &granted,
+        )
+        .expect_err("unknown field must fail with unsupportedOption");
+        assert_eq!(unsupported.code, codes::HOST_UNSUPPORTED_OPTION);
+        assert_eq!(unsupported.details, Some(json!({ "option": "priority" })));
+
+        // Invalid fields fail with invalidParams.
+        for bad in [
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "bad id", "title": "Endpoints", "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "   ", "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "a".repeat(MAX_SEARCH_PROVIDER_TITLE_BYTES + 1), "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Bad\nTitle", "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Endpoints", "function": "bad func" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Endpoints", "function": "search.endpoints", "icon": "custom.svg" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Endpoints", "function": "search.endpoints", "includeInAll": "yes" }),
+        ] {
+            let err = host_request(
+                WORKSPACE_REGISTER_SEARCH_PROVIDER,
+                Some(&bad),
+                Some(0),
+                &granted,
+            )
+            .expect_err("malformed params must be rejected");
+            assert_eq!(err.code, codes::HOST_INVALID_PARAMS, "{bad}");
+        }
     }
 }

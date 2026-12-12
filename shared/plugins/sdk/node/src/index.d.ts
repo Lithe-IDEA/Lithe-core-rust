@@ -321,6 +321,22 @@ export interface Host {
     reveal: Scoped<{resource:WorkspaceResource},null>;
     setDirectoryTypes: Scoped<{types:JsonObject[]},{count:number}>;
     setDirectoryMarks: Scoped<{marks:JsonObject[]},{count:number}>;
+    /**
+     * Permission `workspace.searchProviders`; registers a custom Search Everywhere
+     * provider backed by one of this session's functions. Disposing the subscription
+     * unregisters it.
+     */
+    registerSearchProvider(
+      context: ContextReference,
+      params: {
+        id: string;
+        title: string;
+        function: string;
+        icon?: string;
+        includeInAll?: boolean;
+      },
+      options?: HostRequestOptions,
+    ): Promise<Subscription>;
 
     /** Permission `workspace.metadata`. Entries carry no `stateDirectory`. */
     listContexts(options?: HostRequestOptions): Promise<{ revision: number; contexts: WorkspaceContext[] }>;
@@ -1249,7 +1265,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'credentialsGet' | 'credentialsSet' | 'credentialsDelete' | 'getCapabilities' | 'subscriptionsDispose'
   | 'workspaceListContexts' | 'workspaceGetContext' | 'workspaceGetFolders' | 'workspaceGetHostPaths'
   | 'workspaceReadDirectory'
-  | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText'
+  | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText' | 'workspaceRegisterSearchProvider'
   | 'workspaceCreate' | 'workspaceRename' | 'workspaceCopy' | 'workspaceTrash'
   | 'documentsList' | 'documentsGetSnapshot' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
   | 'testsStart' | 'testsResults'

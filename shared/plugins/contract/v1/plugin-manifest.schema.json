@@ -95,6 +95,7 @@
           "build.options.read",
           "build.configuration.watch",
           "workspace.search",
+          "workspace.searchProviders",
           "documents.read",
           "editor.edit",
           "editor.actions",
