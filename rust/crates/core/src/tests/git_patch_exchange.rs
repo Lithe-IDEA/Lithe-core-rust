@@ -1387,3 +1387,69 @@ fn commit_message_context_staged_mode_ignores_unstaged_only_edits() {
         "unstaged bytes do not change a staged commit"
     );
 }
+
+#[test]
+fn commit_checks_report_message_rules_and_staged_todos_within_the_scope() {
+    let repository = PatchRepository::new("commit-checks");
+    repository.write("text.txt", b"first\n// TODO staged\nbase\n");
+    repository.write("other.txt", b"FIXME elsewhere\n");
+    repository.git(&["add", "--all"]);
+    repository.write(
+        "text.txt",
+        b"first\n// TODO staged\nbase\n// todo unstaged\n",
+    );
+
+    let all = repository.data(
+        "git.commitChecks",
+        json!({"message": "subject\nbody", "todo": true}),
+    );
+    assert_eq!(all["truncated"], false);
+    assert_eq!(
+        all["findings"],
+        json!([
+            {"kind": "missingBlankLine", "line": 2},
+            {"kind": "todo", "path": "other.txt", "line": 1, "text": "FIXME elsewhere"},
+            {"kind": "todo", "path": "text.txt", "line": 2, "text": "// TODO staged"},
+        ])
+    );
+
+    let scoped = repository.data(
+        "git.commitChecks",
+        json!({"todo": true, "paths": ["text.txt"]}),
+    );
+    assert_eq!(
+        scoped["findings"],
+        json!([{"kind": "todo", "path": "text.txt", "line": 2, "text": "// TODO staged"}])
+    );
+
+    let rejected = repository.call("git.commitChecks", json!({"paths": ["a\nb"]}));
+    assert_eq!(rejected["ok"], false, "{rejected}");
+}
+
+#[test]
+fn commit_message_sources_read_the_template_and_the_users_recent_messages() {
+    let repository = PatchRepository::new("commit-message-sources");
+    let empty = repository.data("git.commitMessageSources", json!({}));
+    assert_eq!(empty, json!({"template": null, "recent": ["base"]}));
+
+    repository.write("text.txt", b"second\n");
+    repository.git(&["commit", "-qam", "feat: second\n\nWith a body."]);
+    repository.write("text.txt", b"third\n");
+    repository.git(&["commit", "-qam", "base"]);
+    repository.write("text.txt", b"other\n");
+    repository.git(&[
+        "-c",
+        "user.email=someone@example.invalid",
+        "commit",
+        "-qam",
+        "not mine",
+    ]);
+    repository.write("template.txt", b"# Describe the change\nfix: \n\n# Why\n");
+    repository.git(&["config", "commit.template", "template.txt"]);
+
+    let sources = repository.data("git.commitMessageSources", json!({"limit": 5}));
+    assert_eq!(
+        sources,
+        json!({"template": "fix:", "recent": ["base", "feat: second\n\nWith a body."]})
+    );
+}

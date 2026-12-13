@@ -891,6 +891,8 @@ or removing a command fails until the table changes in the same commit.
 | `git.workspaceStatusMerge` | Plan publication of fresh, retained, and unavailable repository snapshots |
 | `git.write` | Validate and execute shared Git mutations such as stage, commit, branch, checkout, remote sync, clone, and stash |
 | `git.localExcludePlan` | Plan an append to Git's checkout-local exclude file without file I/O |
+| `git.commitChecks` | Check a commit message against the subject, blank-line and body-line rules, and find the TODO and FIXME comments the staged changes add |
+| `git.commitMessageSources` | Read the configured `commit.template` and the messages of the user's recent commits on HEAD |
 | `git.rollbackPlan` | Plan whole-file rollback from explicit Git status identities without reading or changing a repository |
 | `git.rollbackPrepare` | Recheck selected identities against the repository and return rollback steps |
 | `git.rollbackTargets` | Pick the active change list's changes a toolbar rollback asks about: staged changes, else the row selection, else the whole list |
@@ -1825,6 +1827,36 @@ Existing bytes, including comments and unrelated ignore rules, stay as they
 are. The caller resolves the Git metadata location and owns reading, appending,
 and any file-version check. The command performs no file I/O.
 See the [shared fixture](../fixtures/git/local-exclude-plan-v1.json).
+
+### Commit checks and message sources
+
+`git.commitChecks` runs the checks IntelliJ IDEA runs before a commit that need
+no language server. The request is `{ root, message?, rules?, todo?, paths? }`:
+
+- `message`, when present, is checked against `rules`
+  (`{ subjectLimit?, bodyLimit?, blankLine? }`, defaults 72, 72 and `true`; a
+  limit of 0 turns its rule off). Lengths count Unicode scalar values. Body
+  lines that start with `#` or hold no space (a long URL) are not measured.
+- `todo: true` searches the added lines of the staged changes (`git diff
+  --cached`, deletions and binary changes skipped) for the words `todo` and
+  `fixme` in any case. `paths` holds the search to those repository-relative
+  paths, matched literally; empty searches every staged change.
+
+The response is `{ "findings": [...], "truncated": bool }`. Each finding has a
+`kind`: `subjectTooLong` and `bodyLineTooLong` with `line`, `length` and
+`limit`; `missingBlankLine` with `line`; `todo` with `path`, the new-file
+`line` and `text` (the trimmed line, at most 200 characters). Message findings
+come first, at most 20 body lines; at most 100 TODO findings are returned, and
+`truncated` says more were found. Invalid paths return `invalid_request`.
+
+`git.commitMessageSources` takes `{ root, limit? }` and returns `{ "template":
+string | null, "recent": [string] }`. `template` is the file `git config --path
+commit.template` names (relative to `root`, at most 64 KiB) without its `#`
+comment lines and surrounding blank space, or `null` when none is configured,
+readable or left. `recent` holds the messages of the latest non-merge commits
+on HEAD by the configured `user.email` (every author when none is set), newest
+first, trimmed and without repeats; `limit` defaults to 20 and is capped at 100.
+An unborn HEAD gives an empty list.
 
 ### Typed Git mutations
 
