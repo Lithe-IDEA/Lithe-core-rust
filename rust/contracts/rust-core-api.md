@@ -3674,6 +3674,19 @@ evaluations, and variable-mutation results include non-negative
 omits or reports an invalid negative value. The compatibility cases are in
 `rust/fixtures/debug/variable-paging-v1.json`.
 
+A `variables` row or the `variable` returned by `evaluate` includes `lazy: true`
+only when the adapter sets `presentationHint.lazy` to true. On first expansion,
+the client can request `variables` using the supplied `variablesReference` to
+resolve the value. Otherwise Core omits `lazy`.
+
+Only `variables` rows can include `editSuggestion`, a pair of strings
+`[prefix, suffix]` for previewing an edit. For example, when row `0` has
+`evaluateName` equal to `xs.get(0)`, the pair `["xs.set(0, ", ")"]` wraps
+the proposed value. Core offers this hint only for a simple identifier
+followed by `[index]` or `.get(index)` with a matching numeric row name.
+Generating the hint does not execute an assignment or guarantee that the
+value is writable. The debugger decides whether to accept a submitted edit.
+
 An `evaluate` inspection may carry `context` (`watch`, `hover`, `repl`,
 `clipboard`, or `variables`) and defaults to `watch`. Native consoles send
 `repl`, which adapters such as lldb-dap use to run their own debugger commands

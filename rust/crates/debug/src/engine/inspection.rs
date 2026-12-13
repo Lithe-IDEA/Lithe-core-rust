@@ -406,6 +406,8 @@ pub(crate) fn normalize_inspection(
         }),
         DebugInspectKind::Evaluate => Ok(DebugOperationResult::Evaluate {
             variable: DebugVariable {
+                lazy: needs_resolution(body),
+                edit_suggestion: None,
                 name: body
                     .get("evaluateName")
                     .and_then(Value::as_str)
@@ -659,8 +661,44 @@ fn parse_scope(value: &Value) -> Option<DebugScope> {
     })
 }
 
+// Scopes have string hints, but values use a structured DAP presentation hint.
+fn needs_resolution(item: &Value) -> bool {
+    item.get("presentationHint")
+        .is_some_and(|hint| bool_field(hint, "lazy"))
+}
+
+// evaluateName is a read expression, not necessarily an lvalue. Only suggest
+// the two simple indexed forms where the numeric row and accessor agree.
+// Never repeat an arbitrary receiver expression or infer a writable capability.
+fn indexed_edit_suggestion(row: &Value) -> Option<[String; 2]> {
+    let index = row.get("name")?.as_str()?;
+    if index.parse::<u32>().ok()?.to_string() != index {
+        return None;
+    }
+    let expr = row.get("evaluateName")?.as_str()?;
+    let split = expr.find(['[', '.'])?;
+    let (receiver, access) = expr.split_at(split);
+    if receiver.is_empty()
+        || receiver.as_bytes()[0].is_ascii_digit()
+        || !receiver
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return None;
+    }
+    if access == format!("[{index}]") {
+        Some([format!("{expr} = "), String::new()])
+    } else if access == format!(".get({index})") {
+        Some([format!("{receiver}.set({index}, "), ")".to_owned()])
+    } else {
+        None
+    }
+}
+
 fn parse_variable(value: &Value) -> Option<DebugVariable> {
     Some(DebugVariable {
+        lazy: needs_resolution(value),
+        edit_suggestion: indexed_edit_suggestion(value),
         name: value.get("name")?.as_str()?.to_string(),
         value: value.get("value")?.as_str()?.to_string(),
         r#type: string_field(value, "type"),
