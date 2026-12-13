@@ -112,17 +112,19 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         BTreeSet::new()
     };
     let root = validate_root(&request.root)?;
-    // Every typed writer shares the same repository lease, including linked
-    // worktrees. Clone has no existing repository whose state it could race.
-    let _lease = if request.operation == "clone" {
-        None
-    } else {
-        Some(rewrite::RewriteLease::acquire(&root)?)
-    };
+    // Each writer waits only for writers of the same repository state. Clone
+    // has no existing repository whose state it could race.
+    let _lease = operation_lease::OperationLease::acquire(
+        &root,
+        &request.operation,
+        &operation_lease::write_claims(&request),
+    )?;
     if let Some(arguments) = remotes::remote_arguments(&request)? {
         return remotes::execute_remote(&root, &arguments);
     }
     let mut arguments: Vec<String>;
+    // Claims Core can only name after resolving the request, held until Git ran.
+    let _resolved_lease: operation_lease::OperationLease;
 
     match request.operation.as_str() {
         "stage" => return stage_paths(&root, &request.paths),
@@ -460,6 +462,11 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             }
             let (remote, branch) =
                 mutations::remote_branch_components(&root, &reference.full_name)?;
+            _resolved_lease = operation_lease::OperationLease::acquire(
+                &root,
+                &request.operation,
+                &[operation_lease::Claim::Remote(remote.clone())],
+            )?;
             arguments = vec![
                 "push".into(),
                 "--delete".into(),
@@ -577,7 +584,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "stashApply" | "stashDrop" => {
             let requested = validated_stash_reference(request.reference.as_deref())?;
-            // Resolve immutable selections under the repository write lease. Older
+            // Resolve immutable selections under the write lease. Older
             // callers may still supply a positional stash reference.
             let reference = if matches!(requested.len(), 40 | 64)
                 && requested.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -598,7 +605,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "stashPop" => {
             let requested = validated_stash_reference(request.reference.as_deref())?;
-            // Resolve immutable selections under the repository write lease. Older
+            // Resolve immutable selections under the write lease. Older
             // callers may still supply a positional stash reference.
             let reference = if matches!(requested.len(), 40 | 64)
                 && requested.bytes().all(|byte| byte.is_ascii_hexdigit())

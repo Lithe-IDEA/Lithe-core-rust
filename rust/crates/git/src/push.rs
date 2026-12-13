@@ -147,6 +147,12 @@ pub(crate) fn push(
             target.upstream.as_deref().unwrap_or_default(),
         ));
     }
+    // The destination remote is only known now; its tracking refs join the lease.
+    let _remote_lease = operation_lease::OperationLease::acquire(
+        root,
+        "push",
+        &[operation_lease::Claim::Remote(target.remote.clone())],
+    )?;
     if let Some(expected_push) = expected_push {
         validate_push_expectation(root, &target, tag_scope, expected_push)?;
     }
@@ -204,6 +210,10 @@ pub(crate) fn push(
         return Ok(pushed);
     }
 
+    // Configuration is claimed only for the final upstream write, so pushes
+    // run alongside unrelated configuration writers until then.
+    let _config_lease =
+        operation_lease::OperationLease::acquire(root, "push", &[operation_lease::Claim::Config])?;
     if let Some(configuration) =
         configure_branch_upstream(root, &local_branch, &remote, &remote_branch)?
     {
@@ -215,7 +225,7 @@ pub(crate) fn push(
 /// Updates the checked-out branch with the remote branch that refused its push,
 /// then pushes it again (`git.write` `pushUpdate`).
 ///
-/// It runs under the caller's repository write lease: Fetch of the push
+/// It runs under the caller's checkout lease plus the destination remote: Fetch of the push
 /// destination alone, a merge or rebase of exactly the fetched commit, then the
 /// push. The integration is skipped when the branch already contains that
 /// commit, which is how the same request resumes once the user resolved the
@@ -282,6 +292,11 @@ pub(crate) fn push_update(
     // was rewound, as the default refspec does. No other ref may change: the
     // flags stop tag following and any pruning `fetch.prune` or
     // `fetch.pruneTags` would ask for, so local-only tags stay.
+    let _remote_lease = operation_lease::OperationLease::acquire(
+        root,
+        "pushUpdate",
+        &[operation_lease::Claim::Remote(target.remote.clone())],
+    )?;
     let tracking = format!("refs/remotes/{}/{}", target.remote, target.remote_branch);
     let fetched = execute_git(
         root,
@@ -290,6 +305,7 @@ pub(crate) fn push_update(
             "--no-tags".into(),
             "--no-prune".into(),
             "--no-prune-tags".into(),
+            "--no-write-fetch-head".into(),
             target.remote.clone(),
             format!("+refs/heads/{}:{tracking}", target.remote_branch),
         ],

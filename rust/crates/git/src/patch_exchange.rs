@@ -441,7 +441,11 @@ pub fn preview(request: PatchPreviewRequest) -> Result<PatchPreviewResponse, Cor
 /// Applies a reviewed patch using Git's default no-reject behavior.
 pub fn apply_reviewed(request: PatchApplyRequest) -> Result<GitCommandResponse, CoreError> {
     let root = checkout_root(&request.root)?;
-    let _lease = super::rewrite::RewriteLease::acquire(&root)?;
+    let _lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "applyPatch",
+        &[super::operation_lease::Claim::Checkout],
+    )?;
     validate_nonempty_patch(&request.patch)?;
     ensure_no_operation(&root)?;
     let files = patch_files(&root, &request.patch)?;

@@ -165,10 +165,13 @@ pub(crate) fn record_git_invocation(response: &GitCommandResponse) {
 pub fn command(request: GitCommandRequest) -> Result<GitCommandResponse, CoreError> {
     with_git_invocation_trace(|| {
         let root = validate_root(&request.root)?;
-        // Raw compatibility commands can also mutate refs and configuration.
-        // Share the typed writers' fail-fast lease instead of waiting on a mutex
-        // that cannot observe the request's cancellation or deadline.
-        let _lease = rewrite::RewriteLease::acquire(&root)?;
+        // Raw compatibility commands can change anything, so they claim the
+        // whole repository and wait for, or hold off, every other writer.
+        let _lease = operation_lease::OperationLease::acquire(
+            &root,
+            "command",
+            &[operation_lease::Claim::Repository],
+        )?;
         execute_git(&root, &request.arguments, request.input)
     })
 }

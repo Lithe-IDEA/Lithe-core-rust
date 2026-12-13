@@ -100,7 +100,7 @@ their existing generic control path.
 
 ## Execution and recovery invariants
 
-Core acquires the existing repository common-directory write lease, rechecks the
+Core acquires the checkout and history-recovery write leases (see `rust-core-api.md`), rechecks the
 reviewed HEAD/branch/refs/index/working-file snapshot, and persists a recovery
 ref plus session manifest and message files before starting rebase. The
 manifest lives under this worktree's Git directory, so linked worktrees have

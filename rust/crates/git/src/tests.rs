@@ -279,7 +279,12 @@ fn repository_root_discovery_does_not_acquire_a_write_lease() {
     .unwrap();
     assert_eq!(initialized.exit_code, 0);
 
-    let lease = super::rewrite::RewriteLease::acquire(&root).unwrap();
+    let lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "command",
+        &[super::operation_lease::Claim::Repository],
+    )
+    .unwrap();
     let response = crate::test_envelope(
         crate::test_request(serde_json::json!({ "root": root.clone() }))
             .and_then(super::discover_repository_root),
@@ -299,7 +304,7 @@ fn repository_root_discovery_does_not_acquire_a_write_lease() {
 }
 
 #[test]
-fn argument_and_typed_writes_reject_an_active_repository_lease() {
+fn argument_and_typed_writes_report_a_conflict_when_their_wait_ends() {
     struct Repository(std::path::PathBuf);
     impl Drop for Repository {
         fn drop(&mut self) {
@@ -323,12 +328,17 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
     .unwrap();
     assert_eq!(initialized.exit_code, 0);
 
-    let lease = super::rewrite::RewriteLease::acquire(&root).unwrap();
+    let lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "command",
+        &[super::operation_lease::Claim::Repository],
+    )
+    .unwrap();
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let run =
             |payload: Value, operation: fn(Value) -> Result<GitCommandResponse, CoreError>| {
-                let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(2_000));
+                let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(300));
                 let mut payload = payload;
                 payload["root"] = serde_json::json!(root);
                 crate::test_envelope(operation(payload))
@@ -345,9 +355,9 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
         let _ = completed.send(results);
     });
 
-    // The competing commands must finish while the writer still owns its
-    // lease. Always release it before asserting, so a blocking regression
-    // can terminate and be joined even when the first deadline is missed.
+    // The competing commands wait at most until their deadline while the
+    // writer still owns its lease. Always release it before asserting, so a
+    // regression can terminate and be joined even when a deadline is missed.
     let results = completion.recv_timeout(std::time::Duration::from_secs(5));
     drop(lease);
     if results.is_err() {
@@ -356,12 +366,15 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
             .expect("competing writer should terminate after lease cleanup");
     }
     worker.join().expect("competing writer should not panic");
-    for result in results.expect("competing writers must fail without waiting for the lease") {
+    for result in results.expect("competing writers must stop waiting at their deadline") {
         assert_eq!(result["ok"], false, "{result}");
-        assert_eq!(result["error"]["code"], "invalid_request", "{result}");
         assert_eq!(
-            result["error"]["message"],
-            "Another Git write operation is running in this repository"
+            result["error"]["code"], "git_operation_conflict",
+            "{result}"
+        );
+        assert_eq!(
+            result["error"]["details"], "command is using the repository",
+            "{result}"
         );
     }
 }
