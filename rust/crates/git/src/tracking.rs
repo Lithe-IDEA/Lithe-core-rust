@@ -166,14 +166,14 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
             (Some(remote), Some(_)) if !remotes.contains(remote) => TrackingState::RemoteMissing,
             (Some(remote), Some(branch)) if upstream.is_empty() => {
                 let fallback_ref = format!("{remote}/{branch}");
-                if tracking.contains(&fallback_ref) {
+                let fallback_full = format!("refs/remotes/{fallback_ref}");
+                if tracking.contains(&fallback_ref)
+                    && !refspec_remaps_destination(root, remote, &fallback_full, branch)
+                {
                     resolved_upstream = fallback_ref.clone();
-                    ahead_behind = rev_list_counts(
-                        root,
-                        &format!("refs/heads/{name}"),
-                        &format!("refs/remotes/{fallback_ref}"),
-                    )
-                    .unwrap_or((0, 0));
+                    ahead_behind =
+                        rev_list_counts(root, &format!("refs/heads/{name}"), &fallback_full)
+                            .unwrap_or((0, 0));
                     TrackingState::Tracking
                 } else {
                     TrackingState::Gone
@@ -315,6 +315,30 @@ fn rev_list_counts(root: &str, local_ref: &str, remote_ref: &str) -> Option<(u64
     let ahead = parts.next()?.parse().ok()?;
     let behind = parts.next()?.parse().ok()?;
     Some((ahead, behind))
+}
+
+/// Reports whether any configured `remote.<remote>.fetch` refspec maps a
+/// different remote branch into `dest_full` (for example
+/// `+refs/heads/release:refs/remotes/origin/main`).
+fn refspec_remaps_destination(root: &str, remote: &str, dest_full: &str, branch: &str) -> bool {
+    let key = format!("remote.{remote}.fetch");
+    let Ok(text) = output(root, &["config", "--get-all", "--", &key], &[0, 1]) else {
+        return false;
+    };
+    let expected_src = format!("refs/heads/{branch}");
+    for line in text.lines() {
+        let spec = line.trim().trim_start_matches('+');
+        if spec.starts_with('^') {
+            continue;
+        }
+        let Some((src, dst)) = spec.split_once(':') else {
+            continue;
+        };
+        if dst == dest_full && src != expected_src {
+            return true;
+        }
+    }
+    false
 }
 
 fn output(root: &str, arguments: &[&str], accepted: &[i32]) -> Result<String, CoreError> {

@@ -206,19 +206,23 @@ fn command_rejects_bad_requests_and_large_texts() {
 
 #[test]
 fn rejects_ambiguous_extra_divider_inside_block() {
+    // Without full side texts to disambiguate, multiple `=======` dividers are rejected.
     let result = "<<<<<<< HEAD\nHeading\n=======\nleft\n=======\nright\n>>>>>>> branch\n";
-    let layout = merge_layout(&request(
-        "Heading\n=======\nleft\n",
-        "right\n",
-        Some("orig\n"),
-        result,
-    ))
-    .unwrap();
+    let layout = merge_layout(&request("", "", None, result)).unwrap();
     assert!(
         layout.blocks.is_empty(),
-        "ambiguous extra divider must be rejected: {:?}",
+        "ambiguous extra divider without full sides must be rejected: {:?}",
         layout.blocks
     );
+
+    // With full side texts, `parse_blocks` disambiguates the Markdown underline uniquely.
+    let ours = "Heading\n=======\nleft\n";
+    let theirs = "right\n";
+    let layout = merge_layout(&request(ours, theirs, Some("orig\n"), result)).unwrap();
+    assert_eq!(layout.blocks.len(), 1);
+    let b = &layout.blocks[0];
+    assert_eq!(&result[b.ours.bytes[0]..b.ours.bytes[1]], ours);
+    assert_eq!(&result[b.theirs.bytes[0]..b.theirs.bytes[1]], theirs);
 }
 
 #[test]

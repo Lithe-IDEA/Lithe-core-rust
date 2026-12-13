@@ -211,7 +211,7 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
     let ours = Lines::new(&request.ours);
     let theirs = Lines::new(&request.theirs);
     let base = request.base.as_deref().map(Lines::new);
-    let mut blocks = parse_blocks(&result);
+    let mut blocks = parse_blocks(&result, &request.ours, &request.theirs);
     let mut ours_side = side_layout(&result, &blocks, &ours, Section::Ours, ws);
     let mut theirs_side = side_layout(&result, &blocks, &theirs, Section::Theirs, ws);
     // How each side changed the ancestor, computed once for every block.
@@ -246,8 +246,9 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
         let theirs_text = &request.result[block.theirs.bytes[0]..block.theirs.bytes[1]];
         let real_ours = exact_side_text(ours_text, &ours, ours_span);
         let real_theirs = exact_side_text(theirs_text, &theirs, theirs_span);
+        let at_eof = block.whole.bytes[1] == request.result.len();
         let real_base = base_text.map(|text| {
-            if block.base.is_some() {
+            if block.base.is_some() && at_eof {
                 if let Some((base, _, _)) = &ancestry {
                     if !base.text.ends_with('\n') && text.ends_with('\n') {
                         let trimmed = strip_one_newline(text);
@@ -260,7 +261,6 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
             text
         });
         block.base_text = real_base.map(str::to_string);
-        let at_eof = block.whole.bytes[1] == request.result.len();
         block.resolution = resolve(real_ours, real_theirs, real_base, ws)
             .filter(|res| at_eof || res.text.is_empty() || res.text.ends_with('\n'));
         if base.is_none() {
@@ -339,18 +339,23 @@ fn marker(line: &str, symbol: char) -> Option<&str> {
 
 /// Parses complete marker blocks; an opening marker without a well-formed
 /// remainder is skipped and parsing resumes on the next line.
-fn parse_blocks(result: &Lines) -> Vec<MergeBlock> {
+/// Parses standard and diff3 conflict marker blocks from `result`. When a
+/// block contains multiple `=======` lines (e.g. a Markdown setext underline
+/// inside one side), the full `ours` and `theirs` texts disambiguate which
+/// line is the real divider; blocks that remain ambiguous are skipped.
+fn parse_blocks(result: &Lines, ours_full: &str, theirs_full: &str) -> Vec<MergeBlock> {
     let lines = &result.lines;
     let mut blocks = Vec::new();
     let mut index = 0;
+    let divider = "=".repeat(MARKER_SIZE);
     'outer: while index < lines.len() {
         let Some(ours_label) = marker(lines[index], '<') else {
             index += 1;
             continue;
         };
         let open = index;
-        let mut base_start = None;
-        let mut separator = None;
+        let mut base_candidates = Vec::new();
+        let mut sep_candidates = Vec::new();
         let mut cursor = open + 1;
         while cursor < lines.len() {
             let line = lines[cursor];
@@ -359,30 +364,37 @@ fn parse_blocks(result: &Lines) -> Vec<MergeBlock> {
                 continue 'outer;
             }
             if marker(line, '|').is_some() {
-                if separator.is_some() || base_start.is_some() {
+                base_candidates.push(cursor);
+            } else if line == divider {
+                sep_candidates.push(cursor);
+            } else if let Some(theirs_label) = marker(line, '>') {
+                if sep_candidates.is_empty() {
                     break;
                 }
-                base_start = Some(cursor);
-            } else if line == "=".repeat(MARKER_SIZE) {
-                if separator.is_some() {
-                    break;
+                let chosen = choose_block_split(
+                    result,
+                    open,
+                    cursor,
+                    &base_candidates,
+                    &sep_candidates,
+                    ours_full,
+                    theirs_full,
+                );
+                if let Some((base_start, separator)) = chosen {
+                    let ours_end = base_start.unwrap_or(separator);
+                    blocks.push(MergeBlock {
+                        whole: result.range([open, cursor + 1]),
+                        ours: result.range([open + 1, ours_end]),
+                        base: base_start.map(|start| result.range([start + 1, separator])),
+                        theirs: result.range([separator + 1, cursor]),
+                        ours_label: ours_label.to_string(),
+                        theirs_label: theirs_label.to_string(),
+                        base_text: None,
+                        resolution: None,
+                    });
+                    index = cursor + 1;
+                    continue 'outer;
                 }
-                separator = Some(cursor);
-            } else if let (Some(separator), Some(theirs_label)) = (separator, marker(line, '>')) {
-                let ours_end = base_start.unwrap_or(separator);
-                blocks.push(MergeBlock {
-                    whole: result.range([open, cursor + 1]),
-                    ours: result.range([open + 1, ours_end]),
-                    base: base_start.map(|start| result.range([start + 1, separator])),
-                    theirs: result.range([separator + 1, cursor]),
-                    ours_label: ours_label.to_string(),
-                    theirs_label: theirs_label.to_string(),
-                    base_text: None,
-                    resolution: None,
-                });
-                index = cursor + 1;
-                continue 'outer;
-            } else if marker(line, '>').is_some() {
                 break;
             }
             cursor += 1;
@@ -390,6 +402,57 @@ fn parse_blocks(result: &Lines) -> Vec<MergeBlock> {
         index = open + 1;
     }
     blocks
+}
+
+fn choose_block_split(
+    result: &Lines,
+    open: usize,
+    close: usize,
+    base_candidates: &[usize],
+    sep_candidates: &[usize],
+    ours_full: &str,
+    theirs_full: &str,
+) -> Option<(Option<usize>, usize)> {
+    if sep_candidates.len() == 1 && base_candidates.len() <= 1 {
+        let sep = sep_candidates[0];
+        let base = base_candidates.first().copied();
+        if base.is_none_or(|b| b < sep) {
+            return Some((base, sep));
+        }
+        return None;
+    }
+    if ours_full.is_empty() && theirs_full.is_empty() {
+        return None;
+    }
+    let mut matched = None;
+    let base_options: Vec<Option<usize>> = std::iter::once(None)
+        .chain(base_candidates.iter().copied().map(Some))
+        .collect();
+    for &sep in sep_candidates {
+        for &base in &base_options {
+            if base.is_some_and(|b| b >= sep) {
+                continue;
+            }
+            let ours_end = base.unwrap_or(sep);
+            let o = result.range([open + 1, ours_end]);
+            let t = result.range([sep + 1, close]);
+            let ours_slice = &result.text[o.bytes[0]..o.bytes[1]];
+            let theirs_slice = &result.text[t.bytes[0]..t.bytes[1]];
+            let ours_ok = ours_full.contains(ours_slice)
+                || (!ours_full.ends_with('\n')
+                    && ours_full.contains(strip_one_newline(ours_slice)));
+            let theirs_ok = theirs_full.contains(theirs_slice)
+                || (!theirs_full.ends_with('\n')
+                    && theirs_full.contains(strip_one_newline(theirs_slice)));
+            if ours_ok && theirs_ok {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some((base, sep));
+            }
+        }
+    }
+    matched
 }
 
 #[derive(Clone, Copy, PartialEq)]
