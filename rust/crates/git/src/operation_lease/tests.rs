@@ -315,4 +315,122 @@ fn claims_overlap_only_on_shared_state() {
         claims(json!({"operation": "unknown"})),
         vec![Claim::Repository]
     );
+    for operation in [
+        "operationContinue",
+        "operationAbort",
+        "operationSkip",
+        "merge",
+        "rebase",
+        "checkoutAndRebase",
+        "pull",
+        "pushUpdate",
+    ] {
+        assert!(
+            overlap(claims(json!({"operation": operation})), stash_drop.clone()),
+            "{operation} must coordinate with stashDrop"
+        );
+    }
+}
+
+#[test]
+fn linked_worktrees_apply_patches_without_deadlocking_on_repository_lease() {
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(5_000));
+    let repository = Repository::new("worktree-patch");
+    std::fs::write(repository.0.join("notes.txt"), "one\ntwo\n").unwrap();
+    repository.git(&["add", "notes.txt"]);
+    repository.git(&["commit", "-q", "-m", "add notes"]);
+    repository.git(&["branch", "-f", "feature", "HEAD"]);
+    let linked = Repository(repository.0.with_extension("linked"));
+    repository.git(&["worktree", "add", "-q", &linked.root(), "feature"]);
+
+    // Hold the main worktree's checkout lease while the linked worktree applies
+    // both a raw patch and a planned diff block. If either path escalated to a
+    // repository lease through public `command`, it would block until deadline.
+    let (release, holder) = hold(&repository.root(), "applyDiffBlock", vec![Claim::Checkout]);
+
+    std::fs::write(linked.0.join("notes.txt"), "one\nchanged\n").unwrap();
+    let patch = linked.git(&["diff", "--", "notes.txt"]);
+    let applied = crate::apply(crate::GitApplyRequest {
+        root: linked.root(),
+        mode: "stage".into(),
+        patch,
+    })
+    .unwrap();
+    assert_eq!(applied.exit_code, 0, "{}", applied.output);
+
+    std::fs::write(linked.0.join("notes.txt"), "one\nchanged\nmore\n").unwrap();
+    let plan = crate::diff_blocks::plan_diff_blocks_command(json!({
+        "root": linked.root(),
+        "path": "notes.txt",
+        "section": "unstaged",
+        "status": "M"
+    }))
+    .unwrap();
+    let token = plan["token"].as_str().unwrap().to_string();
+    let block_id = plan["blocks"][0]["id"].as_str().unwrap().to_string();
+    let staged = crate::diff_blocks::apply_diff_block_command(json!({
+        "root": linked.root(),
+        "path": "notes.txt",
+        "section": "unstaged",
+        "status": "M",
+        "token": token,
+        "blockId": block_id,
+        "action": "include"
+    }))
+    .unwrap();
+    assert_eq!(staged["exitCode"].as_i64(), Some(0), "{staged}");
+
+    drop(release);
+    holder.join().unwrap();
+}
+
+#[test]
+fn push_reports_upstream_warning_when_post_push_config_lease_times_out() {
+    let repository = Repository::new("push-config-timeout");
+    let remote = Repository(repository.0.with_extension("remote.git"));
+    std::fs::create_dir_all(&remote.0).unwrap();
+    remote.git(&["init", "-q", "--bare"]);
+    repository.git(&["remote", "add", "origin", &remote.root()]);
+
+    let (release, holder) = hold(&repository.root(), "publishBranch", vec![Claim::Config]);
+
+    let pushed = {
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(300));
+        crate::write(write_request(
+            &repository.root(),
+            json!({"operation": "push"}),
+        ))
+    };
+
+    drop(release);
+    holder.join().unwrap();
+
+    let pushed = pushed.expect("push already updated remote and must not fail as unchanged");
+    assert_eq!(pushed.exit_code, 0, "{}", pushed.output);
+    assert!(
+        pushed
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "git_upstream_configuration_failed"),
+        "expected upstream warning, got {:?}",
+        pushed.warnings
+    );
+    assert!(
+        !remote.git(&["branch", "--list", "main"]).trim().is_empty(),
+        "remote main branch should have been created"
+    );
+}
+
+#[test]
+fn checkout_busy_matches_simplified_canonical_git_directories() {
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(5_000));
+    let repository = Repository::new("checkout-busy");
+    let git_dir =
+        super::super::repository::canonicalize_simplified(&repository.0.join(".git")).unwrap();
+    assert!(!checkout_busy(&git_dir, &git_dir));
+
+    let lease = OperationLease::acquire(&repository.root(), "commit", &[Claim::Checkout]).unwrap();
+    assert!(checkout_busy(&git_dir, &git_dir));
+    drop(lease);
+    assert!(!checkout_busy(&git_dir, &git_dir));
 }

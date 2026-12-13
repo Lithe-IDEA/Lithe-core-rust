@@ -211,9 +211,23 @@ pub(crate) fn push(
     }
 
     // Configuration is claimed only for the final upstream write, so pushes
-    // run alongside unrelated configuration writers until then.
-    let _config_lease =
-        operation_lease::OperationLease::acquire(root, "push", &[operation_lease::Claim::Config])?;
+    // run alongside unrelated configuration writers until then. The remote
+    // branch is already updated, so a lease timeout or cancellation downgrades
+    // to the same upstream warning instead of reporting that nothing changed.
+    let _config_lease = match operation_lease::OperationLease::acquire(
+        root,
+        "push",
+        &[operation_lease::Claim::Config],
+    ) {
+        Ok(lease) => lease,
+        Err(error) => {
+            let details = match error.details {
+                Some(details) if !details.is_empty() => format!("{}: {details}", error.message),
+                _ => error.message,
+            };
+            return Ok(push_with_upstream_warning_details(pushed, Some(details)));
+        }
+    };
     if let Some(configuration) =
         configure_branch_upstream(root, &local_branch, &remote, &remote_branch)?
     {
@@ -632,13 +646,20 @@ fn merge_result_tree(root: &str, tracking: &str) -> Result<Option<String>, CoreE
 }
 
 fn push_with_upstream_warning(
-    mut pushed: GitCommandResponse,
+    pushed: GitCommandResponse,
     configuration: GitCommandResponse,
+) -> GitCommandResponse {
+    push_with_upstream_warning_details(pushed, Some(configuration.output))
+}
+
+fn push_with_upstream_warning_details(
+    mut pushed: GitCommandResponse,
+    details: Option<String>,
 ) -> GitCommandResponse {
     pushed.warnings.push(GitOperationWarning::new(
         "git_upstream_configuration_failed",
         "The push succeeded, but the branch upstream could not be configured",
-        Some(configuration.output),
+        details,
     ));
     pushed
 }

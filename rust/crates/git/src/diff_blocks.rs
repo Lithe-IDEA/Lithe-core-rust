@@ -9,7 +9,7 @@
 //! write when the repository moved, instead of applying lines that shifted.
 
 use super::{
-    command, diff_impl, execute_git_readonly, is_safe_pathspec,
+    diff_impl, execute_git_readonly, is_safe_pathspec,
     operation_lease::{Claim, OperationLease},
     validate_root, GitCommandRequest, GitDiffRequest, FULL_FILE_CONTEXT_LINES,
 };
@@ -879,7 +879,7 @@ fn run_apply(root: &str, arguments: Vec<&str>, patch: String) -> Result<Value, C
         .map(str::to_string)
         .collect::<Vec<_>>();
     arguments.push("--whitespace=nowarn".to_string());
-    let response = command(GitCommandRequest {
+    let response = super::process::command_under_lease(GitCommandRequest {
         root: root.to_string(),
         arguments,
         input: Some(patch),

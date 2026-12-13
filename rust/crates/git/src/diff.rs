@@ -759,7 +759,7 @@ pub fn apply(request: GitApplyRequest) -> Result<GitCommandResponse, CoreError> 
             ))
         }
     };
-    command(GitCommandRequest {
+    process::command_under_lease(GitCommandRequest {
         root: request.root,
         arguments,
         input: Some(request.patch),

@@ -176,6 +176,17 @@ pub fn command(request: GitCommandRequest) -> Result<GitCommandResponse, CoreErr
     })
 }
 
+/// Executes an argument-based Git command when the caller already holds the
+/// required operation lease, preserving invocation tracing and response semantics.
+pub(crate) fn command_under_lease(
+    request: GitCommandRequest,
+) -> Result<GitCommandResponse, CoreError> {
+    with_git_invocation_trace(|| {
+        let root = validate_root(&request.root)?;
+        execute_git(&root, &request.arguments, request.input)
+    })
+}
+
 pub(crate) fn readonly_command(
     request: GitCommandRequest,
 ) -> Result<GitCommandResponse, CoreError> {

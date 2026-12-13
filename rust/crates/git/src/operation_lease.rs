@@ -381,7 +381,7 @@ fn host_scope() -> PathBuf {
 
 fn canonical_key(path: &Path) -> Result<PathBuf, CoreError> {
     Ok(lithe_workspace::identity_key(
-        &fs::canonicalize(path).map_err(io_error)?,
+        &super::repository::canonicalize_simplified(path).map_err(io_error)?,
     ))
 }
 
@@ -442,8 +442,13 @@ pub(super) fn write_claims(request: &GitWriteRequest) -> Vec<Claim> {
     let mut claims = match request.operation.as_str() {
         "clone" => Vec::new(),
         "stage" | "unstage" | "discard" | "discardAll" | "stageAll" | "commit" | "ignore"
-        | "cherryPick" | "revert" | "reset" | "merge" | "rebase" | "checkoutRevision"
-        | "operationContinue" | "operationAbort" | "operationSkip" => vec![Checkout],
+        | "cherryPick" | "revert" | "reset" | "checkoutRevision" => vec![Checkout],
+        // Native merge, rebase and integration resolution can create or restore
+        // Git's autostash depending on repository config or an earlier step,
+        // shifting the shared stash stack.
+        "merge" | "rebase" | "operationContinue" | "operationAbort" | "operationSkip" => {
+            vec![Checkout, Stash]
+        }
         "exclude" => vec![LocalExclude],
         "undoCommit" | "editCommitMessage" | "deleteCommit" | "squashCommits" => {
             vec![Checkout, RecoveryRefs]
@@ -454,7 +459,8 @@ pub(super) fn write_claims(request: &GitWriteRequest) -> Vec<Claim> {
         "renameBranch" => vec![referenced_or_current(), named_branch(), Config],
         "setUpstream" | "unsetUpstream" => vec![named_branch(), Config],
         "deleteBranch" => vec![referenced_branch(), Config],
-        "checkout" | "checkoutAndRebase" => vec![Checkout, referenced_branch(), Config],
+        "checkout" => vec![Checkout, referenced_branch(), Config],
+        "checkoutAndRebase" => vec![Checkout, referenced_branch(), Config, Stash],
         "createWorktree" => {
             let branch = match request.worktree_mode.as_deref().unwrap_or("newBranch") {
                 "newBranch" => named_branch(),
@@ -474,14 +480,14 @@ pub(super) fn write_claims(request: &GitWriteRequest) -> Vec<Claim> {
                 .map_or(AllRemotes, Remote);
             vec![remote, Tags, FetchHead]
         }
-        "pull" if request.expected_branch.is_some() => vec![Checkout],
+        "pull" if request.expected_branch.is_some() => vec![Checkout, Stash],
         "pull" => {
             let remote = request.remote.clone().map_or(AllRemotes, Remote);
-            vec![Checkout, remote, Tags, FetchHead]
+            vec![Checkout, remote, Tags, FetchHead, Stash]
         }
         "deleteRemoteBranch" => Vec::new(),
         "push" => vec![referenced_or_current()],
-        "pushUpdate" => vec![Checkout],
+        "pushUpdate" => vec![Checkout, Stash],
         "createTag" | "deleteTag" => vec![Tags],
         "stashPush" | "stashApply" | "stashPop" => vec![Checkout, Stash],
         "stashDrop" => vec![Stash],
@@ -497,7 +503,7 @@ pub(super) fn write_claims(request: &GitWriteRequest) -> Vec<Claim> {
         _ => vec![Repository],
     };
     // Lithe's and Git's autostash keep changes they cannot restore in the stash.
-    if request.auto_stash && claims.contains(&Checkout) {
+    if request.auto_stash && claims.contains(&Checkout) && !claims.contains(&Stash) {
         claims.push(Stash);
     }
     claims
