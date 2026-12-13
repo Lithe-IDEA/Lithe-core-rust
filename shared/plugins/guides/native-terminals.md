@@ -4,7 +4,7 @@
 
 ## 中文
 
-这些 SDK 封装随 Node.js SDK 0.5.0、Java SDK 0.5.0 和 Rust SDK 0.4.0 提供，Go SDK 也有（还没有发布标签），并且需要宿主声明终端方法。契约和 SDK 都在 Core 仓库的 `shared/plugins/` 中，规则见[原生终端契约](../contract/v1/README.md#plugin-owned-native-terminals)。
+这些 SDK 封装随 Node.js SDK 0.5.0、Java SDK 0.5.0、Rust SDK 0.4.0 和 Go SDK v0.1.0 提供，并且需要宿主声明终端方法。契约和 SDK 都在 Core 仓库的 `shared/plugins/` 中，规则见[原生终端契约](../contract/v1/README.md#plugin-owned-native-terminals)。
 
 交互式客户端请使用宿主的集成终端。声明 `requires.backend: 2` 和权限 `terminal.create`；网页调用自己后端的函数，后端带着该函数的工作区上下文调用宿主。插件不需要实现终端模拟器，不需要通过插件函数转发按键，也不需要成为构建或运行提供者。
 
@@ -129,8 +129,8 @@ node shared/plugins/scripts/sdk-e2e.mjs
 
 ## English
 
-These SDK wrappers ship from Node.js SDK 0.5.0, Java SDK 0.5.0, and Rust SDK
-0.4.0, are in the Go SDK too (not tagged yet), and require a host that advertises the terminal methods. The contract and the SDKs live in the
+These SDK wrappers ship with Node.js SDK 0.5.0, Java SDK 0.5.0, Rust SDK
+0.4.0, and Go SDK v0.1.0. They require a host that advertises the terminal methods. The contract and the SDKs live in the
 Core repository under `shared/plugins/`. See the
 [native terminal contract](../contract/v1/README.md#plugin-owned-native-terminals).
 

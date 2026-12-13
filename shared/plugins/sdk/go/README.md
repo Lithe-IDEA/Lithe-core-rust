@@ -218,6 +218,16 @@ Fetch the module at build time.
 `go mod vendor` keeps a copy in your repository when your build must not
 reach the network.
 
+Pushing the usual module tag also triggers **Release Go Plugin SDK**
+(`.github/workflows/plugins-release-go-sdk.yml`). It automatically publishes
+a GitHub Release for the same tag. For v0.1.0 the assets are the source archive
+`lithe-plugin-sdk-go-0.1.0.tar.gz` and its checksum file
+`lithe-plugin-sdk-go-0.1.0.tar.gz.sha256`.
+
+To publish a missing Release for an existing tag, open the workflow in
+GitHub Actions, choose **Run workflow** on `main`, and enter the full module
+tag in `tag`, for example `shared/plugins/sdk/go/v0.1.0`.
+
 ## Logging
 
 The SDK requires `experimental.litheLogging` at initialization and refuses a

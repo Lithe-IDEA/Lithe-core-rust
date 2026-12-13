@@ -110,7 +110,7 @@ Schema 只检查 JSON 结构。ID 引用、权限、激活事件、模板变量�
 | SDK | 版本 | 运行时 | Release | 怎么放进插件 |
 | --- | --- | --- | --- | --- |
 | [Rust](sdk/rust/README.md) | 0.4.0 | Rust 1.87+ | [`sdk-rust-v0.4.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0)：`lithe-plugin-sdk-rust-0.4.0.crate` 和 `.sha256` | 用 Git 依赖锁定标签（`Cargo.lock` 记录 commit），或解压后作为 `path` 依赖；编译成每个平台各一份的插件后端可执行文件 |
-| [Go](sdk/go/README.md) | v0.1.0 | Go 1.27.4+ | Go 模块标签 `shared/plugins/sdk/go/v0.1.0`，由 Go 模块代理分发，无 Release 附件 | 用 `go get` 和 `go.sum` 锁定依赖，按平台编译可执行文件 |
+| [Go](sdk/go/README.md) | v0.1.0 | Go 1.27.4+ | Go 模块标签 `shared/plugins/sdk/go/v0.1.0`，Release 附件为 `lithe-plugin-sdk-go-0.1.0.tar.gz` 和 `lithe-plugin-sdk-go-0.1.0.tar.gz.sha256` | 用 `go get` 和 `go.sum` 锁定依赖，按平台编译可执行文件 |
 | [Node.js](sdk/node/README.md) | 0.5.0 | Node.js 20.3+ | [`sdk-node-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-node-v0.5.0)：`lithe-plugin-sdk-node-0.5.0.tgz` 和 `.sha256` | 解压后把 `package/` 复制进插件包，用相对路径导入 |
 | [Java](sdk/java/README.md) | 0.5.0 | Java 8+ | [`sdk-java-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-java-v0.5.0) `lithe-plugin-sdk-java-0.5.0.jar` 和 `.sha256` | 将校验后的 JAR 与后端一起打包，或[固定提交引入源码](sdk/java/README.md#getting-the-sdk) |
 
@@ -126,7 +126,7 @@ lithe-plugin-sdk = { git = "https://github.com/Lithe-IDEA/Lithe-core-rust", tag 
 go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@v0.1.0
 ```
 
-SDK 源码位于 `sdk/`。Rust、Node.js 和 Java 的发布包可从 [Core Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases) 下载。Go 通过模块标签发布。Rust 0.4.0、Java 0.5.0 和 Go v0.1.0 均来自 `8ee6e70e`。Node.js 0.5.0 来自 `f7b93972`，不含后来加入的 `backend.onReady`、`workspace.registerSearchProvider` 等接口，详见[该标签下的 Node.js README](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md)。
+SDK 源码位于 `sdk/`。四个 SDK 的发布包可从 [Core Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases) 下载。Go 通过模块标签发布。Rust 0.4.0、Java 0.5.0 和 Go v0.1.0 均来自 `8ee6e70e`。Node.js 0.5.0 来自 `f7b93972`，不含后来加入的 `backend.onReady`、`workspace.registerSearchProvider` 等接口，详见[该标签下的 Node.js README](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md)。
 
 SDK 版本与协议版本相互独立。桌面端支持的协议见各 SDK README 的 “What the Lithe desktop serves” 一节和[进程协议版本](reference/capabilities-and-versions.md#进程协议版本)。
 
@@ -221,7 +221,9 @@ fixture 放在 `fixtures/<功能>/` 下，文件按演示的能力命名，例�
 
 端到端测试需要 Rust、Go 1.27.4+（`PATH` 上的 `go`）、Node.js 20.3+、Java（`LITHE_PLUGIN_SDK_JAVA_RUNTIME` 指定，或 `PATH` 上的 `java`）和 Maven。场景文件在 [`sdk/e2e/`](sdk/e2e)：Node.js 和 Java 跑同一套构建后端场景，Rust 和 Go 跑同一套插件后端场景（`plugin_sdk/backend.rs`），测试代替宿主应答凭据请求。`LITHE_PLUGIN_SDK_JAVA_SAMPLE`、`LITHE_PLUGIN_SDK_JAVA_NATIVE_SAMPLE`、`LITHE_PLUGIN_SDK_RUST_SAMPLE` 和 `LITHE_PLUGIN_SDK_GO_SAMPLE` 可以指定已构建好的示例，跳过构建。
 
-发版：先改版本号（Node.js 改 `shared/plugins/sdk/node/package.json`；Java 运行 `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<版本> -DgenerateBackupPoms=false`，三个 pom 一起改；Rust 改 `shared/plugins/sdk/rust/Cargo.toml` 的 `workspace.package.version` 并更新 `Cargo.lock`），合并后推送对应标签 `sdk-node-v<版本>`、`sdk-java-v<版本>` 或 `sdk-rust-v<版本>`。仓库根的发版工作流 `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` 由标签触发，检查标签和版本一致，测试通过后把包和 `.sha256` 发到 Core 仓库的 Releases。Go SDK 没有版本文件，也没有发版工作流：合并后推送标签 `shared/plugins/sdk/go/v<版本>` 就是发布，Go 模块代理按需从标签取源码；校验和数据库会记住每个版本的内容，所以标签推送后不能移动或删除，版本号也不能重用。发版后更新本页和各 SDK README 里的版本号。
+发版：先改版本号（Node.js 改 `shared/plugins/sdk/node/package.json`；Java 运行 `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<版本> -DgenerateBackupPoms=false`，三个 pom 一起改；Rust 改 `shared/plugins/sdk/rust/Cargo.toml` 的 `workspace.package.version` 并更新 `Cargo.lock`），合并后推送对应标签 `sdk-node-v<版本>`、`sdk-java-v<版本>` 或 `sdk-rust-v<版本>`。仓库根的发版工作流 `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` 由标签触发，检查标签和版本一致，测试通过后把包和 `.sha256` 发到 Core 仓库的 Releases。
+
+Go SDK 没有版本文件。合并后照常推送模块标签 `shared/plugins/sdk/go/v<版本>`，Go 模块代理按需从标签取源码。同一次推送会触发 **Release Go Plugin SDK**（`.github/workflows/plugins-release-go-sdk.yml`），自动为该标签发布 GitHub Release，附上 SDK 源码包和 SHA-256 校验文件。要为已有标签补发 Release，在 GitHub Actions 中从 `main` 手动运行该工作流，在 `tag` 中输入完整标签，例如 `shared/plugins/sdk/go/v0.1.0`。校验和数据库会记住每个版本的内容，所以标签推送后不能移动或删除，版本号也不能重用。发版后更新本页和各 SDK README 里的版本号。
 
 ### 许可证
 
@@ -337,7 +339,7 @@ A plugin that uses only language servers, run, and test needs no backend. When y
 | SDK | Version | Runtime | Release | How it goes into the plugin |
 | --- | --- | --- | --- | --- |
 | [Rust](sdk/rust/README.md) | 0.4.0 | Rust 1.87+ | [`sdk-rust-v0.4.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0): `lithe-plugin-sdk-rust-0.4.0.crate` and `.sha256` | Pin the tag as a Git dependency (`Cargo.lock` records the commit), or unpack it as a `path` dependency; compile one backend executable per platform |
-| [Go](sdk/go/README.md) | v0.1.0 | Go 1.27.4+ | Go module tag `shared/plugins/sdk/go/v0.1.0` via the Go module proxy, with no Release assets | Pin with `go get` and `go.sum`, then compile one executable per platform |
+| [Go](sdk/go/README.md) | v0.1.0 | Go 1.27.4+ | Go module tag `shared/plugins/sdk/go/v0.1.0`, with Release assets `lithe-plugin-sdk-go-0.1.0.tar.gz` and `lithe-plugin-sdk-go-0.1.0.tar.gz.sha256` | Pin with `go get` and `go.sum`, then compile one executable per platform |
 | [Node.js](sdk/node/README.md) | 0.5.0 | Node.js 20.3+ | [`sdk-node-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-node-v0.5.0): `lithe-plugin-sdk-node-0.5.0.tgz` and `.sha256` | Unpack it, copy `package/` into the plugin package, and import it by relative path |
 | [Java](sdk/java/README.md) | 0.5.0 | Java 8+ | [`sdk-java-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-java-v0.5.0) `lithe-plugin-sdk-java-0.5.0.jar` and `.sha256` | Bundle the verified JAR with the backend or [vendor pinned sources](sdk/java/README.md#getting-the-sdk) |
 
@@ -353,7 +355,7 @@ Install the Go module at its published version
 go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@v0.1.0
 ```
 
-The SDK sources live under `sdk/`. Download Rust, Node.js and Java packages from [Core Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases). Go uses module tags. Rust 0.4.0, Java 0.5.0 and Go v0.1.0 come from `8ee6e70e`. Node.js 0.5.0 comes from `f7b93972` and lacks later APIs such as `backend.onReady` and `workspace.registerSearchProvider`. See the [Node.js README at the release tag](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md).
+The SDK sources live under `sdk/`. Download all four SDK packages from [Core Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases). Go uses module tags. Rust 0.4.0, Java 0.5.0 and Go v0.1.0 come from `8ee6e70e`. Node.js 0.5.0 comes from `f7b93972` and lacks later APIs such as `backend.onReady` and `workspace.registerSearchProvider`. See the [Node.js README at the release tag](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md).
 
 Check “What the Lithe desktop serves” in each SDK README and [Process protocol versions](reference/capabilities-and-versions.md#process-protocol-versions) for host support. SDK versions and protocol versions are independent.
 
@@ -448,7 +450,9 @@ When a change touches the contract, a capability version, or the plugin function
 
 The end-to-end tests need Rust, Go 1.27.4+ (`go` on `PATH`), Node.js 20.3+, Java (set `LITHE_PLUGIN_SDK_JAVA_RUNTIME`, or have `java` on `PATH`), and Maven. The scenario files are in [`sdk/e2e/`](sdk/e2e): Node.js and Java run the same build backend scenarios, Rust and Go run the same plugin backend scenario (`plugin_sdk/backend.rs`), and the test answers credential requests in place of the host. `LITHE_PLUGIN_SDK_JAVA_SAMPLE`, `LITHE_PLUGIN_SDK_JAVA_NATIVE_SAMPLE`, `LITHE_PLUGIN_SDK_RUST_SAMPLE`, and `LITHE_PLUGIN_SDK_GO_SAMPLE` can point at already built samples to skip building them.
 
-Releasing: first bump the version (Node.js in `shared/plugins/sdk/node/package.json`; for Java run `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<version> -DgenerateBackupPoms=false`, which updates all three poms; for Rust change `workspace.package.version` in `shared/plugins/sdk/rust/Cargo.toml` and update `Cargo.lock`), then after merging push the tag `sdk-node-v<version>`, `sdk-java-v<version>`, or `sdk-rust-v<version>`. The release workflows `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` at the repository root start from the tag, check that it matches the version, and, once tests pass, publish the package and its `.sha256` to the Core repository's Releases. The Go SDK has no version file and no release workflow: after merging, pushing the tag `shared/plugins/sdk/go/v<version>` is the release, and the Go module proxy fetches the source from the tag on demand. The checksum database remembers each version's content, so never move or delete a pushed tag or reuse a version. After a release, update the version numbers in this page and in each SDK README.
+Releasing: first bump the version (Node.js in `shared/plugins/sdk/node/package.json`; for Java run `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<version> -DgenerateBackupPoms=false`, which updates all three poms; for Rust change `workspace.package.version` in `shared/plugins/sdk/rust/Cargo.toml` and update `Cargo.lock`), then after merging push the tag `sdk-node-v<version>`, `sdk-java-v<version>`, or `sdk-rust-v<version>`. The release workflows `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` at the repository root start from the tag, check that it matches the version, and, once tests pass, publish the package and its `.sha256` to the Core repository's Releases.
+
+The Go SDK has no version file. After merging, push the usual module tag `shared/plugins/sdk/go/v<version>`. The Go module proxy fetches the source from the tag on demand. The same push triggers **Release Go Plugin SDK** (`.github/workflows/plugins-release-go-sdk.yml`), which automatically publishes a GitHub Release for that tag with the SDK source archive and its SHA-256 checksum. To publish a missing Release for an existing tag, run the workflow manually from `main` in GitHub Actions and enter the full tag, such as `shared/plugins/sdk/go/v0.1.0`, in `tag`. The checksum database remembers each version's content, so never move or delete a pushed tag or reuse a version. After a release, update the version numbers in this page and in each SDK README.
 
 ### License
 
