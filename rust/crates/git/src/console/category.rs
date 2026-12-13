@@ -7,7 +7,7 @@ use super::types::QueryCategory;
 pub fn of_command(command: &str) -> Option<QueryCategory> {
     use QueryCategory::*;
     let category = match command {
-        "git.diff" | "git.comparison" | "git.planDiffBlocks" => Diff,
+        "git.diff" | "git.comparison" | "git.planDiffBlocks" | "git.conflictVersions" => Diff,
         "git.history"
         | "git.historyQuery"
         | "git.historyPage"
@@ -25,6 +25,7 @@ pub fn of_command(command: &str) -> Option<QueryCategory> {
         "git.worktrees"
         | "git.stashes"
         | "git.remotes"
+        | "git.trackingOverview"
         | "git.remoteUrl"
         | "git.pullRequestContext"
         | "git.untrackedDirectory"

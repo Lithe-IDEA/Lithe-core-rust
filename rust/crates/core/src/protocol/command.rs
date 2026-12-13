@@ -124,6 +124,8 @@ pub enum CoreCommand {
     History(HistoryCommand),
     /// Compares two host-supplied texts line by line (`diff.compareTexts`).
     DiffCompareTexts,
+    /// Lays out a conflicted text against both merge sides (`diff.mergeLayout`).
+    DiffMergeLayout,
     /// Resolve environment precedence after platform tool discovery.
     ExecutionResolveEnvironment,
     /// Resolves deterministic process search-path ordering (`execution.resolveSearchPath`).
@@ -1199,6 +1201,10 @@ pub enum GitCommand {
     HistoryRewritePreview,
     /// Lists configured fetch remotes.
     Remotes,
+    /// Reports every local branch's upstream and push remote (`git.trackingOverview`).
+    TrackingOverview,
+    /// Reads the index stages of one conflicted file (`git.conflictVersions`).
+    ConflictVersions,
     /// Lists tags with object and target identities.
     Tags,
     /// Parses a bounded HEAD snapshot without filesystem access.
@@ -1883,6 +1889,7 @@ impl CoreCommand {
             "history.snapshotBatch" => Some(Self::History(HistoryCommand::SnapshotBatch)),
             "history.directoryEvents" => Some(Self::History(HistoryCommand::DirectoryEvents)),
             "diff.compareTexts" => Some(Self::DiffCompareTexts),
+            "diff.mergeLayout" => Some(Self::DiffMergeLayout),
             "execution.resolveEnvironment" => Some(Self::ExecutionResolveEnvironment),
             "execution.resolveSearchPath" => Some(Self::ExecutionResolveSearchPath),
             "processLifecycle.resolve" => Some(Self::ProcessLifecycleResolve),
@@ -2171,6 +2178,8 @@ impl CoreCommand {
             "remote.endPrograms" => Some(Self::Remote(RemoteCommand::EndPrograms)),
             "git.historyRewritePreview" => Some(Self::Git(GitCommand::HistoryRewritePreview)),
             "git.remotes" => Some(Self::Git(GitCommand::Remotes)),
+            "git.trackingOverview" => Some(Self::Git(GitCommand::TrackingOverview)),
+            "git.conflictVersions" => Some(Self::Git(GitCommand::ConflictVersions)),
             "git.tags" => Some(Self::Git(GitCommand::Tags)),
             "git.parseCheckoutMetadata" => Some(Self::Git(GitCommand::ParseCheckoutMetadata)),
             "git.parseGitdirPointer" => Some(Self::Git(GitCommand::ParseGitdirPointer)),

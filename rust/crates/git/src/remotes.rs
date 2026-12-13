@@ -183,6 +183,101 @@ fn first_url_update(root: &str, name: &str, url: &str) -> Result<Option<Vec<Stri
     ]))
 }
 
+/// Writes or clears where pushes go: `setPushRemote` sets
+/// `branch.<name>.pushRemote` and `setPushDefault` sets `remote.pushDefault`,
+/// each to `remote` or, without one, removes the repository-local value.
+/// Returns `None` for any other operation.
+pub(super) fn execute_push_remote(
+    root: &str,
+    request: &GitWriteRequest,
+) -> Result<Option<GitCommandResponse>, CoreError> {
+    let key = match request.operation.as_str() {
+        "setPushRemote" => {
+            let branch = request.name.as_deref().ok_or_else(|| {
+                CoreError::new(ErrorCode::InvalidRequest, "A Git branch name is required")
+            })?;
+            if branch.is_empty()
+                || branch.contains('\0')
+                || branch.contains('\r')
+                || branch.contains('\n')
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "The Git branch name is invalid",
+                ));
+            }
+            let exists = run_git(
+                Path::new(root),
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    "--",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )?;
+            if exists.exit_code != 0 {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "The Git branch does not exist",
+                ));
+            }
+            format!("branch.{branch}.pushRemote")
+        }
+        "setPushDefault" => "remote.pushDefault".to_string(),
+        _ => return Ok(None),
+    };
+    let Some(remote) = request.remote.as_deref() else {
+        let mut response = execute_git(
+            root,
+            &[
+                "config".into(),
+                "--local".into(),
+                "--unset-all".into(),
+                "--".into(),
+                key,
+            ],
+            None,
+        )?;
+        // Status 5 means the key was not set, which is the requested state.
+        if response.exit_code == 5 {
+            response.exit_code = 0;
+            response.outcome_authoritative = true;
+        }
+        return Ok(Some(response));
+    };
+    let remote = remote_name(Some(remote))?;
+    let names = run_git(Path::new(root), &["remote"])?;
+    if names.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not list Git remotes",
+        ));
+    }
+    if !String::from_utf8_lossy(&names.stdout)
+        .lines()
+        .any(|name| name == remote)
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The Git remote is not configured",
+        ));
+    }
+    execute_git(
+        root,
+        &[
+            "config".into(),
+            "--local".into(),
+            "--replace-all".into(),
+            "--".into(),
+            key,
+            remote,
+        ],
+        None,
+    )
+    .map(Some)
+}
+
 /// Keep the exact identity reported by Git, including Unicode whitespace.
 fn remote_name(value: Option<&str>) -> Result<String, CoreError> {
     let name = value.unwrap_or_default();

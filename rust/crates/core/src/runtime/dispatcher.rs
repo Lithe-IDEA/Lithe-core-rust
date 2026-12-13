@@ -398,6 +398,9 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
         CoreCommand::DiffCompareTexts => {
             plugin_response(id, parsed.payload, lithe_diff::compare_texts_command)
         }
+        CoreCommand::DiffMergeLayout => {
+            plugin_response(id, parsed.payload, lithe_diff::merge_layout_command)
+        }
         CoreCommand::ExecutionResolveSearchPath => {
             match serde_json::from_value::<crate::execution::SearchPathRequest>(parsed.payload) {
                 Ok(request) => CoreResponse::success(
