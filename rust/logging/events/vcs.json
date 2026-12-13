@@ -426,6 +426,26 @@
       "owner": "lithe-core"
     },
     {
+      "id": "vcs.host.held_pipe_skipped",
+      "channel": "vcs/git",
+      "level": "debug",
+      "message": "Git output pipe stayed open in a process outside the Git process tree",
+      "fields": {
+        "streams": {
+          "type": "token",
+          "required": true,
+          "description": "Output streams whose write end an unrelated process still held after Git and its helpers ended: stdout, stderr or both"
+        },
+        "wait": {
+          "type": "duration",
+          "required": true,
+          "description": "Time from Git's exit until the host found its process tree ended and stopped waiting for EOF"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "vcs.git.command.finished",
       "channel": "vcs/git",
       "level": "info",
