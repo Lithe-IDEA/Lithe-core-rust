@@ -228,17 +228,41 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
         let base_text = match (block.base, &ancestry, ours_span, theirs_span) {
             (Some(section), ..) => Some(&request.result[section.bytes[0]..section.bytes[1]]),
             (None, Some((base, ours_ops, theirs_ops)), Some(ours_span), Some(theirs_span)) => {
-                // Only when both sides grew from the same ancestor lines.
-                let from_ours = map_to_base(base, ours_ops, ours_span);
-                (from_ours == map_to_base(base, theirs_ops, theirs_span)).then(|| {
-                    let range = base.range(from_ours);
-                    &base.text[range.bytes[0]..range.bytes[1]]
-                })
+                // Only when both sides map unambiguously to the same ancestor lines.
+                match (
+                    map_to_base_exact(base, ours_ops, ours_span),
+                    map_to_base_exact(base, theirs_ops, theirs_span),
+                ) {
+                    (Some(from_ours), Some(from_theirs)) if from_ours == from_theirs => {
+                        let range = base.range(from_ours);
+                        Some(&base.text[range.bytes[0]..range.bytes[1]])
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         };
-        block.base_text = base_text.map(str::to_string);
-        block.resolution = resolve(&request.result, block, base_text, ws);
+        let ours_text = &request.result[block.ours.bytes[0]..block.ours.bytes[1]];
+        let theirs_text = &request.result[block.theirs.bytes[0]..block.theirs.bytes[1]];
+        let real_ours = exact_side_text(ours_text, &ours, ours_span);
+        let real_theirs = exact_side_text(theirs_text, &theirs, theirs_span);
+        let real_base = base_text.map(|text| {
+            if block.base.is_some() {
+                if let Some((base, _, _)) = &ancestry {
+                    if !base.text.ends_with('\n') && text.ends_with('\n') {
+                        let trimmed = strip_one_newline(text);
+                        if base.text.ends_with(trimmed) {
+                            return trimmed;
+                        }
+                    }
+                }
+            }
+            text
+        });
+        block.base_text = real_base.map(str::to_string);
+        let at_eof = block.whole.bytes[1] == request.result.len();
+        block.resolution = resolve(real_ours, real_theirs, real_base, ws)
+            .filter(|res| at_eof || res.text.is_empty() || res.text.ends_with('\n'));
         if base.is_none() {
             if let (Some(ours_span), Some(theirs_span)) = (ours_span, theirs_span) {
                 let (left, right) = block_words(&ours, ours_span, &theirs, theirs_span);
@@ -334,9 +358,15 @@ fn parse_blocks(result: &Lines) -> Vec<MergeBlock> {
                 index = open + 1;
                 continue 'outer;
             }
-            if separator.is_none() && base_start.is_none() && marker(line, '|').is_some() {
+            if marker(line, '|').is_some() {
+                if separator.is_some() || base_start.is_some() {
+                    break;
+                }
                 base_start = Some(cursor);
-            } else if separator.is_none() && line == "=".repeat(MARKER_SIZE) {
+            } else if line == "=".repeat(MARKER_SIZE) {
+                if separator.is_some() {
+                    break;
+                }
                 separator = Some(cursor);
             } else if let (Some(separator), Some(theirs_label)) = (separator, marker(line, '>')) {
                 let ours_end = base_start.unwrap_or(separator);
@@ -625,6 +655,46 @@ fn block_words(
     (left_words, right_words)
 }
 
+/// The ancestor lines a span of a side corresponds to, returning `None` if
+/// either boundary falls strictly inside an unsplittable non-equal diff op.
+fn map_to_base_exact(base: &Lines, ops: &[DiffOp], span: [usize; 2]) -> Option<[usize; 2]> {
+    for op in ops {
+        let (_, _, new_index, new_len) = op_ranges(op);
+        if matches!(op, DiffOp::Equal { .. }) {
+            continue;
+        }
+        let new_end = new_index + new_len;
+        if (new_index < span[0] && span[0] < new_end) || (new_index < span[1] && span[1] < new_end)
+        {
+            return None;
+        }
+    }
+    Some(map_to_base(base, ops, span))
+}
+
+/// Removes one trailing `\n` (or `\r\n`).
+fn strip_one_newline(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
+/// Reconciles a marker section with the side's full text when Git inserted a
+/// synthetic trailing newline before the marker at EOF.
+fn exact_side_text<'a>(section: &'a str, side: &Lines<'a>, span: Option<[usize; 2]>) -> &'a str {
+    let Some(span) = span else {
+        return section;
+    };
+    if span[1] >= side.len() && !side.text.ends_with('\n') && section.ends_with('\n') {
+        let trimmed = strip_one_newline(section);
+        let range = side.range(span);
+        if &side.text[range.bytes[0]..range.bytes[1]] == trimmed {
+            return trimmed;
+        }
+    }
+    section
+}
+
 /// The ancestor lines a span of a side corresponds to.
 fn map_to_base(base: &Lines, ops: &[DiffOp], span: [usize; 2]) -> [usize; 2] {
     let mut start = None;
@@ -658,14 +728,7 @@ fn map_to_base(base: &Lines, ops: &[DiffOp], span: [usize; 2]) -> [usize; 2] {
     }
 }
 
-fn resolve(
-    text: &str,
-    block: &MergeBlock,
-    base: Option<&str>,
-    ws: bool,
-) -> Option<MergeResolution> {
-    let ours = &text[block.ours.bytes[0]..block.ours.bytes[1]];
-    let theirs = &text[block.theirs.bytes[0]..block.theirs.bytes[1]];
+fn resolve(ours: &str, theirs: &str, base: Option<&str>, ws: bool) -> Option<MergeResolution> {
     let resolution = |text: &str, kind| {
         Some(MergeResolution {
             text: text.to_string(),

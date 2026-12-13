@@ -80,6 +80,24 @@ pub fn command(payload: serde_json::Value) -> Result<serde_json::Value, CoreErro
             "3" => &mut versions.theirs,
             _ => continue,
         };
+        let object_type = git(&root, &["cat-file", "-t", object])?;
+        if String::from_utf8_lossy(&object_type).trim() != "blob" {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Conflicted entry is not a text file",
+            ));
+        }
+        let object_size = git(&root, &["cat-file", "-s", object])?;
+        let size: usize = String::from_utf8_lossy(&object_size)
+            .trim()
+            .parse()
+            .map_err(|_| invalid_output())?;
+        if size > MAX_STAGE_BYTES {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Conflicted file is too large to compare",
+            ));
+        }
         let blob = git(&root, &["cat-file", "blob", object])?;
         if blob.len() > MAX_STAGE_BYTES {
             return Err(CoreError::new(

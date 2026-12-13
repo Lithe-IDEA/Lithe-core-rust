@@ -159,17 +159,34 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
                     .unwrap_or(merge)
                     .to_owned()
             });
+        let mut resolved_upstream = upstream.to_owned();
+        let mut ahead_behind = counts(track);
         let state = match (&upstream_remote, &upstream_branch) {
             (Some(remote), Some(_)) if remote == "." => TrackingState::Local,
             (Some(remote), Some(_)) if !remotes.contains(remote) => TrackingState::RemoteMissing,
-            (Some(_), Some(_)) if upstream.is_empty() || track == "gone" => TrackingState::Gone,
+            (Some(remote), Some(branch)) if upstream.is_empty() => {
+                let fallback_ref = format!("{remote}/{branch}");
+                if tracking.contains(&fallback_ref) {
+                    resolved_upstream = fallback_ref.clone();
+                    ahead_behind = rev_list_counts(
+                        root,
+                        &format!("refs/heads/{name}"),
+                        &format!("refs/remotes/{fallback_ref}"),
+                    )
+                    .unwrap_or((0, 0));
+                    TrackingState::Tracking
+                } else {
+                    TrackingState::Gone
+                }
+            }
+            (Some(_), Some(_)) if track == "gone" => TrackingState::Gone,
             (Some(_), Some(_)) => TrackingState::Tracking,
             _ => TrackingState::None,
         };
         let upstream = match state {
             TrackingState::None => None,
-            TrackingState::Tracking | TrackingState::Gone if !upstream.is_empty() => {
-                Some(upstream.to_owned())
+            TrackingState::Tracking | TrackingState::Gone if !resolved_upstream.is_empty() => {
+                Some(resolved_upstream)
             }
             _ => Some(format!(
                 "{}/{}",
@@ -177,11 +194,9 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
                 upstream_branch.as_deref().unwrap_or_default()
             )),
         };
-        let (ahead, behind) = counts(track);
+        let (ahead, behind) = ahead_behind;
         let push_remote = config.and_then(|config| config.push_remote.clone());
-        let upstream_push = upstream_remote
-            .clone()
-            .filter(|remote| remote != "." && state != TrackingState::None);
+        let upstream_push = upstream_remote.clone().filter(|remote| remote != ".");
         let (effective_push_remote, push_source) = if let Some(remote) = &push_remote {
             (Some(remote.clone()), Some(PushSource::Branch))
         } else if let Some(remote) = &push_default {
@@ -255,7 +270,12 @@ fn branch_configs(
         let value = Some(value.to_owned()).filter(|value| !value.is_empty());
         match field {
             "remote" => config.remote = value,
-            "merge" => config.merge = value,
+            // Git's `%(upstream)` uses the first configured `branch.<name>.merge` value.
+            "merge" => {
+                if config.merge.is_none() {
+                    config.merge = value;
+                }
+            }
             "pushremote" => config.push_remote = value,
             _ => {}
         }
@@ -275,6 +295,26 @@ fn counts(track: &str) -> (u64, u64) {
         }
     }
     (ahead, behind)
+}
+
+/// Counts commits ahead/behind between two refs when narrowed fetch refspecs prevent
+/// `%(upstream:track)` from resolving an existing remote-tracking ref.
+fn rev_list_counts(root: &str, local_ref: &str, remote_ref: &str) -> Option<(u64, u64)> {
+    let text = output(
+        root,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{local_ref}...{remote_ref}"),
+        ],
+        &[0],
+    )
+    .ok()?;
+    let mut parts = text.split_whitespace();
+    let ahead = parts.next()?.parse().ok()?;
+    let behind = parts.next()?.parse().ok()?;
+    Some((ahead, behind))
 }
 
 fn output(root: &str, arguments: &[&str], accepted: &[i32]) -> Result<String, CoreError> {

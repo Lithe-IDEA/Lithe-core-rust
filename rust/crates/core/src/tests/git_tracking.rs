@@ -28,6 +28,17 @@ impl Repository {
         repository
     }
 
+    fn bare(label: &str) -> Self {
+        let repository = Self(temporary_root(label));
+        fs::create_dir_all(&repository.0).unwrap();
+        repository.git(&["init", "-q", "--bare"]);
+        repository
+    }
+
+    fn path(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+
     fn git(&self, arguments: &[&str]) -> String {
         let output = Command::new("git")
             .args(arguments)
@@ -204,4 +215,89 @@ fn conflict_versions_feed_the_merge_layout() {
     assert_eq!(clean["error"]["code"], "invalid_request");
     let escape = repository.call("git.conflictVersions", json!({"path": "../x"}));
     assert_eq!(escape["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn tracking_overview_handles_remote_only_multi_merge_and_narrowed_refspec() {
+    let origin = Repository::bare("origin-edge");
+    let fork = Repository::bare("fork-edge");
+    let repository = Repository::new("git-tracking-edge");
+    repository.commit("a.txt", "1\n", "init");
+    repository.git(&["remote", "add", "origin", &origin.path()]);
+    repository.git(&["remote", "add", "fork", &fork.path()]);
+    repository.git(&["push", "-q", "-u", "origin", "main"]);
+    repository.git(&["push", "-q", "fork", "main"]);
+
+    // 1. Branch with only branch.<name>.remote (no merge) still uses upstream push source.
+    repository.git(&["checkout", "-qb", "remote-only"]);
+    repository.git(&["config", "branch.remote-only.remote", "fork"]);
+
+    // 2. Multi-value branch.<name>.merge uses the first value (matching Git's %(upstream)).
+    repository.git(&["checkout", "-qb", "multi-merge", "main"]);
+    repository.git(&["config", "branch.multi-merge.remote", "origin"]);
+    repository.git(&[
+        "config",
+        "--add",
+        "branch.multi-merge.merge",
+        "refs/heads/main",
+    ]);
+    repository.git(&[
+        "config",
+        "--add",
+        "branch.multi-merge.merge",
+        "refs/heads/other",
+    ]);
+
+    // 3. Narrowed fetch refspec does not mark an existing refs/remotes/origin/main as gone.
+    repository.git(&["checkout", "-q", "main"]);
+    repository.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/release:refs/remotes/origin/release",
+    ]);
+
+    let response = repository.call("git.trackingOverview", json!({}));
+    assert_eq!(response["ok"], true, "{response}");
+    let branches = response["data"]["branches"].as_array().unwrap();
+    let find = |name: &str| branches.iter().find(|b| b["name"] == name).unwrap();
+
+    let remote_only = find("remote-only");
+    assert_eq!(remote_only["effectivePushRemote"], "fork");
+    assert_eq!(remote_only["pushSource"], "upstream");
+
+    let multi = find("multi-merge");
+    assert_eq!(multi["upstreamBranch"], "main");
+
+    let main = find("main");
+    assert_eq!(main["state"], "tracking");
+    assert_eq!(main["upstream"], "origin/main");
+}
+
+#[test]
+fn set_push_remote_preserves_exact_branch_name_with_unicode_whitespace() {
+    let origin = Repository::bare("origin-ws");
+    let fork = Repository::bare("fork-ws");
+    let repository = Repository::new("git-tracking-ws");
+    repository.commit("a.txt", "1\n", "init");
+    repository.git(&["remote", "add", "origin", &origin.path()]);
+    repository.git(&["remote", "add", "fork", &fork.path()]);
+    repository.git(&["branch", "topic"]);
+    let spaced = "\u{00A0}topic\u{00A0}";
+    repository.git(&["branch", spaced]);
+
+    let res = repository.call(
+        "git.write",
+        json!({"operation": "setPushRemote", "name": spaced, "remote": "fork"}),
+    );
+    assert_eq!(res["ok"], true, "{res}");
+
+    let overview = repository.call("git.trackingOverview", json!({}));
+    let branches = overview["data"]["branches"].as_array().unwrap();
+    let plain = branches.iter().find(|b| b["name"] == "topic").unwrap();
+    let nbsp = branches.iter().find(|b| b["name"] == spaced).unwrap();
+    assert!(
+        plain.get("pushRemote").is_none(),
+        "plain topic must not be modified: {plain}"
+    );
+    assert_eq!(nbsp["pushRemote"], "fork");
 }

@@ -203,3 +203,55 @@ fn command_rejects_bad_requests_and_large_texts() {
     assert!(value["blocks"][0].get("base").is_none());
     assert_eq!(value["ours"]["fragments"][0]["block"], 0);
 }
+
+#[test]
+fn rejects_ambiguous_extra_divider_inside_block() {
+    let result = "<<<<<<< HEAD\nHeading\n=======\nleft\n=======\nright\n>>>>>>> branch\n";
+    let layout = merge_layout(&request(
+        "Heading\n=======\nleft\n",
+        "right\n",
+        Some("orig\n"),
+        result,
+    ))
+    .unwrap();
+    assert!(
+        layout.blocks.is_empty(),
+        "ambiguous extra divider must be rejected: {:?}",
+        layout.blocks
+    );
+}
+
+#[test]
+fn does_not_lose_eof_newline_deletion_in_auto_resolve() {
+    let base = "alpha\n";
+    let ours = "alpha";
+    let theirs = "beta\n";
+    // Git inserts a trailing newline after `alpha` before the `=======` marker.
+    let result = "<<<<<<< HEAD\nalpha\n=======\nbeta\n>>>>>>> branch\n";
+    let layout = merge_layout(&request(ours, theirs, Some(base), result)).unwrap();
+    assert_eq!(layout.blocks.len(), 1);
+    assert!(
+        layout.blocks[0].resolution.is_none(),
+        "deleting trailing newline is a real conflict, not one-sided: {:?}",
+        layout.blocks[0].resolution
+    );
+}
+
+#[test]
+fn omits_ambiguous_base_text_when_shared_lines_split_ancestor_replacement() {
+    let base = "old1\nold2\nold3\nold4\nold5\nold6\n";
+    let ours = "ours1\ns1\ns2\ns3\ns4\nours2\n";
+    let theirs = "theirs1\ns1\ns2\ns3\ns4\ntheirs2\n";
+    let result = concat!(
+        "<<<<<<< HEAD\nours1\n=======\ntheirs1\n>>>>>>> branch\n",
+        "s1\ns2\ns3\ns4\n",
+        "<<<<<<< HEAD\nours2\n=======\ntheirs2\n>>>>>>> branch\n",
+    );
+    let layout = merge_layout(&request(ours, theirs, Some(base), result)).unwrap();
+    assert_eq!(layout.blocks.len(), 2);
+    assert!(
+        layout.blocks[0].base_text.is_none() && layout.blocks[1].base_text.is_none(),
+        "split replacement must not duplicate ancestor across both blocks: {:?}",
+        layout.blocks
+    );
+}

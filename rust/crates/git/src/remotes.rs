@@ -193,13 +193,26 @@ pub(super) fn execute_push_remote(
 ) -> Result<Option<GitCommandResponse>, CoreError> {
     let key = match request.operation.as_str() {
         "setPushRemote" => {
-            let branch = validated_branch_name(root, request.name.as_deref())?;
+            let branch = request.name.as_deref().ok_or_else(|| {
+                CoreError::new(ErrorCode::InvalidRequest, "A Git branch name is required")
+            })?;
+            if branch.is_empty()
+                || branch.contains('\0')
+                || branch.contains('\r')
+                || branch.contains('\n')
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "The Git branch name is invalid",
+                ));
+            }
             let exists = run_git(
                 Path::new(root),
                 &[
                     "show-ref",
                     "--verify",
                     "--quiet",
+                    "--",
                     &format!("refs/heads/{branch}"),
                 ],
             )?;
