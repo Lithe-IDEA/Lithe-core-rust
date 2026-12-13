@@ -15,6 +15,7 @@ mod change_targets;
 mod changed_file_groups;
 mod changelists;
 mod command_trace;
+mod commit_checks;
 mod commit_message_context;
 mod commit_selection;
 mod commit_state;
@@ -93,6 +94,7 @@ pub use setup::{
 pub use change_targets::command as normalize_change_targets_command;
 pub use changed_file_groups::command as changed_file_groups_command;
 pub use changelists::changelists_command;
+pub use commit_checks::{commit_checks_command, commit_message_sources_command};
 pub use commit_message_context::commit_message_context_command;
 pub use commit_selection::prepare_commit_selection_command;
 pub use deleted_selection::reconcile_deleted_selection_command;
