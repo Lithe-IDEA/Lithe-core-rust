@@ -1435,9 +1435,30 @@ The [repository scope](../fixtures/git/commit-files-literal-path-v1.json) and
 [response](../fixtures/git/commit-files-response-v1.json) fixtures record the
 shape and the presence or omission of the optional field.
 
-`git.command` and typed Git writers share the repository's write lease, including
-linked worktrees. A competing request fails with `invalid_request` while a writer
-is active; it does not wait behind a mutex outside its cancellation deadline.
+Every Git writer, `git.command` included, holds a write lease on the repository
+state it changes. Linked worktrees share the lease registry. Two writers are
+ordered only when their claims overlap:
+
+| Claim | Covers | Claimed by |
+| --- | --- | --- |
+| Checkout | this worktree's files, index, `HEAD`, in-progress operation and its current branch | staging, commit, discard, ignore, merge, rebase, cherry-pick, revert, reset, checkout, pull, stash push/apply/pop, operation continue/abort/skip, history rewrites, rebase sessions, patch and diff-block application, reviewed commit and deleted-file selections, `pushUpdate`, pull request checkout |
+| Branch(name) | one local branch | branch create, rename, delete, upstream, update and push, checkout and worktree creation for that branch |
+| Remote(name) | that remote's tracking refs | fetch and pull of that remote, push, `pushUpdate`, `updateBranch` and remote branch deletion once Core resolved the remote, remote add, rename and remove |
+| Config / UserConfig | repository / global configuration | upstream changes, branch delete and rename, checkout, remotes, identity and settings writes |
+| Tags, Stash, FETCH_HEAD, worktrees, recovery refs, `info/exclude` | that state alone | tag writes and fetch; stash; fetch and pull; worktree operations; history rewrites; `exclude` |
+| Repository | everything | `git.command`, whose effect Core cannot name |
+
+A fetch with no remote claims every remote, removing or repairing a worktree
+claims every checkout, and a request whose branch Core cannot name before
+validation claims every branch. A writer whose claims overlap a running one
+waits for it, observing its cancellation and deadline and at most two minutes.
+Cancellation reports `cancelled`. When the deadline or the limit ends the wait,
+the request fails with `git_operation_conflict` and nothing changed; `details`
+names the running operation and the shared state, for example
+`fetch is using the remote origin`. Writes that share no claim run concurrently:
+deleting one branch does not wait for another branch's update, a fetch or a
+push. Leases only order Lithe's writers; Git's lock files and each reviewed
+mutation's expected-state check still guard against other programs.
 
 Git requests may include optional envelope metadata `gitExecution`:
 `{ executable?: string | null, interactive?: boolean, useCredentialHelper?: boolean,
@@ -1927,7 +1948,7 @@ a rebase would replace), when the branch is not checked out, when a merge,
 rebase, cherry-pick, or revert is in progress, or when a divergent destination
 has no `pushTarget`. It then resolves the push destination like `push` and
 fetches only that branch into its remote-tracking ref
-(`fetch --no-tags --no-prune --no-prune-tags <r> +refs/heads/<b>:refs/remotes/<r>/<b>`),
+(`fetch --no-tags --no-prune --no-prune-tags --no-write-fetch-head <r> +refs/heads/<b>:refs/remotes/<r>/<b>`),
 so no tag is followed and `fetch.prune` or `fetch.pruneTags` cannot remove
 local refs. Unless the branch already contains the fetched commit, it runs
 `merge --no-edit --no-overwrite-ignore` (titled `Merge remote-tracking branch '<r>/<b>'`)
@@ -2009,7 +2030,7 @@ does not recursively delete an arbitrary directory.
 `updateBranch` requires a typed, non-current local `gitReference`. Core resolves
 that branch's configured remote upstream and performs an atomic Fetch that
 refreshes the remote-tracking ref and fast-forwards the local branch without
-switching HEAD. Git rejects diverged branches and branches checked out by any
+switching HEAD; it leaves `FETCH_HEAD` untouched. Git rejects diverged branches and branches checked out by any
 worktree, so the operation cannot discard local commits or mutate another active
 checkout.
 Successful process launch returns `{ "arguments": string[], "output": string,

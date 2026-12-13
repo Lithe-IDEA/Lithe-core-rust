@@ -26,8 +26,8 @@ never probe local keys or start `git`. No private key material or credentials ar
 
 `git.configureIdentity` accepts `{root, scope, key, value, expected?: {value}, includeSigningKeys?: boolean}`
 where `key` is `"name" | "email" | "gpgSign" | "gpgFormat" | "signingKey"`.
-Each action writes one field atomically through Git's config lock (and the repository
-write lease when in a repository). `value: null` explicitly removes that scope's override;
+Each action writes one field atomically through Git's config lock (and the repository or
+global configuration write lease when in a repository). `value: null` explicitly removes that scope's override;
 an empty string is invalid. When `expected` is provided, Core checks the current direct
 entry in `scope` (normalized with Git boolean parsing for `gpgSign`) under the setup lock
 and fails with `git_identity_changed` without writing if it changed externally.

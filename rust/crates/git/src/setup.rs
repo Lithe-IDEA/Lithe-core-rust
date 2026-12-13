@@ -826,7 +826,14 @@ pub fn configure_identity(
         ));
     }
     let _lease = if repository {
-        Some(super::rewrite::RewriteLease::acquire(&root)?)
+        Some(super::operation_lease::OperationLease::acquire(
+            &root,
+            "configureIdentity",
+            &[match request.scope {
+                GitIdentityScope::Local => super::operation_lease::Claim::Config,
+                GitIdentityScope::Global => super::operation_lease::Claim::UserConfig,
+            }],
+        )?)
     } else {
         None
     };

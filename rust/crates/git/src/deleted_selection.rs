@@ -1,8 +1,9 @@
 //! Reconciles selected staged additions after filesystem deletion.
 
 use super::{
-    execute_git_readonly_with_environment, is_safe_pathspec, parse_status, pathspec_batches,
-    rewrite::RewriteLease, unstage_paths, validate_root, LS_FILES_PATHSPEC_BUDGET,
+    execute_git_readonly_with_environment, is_safe_pathspec,
+    operation_lease::{Claim, OperationLease},
+    parse_status, pathspec_batches, unstage_paths, validate_root, LS_FILES_PATHSPEC_BUDGET,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
@@ -56,7 +57,7 @@ pub fn reconcile_deleted_selection_command(payload: Value) -> Result<Value, Core
         return Ok(json!({"unstaged": []}));
     }
     let root = validate_root(&request.root)?;
-    let _lease = RewriteLease::acquire(&root)?;
+    let _lease = OperationLease::acquire(&root, "unstageDeleted", &[Claim::Checkout])?;
     let literal = [("GIT_LITERAL_PATHSPECS".to_string(), "1".to_string())];
     let paths: Vec<_> = candidates.iter().cloned().collect();
     let mut missing = BTreeSet::new();

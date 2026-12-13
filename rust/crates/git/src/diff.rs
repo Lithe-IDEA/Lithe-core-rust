@@ -692,7 +692,11 @@ pub fn parse_patch_command(payload: serde_json::Value) -> Result<serde_json::Val
 /// Applies a validated patch using the requested index or working-tree mode.
 pub fn apply(request: GitApplyRequest) -> Result<GitCommandResponse, CoreError> {
     let root = validate_root(&request.root)?;
-    let _lease = rewrite::RewriteLease::acquire(&root)?;
+    let _lease = operation_lease::OperationLease::acquire(
+        &root,
+        "applyDiff",
+        &[operation_lease::Claim::Checkout],
+    )?;
     let arguments = match request.mode.as_str() {
         "stage" => vec![
             "apply".to_string(),
@@ -755,7 +759,7 @@ pub fn apply(request: GitApplyRequest) -> Result<GitCommandResponse, CoreError> 
             ))
         }
     };
-    command(GitCommandRequest {
+    process::command_under_lease(GitCommandRequest {
         root: request.root,
         arguments,
         input: Some(request.patch),

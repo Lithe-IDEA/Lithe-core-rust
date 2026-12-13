@@ -463,6 +463,9 @@ meaning; `lithe_protocol::ErrorCode` documents when it is reported:
 - `git_worktree_current`
 - `git_worktree_locked`
 - `git_worktree_has_changes`
+- `git_operation_conflict`: another Lithe Git writer still changed the same
+  repository state when the request's wait ended; nothing changed and the
+  request can be repeated
 - `git_commit_author_invalid`
 - `git_untrusted_workspace`: the workspace is not trusted, so Git did not start
 - `parse_failed`

@@ -3,14 +3,12 @@
 use super::*;
 use lithe_workspace::fs::{self, File};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RECOVERY_PREFIX: &str = "refs/lithe/history-recovery/";
 const MAX_RECOVERY_REFERENCES: usize = 20;
 const MAX_REWRITE_COMMITS: usize = 1_000;
-static ACTIVE_REWRITES: OnceLock<Mutex<HashMap<PathBuf, thread::ThreadId>>> = OnceLock::new();
 static RECOVERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Deserialize)]
@@ -98,123 +96,6 @@ impl GitHistoryRewritePreviewResponse {
             message: message.to_string(),
         });
     }
-}
-
-/// Prevents overlapping history rewrite preparation in one shared repository.
-/// External Git writers are still checked by the snapshot and final OID comparison.
-pub(super) struct RewriteLease {
-    common: PathBuf,
-    owns_lease: bool,
-}
-
-impl RewriteLease {
-    pub(super) fn acquire(root: &str) -> Result<Self, CoreError> {
-        // Keep coordination probes outside the command trace: pre-Git argument
-        // errors must retain their existing standard invalid_request envelope.
-        let resolved = capture_git_with_options(
-            root,
-            &[
-                "rev-parse".into(),
-                "--path-format=absolute".into(),
-                "--git-common-dir".into(),
-            ],
-            None,
-            true,
-        )?;
-        if resolved.exit_code != 0 {
-            // An uninitialized directory has no shared state to coordinate.
-            // The owning command still validates and reports its normal error.
-            return Ok(Self {
-                common: PathBuf::new(),
-                owns_lease: false,
-            });
-        }
-        let common = PathBuf::from(
-            std::str::from_utf8(&resolved.stdout)
-                .map_err(|_| invalid("Unsupported Git metadata path encoding"))?
-                .trim(),
-        );
-        let common =
-            lithe_workspace::identity_key(&fs::canonicalize(&common).map_err(snapshot_io_error)?);
-        let mut active = ACTIVE_REWRITES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .map_err(|_| invalid("Git history operation coordination failed"))?;
-        let owner = thread::current().id();
-        if let Some(existing) = active.get(&common) {
-            if *existing == owner {
-                return Ok(Self {
-                    common,
-                    owns_lease: false,
-                });
-            }
-            return Err(invalid(
-                "Another Git write operation is running in this repository",
-            ));
-        }
-        active.insert(common.clone(), owner);
-        Ok(Self {
-            common,
-            owns_lease: true,
-        })
-    }
-}
-
-impl Drop for RewriteLease {
-    fn drop(&mut self) {
-        if !self.owns_lease {
-            return;
-        }
-        if let Some(active) = ACTIVE_REWRITES.get() {
-            if let Ok(mut active) = active.lock() {
-                active.remove(&self.common);
-            }
-        }
-    }
-}
-
-/// Reports whether any Lithe write lease is currently active for `common_dir`.
-pub(super) fn is_active(common_dir: &Path) -> Result<bool, CoreError> {
-    let has_active = {
-        let Some(active) = ACTIVE_REWRITES.get() else {
-            return Ok(false);
-        };
-        let Ok(active) = active.lock() else {
-            return Ok(true);
-        };
-        !active.is_empty()
-    };
-    if !has_active {
-        return Ok(false);
-    }
-    let canonical = match fs::canonicalize(common_dir) {
-        Ok(path) => path,
-        Err(error) if fs::is_transport_failure(&error) => {
-            lithe_protocol::cancellation::check()?;
-            if error.kind() == std::io::ErrorKind::TimedOut {
-                return Err(CoreError::new(ErrorCode::TimedOut, error.to_string()));
-            }
-            return Err(CoreError::from(error));
-        }
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            // log-exempt: Expected absence: missing git common directory has no active lease.
-            return Ok(false);
-        }
-        Err(error) => return Err(snapshot_io_error(error)),
-    };
-    let key = lithe_workspace::identity_key(&canonical);
-    let Some(active) = ACTIVE_REWRITES.get() else {
-        return Ok(false);
-    };
-    let Ok(active) = active.lock() else {
-        return Ok(true);
-    };
-    Ok(active.contains_key(&key))
 }
 
 #[derive(Deserialize)]

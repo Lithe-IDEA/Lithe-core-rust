@@ -50,6 +50,7 @@ mod index_refresh;
 mod line_history;
 mod metadata_watch;
 mod mutations;
+mod operation_lease;
 mod parse;
 mod patch_exchange;
 mod preflight;

@@ -1,8 +1,8 @@
 //! Allowlisted Git configuration inspection, provenance, and explicit scoped edits.
 
 use super::{
-    capture_git_with_options, execute_git, execution_events, execution_policy, fetch, rewrite,
-    validate_root,
+    capture_git_with_options, execute_git, execution_events, execution_policy, fetch,
+    operation_lease, validate_root,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -494,7 +494,15 @@ pub fn dispatch(payload: Value, save: bool) -> Result<Value, CoreError> {
         {
             return Err(invalid_value());
         }
-        let _lease = rewrite::RewriteLease::acquire(&root)?;
+        let _lease = operation_lease::OperationLease::acquire(
+            &root,
+            "configure",
+            &[if request.scope == "local" {
+                operation_lease::Claim::Config
+            } else {
+                operation_lease::Claim::UserConfig
+            }],
+        )?;
         if request.expected_values.as_ref() != Some(&scoped_values(&root, &request.scope, &key)?) {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
