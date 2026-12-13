@@ -9,6 +9,7 @@
 // The initial projection/routing IR is deliberately not command- or host-facing
 // until hosts can consume one versioned contract.
 mod authentication_failure;
+mod auto_fetch;
 mod branch_names;
 pub mod catalog;
 mod change_targets;
@@ -94,6 +95,7 @@ pub use setup::{
     GitSigningKeyCandidate,
 };
 
+pub use auto_fetch::auto_fetch_plan_command;
 pub use change_targets::command as normalize_change_targets_command;
 pub use changed_file_groups::command as changed_file_groups_command;
 pub use changelists::changelists_command;

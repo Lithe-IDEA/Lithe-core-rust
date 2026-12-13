@@ -894,6 +894,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.localExcludePlan` | Plan an append to Git's checkout-local exclude file without file I/O |
 | `git.commitChecks` | Check a commit message against the subject, blank-line and body-line rules, and find the TODO and FIXME comments the staged changes add |
 | `git.commitMessageSources` | Read the configured `commit.template` and the messages of the user's recent commits on HEAD |
+| `git.autoFetchPlan` | Resolve the background fetch interval and backoff, and say whether a background fetch is due, without reading a repository |
 | `git.rollbackPlan` | Plan whole-file rollback from explicit Git status identities without reading or changing a repository |
 | `git.rollbackPrepare` | Recheck selected identities against the repository and return rollback steps |
 | `git.rollbackTargets` | Pick the active change list's changes a toolbar rollback asks about: staged changes, else the row selection, else the whole list |
@@ -1887,6 +1888,20 @@ first, trimmed and without repeats; `limit` defaults to 20 and is capped at 100.
 An unborn HEAD gives an empty list. See the shared fixtures for
 [checks](../fixtures/git/commit-checks-v1.json) and
 [message sources](../fixtures/git/commit-message-sources-v1.json).
+
+`git.autoFetchPlan` takes `{ intervalSeconds?, elapsedSeconds?,
+consecutiveFailures?, authenticationFailed? }` and reads no repository; the host
+owns timers, focus and the fetch itself. `intervalSeconds` 0 or absent means
+the default of 300; other values are clamped to 60–3600. `elapsedSeconds` is the
+time since the last background fetch started, or since background fetching
+began when none has run. Each consecutive failure doubles the wait, capped at
+3600. `authenticationFailed` pauses background fetching until a fetch the user
+starts succeeds, so refused credentials are never retried on a timer. The
+response is `{ "intervalSeconds", "defaultIntervalSeconds", "choices": [u64],
+"paused": bool, "due": bool, "delaySeconds": u64 | null }`: `choices` are the
+intervals a settings page offers, `delaySeconds` is the time until the next
+fetch is due (0 when `due`) and `null` while paused. Unknown fields return
+`invalid_request`. See the [shared fixture](../fixtures/git/auto-fetch-plan-v1.json).
 
 ### Typed Git mutations
 

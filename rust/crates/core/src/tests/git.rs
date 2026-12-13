@@ -1439,6 +1439,23 @@ fn git_write_checks_selected_worktree_conflict_markers_before_committing() {
 }
 
 #[test]
+fn git_auto_fetch_plan_is_dispatched_with_the_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/auto-fetch-plan-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let response: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({"id": "auto-fetch", "command": "git.autoFetchPlan", "payload": case["request"]})
+                .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+        assert_eq!(response["data"], case["response"], "{}", case["name"]);
+    }
+}
+
+#[test]
 fn git_local_exclude_plan_matches_shared_fixture() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../fixtures/git/local-exclude-plan-v1.json"
