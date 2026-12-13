@@ -1835,11 +1835,19 @@ See the [shared fixture](../fixtures/git/local-exclude-plan-v1.json).
 `removeWorktree`, `lockWorktree`, `unlockWorktree`, `repairWorktrees`, `pruneWorktrees`,
 `fetch`, `pull`, `push`, `pushUpdate`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
 `stashApply`, `stashPop`, `stashDrop`, `deleteRemoteBranch`, `operationContinue`,
-`operationAbort`, `operationSkip`, `createTag`, and `deleteTag`. Optional fields are `paths`, `reference`, `referenceKind`,
-`gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `destination`, `mode`,
+`operationAbort`, `operationSkip`, `createTag`, `deleteTag`, `addRemote`, `renameRemote`, `removeRemote`, and
+`setRemoteUrl`. Optional fields are `paths`, `reference`, `referenceKind`,
+`gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `destination`, `mode`,
 `includeUntracked`, `checkout`, `amend`, `author`, `signOff`, `force`, `pushTags`, `expectedPush`, `autoStash`,
 `worktreeMode`, `noCheckout`, `expectedBranch`, `expectedState`, `keepLocalCommits`, and `renameSources`.
 The four history actions require the reviewed `expectedState` described below.
+The remote operations edit the repository's remote configuration without touching the network:
+`addRemote` takes the new `name` and `url`, `renameRemote` the existing `remote` and the new `name`,
+`removeRemote` the `remote`, and `setRemoteUrl` the `remote` and its new fetch `url`. A name must form a
+valid `refs/remotes/<name>/…` reference and a URL must be one line not starting with `-`; otherwise the
+request fails with `invalid_request` before Git runs. Git's own refusals, such as adding a remote that
+exists or renaming one that does not, come back as a non-zero `exitCode` with Git's output. Other
+operations ignore `url`.
 `renameSources` is a nonempty subset of `paths` accepted only with `discardAll`.
 Omission keeps the existing discard behavior. When supplied, the writer checks
 staged rename source occupancy under the repository write lease before any Git

@@ -328,6 +328,9 @@ pub struct GitWriteRequest {
     pub signed: Option<bool>,
     #[serde(default)]
     pub(crate) remote: Option<String>,
+    /// `addRemote` and `setRemoteUrl`: the remote's fetch URL.
+    #[serde(default)]
+    pub(crate) url: Option<String>,
     #[serde(default)]
     pub(crate) destination: Option<String>,
     /// Operation-specific strategy, such as reset mode or pull reconciliation.

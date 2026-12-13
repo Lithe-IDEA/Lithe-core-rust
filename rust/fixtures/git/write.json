@@ -190,6 +190,33 @@
       "payload": {
         "reference": "refs/heads/feature/pending"
       }
+    },
+    {
+      "operation": "addRemote",
+      "payload": {
+        "name": "upstream",
+        "url": "https://example.com/team/project.git"
+      }
+    },
+    {
+      "operation": "renameRemote",
+      "payload": {
+        "remote": "upstream",
+        "name": "mirror"
+      }
+    },
+    {
+      "operation": "setRemoteUrl",
+      "payload": {
+        "remote": "mirror",
+        "url": "git@example.com:team/project.git"
+      }
+    },
+    {
+      "operation": "removeRemote",
+      "payload": {
+        "remote": "mirror"
+      }
     }
   ],
   "responses": [
@@ -211,6 +238,22 @@
     }
   ],
   "invalidRequests": [
+    {
+      "operation": "addRemote",
+      "payload": {
+        "name": "-u",
+        "url": "https://example.com/team/project.git"
+      },
+      "errorCode": "invalid_request"
+    },
+    {
+      "operation": "setRemoteUrl",
+      "payload": {
+        "remote": "origin",
+        "url": "--upload-pack=touch"
+      },
+      "errorCode": "invalid_request"
+    },
     {
       "operation": "reset",
       "payload": {
