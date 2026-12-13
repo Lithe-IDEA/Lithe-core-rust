@@ -217,26 +217,43 @@ fn parse_export_statistics(bytes: &[u8]) -> Result<Vec<PatchFile>, CoreError> {
 
 // Keep Git's order so statistics pair with their corresponding patch sections.
 pub(super) fn parse_export_statistics_in_order(bytes: &[u8]) -> Result<Vec<PatchFile>, CoreError> {
-    parse_statistics(bytes, false)
+    parse_statistics(bytes, false, false).map(|files| files.into_iter().flatten().collect())
 }
 
 // `git diff --no-index` identifies an added file as a pair whose source is
 // the platform null device. Patch export never permits that sentinel as a path.
 pub(super) fn parse_diff_statistics_in_order(bytes: &[u8]) -> Result<Vec<PatchFile>, CoreError> {
-    parse_statistics(bytes, true)
+    parse_statistics(bytes, true, false).map(|files| files.into_iter().flatten().collect())
 }
 
-fn parse_statistics(bytes: &[u8], allow_null_source: bool) -> Result<Vec<PatchFile>, CoreError> {
+/// Like [`parse_diff_statistics_in_order`], but a record whose path is not
+/// UTF-8 stays in place as `None` so read-only checks can skip that one file
+/// while still pairing the remaining records with their patch sections.
+pub(super) fn parse_diff_statistics_keeping_unreadable(
+    bytes: &[u8],
+) -> Result<Vec<Option<PatchFile>>, CoreError> {
+    parse_statistics(bytes, true, true)
+}
+
+fn parse_statistics(
+    bytes: &[u8],
+    allow_null_source: bool,
+    keep_unreadable: bool,
+) -> Result<Vec<Option<PatchFile>>, CoreError> {
+    let path = |bytes: &[u8]| match std::str::from_utf8(bytes) {
+        Err(_) if keep_unreadable => Ok(None),
+        _ => safe_patch_path(bytes).map(Some),
+    };
     let mut fields = bytes.split(|byte| *byte == 0);
     let mut files = Vec::new();
     while let Some(field) = fields.next().filter(|field| !field.is_empty()) {
         let mut columns = field.splitn(3, |byte| *byte == b'\t');
         let additions = parse_count(columns.next())?;
         let deletions = parse_count(columns.next())?;
-        let path = columns
+        let name = columns
             .next()
             .ok_or_else(|| invalid("Invalid patch file statistics"))?;
-        let (path, original_path) = if path.is_empty() {
+        let (destination, original_path) = if name.is_empty() {
             let original = fields
                 .next()
                 .ok_or_else(|| invalid("Missing original patch path"))?;
@@ -246,22 +263,55 @@ fn parse_statistics(bytes: &[u8], allow_null_source: bool) -> Result<Vec<PatchFi
             let original_path = if allow_null_source
                 && (original == b"/dev/null" || original == Platform::HOST.null_device().as_bytes())
             {
-                None
+                Some(None)
             } else {
-                Some(safe_patch_path(original)?)
+                path(original)?.map(Some)
             };
-            (safe_patch_path(destination)?, original_path)
+            (path(destination)?, original_path)
         } else {
-            (safe_patch_path(path)?, None)
+            (path(name)?, Some(None))
         };
-        files.push(PatchFile {
-            path,
-            original_path,
-            additions,
-            deletions,
-        });
+        files.push(
+            destination
+                .zip(original_path)
+                .map(|(path, original_path)| PatchFile {
+                    path,
+                    original_path,
+                    additions,
+                    deletions,
+                }),
+        );
     }
     Ok(files)
+}
+
+/// Byte offsets where each file's section of a `git diff --patch` begins.
+///
+/// Git reports a type change (for example a symbolic link replaced by a regular
+/// file) as one `--numstat` record but two adjacent patch sections with the
+/// same header: the old object's deletion, then the new object's addition.
+/// Those two sections count as one file here so the offsets pair one-to-one
+/// with the statistics records.
+pub(super) fn file_section_starts(patch: &str) -> Vec<usize> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut previous: Option<(&str, bool)> = None;
+    let mut offset = 0;
+    let mut lines = patch.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let start = offset;
+        offset += line.len();
+        if !line.starts_with("diff --git ") {
+            continue;
+        }
+        let first_header = lines.peek().copied().unwrap_or_default();
+        let type_change_addition =
+            first_header.starts_with("new file mode ") && previous == Some((line, true));
+        previous = Some((line, first_header.starts_with("deleted file mode ")));
+        if !type_change_addition {
+            starts.push(start);
+        }
+    }
+    starts
 }
 
 fn export_worktree(
