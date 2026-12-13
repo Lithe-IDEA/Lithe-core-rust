@@ -161,85 +161,94 @@ fn todo_pattern() -> &'static Regex {
 /// The TODO and FIXME comments the staged changes add, and whether more were found
 /// than are returned. Deleted files and binary changes are skipped.
 fn staged_todos(root: &str, paths: &[String]) -> Result<(Vec<Value>, bool), CoreError> {
-    let mut arguments: Vec<String> = [
-        "-c",
-        "core.quotePath=false",
-        "diff",
-        "--cached",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-renames",
-        "--diff-filter=d",
-        "-U0",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-    ]
-    .iter()
-    .map(|argument| argument.to_string())
-    .collect();
-    if !paths.is_empty() {
-        arguments.push("--".to_string());
-        arguments.extend(paths.iter().map(|path| format!(":(literal){path}")));
-    }
-    let output = execute_git_readonly(root, &arguments, None)?;
+    // A destination-only pathspec hides the rename source from Git. Filter
+    // after matching the full index, before counting findings against the cap.
+    let output = run_git(
+        Path::new(root),
+        &[
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--find-renames",
+            "--diff-filter=d",
+            "--numstat",
+            "-z",
+            "--patch",
+            "-U0",
+            "--inter-hunk-context=0",
+            "--submodule=short",
+            "--",
+        ],
+    )?;
     if output.exit_code != 0 {
-        return Err(
-            CoreError::new(ErrorCode::ProcessFailed, "Git diff failed").with_details(output.stderr)
-        );
+        return Err(CoreError::new(ErrorCode::ProcessFailed, "Git diff failed")
+            .with_details(String::from_utf8_lossy(&output.stderr).into_owned()));
     }
-    Ok(parse_added_todos(&output.stdout))
+    parse_added_todos(&output.stdout, paths)
 }
 
-/// Finds the TODO comments among the added lines of a zero-context staged diff.
-fn parse_added_todos(diff: &str) -> (Vec<Value>, bool) {
+/// Pair the NUL-delimited identities and patch sections in Git's output order.
+fn parse_added_todos(output: &[u8], paths: &[String]) -> Result<(Vec<Value>, bool), CoreError> {
+    if output.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let mismatch = || CoreError::new(ErrorCode::ParseFailed, "Git patch and paths disagree");
+    let separator = output
+        .windows(2)
+        .position(|pair| pair == [0, 0])
+        .ok_or_else(mismatch)?;
+    let files = patch_exchange::parse_diff_statistics_in_order(&output[..=separator])?;
+    let patch = String::from_utf8_lossy(&output[separator + 2..]);
+    let selected: HashSet<_> = paths.iter().map(String::as_str).collect();
+    let mut files = files.iter();
     let mut findings = Vec::new();
-    let mut path: Option<String> = None;
+    let mut path = None;
     let mut line = 0usize;
-    for text in diff.lines() {
-        if let Some(rest) = text.strip_prefix("+++ ") {
-            path = rest
-                .strip_prefix("b/")
-                .map(|path| unquote(path).to_string());
-            continue;
-        }
+    for text in patch.lines() {
         if text.starts_with("diff --git ") {
-            path = None;
+            let file = files.next().ok_or_else(mismatch)?;
+            path = (file.additions.is_some()
+                && (selected.is_empty() || selected.contains(file.path.as_str())))
+            .then_some(file.path.as_str());
+            line = 0;
             continue;
         }
+        let Some(path) = path else { continue };
         if let Some(header) = text.strip_prefix("@@ ") {
-            line = new_start(header).unwrap_or(0);
+            line = new_start(header).ok_or_else(mismatch)?;
+            continue;
+        }
+        if line == 0 {
+            continue;
+        }
+        if text.starts_with(' ') || text.is_empty() {
+            line += 1;
             continue;
         }
         let Some(added) = text.strip_prefix('+') else {
             continue;
         };
-        let (Some(path), true) = (&path, line > 0) else {
-            continue;
-        };
         if todo_pattern().is_match(added) {
             if findings.len() == MAX_TODO_FINDINGS {
-                return (findings, true);
+                return Ok((findings, true));
             }
             let quoted: String = added.trim().chars().take(MAX_TODO_TEXT).collect();
             findings.push(json!({ "kind": "todo", "path": path, "line": line, "text": quoted }));
         }
         line += 1;
     }
-    (findings, false)
+    if files.next().is_some() {
+        return Err(mismatch());
+    }
+    Ok((findings, false))
 }
 
 /// The first new line of a hunk header's `+start[,count]` range.
 fn new_start(header: &str) -> Option<usize> {
     let range = header.split(' ').find_map(|part| part.strip_prefix('+'))?;
     range.split(',').next()?.parse().ok()
-}
-
-/// A path Git still quoted, for a character other than a non-ASCII one, without
-/// its quotes; escapes inside are kept as Git wrote them.
-fn unquote(path: &str) -> &str {
-    path.strip_prefix('"')
-        .and_then(|path| path.strip_suffix('"'))
-        .unwrap_or(path)
 }
 
 #[derive(Deserialize)]
@@ -390,7 +399,8 @@ mod tests {
     #[test]
     fn added_todos_carry_their_new_line_numbers() {
         let diff = "diff --git a/src/a.go b/src/a.go\n--- a/src/a.go\n+++ b/src/a.go\n@@ -3,0 +4,2 @@ func\n+x := 1\n+// TODO: tidy\n@@ -9 +11 @@\n-// todo old\n+// FixMe later\ndiff --git a/b.txt b/b.txt\n--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+mastodon is not a todo word\n";
-        let (findings, truncated) = parse_added_todos(diff);
+        let output = format!("3\t1\tsrc/a.go\x001\t0\tb.txt\x00\x00{diff}");
+        let (findings, truncated) = parse_added_todos(output.as_bytes(), &[]).unwrap();
         assert!(!truncated);
         assert_eq!(
             findings,
@@ -403,13 +413,33 @@ mod tests {
     }
 
     #[test]
+    fn quoted_headers_and_increment_lines_preserve_paths_and_context_offsets() {
+        let path = "say\"hi\tthere.txt";
+        let output = format!(
+            "3\t1\t{path}\0\0diff --git a/file b/file\n\
+             --- a/file\n+++ \"b/say\\\"hi\\tthere.txt\"\n@@ -3,3 +3,5 @@\n\
+             -old\n+++ counter; // TODO first\n unchanged\n TODO existing\n+++ counter;\n+// FIXME last\n"
+        );
+        let (findings, truncated) = parse_added_todos(output.as_bytes(), &[path.into()]).unwrap();
+        assert!(!truncated);
+        assert_eq!(
+            findings,
+            vec![
+                json!({"kind":"todo","path":path,"line":3,"text":"++ counter; // TODO first"}),
+                json!({"kind":"todo","path":path,"line":7,"text":"// FIXME last"}),
+            ]
+        );
+    }
+
+    #[test]
     fn added_todos_stop_at_the_limit() {
         let mut diff =
             String::from("diff --git a/a b/a\n--- /dev/null\n+++ b/a\n@@ -0,0 +1,200 @@\n");
         for _ in 0..200 {
             diff.push_str("+TODO\n");
         }
-        let (findings, truncated) = parse_added_todos(&diff);
+        let output = format!("200\t0\ta\x00\x00{diff}");
+        let (findings, truncated) = parse_added_todos(output.as_bytes(), &[]).unwrap();
         assert_eq!(findings.len(), MAX_TODO_FINDINGS);
         assert!(truncated);
     }

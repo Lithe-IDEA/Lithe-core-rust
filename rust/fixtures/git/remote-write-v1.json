@@ -1,0 +1,22 @@
+{
+  "request": {
+    "root": "/repo",
+    "operation": "setRemoteUrl",
+    "remote": "mirror",
+    "url": "https://example.invalid/new.git"
+  },
+  "urls": [
+    "short:primary",
+    "short:other",
+    "short:last"
+  ],
+  "pushUrls": [
+    "ssh://example.invalid/push",
+    "ssh://example.invalid/backup"
+  ],
+  "expectedUrls": [
+    "https://example.invalid/new.git",
+    "short:other",
+    "short:last"
+  ]
+}

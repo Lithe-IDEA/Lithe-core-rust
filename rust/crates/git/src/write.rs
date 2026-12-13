@@ -120,7 +120,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         Some(rewrite::RewriteLease::acquire(&root)?)
     };
     if let Some(arguments) = remotes::remote_arguments(&request)? {
-        return execute_git(&root, &arguments, None);
+        return remotes::execute_remote(&root, &arguments);
     }
     let mut arguments: Vec<String>;
 
