@@ -245,6 +245,15 @@ Every handler receives a context:
 | `operationID` | Functions and bounded build/test/run-preparation calls. Opaque wire identity chosen by Core; never derive anything from it. |
 | `progress({ message?, percentage?, output? })` | Functions use messages up to 1024 UTF-8 bytes. Build/test/run preparation use messages up to 4096 bytes and output up to 64 KiB per report. Percentages are clamped to 0–100; cancelled or settled build calls cannot report. Model/dependency/discovery contexts have no progress. |
 
+## Commands for a packaged build provider
+
+If the provider launches with `kind: "packaged"`, declare its helpers in
+[commandInstallers](../../contract/v1/README.md#packaged-build-provider-commands)
+with `requires.commandInstallers: 1`, `commands.install` and `buildProvider: true`.
+The host checks each command and appends its managed directory to the provider's
+`PATH`. Inherit that environment when starting helpers. This manifest option
+adds no SDK call and does not apply to a `runtime` or shared server launch.
+
 ## Native build workflows
 
 The typed handlers for task execution, tests, run and debug preparation require

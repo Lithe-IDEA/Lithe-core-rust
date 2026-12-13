@@ -18,6 +18,15 @@ verification scripts are the executable source of boundary checks.
 - Every asynchronous operation exposes `idle`, `loading`, `ready`, and `failed` outcomes.
 - Failures contain a stable `code` and user-facing `message`; platform details belong in `details`.
 
+## Commands for packaged build providers
+
+Core validates the manifest and lists each required helper separately in
+`plugins.commandInstallers.requirements`. The desktop host checks availability
+and appends only the matching plugin and build system's managed command
+directories to the packaged provider process's `PATH`, preserving existing
+entries and avoiding duplicates. The host owns installation and user consent.
+The parent environment and other processes remain unchanged.
+
 ## Source-backed plugin settings
 
 Source-backed plugin settings use `sourceSettings: 0` (version 1 adds module

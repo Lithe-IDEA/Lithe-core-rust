@@ -73,6 +73,8 @@ const COMMAND_INSTALLER_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer.plugin.json");
 const COMMAND_INSTALLER_DOWNLOAD_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer-download.plugin.json");
+const COMMAND_INSTALLER_BUILD_FIXTURE: &str =
+    contract_file!("fixtures/command-installers/command-installer-build.plugin.json");
 const COMMAND_INSTALLER_AGENT_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer-agent.plugin.json");
 const COMMAND_INSTALLER_PLANS: &str =
@@ -119,6 +121,7 @@ fn fixture(name: &str) -> Value {
         "project-generator-tool-field.plugin.json" => PROJECT_GENERATOR_TOOL_FIXTURE,
         "command-installer.plugin.json" => COMMAND_INSTALLER_FIXTURE,
         "command-installer-download.plugin.json" => COMMAND_INSTALLER_DOWNLOAD_FIXTURE,
+        "command-installer-build.plugin.json" => COMMAND_INSTALLER_BUILD_FIXTURE,
         "command-installer-agent.plugin.json" => COMMAND_INSTALLER_AGENT_FIXTURE,
         "run-configuration-types.plugin.json" => RUN_CONFIGURATION_TYPES_FIXTURE,
         "before-launch-tasks.plugin.json" => BEFORE_LAUNCH_TASKS_FIXTURE,
@@ -437,6 +440,13 @@ fn command_installers_are_reviewed_programs() {
         .filter(|program| program["kind"] == "commandInstaller")
         .collect();
     assert_eq!(installers.len(), 2);
+    assert!(installers
+        .iter()
+        .all(|item| item.get("buildProvider").is_none()));
+    let build = programs(fixture("command-installer-build.plugin.json"));
+    assert!(build
+        .iter()
+        .any(|item| item["kind"] == "commandInstaller" && item["buildProvider"] == true));
     assert_eq!(installers[0]["installer"], "sample-dap");
     assert_eq!(installers[1]["timeoutSeconds"], 300);
     let mut changed = manifest;

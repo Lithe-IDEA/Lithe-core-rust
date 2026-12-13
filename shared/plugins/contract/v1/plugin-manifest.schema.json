@@ -23,6 +23,19 @@
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["test"], "properties": {"test": {"required": ["discoveryCommand"]}}}}}}, "then": {"properties": {"requires": {"required": ["buildSystems"], "properties": {"buildSystems": {"const": 1}}}}}},
     {"if": {"required": ["commandInstallers"]}, "then": {"required": ["permissions"], "properties": {"requires": {"required": ["commandInstallers"]}, "permissions": {"contains": {"const": "commands.install"}}}}},
     {"if": {"required": ["commandInstallers"], "properties": {"commandInstallers": {"contains": {"required": ["download"]}}}}, "then": {"properties": {"requires": {"properties": {"commandInstallers": {"const": 1}}}}}},
+    {
+      "if": {"required": ["commandInstallers"], "properties": {"commandInstallers": {"contains": {"required": ["buildProvider"], "properties": {"buildProvider": {"const": true}}}}}},
+      "then": {
+        "required": ["buildSystems"],
+        "properties": {
+          "requires": {"required": ["buildSystems", "buildProviders"], "properties": {"commandInstallers": {"const": 1}}},
+          "buildSystems": {"contains": {
+            "required": ["provider"],
+            "properties": {"provider": {"required": ["launch"], "properties": {"launch": {"required": ["kind"], "properties": {"kind": {"const": "packaged"}}}}}}
+          }}
+        }
+      }
+    },
     {"if": {"required": ["managedRuntimes"]}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["managedRuntimes", "backend"]}, "permissions": {"allOf": [{"contains": {"const": "runtimes.install"}}, {"contains": {"const": "backend.launch"}}]}}}},
     {"if": {"required": ["toolchainProviders"]}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["toolchainProviders", "backend"]}, "permissions": {"allOf": [{"contains": {"const": "toolchains.provide"}}, {"contains": {"const": "backend.launch"}}]}}}},
     {"if": {"required": ["pluginFunctions"]}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["pluginFunctions", "backend"]}}}},
@@ -48,7 +61,7 @@
         "buildModelInputs": {"description": "Optional public model sharing between already enabled workspace plugins; no installation, private function, or process authority. Required exactly when modelSharing or modelInputs is used. Consumers require buildProviders. A producer cannot also consume inputs.", "enum": [0]},
         "buildProviders": { "description": "Required exactly when any buildSystems[].provider is present, including own-process and shared language-server providers. Declares host support for Provider orchestration (task execution, test execution and discovery, run preparation, native debug preparation, optional read-only model inputs, non-sensitive native configuration sources, inline test reports, opaque semantic test selectors, typed run options and service/task preparation, registry-selected adapters and host-owned connection targets for service debugging), independent of declarative buildSystems. Version 1 adds entrypoint runs (lithe/build/runEntrypoints).", "enum": [0, 1] },
         "buildSystems": { "description": "Declarative build detection, models, and command plans. Version 1 adds command-based test discovery. Version 2 adds registry connection debugging for provider applications. These versions do not imply buildProviders support.", "enum": [0, 1, 2] },
-        "commandInstallers": { "description": "Required exactly when commandInstallers is non-empty: installations of bare commands that systemCommand launches name, run by the host only after the user confirms them. Version 1 adds download installers: pinned per-platform archives the host downloads, checks and extracts into the plugin's managed directory.", "enum": [0, 1] },
+        "commandInstallers": { "description": "Required exactly when commandInstallers is non-empty: installations of bare commands for systemCommand launches, agent tools or (in version 1) packaged build providers, run by the host only after the user confirms them. Version 1 adds download installers: pinned per-platform archives the host downloads, checks and extracts into the plugin's managed directory.", "enum": [0, 1] },
         "debugAdapters": { "description": "Required exactly when debugAdapters is non-empty. Covers bounded target argument and environment bindings and debugAdapters[].features and defaults. The DAP session itself is negotiated by the adapter in initialize.", "enum": [0] },
         "executionProviders": { "enum": [0] },
         "languageServers": { "description": "Required exactly when languageServers is non-empty. Covers languageServers[].workspaceConfiguration and the session fields requestMethods, commands, serializedCommands, forwardNotifications, state, and remote. Version 1 adds languageServers[].executesProjectCode.", "enum": [0, 1] },
@@ -186,7 +199,7 @@
       "items": { "$ref": "#/$defs/debugAdapter" }
     },
     "commandInstallers": {
-      "description": "requires.commandInstallers: how the host installs bare commands that systemCommand launches of this manifest name. Requires the commands.install permission. Sorted by id when normalized.",
+      "description": "requires.commandInstallers: how the host installs bare commands for consumers of this manifest. Requires the commands.install permission. Sorted by id when normalized.",
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/commandInstaller" }
@@ -1713,8 +1726,9 @@
       ],
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 64 },
+        "buildProvider": { "type": "boolean", "default": false, "description": "With commandInstallers 1, true makes each command independently required by every packaged build provider of this plugin. Requires at least one such provider." },
         "commands": {
-          "description": "Bare commands the installation provides. Each is named by a systemCommand launch of this manifest and by no other installer.",
+          "description": "Bare commands the installation provides. Each needs a systemCommand launch, an agent tool or buildProvider: true, and belongs to exactly one installer.",
           "type": "array",
           "minItems": 1,
           "maxItems": 8,

@@ -5496,11 +5496,17 @@ They revalidate the manifest, read nothing and start nothing.
 arch } }` and returns `requirements: { consumers: [{ kind, id, commands: [{
 command, installer }] }], installers: [{ id, commands, tool, minimumVersion,
 download: null | { version }, mayUseNetwork, targets }] }`.
-`kind` is `languageServer`, `buildProvider`, `vcsProvider`, `debugAdapter` or
-`backend`; `id` is the language, build system, VCS or adapter ID, `null` for
+`kind` is `languageServer`, `buildProvider`, `vcsProvider`, `debugAdapter`,
+`agent` or `backend`. `id` is the language, build system, VCS, adapter or agent ID, `null` for
 the backend; `installer` is `null` for a command no installer provides. With
 `platform`, a download installer without an archive for it is left out of
 `installers` and its commands have a `null` installer.
+With `commandInstallers: 1`, an installer marked `buildProvider: true` adds
+one consumer per packaged build system and command after launches and agents,
+in installer ID, build system ID and declared command order. Each has
+`kind: "buildProvider"`, the build system ID and a singleton `commands`.
+Check each independently, even when its installer is unavailable. See
+[the process environment boundary](application-boundary.md#commands-for-packaged-build-providers).
 `plugins.commandInstallers.plan` accepts `{ manifest, installerID, target:
 "managed" | "toolDefault", installDirectory?, platform? }` and returns `plan: {
 installer, target, commands, tool, minimumVersion, mayUseNetwork,

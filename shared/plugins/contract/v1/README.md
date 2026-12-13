@@ -182,7 +182,7 @@ symbolic links. A host treats an installed package as read-only.
 | `settings` | User-adjustable plugin options. |
 | `ui` | Host-rendered tool windows and commands. |
 | `buildSystems` | Project-level build tools. |
-| `commandInstallers` | How the host installs a bare command a `systemCommand` launch or an agent's CLI needs; requires `commandInstallers: 0` and `commands.install`; see [Command installers](#command-installers). |
+| `commandInstallers` | How the host installs a bare command a launch, agent CLI or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
 | `managedRuntimes` | Pinned dependencies qualified by a packaged backend and installed in host-owned storage independent of plugin version; requires `managedRuntimes: 0` and `runtimes.install`; see [Managed runtimes](#managed-runtimes). |
 | `toolDefinitions` | Plugin-owned tool policy ([Core foundation](toolchains/README.md)); requires `toolDefinitions: 0`, or `1` when a definition sets the settings-list `category` or `audience`; a host may offer read-only discovery and resolve Build and run tools. |
 | `toolchainProviders` | Backend fact-provider declarations ([Core foundation](toolchains/README.md)); requires `toolchainProviders: 0` or `1`, `backend: 0` and `toolchains.provide`. Version 1 uses distinct permission and authority error numbers. |
@@ -1076,7 +1076,7 @@ belongs to one capability:
 | `debugAdapters` | [`debugAdapters[]`](#debug-adapters) | — | Starts the adapter and applies its [declared features and defaults](#adapter-features-and-defaults). |
 | `outputLinkMatchers` | [`outputLinkMatchers[]`](#output-link-matchers) | — | Turns Run and Test console text into links through the declared patterns. |
 | `projectGenerators` | [`projectGenerators[]`](#project-generators), including [`tool` fields](#tool-fields) | — | Lists the entries in the New Project window and generates the project. |
-| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches and of agents' tools, and installs them after the user confirms the command line, the network use and the target. |
+| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches, agents' tools and packaged build providers, and installs them after the user confirms the command line, the network use and the target. |
 | `managedRuntimes` | [`managedRuntimes`](#managed-runtimes) | Existing backend functions | Qualifies external and cached dependencies before committing an approved install/update, downloads only missing pinned artifacts, and repairs missing state before a server starts. |
 | `backend` | [`backend`](#plugin-backend): the plugin's own long-lived process | `litheFunctions` | Starts the backend with or without a page, serves the host services its permissions grant, and speaks `litheFunctions`. |
 | `toolDefinitions` | `toolDefinitions[]`: [tool identities, layouts, discovery and four-layer candidates](toolchains/README.md) | — | Resolves the definitions through the four layers. |
@@ -1459,7 +1459,7 @@ tells the host how to install it, so the user installs it from plugin
 management instead of a terminal. An installer either runs a tool the plugin
 already requires (a **tool installer**), or, with `commandInstallers: 1`,
 downloads a pinned archive (a **download installer**). The section requires
-`commandInstallers: 0`, or `1` when any installer declares `download`, and the
+`commandInstallers: 0`, or `1` when any installer declares `download` or sets `buildProvider: true`, and the
 `commands.install` permission.
 
 ```json
@@ -1488,7 +1488,8 @@ downloads a pinned archive (a **download installer**). The section requires
 | Field | Meaning |
 | --- | --- |
 | `id` | Lowercase letters, digits and `-`, at most 64 characters; unique within the plugin. |
-| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), or by the `commands` of the tool definition of one of its [agents](#agents), and by no other installer. |
+| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), by the tool definition of one of its [agents](#agents), or consumed through `buildProvider: true`. Each command belongs to one installer. |
+| `buildProvider` | Optional boolean, default `false`. With `true`, requires `commandInstallers: 1` and at least one `buildSystems[].provider.launch.kind: "packaged"` in this manifest. Every such provider requires all commands of this installer. |
 | `tool` | Tool installer: the tool-definition ID, listed in `requiresTools`, whose executable runs the installation and the directory probes. |
 | `minimumVersion` | Tool installer, optional: lowest version of `tool`, one to three dotted numbers. |
 | `arguments` | Tool installer: arguments after the tool's executable, used by a target that does not replace them. Literal: no template variables. |
@@ -1519,9 +1520,9 @@ The user chooses the target when installing:
 
 At most 16 installers, 64 arguments per list, 16 environment variables per
 target, and 4096 bytes per argument or value. An environment name is uppercase
-letters, digits and `_`, not starting with a digit. Only `systemCommand`
-launches and the CLIs of agents are served: a build system's or execution
-provider's executable resolved through `invocation.executables` is not. An
+letters, digits and `_`, not starting with a digit.
+
+An entry in `invocation.executables` alone does not qualify as a consumer. An
 agent is served when this manifest defines its `tool`; the installer then
 installs the `commands` of that tool definition.
 
@@ -1530,6 +1531,25 @@ it refuses an installer whose commands only an agent's tool names, with
 `plugin.manifest.invalid` on `commandInstallers[].commands[]`; a plugin that
 needs it also requires `agents: 0`, which no host offers without it. See
 [`command-installer-agent.plugin.json`](fixtures/command-installers/command-installer-agent.plugin.json).
+
+### Packaged build provider commands
+
+For either installer type, `buildProvider: true` lets a packaged provider use
+helpers without declaring a separate launch or agent. A shared language server,
+`runtime` launch or `systemCommand` provider cannot satisfy this requirement.
+Omission or `false` retains the existing consumer checks and review data.
+Core includes the opt-in in install review. Invalid declarations are rejected
+with `plugin.manifest.invalid` before installation. Earlier strict decoders
+reject the new field even on hosts supporting version 1 downloads. Omit it
+for those hosts. See the [build fixture](fixtures/command-installers/command-installer-build.plugin.json).
+
+After launches and agents, `requirements` lists one `kind: "buildProvider"`
+consumer per helper per packaged provider, ordered by installer ID, build system
+ID (the consumer's `id`) and command declaration order. Each `commands` array
+contains exactly one `{command, installer}`. The installer is `null` if the
+platform has no archive. Check each helper independently. Append the matching
+plugin's managed command directories once to that provider process's `PATH`,
+keeping existing entries first. Leave other processes and global `PATH` unchanged.
 
 ### Download installers
 
@@ -1596,7 +1616,7 @@ The host never installs on its own:
    and lists each `systemCommand` launch with its commands and their
    installer, `null` when none provides it, then each agent whose `tool` this
    manifest defines (`kind: "agent"`, `id` the agent ID) with the `commands`
-   of that definition, and the installers offered. Each
+   of that definition, then [packaged provider helpers](#packaged-build-provider-commands). It also lists the installers offered. Each
    installer entry has `id`, `commands`, `tool`, `minimumVersion`,
    `download` (`null` for a tool installer, `{version}` for a download
    installer), `mayUseNetwork` and `targets`. With `platform: {os, arch}` a

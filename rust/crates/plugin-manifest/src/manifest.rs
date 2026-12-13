@@ -66,8 +66,8 @@ pub struct DeclarativePluginManifest {
     /// live in `lithe_debug::adapters`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) debug_adapters: Vec<lithe_debug::adapters::DebugAdapterDeclaration>,
-    /// How the host installs bare commands the plugin's `systemCommand`
-    /// launches need; see `command_installers`.
+    /// How the host installs bare commands for system launches, agent tools
+    /// and packaged build providers. See `command_installers`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) command_installers: Vec<crate::command_installers::CommandInstallerDeclaration>,
     /// Pinned runtime archives managed outside the installed package, with a

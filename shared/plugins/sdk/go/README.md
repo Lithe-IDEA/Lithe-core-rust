@@ -32,6 +32,15 @@ goroutine of its own, and needs Go 1.27.4 or newer.
 
 The Go SDK does not implement VCS providers.
 
+## Commands for a packaged build provider
+
+If the provider launches with `kind: "packaged"`, declare its helpers in
+[commandInstallers](../../contract/v1/README.md#packaged-build-provider-commands)
+with `requires.commandInstallers: 1`, `commands.install` and `buildProvider: true`.
+The host checks each command and appends its managed directory to the provider's
+`PATH`. Inherit that environment when starting helpers. This manifest option
+adds no SDK call and does not apply to a `runtime` or shared server launch.
+
 ## Build providers
 
 Register one non-empty provider before Listen. A build-only process needs no

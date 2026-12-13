@@ -119,16 +119,17 @@
 
 ### 安装缺失的命令
 
-`systemCommand` 启动只写裸命令名（如 `dlv`、`gopls`、`codelldb`），机器上没有时启动失败。清单顶层 `commandInstallers[]` 告诉宿主怎样安装它，用户在插件管理里点安装即可，不用开终端。安装有两种：**工具安装**用插件已经依赖的工具（`requiresTools` 里的工具定义）运行安装命令；**下载安装**（能力 `commandInstallers` 1）下载上游发布的固定归档，插件包里不用带这个命令。需要能力 `commandInstallers` 0（有下载安装时为 1）和权限 `commands.install`。
+`systemCommand` 启动只写裸命令名（如 `dlv`、`gopls`、`codelldb`），机器上没有时启动失败。清单顶层 `commandInstallers[]` 告诉宿主怎样安装它，用户在插件管理里点安装即可，不用开终端。安装有两种：**工具安装**用插件已经依赖的工具（`requiresTools` 里的工具定义）运行安装命令；**下载安装**（能力 `commandInstallers` 1）下载上游发布的固定归档，插件包里不用带这个命令。需要能力 `commandInstallers` 0（有下载安装或 `buildProvider: true` 时为 1）和权限 `commands.install`。
 
 | 项目 | 规则 |
 | --- | --- |
-| 声明 | `id`、`commands`（1–8 个本清单 `systemCommand` 启动或本插件 Agent 工具定义的 `commands` 用到的裸命令，一个命令只归一个安装）、`mayUseNetwork`、`timeoutSeconds?`（1–3600，默认 600）、`targets`；工具安装另有 `tool`、`minimumVersion?`、字面量 `arguments`，下载安装另有 `download` |
+| 声明 | `id`、`commands`（1–8 个本清单 `systemCommand` 启动、Agent 工具或打包的构建提供者需要的裸命令，一个命令只归一个安装）、`mayUseNetwork`、`timeoutSeconds?`（1–3600，默认 600）、`targets`；工具安装另有 `tool`、`minimumVersion?`、字面量 `arguments`，下载安装另有 `download` |
 | 下载安装 | `download.version` 是上游版本；`download.artifacts` 1–6 个归档，每个 `os`/`arch` 最多一个，各有 HTTPS `url`、可选 `mirrors`（最多 8 个）、完整 `sha256`、`archive`（`zip` 或 `tar.gz`）、可选 `stripPrefix`。只能用 `managed` 目标，不带 `arguments`、`environment`；`commandDirectory` 相对解压根目录。`mayUseNetwork` 必须为 `true`。没有当前平台归档时不提供这个安装 |
 | `managed` 目标 | 装进宿主为插件管理的目录（应用数据目录，不在应用包、安装目录或插件包里，卸载插件时删除）。`arguments`（替换安装的参数）或 `environment` 必须用唯一的模板变量 `${installDirectory}`；`commandDirectory` 是命令所在的子目录 |
 | `toolDefault` 目标 | 装到工具默认位置，值都是字面量。`directory` 最多 4 个探针，按顺序用同一工具运行，第一个输出绝对目录的探针决定位置；`pathList` 取路径列表第一项，`append` 拼接子目录 |
 | 宿主做什么 | `plugins.commandInstallers.requirements` 带上本机 `platform`，列出每个启动缺哪些命令、由哪个安装提供；`toolDefault` 先运行探针，把输出交给 `defaultDirectory`；向用户展示工具和完整命令行（下载安装展示版本和下载地址）、是否联网和每个目标的目录，用户选定后用 `plan` 展开并运行，显示输出、可取消、超时停止，结束后确认命令确实在目录里。下载安装的 `plan` 带 `platform`，返回 `download`（选中平台的归档和 `cacheKey`）；宿主依次尝试 `url` 和镜像下载，解压前校验 SHA-256，安全解压到受管目录下自己的子目录，保留文件权限 |
 | 之后的启动 | 宿主查找这个插件的 `systemCommand`、解析它的 Agent 工具的 `kind: "command"` 候选时，除 `PATH` 外还查插件的受管命令目录和记录下来的默认目录 |
+| 构建提供者 | `commandInstallers` 1 的可选 `buildProvider: true` 要求同插件至少有一个 `packaged` 构建提供者。每个此类提供者按命令独立检查缺失项，宿主只将对应的受管命令目录追加到该进程的 `PATH`。省略或 `false` 保持原行为。 |
 | Agent 命令行工具 | `commandInstallers` 0 内的补充：Agent 的 `tool` 是本插件定义的工具时，`requirements` 在 `systemCommand` 启动之后列出 `kind: "agent"`、`id` 为 Agent ID 的使用方，例如用 npm 安装 Agent 的命令行工具；旧 Core 以 `plugin.manifest.invalid` 拒绝只有 Agent 工具用到的安装，需要它的插件同时要求 `agents` 0 |
 | 不覆盖 | 构建系统和执行提供者通过 `invocation.executables` 解析的可执行文件 |
 | 安装审查 | 每个安装都是审查里的程序（`kind: "commandInstaller"`），改了要运行的内容需要重新批准；下载安装的程序列出全部归档，改地址、镜像、摘要或版本也要重新批准 |
@@ -312,16 +313,17 @@ When a plugin starts a process by tool-definition ID (a launch plan with `launch
 
 ### Installing missing commands
 
-A `systemCommand` launch names only a bare command (such as `dlv`, `gopls` or `codelldb`), and fails when the machine lacks it. The top-level `commandInstallers[]` tells the host how to install it, so the user installs it from plugin management instead of a terminal. A **tool installer** runs a tool the plugin already requires (a tool definition in `requiresTools`); a **download installer** (capability `commandInstallers` 1) downloads a pinned archive its upstream publishes, so the plugin package does not carry the command. It requires the `commandInstallers` 0 capability (1 with a download installer) and the `commands.install` permission.
+A `systemCommand` launch names only a bare command (such as `dlv`, `gopls` or `codelldb`), and fails when the machine lacks it. The top-level `commandInstallers[]` tells the host how to install it, so the user installs it from plugin management instead of a terminal. A **tool installer** runs a tool the plugin already requires (a tool definition in `requiresTools`); a **download installer** (capability `commandInstallers` 1) downloads a pinned archive its upstream publishes, so the plugin package does not carry the command. It requires the `commandInstallers` 0 capability (1 with a download installer or `buildProvider: true`) and the `commands.install` permission.
 
 | Item | Rule |
 | --- | --- |
-| Declaration | `id`, `commands` (1 to 8 bare commands that `systemCommand` launches of this manifest name; one installer per command), `mayUseNetwork`, `timeoutSeconds?` (1 to 3600, 600 by default), `targets`; a tool installer adds `tool`, `minimumVersion?` and literal `arguments`, a download installer adds `download` |
+| Declaration | `id`, `commands` (1 to 8 bare commands for system launches, agent tools or packaged build providers; one installer per command), `mayUseNetwork`, `timeoutSeconds?` (1 to 3600, 600 by default), `targets`; a tool installer adds `tool`, `minimumVersion?` and literal `arguments`, a download installer adds `download` |
 | Download installer | `download.version` is the upstream version; `download.artifacts` holds 1 to 6 archives, at most one per `os`/`arch`, each with an HTTPS `url`, optional `mirrors` (up to 8), the full `sha256`, `archive` (`zip` or `tar.gz`) and optional `stripPrefix`. Only the `managed` target, without `arguments` or `environment`; `commandDirectory` is relative to the extracted root. `mayUseNetwork` is `true`. The installer is not offered on a platform without an archive |
 | `managed` target | Installs into a directory the host manages for the plugin (in application data, never in the app bundle, installation directory or plugin package; removed with the plugin). `arguments` (replacing the installer's) or `environment` must use `${installDirectory}`, the only template variable; `commandDirectory` is the subdirectory the commands land in |
 | `toolDefault` target | Installs wherever the tool installs by default; every value is literal. `directory` holds up to 4 probes run in order with the same tool; the first to print an absolute directory decides; `pathList` takes the first entry of a path list and `append` adds a subdirectory |
 | Host steps | `plugins.commandInstallers.requirements`, sent with the host `platform`, lists which commands each launch lacks and which installer provides them; for `toolDefault` the host runs the probes and sends their output to `defaultDirectory`; it shows the tool and the full command line (for a download installer the version and download URL), the network use and the directory of each target, then expands the chosen one with `plan` and runs it, showing the output, allowing cancel and stopping it at the timeout, and finally checks the commands are in the directory. A download installer's `plan` takes `platform` and returns `download` (the platform's archive and its `cacheKey`); the host tries `url` and then the mirrors, checks the SHA-256 before extracting, and extracts safely into a directory of its own below the managed directory, keeping file modes |
 | Later launches | The host looks for the plugin's `systemCommand` launches in its managed command directory and the recorded default directories as well as on `PATH` |
+| Build providers | With `commandInstallers` 1, `buildProvider: true` requires a `packaged` build provider in this plugin. Check each helper separately for each such provider and append only its matching managed directories to the process `PATH`. Omission or `false` preserves existing behavior. |
 | Not covered | Executables of build systems and execution providers resolved through `invocation.executables` |
 | Install review | Every installer is a reviewed program (`kind: "commandInstaller"`); a change to what it runs needs approval again. A download installer's program lists every archive, so a new URL, mirror, digest or version needs approval again too |
 

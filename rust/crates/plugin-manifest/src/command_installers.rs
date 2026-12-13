@@ -1,5 +1,5 @@
 //! `commandInstallers[]`: how the host installs a bare command that one of the
-//! plugin's `systemCommand` launches, or the CLI of one of its agents, needs
+//! plugin's launches, packaged build providers or agent CLIs needs
 //! and the machine lacks.
 //!
 //! The host never installs on its own. It shows the user what the
@@ -81,10 +81,11 @@ const AGENT_CONSUMER: &str = "agent";
 pub(crate) struct CommandInstallerDeclaration {
     /// Lowercase letters, digits, and hyphens; unique within the plugin.
     pub(crate) id: String,
-    /// Bare commands the installation provides. Each is named by a
-    /// `systemCommand` launch of this manifest, or by the `commands` of the
-    /// tool definition of one of its agents, and by no other installer.
+    /// Each command belongs to one installer and needs a declared consumer.
     pub(crate) commands: Vec<String>,
+    /// Each packaged build provider needs every command independently.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    build_provider: bool,
     /// Tool-definition ID, listed in `requiresTools`, whose executable runs
     /// the installation. Required unless the installer downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,7 +327,7 @@ impl CommandInstallerDeclaration {
             if !seen.insert(command) {
                 return Err(invalid(entry, "A command is listed more than once."));
             }
-            if !launched.contains(command) {
+            if !self.build_provider && !launched.contains(command) {
                 return Err(invalid(
                     entry,
                     format!(
@@ -626,9 +627,24 @@ impl DeclarativePluginManifest {
             .copied()
             .unwrap_or(0);
         let mut ids = BTreeSet::new();
+        let has_packaged_provider = self.packaged_build_provider_ids().next().is_some();
         let mut installed = BTreeSet::new();
         for (index, installer) in self.command_installers.iter_mut().enumerate() {
             let field = format!("commandInstallers[{index}]");
+            if installer.build_provider {
+                if version < 1 {
+                    return Err(invalid(
+                        "requires.commandInstallers",
+                        "Build provider commands require commandInstallers 1.",
+                    ));
+                }
+                if !has_packaged_provider {
+                    return Err(invalid(
+                        format!("{field}.buildProvider"),
+                        "Build provider commands require a packaged build provider in this plugin.",
+                    ));
+                }
+            }
             installer.validate(&field, &launched, runtime_tools, version)?;
             if !ids.insert(installer.id.clone()) {
                 return Err(invalid(
@@ -708,6 +724,17 @@ impl DeclarativePluginManifest {
         consumers
     }
 
+    fn packaged_build_provider_ids(&self) -> impl Iterator<Item = &str> {
+        self.build_systems.iter().filter_map(|system| {
+            let lithe_build::ProviderProcess::Own(process) = system.provider.as_ref()?.process()
+            else {
+                return None;
+            };
+            matches!(process.launch, LanguageServerLaunch::Packaged { .. })
+                .then_some(system.id.as_str())
+        })
+    }
+
     /// The `systemCommand` launches of the reviewed program list, in its order.
     fn system_command_consumers(&self) -> Vec<CommandConsumer> {
         self.programs()
@@ -752,10 +779,17 @@ struct CommandConsumer {
     commands: Vec<String>,
 }
 
-/// The install review entry of one installer: everything that decides what
-/// the installation runs or downloads. A tool installer's entry is the same
-/// as in version 0.
+/// Review what the installer runs or downloads and whether its commands
+/// become available to packaged build providers.
 pub(crate) fn programs(installer: &CommandInstallerDeclaration) -> Value {
+    let mut program = installer_program(installer);
+    if installer.build_provider {
+        program["buildProvider"] = json!(true);
+    }
+    program
+}
+
+fn installer_program(installer: &CommandInstallerDeclaration) -> Value {
     if let Some(download) = &installer.download {
         return json!({
             "kind": "commandInstaller",
@@ -833,7 +867,7 @@ fn requirements(payload: RequirementsPayload) -> Validation<(&'static str, Value
             .find(|installer| installer.commands.iter().any(|name| name == command))
             .map(|installer| installer.id.clone())
     };
-    let consumers: Vec<Value> = manifest
+    let mut consumers: Vec<Value> = manifest
         .command_consumers()
         .into_iter()
         .map(|consumer| {
@@ -847,6 +881,27 @@ fn requirements(payload: RequirementsPayload) -> Validation<(&'static str, Value
             })
         })
         .collect();
+    // Commands in a launch are alternatives. A packaged provider needs all
+    // its helpers, including those without an archive for this platform.
+    for installer in manifest
+        .command_installers
+        .iter()
+        .filter(|i| i.build_provider)
+    {
+        let available = offered
+            .iter()
+            .find(|item| item.id == installer.id)
+            .map(|item| &item.id);
+        for id in manifest.packaged_build_provider_ids() {
+            for command in &installer.commands {
+                consumers.push(json!({
+                    "kind": "buildProvider",
+                    "id": id,
+                    "commands": [{ "command": command, "installer": available }],
+                }));
+            }
+        }
+    }
     let installers: Vec<Value> = offered
         .iter()
         .map(|installer| {
@@ -1147,6 +1202,10 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../../shared/plugins/contract/v1/fixtures/command-installers/command-installer-download.plugin.json"
     ));
+    const BUILD_PLUGIN: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../shared/plugins/contract/v1/fixtures/command-installers/command-installer-build.plugin.json"
+    ));
     const AGENT_PLUGIN: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../shared/plugins/contract/v1/fixtures/command-installers/command-installer-agent.plugin.json"
@@ -1155,6 +1214,39 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../../shared/plugins/contract/v1/fixtures/command-installers/command-installer-plans.json"
     ));
+
+    #[test]
+    fn build_helpers_keep_platform_filtering_and_existing_consumers() {
+        let mut manifest: Value = serde_json::from_str(DOWNLOAD_PLUGIN).unwrap();
+        let build: Value = serde_json::from_str(BUILD_PLUGIN).unwrap();
+        manifest["buildSystems"] = build["buildSystems"].clone();
+        manifest["requires"]["buildSystems"] = json!(0);
+        manifest["requires"]["buildProviders"] = json!(0);
+        manifest["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("languageServer.launch"), json!("process.build")]);
+        manifest["activationEvents"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("onBuildSystem:sample"));
+        manifest["commandInstallers"][0]["buildProvider"] = json!(true);
+        for (arch, installer) in [("arm64", Value::Null), ("x86_64", json!("sample-lldb"))] {
+            let outcome = command_installer_requirements_command(json!({
+                "manifest": manifest, "platform": {"os": "linux", "arch": arch}
+            }))
+            .unwrap();
+            let commands = json!([{"command": "sample-lldb", "installer": installer}]);
+            assert_eq!(
+                outcome["requirements"]["consumers"],
+                json!([
+                    {"kind": "debugAdapter", "id": "sample", "commands": commands},
+                    {"kind": "buildProvider", "id": "sample", "commands": commands}
+                ]),
+                "{outcome}"
+            );
+        }
+    }
 
     /// Every golden case, on both platforms: path rules are the platform's,
     /// so a case whose result depends on them carries one input and result
@@ -1172,6 +1264,7 @@ mod tests {
             let plugin: Value = serde_json::from_str(match file {
                 "command-installer.plugin.json" => PLUGIN,
                 "command-installer-download.plugin.json" => DOWNLOAD_PLUGIN,
+                "command-installer-build.plugin.json" => BUILD_PLUGIN,
                 "command-installer-agent.plugin.json" => AGENT_PLUGIN,
                 other => panic!("unknown plugin fixture {other}"),
             })

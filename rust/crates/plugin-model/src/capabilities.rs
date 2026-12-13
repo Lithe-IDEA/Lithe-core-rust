@@ -103,10 +103,8 @@ pub const PROJECT_GENERATORS: &str = "projectGenerators";
 pub const DEBUG_ADAPTERS: &str = "debugAdapters";
 
 /// `commandInstallers[]`: how the host installs, after the user confirms, a
-/// bare command that one of the plugin's `systemCommand` launches needs; see
-/// `lithe_plugin_manifest::command_installers`. Version 1 adds `download`
-/// installers: pinned per-platform archives the host downloads, checks and
-/// extracts into the plugin's managed directory.
+/// bare command needed by a system launch or an agent CLI. Version 1 adds
+/// pinned downloads and independent helpers for packaged build providers.
 pub const COMMAND_INSTALLERS: &str = "commandInstallers";
 
 /// `managedRuntimes`: pinned archives, isolated runtime storage, and the
