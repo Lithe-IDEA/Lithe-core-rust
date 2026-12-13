@@ -1447,9 +1447,162 @@ fn commit_message_sources_read_the_template_and_the_users_recent_messages() {
     repository.write("template.txt", b"# Describe the change\nfix: \n\n# Why\n");
     repository.git(&["config", "commit.template", "template.txt"]);
 
-    let sources = repository.data("git.commitMessageSources", json!({"limit": 5}));
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/commit-message-sources-v1.json"
+    ))
+    .unwrap();
+    let sources = repository.data("git.commitMessageSources", fixture["request"].clone());
+    assert_eq!(sources, fixture["response"]);
+}
+
+#[test]
+fn commit_checks_filter_rename_destinations_after_matching_the_index() {
+    let repo = PatchRepository::new("commit-check-rename");
+    repo.git(&["config", "diff.renames", "false"]);
+    repo.git(&["config", "diff.interHunkContext", "5"]);
+    repo.write("old.md", b"// TODO preexisting task in the original file\nkeep this first line of context\nkeep this second line of context\n");
+    repo.git(&["add", "old.md"]);
+    repo.git(&["commit", "-qm", "original"]);
+    repo.git(&["mv", "old.md", "release notes.md"]);
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/commit-checks-v1.json"
+    ))
+    .unwrap();
+    let check = |request| repo.data("git.commitChecks", request);
+    let empty = json!({"findings": [], "truncated": false});
+    assert_eq!(check(json!({"todo":true})), empty);
+    assert_eq!(check(fixture["request"].clone()), empty);
+    repo.write("release notes.md", b"// TODO preexisting task in the original file\n++ counter; // TODO overflow\nkeep this first line of context\nkeep this second line of context\n// FIXME later\n");
+    repo.write("another.txt", &b"TODO elsewhere\n".repeat(101));
+    repo.write("binary.bin", b"\0TODO binary");
+    repo.git(&["add", "--all"]);
+    assert_eq!(check(fixture["request"].clone()), fixture["response"]);
     assert_eq!(
-        sources,
-        json!({"template": "fix:", "recent": ["base", "feat: second\n\nWith a body."]})
+        check(json!({"todo":true,"paths":["old.md","binary.bin","*.md"]})),
+        empty
+    );
+}
+
+#[test]
+fn remote_removal_uses_the_exact_listed_name() {
+    let repo = PatchRepository::new("remote-exact");
+    let special = "origin\u{a0}";
+    for remote in ["origin", special] {
+        repo.git(&[
+            "remote",
+            "add",
+            remote,
+            &format!("https://example.invalid/{remote}"),
+        ]);
+        repo.git(&["update-ref", &format!("refs/remotes/{remote}/main"), "HEAD"]);
+    }
+    let listed = repo.data("git.remotes", json!({}));
+    let selected = &listed["remotes"][1]["name"];
+    assert_eq!(selected, special);
+    let removed = repo.data(
+        "git.write",
+        json!({"operation":"removeRemote", "remote":selected}),
+    );
+    assert_eq!(removed["exitCode"], 0, "{removed}");
+    assert_eq!(
+        repo.data("git.remotes", json!({}))["remotes"],
+        json!([listed["remotes"][0]])
+    );
+    assert_eq!(
+        repo.git(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
+            .trim(),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/remotes/origin/main"]),
+        repo.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn remote_rename_preserves_nested_tracking_refs_and_config_on_refusal() {
+    let repo = PatchRepository::new("remote-overlap");
+    // Recreate a legacy configuration even on Git versions that disallow
+    // adding overlapping namespaces through `git remote add`.
+    for remote in ["team", "team/origin"] {
+        repo.git(&[
+            "config",
+            &format!("remote.{remote}.url"),
+            &format!("https://example.invalid/{remote}"),
+        ]);
+        repo.git(&[
+            "config",
+            &format!("remote.{remote}.fetch"),
+            &format!("+refs/heads/*:refs/remotes/{remote}/*"),
+        ]);
+        repo.git(&["update-ref", &format!("refs/remotes/{remote}/main"), "HEAD"]);
+    }
+    let snapshot = || {
+        (
+            fs::read(repo.0.join(".git/config")).unwrap(),
+            repo.git(&["for-each-ref", "refs/remotes"]),
+        )
+    };
+    let before = snapshot();
+    let result = repo.call(
+        "git.write",
+        json!({"operation":"renameRemote", "remote":"team", "name":"mirror"}),
+    );
+    assert_eq!(result["error"]["code"], "invalid_request", "{result}");
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn remote_url_replaces_only_the_first_raw_fetch_address() {
+    let repo = PatchRepository::new("remote-multiple-urls");
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/remote-write-v1.json"
+    ))
+    .unwrap();
+    repo.git(&["config", "url.https://example.invalid/.insteadOf", "short:"]);
+    for (key, field) in [
+        ("remote.mirror.url", "urls"),
+        ("remote.mirror.pushurl", "pushUrls"),
+    ] {
+        for value in fixture[field].as_array().unwrap() {
+            repo.git(&["config", "--add", key, value.as_str().unwrap()]);
+        }
+    }
+    let result = repo.data("git.write", fixture["request"].clone());
+    assert_eq!(result["exitCode"], 0, "{result}");
+    let values = |key: &str| {
+        json!(repo
+            .git(&["config", "--get-all", key])
+            .lines()
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(values("remote.mirror.url"), fixture["expectedUrls"]);
+    assert_eq!(values("remote.mirror.pushurl"), fixture["pushUrls"]);
+    assert_eq!(
+        repo.data("git.remoteUrl", json!({"remote":"mirror"}))["url"],
+        fixture["request"]["url"]
+    );
+    assert_eq!(
+        repo.git(&["remote", "get-url", "mirror"]).trim(),
+        fixture["request"]["url"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn remote_url_refuses_to_shadow_an_included_first_address() {
+    let repo = PatchRepository::new("remote-included-url");
+    repo.write("included", b"[remote \"mirror\"]\nurl = first\n");
+    repo.git(&["config", "include.path", "../included"]);
+    repo.git(&["config", "remote.mirror.url", "second"]);
+    let result = repo.call(
+        "git.write",
+        json!({"operation":"setRemoteUrl", "remote":"mirror", "url":"replacement"}),
+    );
+    assert_eq!(result["error"]["code"], "invalid_request", "{result}");
+    assert_eq!(
+        repo.git(&["config", "--get-all", "remote.mirror.url"])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["first", "second"]
     );
 }

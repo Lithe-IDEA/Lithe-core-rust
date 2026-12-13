@@ -1523,8 +1523,8 @@ Samples: `rust/fixtures/git/push-rejection-v1.json`.
 `git.remoteUrl` accepts `{ root, remote }` and returns `{ url: string | null }`.
 It uses the internal configuration-read path: a missing key is successful and
 produces no command row. Invalid requests and real access/executable failures
-remain structured errors. The configured value is used for repository discovery;
-it is not console output. See `rust/fixtures/git/remote-url-v1.json`.
+remain structured errors. Repository discovery reads the first configured URL
+before rewriting, matching Git fetch order. The query stays out of the console. See `rust/fixtures/git/remote-url-v1.json`.
 
 `git.executionInspect` takes `{ root, scope?: "local" | "global" }`, default local.
 It returns `{ executable, version, scope, entries, fields, temporaryConfig,
@@ -1839,8 +1839,12 @@ no language server. The request is `{ root, message?, rules?, todo?, paths? }`:
   lines that start with `#` or hold no space (a long URL) are not measured.
 - `todo: true` searches the added lines of the staged changes (`git diff
   --cached`, deletions and binary changes skipped) for the words `todo` and
-  `fixme` in any case. `paths` holds the search to those repository-relative
-  paths, matched literally; empty searches every staged change.
+  `fixme` in any case. Git detects renames across the full index before Core
+  matches up to 10,000 literal repository-relative destination paths. An empty
+  list selects all changes. A pure rename adds no findings. Names come from
+  NUL-delimited Git metadata, preserving spaces, tabs and quotes. Only added
+  lines count as findings, including lines starting with `++`. Context lines
+  advance the one-based destination line number. The limit applies after filtering.
 
 The response is `{ "findings": [...], "truncated": bool }`. Each finding has a
 `kind`: `subjectTooLong` and `bodyLineTooLong` with `line`, `length` and
@@ -1856,7 +1860,9 @@ comment lines and surrounding blank space, or `null` when none is configured,
 readable or left. `recent` holds the messages of the latest non-merge commits
 on HEAD by the configured `user.email` (every author when none is set), newest
 first, trimmed and without repeats; `limit` defaults to 20 and is capped at 100.
-An unborn HEAD gives an empty list.
+An unborn HEAD gives an empty list. See the shared fixtures for
+[checks](../fixtures/git/commit-checks-v1.json) and
+[message sources](../fixtures/git/commit-message-sources-v1.json).
 
 ### Typed Git mutations
 
@@ -1880,6 +1886,15 @@ valid `refs/remotes/<name>/…` reference and a URL must be one line not startin
 request fails with `invalid_request` before Git runs. Git's own refusals, such as adding a remote that
 exists or renaming one that does not, come back as a non-zero `exitCode` with Git's output. Other
 operations ignore `url`.
+
+Remote names are exact identifiers, including leading and trailing Unicode whitespace.
+Under the repository write lease, `renameRemote` returns `invalid_request` before
+mutation if another configured remote has tracking refs beneath the old name.
+`setRemoteUrl` changes the first raw `remote.<name>.url` in place before URL rewriting.
+Later entries retain their order and all `pushurl` values remain intact. A first URL
+from an include or another configuration scope returns `invalid_request` without
+editing that file. See the [remote write fixture](../fixtures/git/remote-write-v1.json).
+
 `renameSources` is a nonempty subset of `paths` accepted only with `discardAll`.
 Omission keeps the existing discard behavior. When supplied, the writer checks
 staged rename source occupancy under the repository write lease before any Git

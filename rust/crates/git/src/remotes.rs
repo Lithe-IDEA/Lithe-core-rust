@@ -35,20 +35,164 @@ pub(crate) fn remote_arguments(
     Ok(Some(arguments))
 }
 
-/// Validates a remote name the way Git does: `refs/remotes/<name>/x` must be a valid ref.
+/// Run preflight checks under the same repository lease as the mutation.
+pub(super) fn execute_remote(
+    root: &str,
+    arguments: &[String],
+) -> Result<GitCommandResponse, CoreError> {
+    match arguments {
+        [_, operation, _, old, _] if operation == "rename" => check_tracking_refs(root, old)?,
+        [_, operation, _, name, url] if operation == "set-url" => {
+            if let Some(update) = first_url_update(root, name, url)? {
+                return execute_git(root, &update, None);
+            }
+        }
+        _ => {}
+    }
+    execute_git(root, arguments, None)
+}
+
+// Git moves the whole prefix, including refs owned by a nested remote.
+fn check_tracking_refs(root: &str, old: &str) -> Result<(), CoreError> {
+    let root = Path::new(root);
+    let names = run_git(root, &["remote"])?;
+    if names.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not list Git remotes",
+        ));
+    }
+    let names = std::str::from_utf8(&names.stdout)
+        .map_err(|_| CoreError::new(ErrorCode::ParseFailed, "Invalid Git remote encoding"))?;
+    let prefix = format!("{old}/");
+    let nested: HashSet<_> = names
+        .lines()
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    if nested.is_empty() {
+        return Ok(());
+    }
+    let refs = run_git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "--",
+            &format!("refs/remotes/{prefix}"),
+        ],
+    )?;
+    if refs.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not inspect Git tracking references",
+        ));
+    }
+    for reference in String::from_utf8_lossy(&refs.stdout).lines() {
+        if let Some(name) = reference.strip_prefix("refs/remotes/") {
+            if name
+                .match_indices('/')
+                .any(|(end, _)| nested.contains(&name[..end]))
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Renaming this Git remote would move another remote's tracking references",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Read the raw values before insteadOf expansion. An included or inherited
+// first URL cannot be replaced by writing a later repository-local entry.
+fn first_url_update(root: &str, name: &str, url: &str) -> Result<Option<Vec<String>>, CoreError> {
+    let key = format!("remote.{name}.url");
+    let root = Path::new(root);
+    let all = run_git(
+        root,
+        &[
+            "config",
+            "--null",
+            "--show-origin",
+            "--show-scope",
+            "--get-all",
+            "--",
+            &key,
+        ],
+    )?;
+    if all.exit_code == 1 {
+        // Let git remote set-url handle a missing remote or missing URL.
+        return Ok(None);
+    }
+    if all.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not inspect Git remote URLs",
+        ));
+    }
+    let malformed = || {
+        CoreError::new(
+            ErrorCode::ParseFailed,
+            "Invalid Git remote URL configuration",
+        )
+    };
+    let values = std::str::from_utf8(&all.stdout).map_err(|_| malformed())?;
+    let mut fields = values.split_terminator('\0');
+    let scope = fields.next().ok_or_else(malformed)?;
+    let origin = fields.next().ok_or_else(malformed)?;
+    let first = fields.next().ok_or_else(malformed)?;
+    let local = run_git(
+        root,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--null",
+            "--show-origin",
+            "--get-all",
+            "--",
+            &key,
+        ],
+    )?;
+    if local.exit_code > 1 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not inspect local Git remote URLs",
+        ));
+    }
+    let local = std::str::from_utf8(&local.stdout).map_err(|_| malformed())?;
+    if scope != "local" || !local.starts_with(&format!("{origin}\0{first}\0")) {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The first Git remote URL is outside the repository configuration",
+        ));
+    }
+    if fields.next().is_none() {
+        return Ok(None);
+    }
+    // Git takes its config lock and refuses an ambiguous match. A literal
+    // comparison preserves the position of every other URL and pushurl.
+    Ok(Some(vec![
+        "config".into(),
+        "--local".into(),
+        "--fixed-value".into(),
+        "--".into(),
+        key,
+        url.into(),
+        first.into(),
+    ]))
+}
+
+/// Keep the exact identity reported by Git, including Unicode whitespace.
 fn remote_name(value: Option<&str>) -> Result<String, CoreError> {
-    let name = required_text(value, "remote name")?;
-    if is_invalid_ref_name(&name)
-        || name.ends_with(".lock")
-        || name.contains("/.")
-        || name.starts_with('.')
-    {
+    let name = value.unwrap_or_default();
+    if name.is_empty() || is_invalid_ref_name(name) {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Invalid Git remote name",
         ));
     }
-    Ok(name)
+    Ok(name.to_owned())
 }
 
 /// Validates a remote URL: one line that cannot be read as an option.
@@ -130,6 +274,15 @@ mod tests {
         assert!(remote_arguments(&request("fetch", None, None, None))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn remote_names_never_alias_trimmed_neighbors() {
+        let name = "\u{a0}origin\u{a0}";
+        assert_eq!(remote_name(Some(name)).unwrap(), name);
+        for invalid in [" origin", "origin ", "origin\n", ""] {
+            assert!(remote_name(Some(invalid)).is_err());
+        }
     }
 
     #[test]

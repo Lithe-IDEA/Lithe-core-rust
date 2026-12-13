@@ -66,7 +66,17 @@ pub fn remote_url(payload: Value) -> Result<Value, CoreError> {
         ));
     }
     let root = validate_root(&request.root)?;
-    let url = super::read_git_config_value(&root, &format!("remote.{}.url", request.remote))?;
+    // Fetch uses the first URL, while a single-value config lookup returns the last.
+    let key = format!("remote.{}.url", request.remote);
+    let (_, output) = read(&root, &["config", "--null", "--get-all", "--", &key])?;
+    let first = output.split(|byte| *byte == 0).next().unwrap_or_default();
+    let url = std::str::from_utf8(first)
+        .map_err(|_| CoreError::new(ErrorCode::ParseFailed, "Git remote URL is not UTF-8"))?
+        .trim();
+    let url = (!url.is_empty()).then_some(url);
+    if let Some(value) = url {
+        super::validate_push_component(value)?;
+    }
     Ok(json!({ "url": url }))
 }
 
