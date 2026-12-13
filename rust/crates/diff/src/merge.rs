@@ -97,6 +97,10 @@ pub struct MergeBlock {
     pub ours_label: String,
     /// Label after the closing marker, such as a branch name.
     pub theirs_label: String,
+    /// Clean ancestor text for this block (from diff3 or aligned stage-1 base),
+    /// absent when no ancestor is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_text: Option<String>,
     /// Automatic resolution, absent when the sides really collide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<MergeResolution>,
@@ -233,6 +237,7 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
             }
             _ => None,
         };
+        block.base_text = base_text.map(str::to_string);
         block.resolution = resolve(&request.result, block, base_text, ws);
         if base.is_none() {
             if let (Some(ours_span), Some(theirs_span)) = (ours_span, theirs_span) {
@@ -342,6 +347,7 @@ fn parse_blocks(result: &Lines) -> Vec<MergeBlock> {
                     theirs: result.range([separator + 1, cursor]),
                     ours_label: ours_label.to_string(),
                     theirs_label: theirs_label.to_string(),
+                    base_text: None,
                     resolution: None,
                 });
                 index = cursor + 1;
