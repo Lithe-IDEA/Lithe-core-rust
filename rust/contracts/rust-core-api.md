@@ -737,6 +737,7 @@ or removing a command fails until the table changes in the same commit.
 | `history.snapshotBatch` | Snapshot, as one batch, the files a Git update, checkout, reset, rollback or a deletion may overwrite or remove |
 | `history.directoryEvents` | List a directory's history as change events, grouping each batch, and report which files no longer exist |
 | `diff.compareTexts` | Compare two host-supplied texts line by line into paired side-by-side rows and unified lines |
+| `diff.mergeLayout` | Lay out a conflicted text against both merge sides: conflict blocks, side-to-result fragments, changes against the ancestor and automatic resolutions |
 | `execution.resolveEnvironment` | Merge native `inherited` string values and `overrides` into `{ environment }`; string overrides win. Core names no tool: a tool's runtime-home variable reaches a launch through the selected toolchain installation (`toolchains.*`), which the host applies before this merge, or as a literal override from the plugin that owns the toolchain. A structured `{ toolchain, property }` value the host could not resolve to text has no defined value and contributes nothing. `caseInsensitive: true` canonicalizes Windows keys to uppercase |
 | `execution.resolveSearchPath` | Preserve existing path precedence, sort platform candidates by priority and identity, and deduplicate using the requested case policy |
 | `processLifecycle.resolve` | Decide how each process or resource of one Lithe instance ends |
@@ -953,6 +954,8 @@ or removing a command fails until the table changes in the same commit.
 | `remote.endPrograms` | End every process and terminal a connection's host session runs, or the listed ones |
 | `git.historyRewritePreview` | Review undo, message edit, squash, or drop with complete messages, eligibility, and an immutable checkout expectation |
 | `git.remotes` | Return configured fetch remote names and URLs |
+| `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
+| `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
 | `git.parseCheckoutMetadata` | Interpret bounded HEAD text without filesystem access |
 | `git.parseGitdirPointer` | Interpret a bounded gitdir pointer without filesystem access |
@@ -1873,8 +1876,8 @@ An unborn HEAD gives an empty list. See the shared fixtures for
 `removeWorktree`, `lockWorktree`, `unlockWorktree`, `repairWorktrees`, `pruneWorktrees`,
 `fetch`, `pull`, `push`, `pushUpdate`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
 `stashApply`, `stashPop`, `stashDrop`, `deleteRemoteBranch`, `operationContinue`,
-`operationAbort`, `operationSkip`, `createTag`, `deleteTag`, `addRemote`, `renameRemote`, `removeRemote`, and
-`setRemoteUrl`. Optional fields are `paths`, `reference`, `referenceKind`,
+`operationAbort`, `operationSkip`, `createTag`, `deleteTag`, `addRemote`, `renameRemote`, `removeRemote`,
+`setRemoteUrl`, `setPushRemote`, and `setPushDefault`. Optional fields are `paths`, `reference`, `referenceKind`,
 `gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `destination`, `mode`,
 `includeUntracked`, `checkout`, `amend`, `author`, `signOff`, `force`, `pushTags`, `expectedPush`, `autoStash`,
 `worktreeMode`, `noCheckout`, `expectedBranch`, `expectedState`, `keepLocalCommits`, and `renameSources`.
@@ -1886,6 +1889,10 @@ valid `refs/remotes/<name>/…` reference and a URL must be one line not startin
 request fails with `invalid_request` before Git runs. Git's own refusals, such as adding a remote that
 exists or renaming one that does not, come back as a non-zero `exitCode` with Git's output. Other
 operations ignore `url`.
+`setPushRemote` sets `branch.<name>.pushRemote` of the existing local branch `name`, and
+`setPushDefault` sets `remote.pushDefault`, each in the repository configuration to `remote`,
+which must be a configured remote; without `remote` they remove the repository-local value, and
+removing an absent value succeeds. A missing branch or remote is `invalid_request`.
 
 Remote names are exact identifiers, including leading and trailing Unicode whitespace.
 Under the repository write lease, `renameRemote` returns `invalid_request` before
@@ -2594,6 +2601,30 @@ returns `{tags: [{name, objectId, targetId, message, date, isAnnotated}]}`;
 names come from full `refs/tags/` identities even when a branch has the same
 name, and `targetId` is the dereferenced object when Git reports one. These
 commands own Git output parsing and return errors for malformed output.
+
+`git.trackingOverview` accepts `{root}` and returns `{remotes, pushDefault?,
+branches}`. `remotes` lists configured remote names and `pushDefault` is
+`remote.pushDefault`. Each branch is `{name, current, state, upstreamRemote?,
+upstreamBranch?, upstream?, ahead, behind, pushRemote?, effectivePushRemote?,
+pushSource?, candidates}`. `upstreamRemote` and `upstreamBranch` are the raw
+`branch.<name>.remote` and `branch.<name>.merge` (without `refs/heads/`), and
+`upstream` is the display name such as `origin/main`. `state` is `tracking`,
+`gone` (the remote exists but its tracking branch does not), `remoteMissing`
+(the configured remote is not defined), `local` (the branch tracks a local
+branch), or `none`. `pushRemote` is `branch.<name>.pushRemote`;
+`effectivePushRemote` is the remote a plain push uses, chosen in Git's order
+and named by `pushSource`: `branch` (`pushRemote`), `default`
+(`remote.pushDefault`), `upstream` (the upstream's remote), or `fallback`
+(`origin`, else the first remote). Both are absent without remotes.
+`candidates` lists the remotes that have a tracking branch named like the
+upstream branch, or like the branch without an upstream, so a host can offer
+`setUpstream` targets to repair a `gone` or `remoteMissing` upstream.
+
+`git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
+path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and
+3. A side that deleted the file is absent, as is `base` when both sides added
+it. A path without unmerged entries, a stage larger than 16 MiB, and a stage
+that is not UTF-8 are `invalid_request`.
 `git.classifyMetadataChanges` accepts `{context, paths}` with at most 256 paths
 per call. The context contains `repositoryRoot`, `gitDirectory`,
 `gitCommonDirectory`, optional `workspaceRoot`, and optional `ruleDirectories`.
@@ -4376,6 +4407,37 @@ newLineCount, additions, deletions }`. `rows` are side-by-side
 `{ kind, content, oldLine, newLine }` with `kind` of `context`, `removed`, or
 `added`, each changed block listing its removals before its additions. See
 `rust/fixtures/diff/compare-texts-v1.json`.
+
+`diff.mergeLayout` accepts `{ ours, theirs, base?, result, ignoreWhitespace? }`
+(each at most 16 MiB; larger input is `invalid_request`): the complete current
+and incoming texts, the common ancestor when there is one, and the result that
+holds the conflict markers, usually the editor buffer. Lines are split at `\n`
+with a preceding `\r` dropped, and the text after the last `\n` is a line even
+when empty, so line numbers match editor lines; all line ranges are zero-based
+and half-open. The response is `{ blocks, resultLineCount, ours, theirs }`.
+Each block is `{ whole, ours, base?, theirs, oursLabel, theirsLabel,
+resolution? }`; the ranges are `{ lines, bytes }` of the result (`whole` spans
+the opening through the closing marker line, the sections exclude markers and
+include their line terminators). Markers are seven characters at a line start
+(`<<<<<<<`, an optional diff3 `|||||||`, `=======`, `>>>>>>>`), each optionally
+followed by a space and a label; an opening marker without a complete block is
+ignored. `resolution` is `{ text, kind }`, the replacement for `whole.bytes`,
+present when the block does not really collide: `identical` (both sections
+equal), `whitespace` (equal without whitespace, only with `ignoreWhitespace`),
+`oneSided` (one section equals the ancestor), or `words` (the sides changed
+different words of the ancestor; edits that touch count as colliding). The
+ancestor of a block is its diff3 section, else the `base` lines both sides'
+sections map to when they map to the same lines.
+`ours` and `theirs` are `{ lineCount, fragments, changes, words }`. Fragments
+`{ side, result, block? }` pair a range of the side with the range of the result
+it corresponds to, ascending, for scroll synchronisation and connectors; a
+fragment with `block` shows that block (`result` covers its `whole`), one
+without is a difference the result already resolved. `changes` are
+`{ lines, kind }` runs of the side that differ from `base`: `added`,
+`modified`, or `removed` (an empty range marking where). `words` are
+`{ line, columns }` changed UTF-16 columns, against `base`, or without `base`
+between the two sides inside each block. `ignoreWhitespace` compares lines and
+sections with all whitespace removed.
 
 `runConfig.projectToolchain` reads `{root,path,localDocument?,configurationId?}` and returns
 `{toolchain:{runtimeExecutablePaths},toolPreferences?,definedTools?}`, even without

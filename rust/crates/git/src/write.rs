@@ -122,6 +122,9 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
     if let Some(arguments) = remotes::remote_arguments(&request)? {
         return remotes::execute_remote(&root, &arguments);
     }
+    if let Some(response) = remotes::execute_push_remote(&root, &request)? {
+        return Ok(response);
+    }
     let mut arguments: Vec<String>;
 
     match request.operation.as_str() {

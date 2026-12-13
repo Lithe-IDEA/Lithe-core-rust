@@ -3,12 +3,17 @@
 //!
 //! Hosts own reading the texts (snapshots, buffers, agent proposals) and every
 //! presentation detail; Core owns line splitting, the diff algorithm, and how a
-//! block of removals is aligned against a block of additions.
+//! block of removals is aligned against a block of additions. The [`merge`]
+//! module lays out a conflicted text against both sides of a three-way merge.
 
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use similar::{capture_diff_slices, Algorithm, DiffOp};
+
+pub mod merge;
+
+pub use merge::merge_layout_command;
 
 /// Largest UTF-8 size accepted for each compared side. Local History snapshots
 /// are capped at 2 MiB, but the current buffer and agent proposals are not, so

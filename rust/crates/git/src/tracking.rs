@@ -1,0 +1,311 @@
+//! `git.trackingOverview`: where every local branch pulls from and pushes to.
+//!
+//! One `for-each-ref` reads branches, upstream refs and ahead/behind counts; one
+//! `config --get-regexp` reads the raw `branch.*` keys and `remote.pushDefault`,
+//! so a branch whose remote was removed still reports what it is configured
+//! to track. The push remote is resolved in Git's order, the same order
+//! `git.pushPreview` uses.
+
+use lithe_protocol::{CoreError, ErrorCode};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    root: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// How a branch's upstream stands.
+pub(crate) enum TrackingState {
+    /// The upstream's remote-tracking branch exists.
+    Tracking,
+    /// The remote is configured but its tracking branch is gone, usually
+    /// because the branch was deleted on the remote and pruned.
+    Gone,
+    /// The configured remote no longer exists.
+    RemoteMissing,
+    /// The branch tracks another local branch (`branch.<name>.remote` is `.`).
+    Local,
+    /// No upstream is configured.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// Which setting chose the push remote.
+pub(crate) enum PushSource {
+    /// `branch.<name>.pushRemote`.
+    Branch,
+    /// `remote.pushDefault`.
+    Default,
+    /// The upstream's remote.
+    Upstream,
+    /// `origin`, else the first remote, when nothing is configured.
+    Fallback,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrackedBranch {
+    name: String,
+    current: bool,
+    state: TrackingState,
+    /// Configured `branch.<name>.remote`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_remote: Option<String>,
+    /// Configured `branch.<name>.merge` without `refs/heads/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_branch: Option<String>,
+    /// Display name such as `origin/main`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream: Option<String>,
+    ahead: u64,
+    behind: u64,
+    /// Configured `branch.<name>.pushRemote`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    push_remote: Option<String>,
+    /// Remote a plain `git push` of this branch uses; absent without remotes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_push_remote: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    push_source: Option<PushSource>,
+    /// Remotes with a tracking branch of the upstream's name (or the branch's
+    /// own name without an upstream), as targets for repairing or setting it.
+    candidates: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrackingOverview {
+    remotes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    push_default: Option<String>,
+    branches: Vec<TrackedBranch>,
+}
+
+#[derive(Default)]
+struct BranchConfig {
+    remote: Option<String>,
+    merge: Option<String>,
+    push_remote: Option<String>,
+}
+
+/// Returns every local branch's upstream, push remote and divergence.
+pub fn command(payload: serde_json::Value) -> Result<serde_json::Value, CoreError> {
+    let request: Request = serde_json::from_value(payload).map_err(|error| {
+        CoreError::new(ErrorCode::InvalidRequest, "Invalid Git tracking request")
+            .with_details(error.to_string())
+    })?;
+    let root = super::validate_root(&request.root)?;
+    let overview = overview(&root)?;
+    Ok(serde_json::to_value(overview).expect("tracking overview should encode"))
+}
+
+fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
+    let remotes: Vec<String> = output(root, &["remote"], &[0])?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let (configs, push_default) = branch_configs(root)?;
+    let tracking: BTreeSet<String> = output(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)",
+            "refs/remotes",
+        ],
+        &[0],
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    let refs = output(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00",
+            "refs/heads",
+        ],
+        &[0],
+    )?;
+    let fallback = remotes
+        .iter()
+        .find(|remote| *remote == "origin")
+        .or(remotes.first())
+        .cloned();
+    let mut branches = Vec::new();
+    let mut fields = refs.split('\0');
+    while let Some(name) = fields.next() {
+        let name = name.trim_start_matches(['\r', '\n']);
+        if name.is_empty() {
+            break;
+        }
+        let (Some(head), Some(upstream), Some(track)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid_output());
+        };
+        let config = configs.get(name);
+        let upstream_remote = config.and_then(|config| config.remote.clone());
+        let upstream_branch = config
+            .and_then(|config| config.merge.as_deref())
+            .map(|merge| {
+                merge
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(merge)
+                    .to_owned()
+            });
+        let state = match (&upstream_remote, &upstream_branch) {
+            (Some(remote), Some(_)) if remote == "." => TrackingState::Local,
+            (Some(remote), Some(_)) if !remotes.contains(remote) => TrackingState::RemoteMissing,
+            (Some(_), Some(_)) if upstream.is_empty() || track == "gone" => TrackingState::Gone,
+            (Some(_), Some(_)) => TrackingState::Tracking,
+            _ => TrackingState::None,
+        };
+        let upstream = match state {
+            TrackingState::None => None,
+            TrackingState::Tracking | TrackingState::Gone if !upstream.is_empty() => {
+                Some(upstream.to_owned())
+            }
+            _ => Some(format!(
+                "{}/{}",
+                upstream_remote.as_deref().unwrap_or_default(),
+                upstream_branch.as_deref().unwrap_or_default()
+            )),
+        };
+        let (ahead, behind) = counts(track);
+        let push_remote = config.and_then(|config| config.push_remote.clone());
+        let upstream_push = upstream_remote
+            .clone()
+            .filter(|remote| remote != "." && state != TrackingState::None);
+        let (effective_push_remote, push_source) = if let Some(remote) = &push_remote {
+            (Some(remote.clone()), Some(PushSource::Branch))
+        } else if let Some(remote) = &push_default {
+            (Some(remote.clone()), Some(PushSource::Default))
+        } else if let Some(remote) = upstream_push {
+            (Some(remote), Some(PushSource::Upstream))
+        } else if let Some(remote) = &fallback {
+            (Some(remote.clone()), Some(PushSource::Fallback))
+        } else {
+            (None, None)
+        };
+        let wanted = upstream_branch.as_deref().unwrap_or(name);
+        let candidates = remotes
+            .iter()
+            .filter(|remote| tracking.contains(&format!("{remote}/{wanted}")))
+            .cloned()
+            .collect();
+        branches.push(TrackedBranch {
+            name: name.to_owned(),
+            current: head == "*",
+            state,
+            upstream_remote,
+            upstream_branch,
+            upstream,
+            ahead,
+            behind,
+            push_remote,
+            effective_push_remote,
+            push_source,
+            candidates,
+        });
+    }
+    Ok(TrackingOverview {
+        remotes,
+        push_default,
+        branches,
+    })
+}
+
+/// Reads `branch.<name>.{remote,merge,pushRemote}` and `remote.pushDefault`;
+/// the last value of a key wins, as it does for Git.
+fn branch_configs(
+    root: &str,
+) -> Result<(BTreeMap<String, BranchConfig>, Option<String>), CoreError> {
+    let text = output(
+        root,
+        &[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$",
+        ],
+        // Status 1: no key matches.
+        &[0, 1],
+    )?;
+    let mut configs: BTreeMap<String, BranchConfig> = BTreeMap::new();
+    let mut push_default = None;
+    for entry in text.split_terminator('\0') {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        if key == "remote.pushdefault" {
+            push_default = Some(value.to_owned()).filter(|value| !value.is_empty());
+            continue;
+        }
+        let Some(rest) = key.strip_prefix("branch.") else {
+            continue;
+        };
+        let Some((branch, field)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        let config = configs.entry(branch.to_owned()).or_default();
+        let value = Some(value.to_owned()).filter(|value| !value.is_empty());
+        match field {
+            "remote" => config.remote = value,
+            "merge" => config.merge = value,
+            "pushremote" => config.push_remote = value,
+            _ => {}
+        }
+    }
+    Ok((configs, push_default))
+}
+
+/// Parses `ahead 2, behind 1`, `ahead 2`, `behind 1`, `gone` or nothing.
+fn counts(track: &str) -> (u64, u64) {
+    let mut ahead = 0;
+    let mut behind = 0;
+    for part in track.split(", ") {
+        if let Some(count) = part.strip_prefix("ahead ") {
+            ahead = count.parse().unwrap_or(0);
+        } else if let Some(count) = part.strip_prefix("behind ") {
+            behind = count.parse().unwrap_or(0);
+        }
+    }
+    (ahead, behind)
+}
+
+fn output(root: &str, arguments: &[&str], accepted: &[i32]) -> Result<String, CoreError> {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect();
+    let output = super::capture_git_with_options(root, &arguments, None, true)?;
+    if !accepted.contains(&output.exit_code) {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not read Git tracking state",
+        )
+        .with_details(String::from_utf8_lossy(&output.stderr).to_string()));
+    }
+    String::from_utf8(output.stdout).map_err(|_| invalid_output())
+}
+
+fn invalid_output() -> CoreError {
+    CoreError::new(ErrorCode::ParseFailed, "Invalid Git tracking output")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::counts;
+
+    #[test]
+    fn parses_track_counts() {
+        assert_eq!(counts("ahead 2, behind 1"), (2, 1));
+        assert_eq!(counts("behind 7"), (0, 7));
+        assert_eq!(counts("gone"), (0, 0));
+        assert_eq!(counts(""), (0, 0));
+    }
+}

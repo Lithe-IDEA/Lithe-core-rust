@@ -248,6 +248,14 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        GitCommand::TrackingOverview => match git::tracking::command(payload) {
+            Ok(data) => CoreResponse::success(id, data),
+            Err(error) => CoreResponse::failure(id, error),
+        },
+        GitCommand::ConflictVersions => match git::conflict_versions::command(payload) {
+            Ok(data) => CoreResponse::success(id, data),
+            Err(error) => CoreResponse::failure(id, error),
+        },
         GitCommand::Remotes
         | GitCommand::Tags
         | GitCommand::ParseCheckoutMetadata
