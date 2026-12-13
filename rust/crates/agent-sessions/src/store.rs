@@ -531,6 +531,20 @@ pub struct ThreadEntry {
     pub title: Option<(String, ByteRange)>,
 }
 
+/// Most files [`SessionStore::session_files`] answers for one session.
+pub const MAX_SESSION_FILES: usize = 256;
+
+/// One file that records a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFile {
+    /// The file's path, as the agent's session source found it.
+    pub path: String,
+    /// How many other sessions the file records, the session's own subagents
+    /// left out.
+    pub other_sessions: u64,
+}
+
 /// The sessions a [`SessionFilter`] selects, before its order and page, one
 /// row per session: the copy the other fields come from. Parameters: `?1`
 /// agents, `?2` cwd, `?3` active since, `?4` session ID, `?5` the
@@ -1342,6 +1356,40 @@ impl SessionStore {
             )
             .optional()
             .map_err(|error| sql_error("Could not read the agent session cache", error))
+    }
+
+    /// The files of `agent` that record `session_id`, by path, each with how
+    /// many other sessions it records: sessions that are not the session's own
+    /// subagents. At most [`MAX_SESSION_FILES`].
+    pub fn session_files(
+        &self,
+        agent: &str,
+        session_id: &str,
+    ) -> Result<Vec<SessionFile>, CoreError> {
+        check_caller_id("agent", agent)?;
+        const SQL: &str = "
+            SELECT f.path,
+                   (SELECT COUNT(*) FROM sessions o
+                    WHERE o.file_id = f.id AND o.session_id != ?2
+                      AND (o.parent_session_id IS NULL OR o.parent_session_id != ?2))
+            FROM sessions s JOIN files f ON f.id = s.file_id
+            WHERE f.agent = ?1 AND s.session_id = ?2
+            ORDER BY f.path
+            LIMIT ?3";
+        let read = |error| sql_error("Could not read the agent session cache", error);
+        let mut statement = self.connection.prepare_cached(SQL).map_err(read)?;
+        let rows = statement
+            .query_map(
+                params![agent, session_id, MAX_SESSION_FILES as i64],
+                |row| {
+                    Ok(SessionFile {
+                        path: row.get(0)?,
+                        other_sessions: row.get::<_, i64>(1)?.max(0) as u64,
+                    })
+                },
+            )
+            .map_err(read)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(read)
     }
 
     /// The threads the files of `agent` describe for `session_id`, merged per

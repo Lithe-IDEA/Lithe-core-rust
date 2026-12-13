@@ -499,6 +499,7 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.sync` | Read one agent's changed session files through its plugin |
 | `agentSessions.forget` | Drop one agent's cached session records and archive marks |
 | `agentSessions.archive` | Mark one recorded session archived, or clear the mark, in `archived-sessions.json` in the `dataDirectory`; Lithe's own mark, the agent's files are not changed; user requests only |
+| `agentSessions.files` | List the files that record one session, by path, each with `otherSessions`, how many other sessions it records besides the session's own subagents, so a host can tell what moving a file to the trash would take with it |
 | `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity, whether each can be resumed, and the whole list's counts with each directory group's `category` (`root`, `temporary`, `hidden`), or find one by its ID; `archived` (`include`, `hide`, `only`) filters by the archive mark and archived sessions carry `archived: true` |
 | `agentSessions.search` | Search recorded agent session text; with `snippets: true` each hit carries a `snippet` and the UTF-8 byte ranges of its matched words |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |

@@ -4538,6 +4538,13 @@ Lithe list, search and sum them without the CLI running:
   (`agentSessions.tooManyArchived`) and when the file cannot be written
   (`agentSessions.archiveSaveFailed`). A mark stays when the session's file
   goes away and applies again if the session comes back.
+- `agentSessions.files {agent, sessionID}` answers `{files: [{path,
+  otherSessions}]}`: the files that record the session, by path, at most 256,
+  each with how many other sessions it records, the session's own subagents
+  left out. Core never removes an agent's files; a host that deletes a session
+  moves them to the trash itself, and a file with `otherSessions` above 0
+  would take those sessions with it. It refuses like `agentSessions.subagents`
+  (`agentSessions.unknownAgent`, `agentSessions.unknownSession`).
 - `agentSessions.list {agents?, cwd?, cwdUnder?, sessionID?, activeSinceMs?,
   order?, offset, limit, titles, counts?, archived?}` (at most 500; `archived`
   is `include` (the default), `hide` or `only`, and filters the page and its

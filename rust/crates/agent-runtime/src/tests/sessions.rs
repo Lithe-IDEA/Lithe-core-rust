@@ -1145,3 +1145,61 @@ fn archived_sessions_hide_from_the_list_only_when_asked_and_keep_their_files() {
         "archiving never changes the session files"
     );
 }
+
+#[test]
+fn session_files_say_which_other_sessions_share_them() {
+    let harness = Harness::new("session-files", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": path_text(&harness.dir.path().join("cache")),
+            "userHome": path_text(&harness.dir.path().join("home")),
+        }),
+    );
+    write_records(
+        &harness,
+        "shared.jsonl",
+        &[
+            json!({ "type": "session", "id": "a", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "session", "id": "b", "cwd": "/work", "at": 1_000 }),
+        ],
+    );
+    write_records(
+        &harness,
+        "own.jsonl",
+        &[json!({ "type": "session", "id": "c", "cwd": "/work", "at": 3_000 })],
+    );
+    sync(&harness);
+    let files = |session: &str| {
+        harness.run(
+            "agentSessions.files",
+            json!({ "agent": AGENT_KEY, "sessionID": session }),
+        )["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .map(|file| {
+                let path = file["path"].as_str().expect("path");
+                let name = path.rsplit(['/', '\\']).next().unwrap().to_owned();
+                (name, file["otherSessions"].as_u64().expect("count"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files("a"), vec![("shared.jsonl".to_owned(), 1)]);
+    assert_eq!(files("c"), vec![("own.jsonl".to_owned(), 0)]);
+    assert_eq!(
+        harness.refused(
+            "agentSessions.files",
+            json!({ "agent": AGENT_KEY, "sessionID": "missing" })
+        ),
+        "agentSessions.unknownSession"
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.files",
+            json!({ "agent": "nokey", "sessionID": "a" })
+        ),
+        "agentSessions.unknownAgent"
+    );
+}

@@ -272,6 +272,8 @@ pub enum AgentsCommand {
     RecordsForget,
     /// Archives or restores one recorded session (`agentSessions.archive`).
     RecordsArchive,
+    /// Lists the files that record one session (`agentSessions.files`).
+    RecordsFiles,
     /// Lists recorded sessions (`agentSessions.list`).
     RecordsList,
     /// Searches recorded session text (`agentSessions.search`).
@@ -411,6 +413,7 @@ impl AgentsCommand {
             Self::RecordsSync => "agentSessions.sync",
             Self::RecordsForget => "agentSessions.forget",
             Self::RecordsArchive => "agentSessions.archive",
+            Self::RecordsFiles => "agentSessions.files",
             Self::RecordsList => "agentSessions.list",
             Self::RecordsSearch => "agentSessions.search",
             Self::RecordsRead => "agentSessions.read",
@@ -1494,6 +1497,7 @@ impl CoreCommand {
             "agentSessions.sync" => Some(Self::Agents(AgentsCommand::RecordsSync)),
             "agentSessions.forget" => Some(Self::Agents(AgentsCommand::RecordsForget)),
             "agentSessions.archive" => Some(Self::Agents(AgentsCommand::RecordsArchive)),
+            "agentSessions.files" => Some(Self::Agents(AgentsCommand::RecordsFiles)),
             "agentSessions.list" => Some(Self::Agents(AgentsCommand::RecordsList)),
             "agentSessions.search" => Some(Self::Agents(AgentsCommand::RecordsSearch)),
             "agentSessions.read" => Some(Self::Agents(AgentsCommand::RecordsRead)),

@@ -95,6 +95,7 @@ const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 mod archive;
 mod excerpts;
 mod export;
+mod files;
 pub(crate) mod history;
 mod previews;
 mod resume;
