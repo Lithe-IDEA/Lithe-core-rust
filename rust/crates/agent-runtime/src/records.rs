@@ -93,6 +93,25 @@ const RATE_FILE: &str = "rate-limits.json";
 const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 
 mod archive;
+
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum ListArchived {
+    #[default]
+    Include,
+    Hide,
+    Only,
+}
+
+impl Records {
+    fn archive_filter(&self, view: ListArchived, agents: &[String]) -> (ArchiveView, Vec<String>) {
+        match view {
+            ListArchived::Include => (ArchiveView::All, Vec::new()),
+            ListArchived::Hide => (ArchiveView::Hide, self.archived_keys(agents)),
+            ListArchived::Only => (ArchiveView::Only, self.archived_keys(agents)),
+        }
+    }
+}
 mod excerpts;
 mod export;
 mod files;
@@ -436,14 +455,6 @@ impl Records {
             Updated,
             Started,
         }
-        #[derive(Deserialize, Default, Clone, Copy)]
-        #[serde(rename_all = "camelCase")]
-        enum ListArchived {
-            #[default]
-            Include,
-            Hide,
-            Only,
-        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct ListRequest {
@@ -493,6 +504,7 @@ impl Records {
             }
             return Ok(answer);
         };
+        let (archive, archived) = self.archive_filter(request.archived, &agents);
         let filter = SessionFilter {
             cwd: request.cwd,
             cwd_under: request.cwd_under,
@@ -504,15 +516,8 @@ impl Records {
             },
             offset: request.offset,
             limit: request.limit.unwrap_or(100).clamp(1, MAX_SESSIONS_PAGE),
-            archive: match request.archived {
-                ListArchived::Include => ArchiveView::All,
-                ListArchived::Hide => ArchiveView::Hide,
-                ListArchived::Only => ArchiveView::Only,
-            },
-            archived: match request.archived {
-                ListArchived::Include => Vec::new(),
-                ListArchived::Hide | ListArchived::Only => self.archived_keys(&agents),
-            },
+            archive,
+            archived,
             agents,
         };
         let (entries, title_bytes, counts) = {
@@ -645,16 +650,21 @@ impl Records {
             limit: Option<usize>,
             #[serde(default)]
             snippets: bool,
+            #[serde(default)]
+            archived: ListArchived,
         }
         let request: SearchRequest = crate::decode(payload)?;
         let Some(agents) = allowed_agents(runtime, request.agents) else {
             return Ok(json!({ "hits": [] }));
         };
+        let (archive, archived) = self.archive_filter(request.archived, &agents);
         let hits = {
             let reader = self.lock_reader();
             let store = reader.as_ref().ok_or_else(not_configured)?;
             store.search(&SearchQuery {
                 text: request.text.clone(),
+                archive,
+                archived,
                 agents,
                 session_id: request.session_id,
                 limit: request.limit.unwrap_or(50).clamp(1, MAX_SEARCH_HITS),

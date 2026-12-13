@@ -90,6 +90,7 @@ fn search(store: &SessionStore, text: &str, agents: &[&str]) -> Vec<SearchHit> {
             agents: agents.iter().map(|agent| agent.to_string()).collect(),
             session_id: None,
             limit: 100,
+            ..SearchQuery::default()
         })
         .expect("search the sessions")
 }
@@ -259,6 +260,64 @@ fn overlong_lines_are_skipped() {
     assert_eq!(report.bytes_read, size(&path));
     assert_eq!(keys(&fixture.calls()), ["c1"]);
     assert!(fixture.search("word").is_empty());
+    assert!(!verified(&fixture.store, "s1"));
+}
+
+fn verified(store: &SessionStore, session: &str) -> bool {
+    let files = store.session_files(AGENT, session).unwrap();
+    assert!(!files.is_empty());
+    files
+        .iter()
+        .all(|file| store.verify_session_file(AGENT, file, 0).unwrap())
+}
+
+#[test]
+fn preflight_checks_every_chunk_and_agent_even_with_an_unchanged_stamp() {
+    let mut fixture = Fixture::new("preflight");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file("history.jsonl");
+    let files = std::slice::from_ref(&path);
+    let line = text_line(2, &"x".repeat(5000));
+    append(&path, &(session_line("s", "/work", 1) + &line));
+    fixture.sync(files);
+    append(&path, &(text_line(3, "middle") + &line));
+    fixture.sync(files);
+    assert!(verified(&fixture.store, "s"));
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, original.replace("middle", "edited")).unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(!verified(&fixture.store, "s"));
+    fs::write(&path, original).unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(verified(&fixture.store, "s"));
+    sync_as(&mut fixture.store, OTHER_AGENT, files);
+    assert!(!verified(&fixture.store, "s"));
+    fixture.store.remove_agent(OTHER_AGENT).unwrap();
+    append(&path, "partial");
+    fixture.sync(files);
+    assert!(!verified(&fixture.store, "s"));
+}
+
+#[test]
+fn preflight_rejects_a_truncated_list() {
+    let mut fixture = Fixture::new("preflight-limit");
+    let files: Vec<_> = (0..=crate::MAX_SESSION_FILES)
+        .map(|i| {
+            let path = fixture.file(&format!("{i}.jsonl"));
+            append(&path, &session_line("s", "/work", 1));
+            path
+        })
+        .collect();
+    fixture.sync(&files);
+    assert_eq!(
+        fixture.store.session_files(AGENT, "s").unwrap().len(),
+        crate::MAX_SESSION_FILES
+    );
+    assert!(!verified(&fixture.store, "s"));
+    fixture.sync(&files[1..]);
+    assert!(verified(&fixture.store, "s"));
 }
 
 #[test]
@@ -987,6 +1046,7 @@ fn search_finds_chinese_and_english_words() {
             agents: Vec::new(),
             session_id: Some("s2".to_string()),
             limit: 100,
+            ..SearchQuery::default()
         })
         .expect("search the sessions");
     assert_eq!(hits.len(), 1);

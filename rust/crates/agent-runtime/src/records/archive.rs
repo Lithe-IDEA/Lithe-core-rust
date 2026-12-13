@@ -147,6 +147,10 @@ impl ArchivedSessions {
             sessions: self.clone(),
         })
         .map_err(|_| save_failed())?;
+        if bytes.len() as u64 > MAX_ARCHIVE_FILE_BYTES {
+            log_failure("write");
+            return Err(save_failed());
+        }
         replace_file(&directory.join(ARCHIVE_FILE), &bytes, |_| {
             log_failure("cleanup");
         })
@@ -310,6 +314,22 @@ mod tests {
         fs::write(dir.join(ARCHIVE_FILE), b"not json").unwrap();
         assert_eq!(ArchivedSessions::load(dir), ArchivedSessions::default());
         assert!(dir.join(UNREADABLE_ARCHIVE_FILE).is_file());
+    }
+
+    #[test]
+    fn oversized_archive_preserves_the_previous_marks() {
+        let temp = crate::tests::TempDir::new("archive-limit");
+        let mut marks = ArchivedSessions::default();
+        marks.set("p/a", "saved", true, 1);
+        marks.save(temp.path()).unwrap();
+        let saved = marks.clone();
+        for i in 0..35_000 {
+            let id = format!("{i:05}{}", "\"".repeat(MAX_ID_BYTES - 5));
+            assert!(session_id_valid(&id));
+            marks.set("p/a", &id, true, 2);
+        }
+        assert!(marks.save(temp.path()).is_err());
+        assert_eq!(ArchivedSessions::load(temp.path()), saved);
     }
 
     #[test]

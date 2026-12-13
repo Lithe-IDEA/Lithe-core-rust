@@ -499,9 +499,9 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.sync` | Read one agent's changed session files through its plugin |
 | `agentSessions.forget` | Drop one agent's cached session records and archive marks |
 | `agentSessions.archive` | Mark one recorded session archived, or clear the mark, in `archived-sessions.json` in the `dataDirectory`; Lithe's own mark, the agent's files are not changed; user requests only |
-| `agentSessions.files` | List the files that record one session, by path, each with `otherSessions`, how many other sessions it records besides the session's own subagents, so a host can tell what moving a file to the trash would take with it |
+| `agentSessions.files` | User-only trash preflight returning `trashable` and the bounded list of session files with their scan metadata |
 | `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity, whether each can be resumed, and the whole list's counts with each directory group's `category` (`root`, `temporary`, `hidden`), or find one by its ID; `archived` (`include`, `hide`, `only`) filters by the archive mark and archived sessions carry `archived: true` |
-| `agentSessions.search` | Search recorded agent session text; with `snippets: true` each hit carries a `snippet` and the UTF-8 byte ranges of its matched words |
+| `agentSessions.search` | Search recorded agent session text with the same optional `archived` filter as `list` before limiting hits; with `snippets: true` each hit carries a `snippet` and the UTF-8 byte ranges of its matched words |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
 | `agentSessions.page` | Read a bounded whole-line window before or after a recorded byte cursor, growing only for a long source line |
 | `agentSessions.stats` | Sum recorded agent usage with the latest rate limits. Optional `overview` returns totals, breakdown and time series in one snapshot, and with `overview.speeds: true` also the speed ranking; `groupBy: "hour"` returns sparse `{kind: "hour", startMs}` keys aligned to the fixed UTC offset or optional `hourAnchorMs`; groups and splits by the plugin's `account` and `purpose` labels and filters by them, by `cancelled` and by whole working directories (`cwds`); `sessions: {top?}` adds figures per session (nearest-rank p50, p90, p99, mean and max of calls, tokens, cost and duration, and the costliest sessions), `messages: true` the messages per hour or day, and a chosen currency `currency {code, perUSD, atMs}` |
@@ -10084,6 +10084,27 @@ share root, a temporary directory (macOS, Linux and Windows rules, chosen by
 the form of the path) or a hidden folder below a home. Shared cases:
 [`folder-categories-v1.json`](../fixtures/agents/folder-categories-v1.json).
 
+`agentSessions.archive` rejects serialized marks over 16 MiB with
+`agentSessions.archiveSaveFailed` before replacing the previous file.
+
+`agentSessions.files {agent, sessionID}` requires a user request
+(`agentSessions.userActionRequired`) and current read permission. It returns
+`{trashable, files: [{path, otherSessions, size, modifiedMs, generation}]}`
+in path order, at most 256 files. The scan records byte size (uint64), Unix
+milliseconds (int64) and cache generation (int64). Treat metadata as usable
+only when the whole set passes. The legacy count excludes direct children.
+Even with zero other sessions, children sharing a file, another agent at the
+same path, links, incomplete or truncated results, a changed source or parser
+revision, or a mismatch with any scanned chunk prevent approval. Core checks
+current source globs and the opened file identity. It never moves files.
+The host must require true both before prompting and after confirmation,
+compare the entire list and check native file identities immediately before
+moving them. A preflight does not lock paths against later replacement.
+
+`agentSessions.search` accepts `archived` as `include` (default), `hide` or
+`only`, just like `list`. Filtering precedes the hit limit and snippet reads.
+See [session history examples](../fixtures/agents/session-history-v1.json).
+
 `agentSessions.search` with `snippets: true` reads each hit's range through
 `read` and gives `snippet`, from 36 characters before the first matched word to
 120 after it with `…` where cut, or the first 120 characters of the first
@@ -10162,7 +10183,8 @@ or that the backend cannot read gives none and the command does not fail. A
 failed read is logged as `agent.records.excerpts_failed` (plugin, agent,
 purpose, stable reason, number of ranges), as is one of search snippets.
 
-The session cache's layout version is 6. Version 5 added the `account`,
+The session cache's layout version is 7. Version 5 added the `account`,
 `purpose`, `cancelled` and `toolUses` of calls and the daily rows that count
-them, and version 6 the calls' prompt ranges: a cache of another version is
+them. Version 6 added prompt ranges and version 7 adds identity-bound SHA-256
+digests of parsed chunks for the trash preflight. A cache of another version is
 deleted and rebuilt from the session files on the first sync.

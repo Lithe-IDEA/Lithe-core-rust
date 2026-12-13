@@ -63,6 +63,7 @@ fn scan_sessions(params: &Value) -> Value {
         match record["type"].as_str() {
             Some("session") => sessions.push(json!({
                 "sessionID": record["id"],
+                "parentSessionID": record["parent"],
                 "cwd": record["cwd"],
                 "startedAtMs": record["at"],
                 "updatedAtMs": record["at"],
@@ -1146,6 +1147,94 @@ fn archived_sessions_hide_from_the_list_only_when_asked_and_keep_their_files() {
     );
 }
 
+fn history_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../fixtures/agents/session-history-v1.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn archived_search_filters_before_the_hit_limit() {
+    let harness = Harness::new("archive-search", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": harness.dir.path().join("cache"),
+            "userHome": harness.dir.path().join("home"),
+            "dataDirectory": harness.dir.path().join("data")
+        }),
+    );
+    write_records(
+        &harness,
+        "history.jsonl",
+        &[
+            json!({"type":"user", "session":"a", "span":true, "text":"history"}),
+            json!({"type":"user", "session":"b", "span":true, "text":"history"}),
+        ],
+    );
+    sync(&harness);
+    let fixture = history_fixture();
+    harness.run("agentSessions.archive", fixture["archive"].clone());
+    for case in fixture["search"].as_array().unwrap() {
+        let answer = harness.run("agentSessions.search", case["request"].clone());
+        let ids: Vec<_> = answer["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| &hit["sessionID"])
+            .collect();
+        assert_eq!(json!(ids), case["sessionIDs"], "{case}");
+    }
+    assert_eq!(
+        harness.refused(
+            "agentSessions.search",
+            json!({"text":"history", "archived":"invalid"})
+        ),
+        "agents.invalidPayload"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_rejects_a_link_even_when_it_resolves_to_the_original_file() {
+    let harness = Harness::new("preflight-links", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": harness.dir.path().join("cache"),
+            "userHome": harness.dir.path().join("home")
+        }),
+    );
+    let path = write_records(
+        &harness,
+        "own.jsonl",
+        &[json!({"type":"session", "id":"c", "at":1})],
+    );
+    sync(&harness);
+    let check = || {
+        harness.run(
+            "agentSessions.files",
+            history_fixture()["files"]["request"].clone(),
+        )
+    };
+    assert_eq!(check()["trashable"], true);
+    for part in [
+        &*path,
+        path.parent().unwrap(),
+        path.parent().unwrap().parent().unwrap(),
+    ] {
+        let moved = part.with_extension("moved");
+        fs::rename(part, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, part).unwrap();
+        assert_eq!(check()["trashable"], false);
+        fs::remove_file(part).unwrap();
+        fs::rename(moved, part).unwrap();
+    }
+}
+
 #[test]
 fn session_files_say_which_other_sessions_share_them() {
     let harness = Harness::new("session-files", ALL_GRANTS);
@@ -1166,6 +1255,22 @@ fn session_files_say_which_other_sessions_share_them() {
         ],
     );
     write_records(
+        &harness,
+        "family.jsonl",
+        &[
+            json!({"type":"session", "id":"parent", "at":1}),
+            json!({"type":"session", "id":"child", "parent":"parent", "at":2}),
+        ],
+    );
+    write_records(
+        &harness,
+        "punctuation.jsonl",
+        &[
+            json!({"type":"session", "id":"main", "at":1}),
+            json!({"type":"user", "session":"other", "span":true, "text":"..."}),
+        ],
+    );
+    let own = write_records(
         &harness,
         "own.jsonl",
         &[json!({ "type": "session", "id": "c", "cwd": "/work", "at": 3_000 })],
@@ -1188,6 +1293,53 @@ fn session_files_say_which_other_sessions_share_them() {
     };
     assert_eq!(files("a"), vec![("shared.jsonl".to_owned(), 1)]);
     assert_eq!(files("c"), vec![("own.jsonl".to_owned(), 0)]);
+    let fixture = history_fixture();
+    let request = &fixture["files"]["request"];
+    let check = || harness.run("agentSessions.files", request.clone());
+    let previous = trace::replace(trace::Context {
+        op: None,
+        source: Source::Background,
+    });
+    let background = harness.refused("agentSessions.files", request.clone());
+    trace::replace(previous);
+    assert_eq!(background, "agentSessions.userActionRequired");
+    for id in ["parent", "a", "main"] {
+        let answer = harness.run(
+            "agentSessions.files",
+            json!({"agent":AGENT_KEY,"sessionID":id}),
+        );
+        assert_eq!(answer["trashable"], false);
+    }
+    assert_eq!(files("parent"), vec![("family.jsonl".to_owned(), 0)]);
+    let first = check();
+    let metadata = fs::metadata(&own).unwrap();
+    let mut expected = fixture["files"]["response"].clone();
+    let row = &mut expected["files"][0];
+    row["path"] = json!(own);
+    row["size"] = json!(metadata.len());
+    row["modifiedMs"] = json!(metadata
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64);
+    row["generation"] = session_row(&harness, "c")["generation"].clone();
+    assert_eq!(first, expected);
+    assert_eq!(check(), first);
+    let mut excluded = manifest();
+    excluded["agents"][0]["sessionSources"][0]["include"] = json!(["**/*.other"]);
+    configure(&harness, excluded, ALL_GRANTS);
+    assert_eq!(check()["trashable"], false);
+    configure(&harness, manifest(), ALL_GRANTS);
+    let alias = own.with_extension("alias");
+    fs::hard_link(&own, &alias).unwrap();
+    assert_eq!(check()["trashable"], false);
+    fs::remove_file(&alias).unwrap();
+    assert_eq!(check(), first);
+    fs::write(&own, "changed").unwrap();
+    assert_eq!(check()["trashable"], false);
+    fs::remove_file(&own).unwrap();
+    assert_eq!(check()["trashable"], false);
     assert_eq!(
         harness.refused(
             "agentSessions.files",

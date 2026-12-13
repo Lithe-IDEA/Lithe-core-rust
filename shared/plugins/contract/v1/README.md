@@ -4535,21 +4535,23 @@ Lithe list, search and sum them without the CLI running:
   be installed, so a removed agent's session can still be restored), for a session ID that is empty,
   longer than 256 bytes or holds control characters
   (`agentSessions.invalidSession`), beyond 50,000 marks
-  (`agentSessions.tooManyArchived`) and when the file cannot be written
+  (`agentSessions.tooManyArchived`) and when the serialized file exceeds 16 MiB or cannot be written
   (`agentSessions.archiveSaveFailed`). A mark stays when the session's file
   goes away and applies again if the session comes back.
-- `agentSessions.files {agent, sessionID}` answers `{files: [{path,
-  otherSessions}]}`: the files that record the session, by path, at most 256,
-  each with how many other sessions it records, the session's own subagents
-  left out. Core never removes an agent's files; a host that deletes a session
-  moves them to the trash itself, and a file with `otherSessions` above 0
-  would take those sessions with it. It refuses like `agentSessions.subagents`
+- `agentSessions.files {agent, sessionID}` requires a user action
+  (`agentSessions.userActionRequired`). It returns `{trashable, files: [{path,
+  otherSessions, size, modifiedMs, generation}]}` in path order, at most 256.
+  Size is in bytes, modification time in Unix milliseconds. The count excludes
+  direct children. Any sharing (including children or another agent), links,
+  incomplete scans, truncation or changes prevent approval. The host checks
+  the complete list and file identities before and after confirmation and
+  requires `trashable: true` both times. Core never moves the files. It refuses like `agentSessions.subagents`
   (`agentSessions.unknownAgent`, `agentSessions.unknownSession`).
 - `agentSessions.list {agents?, cwd?, cwdUnder?, sessionID?, activeSinceMs?,
   order?, offset, limit, titles, counts?, archived?}` (at most 500; `archived`
   is `include` (the default), `hide` or `only`, and filters the page and its
   counts alike; an archived session carries `archived: true`), `agentSessions.search {text, agents?,
-  sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
+  sessionID?, archived?, limit?}` (same archive filter before the hit limit, at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
   groupBy, splitBy?, utcOffsetSeconds, hourAnchorMs?, models?, providers?,
   accounts?, purposes?, cwds?, failed?, cancelled?, search?, detail?,

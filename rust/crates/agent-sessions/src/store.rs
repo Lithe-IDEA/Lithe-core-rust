@@ -33,8 +33,11 @@ use crate::text;
 /// so it never leaves thread rows behind for file IDs it reuses. Version 5
 /// added each call's account, purpose, cancellation and tool uses, and the
 /// daily usage rows that count them; version 6 the calls' prompt ranges, so
-/// the rebuild asks every parser for them.
-pub const SCHEMA_VERSION: u32 = 6;
+/// the rebuild asks every parser for them. Version 7 binds parsed chunks to
+/// their source file for user-requested trash checks.
+pub const SCHEMA_VERSION: u32 = 7;
+
+mod preflight;
 
 /// Longest identifier, in bytes: agent, session, call, thread and request IDs.
 pub const MAX_ID_BYTES: usize = 256;
@@ -112,6 +115,15 @@ CREATE TABLE files (
     generation INTEGER NOT NULL,
     UNIQUE (agent, path)
 ) STRICT;
+
+CREATE INDEX files_by_path ON files(path);
+CREATE TABLE scanned_chunks (
+    file_id INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    end_offset INTEGER NOT NULL,
+    digest BLOB NOT NULL,
+    PRIMARY KEY (file_id, start)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE sessions (
     file_id INTEGER NOT NULL,
@@ -543,6 +555,18 @@ pub struct SessionFile {
     /// How many other sessions the file records, the session's own subagents
     /// left out.
     pub other_sessions: u64,
+    /// Size in bytes at the last completed scan.
+    pub size: u64,
+    /// Modification time at that scan, in Unix milliseconds.
+    pub modified_ms: i64,
+    /// Cache generation, replaced when the parser restarts the file.
+    pub generation: i64,
+    #[serde(skip)]
+    file_id: i64,
+    #[serde(skip)]
+    parser_version: u32,
+    #[serde(skip)]
+    exclusive_and_complete: bool,
 }
 
 /// The sessions a [`SessionFilter`] selects, before its order and page, one
@@ -593,6 +617,10 @@ pub struct SearchQuery {
     pub agents: Vec<String>,
     /// Only spans of this session.
     pub session_id: Option<String>,
+    /// Archive selection applied before ranking and limiting hits.
+    pub archive: ArchiveView,
+    /// Agent-qualified keys from [`archived_key`].
+    pub archived: Vec<String>,
     /// Hits to return, at most [`MAX_SEARCH_HITS`].
     pub limit: usize,
 }
@@ -1056,6 +1084,8 @@ impl SessionStore {
               AND (json_array_length(?2) = 0
                    OR f.agent IN (SELECT value FROM json_each(?2)))
               AND (?3 IS NULL OR s.session_id = ?3)
+              AND (?6 = 0 OR (f.agent || char(31) || s.session_id IN
+                   (SELECT value FROM json_each(?5))) = (?6 = 2))
             ORDER BY s.at_ms DESC NULLS LAST, f.path, s.range_start
             LIMIT ?4";
         let Some(expression) = text::match_expression(&query.text) else {
@@ -1072,7 +1102,9 @@ impl SessionStore {
                     expression,
                     agents_json(&query.agents)?,
                     query.session_id,
-                    limit
+                    limit,
+                    archived_json(&query.archived)?,
+                    query.archive.code()
                 ],
                 |row| {
                     Ok(SearchHit {
@@ -1213,6 +1245,7 @@ impl SessionStore {
         report.files_read += 1;
 
         let mut reader = File::open(path).map_err(ingest::read_failed)?;
+        let identity = preflight::identity(&reader);
         reader
             .seek(SeekFrom::Start(start))
             .map_err(ingest::read_failed)?;
@@ -1234,6 +1267,8 @@ impl SessionStore {
             let end = offset + bytes.len() as u64;
             let output = validate(output, offset, end)?;
             let fingerprint = ingest::fingerprint(&mut file, end).map_err(ingest::read_failed)?;
+            let digest =
+                identity.map(|id| preflight::digest(id, agent, path_text, generation, bytes));
             let state_json = state_json(output.state.as_ref())?;
             let tx = connection
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1242,6 +1277,15 @@ impl SessionStore {
                 })?;
             check_checkpoint(&tx, file_id, generation, committed_offset, committed_stamp)?;
             write_chunk(&tx, file_id, &output, report).map_err(SyncFailure::Abort)?;
+            if let Some(digest) = digest {
+                tx.execute(
+                    "INSERT INTO scanned_chunks VALUES (?1, ?2, ?3, ?4)",
+                    params![file_id, offset, end, digest.as_slice()],
+                )
+                .map_err(|error| {
+                    SyncFailure::Abort(sql_error("Could not record the scanned chunk", error))
+                })?;
+            }
             update_cursor(
                 &tx,
                 file_id,
@@ -1371,7 +1415,13 @@ impl SessionStore {
             SELECT f.path,
                    (SELECT COUNT(*) FROM sessions o
                     WHERE o.file_id = f.id AND o.session_id != ?2
-                      AND (o.parent_session_id IS NULL OR o.parent_session_id != ?2))
+                      AND (o.parent_session_id IS NULL OR o.parent_session_id != ?2)),
+                   f.stamp_size, COALESCE(f.parser_modified_ms, f.stamp_modified_ms),
+                   f.generation, f.id, f.parser_version,
+                   f.stamp_size IS f.cursor_offset AND f.cursor_offset > 0
+                   AND NOT EXISTS (SELECT 1 FROM sessions o WHERE o.file_id = f.id AND o.session_id != ?2)
+                   AND NOT EXISTS (SELECT 1 FROM files o WHERE o.path = f.path AND o.agent != ?1)
+                   AND COUNT(*) OVER () <= ?3
             FROM sessions s JOIN files f ON f.id = s.file_id
             WHERE f.agent = ?1 AND s.session_id = ?2
             ORDER BY f.path
@@ -1384,7 +1434,15 @@ impl SessionStore {
                 |row| {
                     Ok(SessionFile {
                         path: row.get(0)?,
-                        other_sessions: row.get::<_, i64>(1)?.max(0) as u64,
+                        other_sessions: row.get(1)?,
+                        size: row.get::<_, Option<u64>>(2)?.unwrap_or_default(),
+                        modified_ms: row
+                            .get::<_, Option<i64>>(3)?
+                            .unwrap_or(ingest::UNKNOWN_MODIFIED_MS),
+                        generation: row.get(4)?,
+                        file_id: row.get(5)?,
+                        parser_version: row.get(6)?,
+                        exclusive_and_complete: row.get(7)?,
                     })
                 },
             )
@@ -1663,7 +1721,7 @@ fn clear_file(transaction: &Transaction<'_>, file_id: i64) -> Result<(), CoreErr
             delete.execute([id]).map_err(write)?;
         }
     }
-    for table in ["spans", "calls", "sessions", "threads"] {
+    for table in ["spans", "calls", "sessions", "threads", "scanned_chunks"] {
         transaction
             .execute(
                 &format!("DELETE FROM {table} WHERE file_id = ?1"),
@@ -1880,13 +1938,14 @@ fn write_chunk(
             .prepare_cached("INSERT INTO span_terms (rowid, terms) VALUES (?1, ?2)")
             .map_err(write)?;
         for indexed in &output.spans {
+            // A span without searchable terms still shares ownership of the file.
+            mention
+                .execute(params![file_id, indexed.session_id])
+                .map_err(write)?;
             let indexed_terms = text::index_terms(indexed_prefix(indexed));
             if indexed_terms.is_empty() {
                 continue;
             }
-            mention
-                .execute(params![file_id, indexed.session_id])
-                .map_err(write)?;
             span.execute(params![
                 file_id,
                 indexed.session_id,

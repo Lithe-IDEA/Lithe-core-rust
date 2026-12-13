@@ -18,6 +18,9 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10"
 walkdir = "2"
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 [[bench]]
 name = "daily_overview"
 harness = false
