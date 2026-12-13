@@ -25,7 +25,7 @@ next to the SDK and changes with it, with the same rules and error mapping:
   providers reading only explicitly selected source snapshots.
 - **`litheLogging`**: typed diagnostics, required in every session.
 
-The Java SDK has no VCS provider API; only the Node.js SDK has one. The SDK
+For VCS providers, use Rust or Node.js. The Java SDK
 requires Java 8 or newer and has no runtime dependencies. JSON values are plain
 `Map<String, Object>`, `List<Object>`, `String`, `Long`, `Double`, `Boolean`,
 and `null` (see `Json`).
@@ -135,12 +135,14 @@ backend.view("explorer.draw", (event, context) -> {
 
 ## Getting the SDK
 
-Use the SDK sources from a pinned commit of this repository. The `0.5.0` in
-[`pom.xml`](pom.xml) is the source version; there is no corresponding
-`sdk-java-v0.5.0` release to download. The SDK is not published to a Maven
-repository.
+Download `lithe-plugin-sdk-java-0.5.0.jar` and its `.sha256` file from
+[Java SDK 0.5.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-java-v0.5.0).
+Pin and verify the SHA-256 at build time. Put the JAR on the compile and
+runtime classpaths or shade it into the backend JAR. Include the SDK license.
+The SDK is not published to a Maven repository.
 
-Vendor the SDK in your plugin repository:
+Alternatively, vendor the sources from the release commit
+`8ee6e70eb6200a9906c0f3dff11e36b2bbbec998`.
 
 1. Check out the reviewed **full Core commit SHA**, rather than a moving
    branch such as `main`. Copy the production sources from

@@ -367,6 +367,8 @@ backend.view("explorer.draw", |event, _context| {
 The SDK is released from this repository, tagged `sdk-rust-v<version>`; the
 current release is
 [0.4.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0).
+This release (`8ee6e70e`) includes [build providers](#build-providers),
+[VCS providers](#vcs-providers) and [toolchain discovery](#toolchain-providers).
 The SDK is not published to crates.io. Either way below fetches it at build
 time, never at runtime, and pins its exact contents:
 

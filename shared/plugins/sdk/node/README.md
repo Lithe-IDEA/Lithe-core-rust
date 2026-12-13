@@ -1,5 +1,10 @@
 # Lithe plugin backend SDK for Node.js
 
+> This page follows `main`. [Node.js 0.5.0](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md)
+> ships the code at `f7b93972`, including build and VCS providers. Later APIs
+> such as `backend.onReady`, `backend.locale`, `workspace.importRecentProjects`
+> and `workspace.registerSearchProvider` are absent from that package.
+
 `@lithe/plugin-sdk` is the official way to write a plugin backend in
 JavaScript: the process a plugin starts through a `runtime` launch
 (`{ "kind": "runtime", "tool": "node", … }`). It speaks the LSP base protocol

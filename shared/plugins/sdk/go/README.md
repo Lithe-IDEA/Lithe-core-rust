@@ -24,13 +24,14 @@ next to the SDK and changes with it:
 - **`litheLogging`**: typed diagnostics, required at initialization; see
   [Logging](#logging).
 
-It covers the same protocols as the [Rust SDK](../rust/README.md), and the
-same Core end-to-end scenario checks both. The SDK owns the wire format,
+The Go and [Rust](../rust/README.md) SDKs share a Core backend test scenario.
+The SDK owns the wire format,
 negotiation, cancellation, and error mapping; your code supplies only
 handlers. It uses only the Go standard library, runs every call on a
 goroutine of its own, and needs Go 1.27.4 or newer.
 
-The Go SDK does not implement VCS providers.
+Go v0.1.0 supports [build providers](#build-providers). For VCS providers,
+use Rust or Node.js. For typed toolchain discovery, use Rust.
 
 ## Commands for a packaged build provider
 
@@ -73,8 +74,8 @@ Core retains workspace containment and domain validation. See the
 
 ## What the Lithe desktop serves
 
-The Lithe desktop declares `backend` and `pluginFunctions` (both version 0), so
-the function and host-service protocols below run there. It does not declare
+The Lithe desktop declares `backend` and `pluginFunctions` (version 0) and
+`buildProviders` (versions 0 and 1). It does not declare
 `keymapImportProviders`: a plugin whose manifest requires it is not offered for
 installation there, although the Core end-to-end tests still drive the protocol.
 Which host services a session may call is reported at run time; see
@@ -212,8 +213,8 @@ checksum database serve it, and `go.sum` pins its exact contents:
 go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@v0.1.0
 ```
 
-Until the first tag, name a commit of `main` instead of `v0.1.0`; Go records
-it as a pseudo-version. Fetch the module at build time, never at runtime;
+The module tag is `shared/plugins/sdk/go/v0.1.0` at `8ee6e70e`.
+Fetch the module at build time.
 `go mod vendor` keeps a copy in your repository when your build must not
 reach the network.
 
