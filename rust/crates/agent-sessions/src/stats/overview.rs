@@ -101,8 +101,8 @@ pub struct Overview {
     pub groups: Vec<Summary>,
     /// Sparse hour or local day buckets, split by that dimension.
     pub series: Vec<Summary>,
-    /// The models ranked by median output speed over the same calls, as
-    /// [`rank_speed`] ranks them; empty unless [`OverviewQuery::speeds`].
+    /// Median output speed ranking for the same calls, empty unless
+    /// [`OverviewQuery::speeds`] is enabled.
     pub speeds: Vec<SpeedRank>,
     /// Cache fallback reason for the runtime log; never included in the command response.
     #[serde(skip)]

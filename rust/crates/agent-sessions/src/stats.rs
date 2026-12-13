@@ -566,7 +566,8 @@ pub struct SpeedRank {
 
 /// Ranks models by median speed, fastest first, over calls with at least
 /// [`MIN_RANKED_OUTPUT_TOKENS`] output tokens and a speed.
-pub fn rank_speed<'c>(calls: impl IntoIterator<Item = &'c CallRecord>) -> Vec<SpeedRank> {
+#[cfg(test)]
+pub(super) fn rank_speed<'c>(calls: impl IntoIterator<Item = &'c CallRecord>) -> Vec<SpeedRank> {
     let mut ranker = SpeedRanker::default();
     for call in calls {
         ranker.add(call);
@@ -574,7 +575,7 @@ pub fn rank_speed<'c>(calls: impl IntoIterator<Item = &'c CallRecord>) -> Vec<Sp
     ranker.finish()
 }
 
-/// Adds calls into a [`rank_speed`] ranking one at a time, keeping only each
+/// Collects one call at a time for the median speed ranking, keeping only each
 /// model's speeds, so a large history never has to be in memory at once.
 #[derive(Debug, Default)]
 pub struct SpeedRanker {
