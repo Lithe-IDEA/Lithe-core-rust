@@ -138,6 +138,7 @@ impl Runtime {
             "agentSessions.configure" => self.records.configure(payload),
             "agentSessions.sync" => self.records.sync(self, payload),
             "agentSessions.forget" => self.records.forget(payload),
+            "agentSessions.archive" => self.records.archive(payload),
             "agentSessions.list" => self.records.list(self, payload),
             "agentSessions.search" => self.records.search(self, payload),
             "agentSessions.read" => self.records.read(self, payload),

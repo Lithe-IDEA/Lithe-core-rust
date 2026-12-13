@@ -4522,9 +4522,26 @@ Lithe list, search and sum them without the CLI running:
   changed since the last sync and answers the counts, `truncatedSources` and
   `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
   longer than 16 MiB is skipped. `agentSessions.forget {pluginID, agentID}`
-  drops the agent's records and answers `{files}`.
+  drops the agent's records and its archive marks and answers `{files}`.
+- `agentSessions.archive {agent, sessionID, archived}` marks one recorded
+  session archived (`true`) or clears the mark (`false`) and answers `{}`;
+  setting a mark that is already set changes nothing. The mark is Lithe's own: Core keeps it in
+  `archived-sessions.json` in the `dataDirectory` (owner-only; a file it
+  cannot read is kept as `archived-sessions.unreadable.json`) and never
+  changes the agent's session files. Only a request the user started is
+  accepted (`agentSessions.userActionRequired`); it refuses without a
+  `dataDirectory` (`agentSessions.noDataDirectory`), for an `agent` that is
+  not `<pluginID>/<agentID>` (`agentSessions.unknownAgent`; the agent need not
+  be installed, so a removed agent's session can still be restored), for a session ID that is empty,
+  longer than 256 bytes or holds control characters
+  (`agentSessions.invalidSession`), beyond 50,000 marks
+  (`agentSessions.tooManyArchived`) and when the file cannot be written
+  (`agentSessions.archiveSaveFailed`). A mark stays when the session's file
+  goes away and applies again if the session comes back.
 - `agentSessions.list {agents?, cwd?, cwdUnder?, sessionID?, activeSinceMs?,
-  order?, offset, limit, titles, counts?}` (at most 500), `agentSessions.search {text, agents?,
+  order?, offset, limit, titles, counts?, archived?}` (at most 500; `archived`
+  is `include` (the default), `hide` or `only`, and filters the page and its
+  counts alike; an archived session carries `archived: true`), `agentSessions.search {text, agents?,
   sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
   groupBy, splitBy?, utcOffsetSeconds, hourAnchorMs?, models?, providers?,

@@ -478,6 +478,33 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "agent.records.archive_changed",
+        channel: "agent",
+        level: LogLevel::Info,
+        message: "Agent session archived or restored",
+        fields: &[
+            FieldMetadata { name: "agent", field_type: FieldType::Id, required: true, description: "Agent ID the plugin declares", reason: None },
+            FieldMetadata { name: "archived", field_type: FieldType::Bool, required: true, description: "True when the session was archived, false when it was restored", reason: None },
+            FieldMetadata { name: "plugin", field_type: FieldType::Id, required: true, description: "Validated plugin identity that declares the agent", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
+        id: "agent.records.archive_failed",
+        channel: "agent",
+        level: LogLevel::Warn,
+        message: "The archived agent sessions file could not be read or written",
+        fields: &[
+            FieldMetadata { name: "error", field_type: FieldType::Error, required: true, description: "Fixed failure text; never a path or file content", reason: None },
+            FieldMetadata { name: "stage", field_type: FieldType::Token, required: true, description: "Step that failed: read, write (the new file and putting it in place), cleanup (removing the new file after a failed write, which leaves it behind) or setAside (moving an unreadable file aside)", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
         id: "agent.records.excerpts_failed",
         channel: "agent",
         level: LogLevel::Warn,

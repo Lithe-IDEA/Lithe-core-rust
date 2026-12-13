@@ -307,6 +307,50 @@
       "owner": "lithe-core"
     },
     {
+      "id": "agent.records.archive_changed",
+      "channel": "agent",
+      "level": "info",
+      "message": "Agent session archived or restored",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "archived": {
+          "type": "bool",
+          "required": true,
+          "description": "True when the session was archived, false when it was restored"
+        }
+      },
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.records.archive_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "The archived agent sessions file could not be read or written",
+      "fields": {
+        "stage": {
+          "type": "token",
+          "required": true,
+          "description": "Step that failed: read, write (the new file and putting it in place), cleanup (removing the new file after a failed write, which leaves it behind) or setAside (moving an unreadable file aside)"
+        },
+        "error": {
+          "type": "error",
+          "required": true,
+          "description": "Fixed failure text; never a path or file content"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
       "id": "agent.records.inspected",
       "channel": "agent",
       "level": "info",

@@ -1037,3 +1037,111 @@ fn calls_carry_prompt_previews_and_where_to_page_to_them() {
     assert_eq!(fields["ranges"], 1);
     assert!(!format!("{logs:?}").contains("Fix the"));
 }
+
+#[test]
+fn archived_sessions_hide_from_the_list_only_when_asked_and_keep_their_files() {
+    let harness = Harness::new("archive", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let configure_records = |data: bool| {
+        let mut payload = json!({
+            "cacheDirectory": path_text(&harness.dir.path().join("cache")),
+            "userHome": path_text(&harness.dir.path().join("home")),
+        });
+        if data {
+            payload["dataDirectory"] = json!(path_text(&harness.dir.path().join("data")));
+        }
+        harness.run("agentSessions.configure", payload);
+    };
+    configure_records(false);
+    write_records(
+        &harness,
+        "s.jsonl",
+        &[
+            json!({ "type": "session", "id": "a", "cwd": "/work/project", "at": 3_000 }),
+            json!({ "type": "session", "id": "b", "cwd": "/work/project", "at": 2_000 }),
+            json!({ "type": "session", "id": "c", "cwd": "/work/other", "at": 1_000 }),
+        ],
+    );
+    let sessions = harness.dir.path().join("home").join(".sample");
+    let before = snapshot(&sessions);
+    sync(&harness);
+    let archive = |session: &str, archived: bool| json!({ "agent": AGENT_KEY, "sessionID": session, "archived": archived });
+    assert_eq!(
+        harness.refused("agentSessions.archive", archive("b", true)),
+        "agentSessions.noDataDirectory"
+    );
+
+    configure_records(true);
+    let previous = trace::replace(trace::Context {
+        op: None,
+        source: Source::Background,
+    });
+    let background = harness.refused("agentSessions.archive", archive("b", true));
+    trace::replace(previous);
+    assert_eq!(background, "agentSessions.userActionRequired");
+    harness.run("agentSessions.archive", archive("b", true));
+    harness.run("agentSessions.archive", archive("b", true));
+    let listed = |archived: Option<&str>| {
+        let mut payload = json!({ "counts": true });
+        if let Some(archived) = archived {
+            payload["archived"] = json!(archived);
+        }
+        let answer = harness.run("agentSessions.list", payload);
+        let ids: Vec<(String, bool)> = answer["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .map(|session| {
+                (
+                    session["sessionID"].as_str().unwrap().to_owned(),
+                    session["archived"] == json!(true),
+                )
+            })
+            .collect();
+        (ids, answer["total"].clone())
+    };
+    let row = |id: &str, archived: bool| (id.to_owned(), archived);
+    assert_eq!(
+        listed(None),
+        (
+            vec![row("a", false), row("b", true), row("c", false)],
+            json!(3)
+        )
+    );
+    assert_eq!(
+        listed(Some("hide")),
+        (vec![row("a", false), row("c", false)], json!(2))
+    );
+    assert_eq!(listed(Some("only")), (vec![row("b", true)], json!(1)));
+
+    // The mark is user data: it outlives the cache and a new configure.
+    configure_records(true);
+    assert_eq!(listed(Some("only")), (vec![row("b", true)], json!(1)));
+
+    harness.run("agentSessions.archive", archive("b", false));
+    assert_eq!(listed(Some("only")), (vec![], json!(0)));
+    harness.run("agentSessions.archive", archive("c", true));
+    harness.run(
+        "agentSessions.forget",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    sync(&harness);
+    assert_eq!(listed(Some("only")), (vec![], json!(0)));
+
+    assert_eq!(
+        harness.refused(
+            "agentSessions.archive",
+            json!({ "agent": "nokey", "sessionID": "a", "archived": true })
+        ),
+        "agentSessions.unknownAgent"
+    );
+    assert_eq!(
+        harness.refused("agentSessions.archive", archive("", true)),
+        "agentSessions.invalidSession"
+    );
+    assert_eq!(
+        snapshot(&sessions),
+        before,
+        "archiving never changes the session files"
+    );
+}

@@ -32,8 +32,8 @@ use lithe_agent_sessions::stats::{
     call_speed, model_name, CallSelector, GroupBy, Overview, OverviewQuery, SpeedRanker, Summarizer,
 };
 use lithe_agent_sessions::{
-    discover, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery, SessionEntry,
-    SessionFilter, SessionOrder, SessionParser, SessionSource, SessionStore,
+    discover, ArchiveView, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery,
+    SessionEntry, SessionFilter, SessionOrder, SessionParser, SessionSource, SessionStore,
     MAX_FILTER_DIRECTORIES, MAX_READ_BYTES, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
 };
 use lithe_lsp_engine::agent_host::AgentHostFailure;
@@ -92,6 +92,7 @@ const RATE_FILE: &str = "rate-limits.json";
 
 const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 
+mod archive;
 mod excerpts;
 mod export;
 pub(crate) mod history;
@@ -411,6 +412,7 @@ impl Records {
             self.save_rate_file();
         }
         self.forget_history(&key);
+        self.forget_archived(&key);
         log(
             "agent.records.removed",
             [
@@ -432,6 +434,14 @@ impl Records {
             #[default]
             Updated,
             Started,
+        }
+        #[derive(Deserialize, Default, Clone, Copy)]
+        #[serde(rename_all = "camelCase")]
+        enum ListArchived {
+            #[default]
+            Include,
+            Hide,
+            Only,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -456,6 +466,8 @@ impl Records {
             titles: bool,
             #[serde(default)]
             counts: bool,
+            #[serde(default)]
+            archived: ListArchived,
         }
         let request: ListRequest = crate::decode(payload)?;
         if request.cwd_under.len() > MAX_FILTER_DIRECTORIES
@@ -481,7 +493,6 @@ impl Records {
             return Ok(answer);
         };
         let filter = SessionFilter {
-            agents,
             cwd: request.cwd,
             cwd_under: request.cwd_under,
             active_since_ms: request.active_since_ms,
@@ -492,6 +503,16 @@ impl Records {
             },
             offset: request.offset,
             limit: request.limit.unwrap_or(100).clamp(1, MAX_SESSIONS_PAGE),
+            archive: match request.archived {
+                ListArchived::Include => ArchiveView::All,
+                ListArchived::Hide => ArchiveView::Hide,
+                ListArchived::Only => ArchiveView::Only,
+            },
+            archived: match request.archived {
+                ListArchived::Include => Vec::new(),
+                ListArchived::Hide | ListArchived::Only => self.archived_keys(&agents),
+            },
+            agents,
         };
         let (entries, title_bytes, counts) = {
             let reader = self.lock_reader();
@@ -585,6 +606,9 @@ impl Records {
                 value["resumable"] = json!(agent
                     .as_ref()
                     .is_some_and(|agent| resume::resumable(agent, &entry.session_id)));
+                if self.is_archived(&entry.agent, &entry.session_id) {
+                    value["archived"] = json!(true);
+                }
                 value
             })
             .collect();

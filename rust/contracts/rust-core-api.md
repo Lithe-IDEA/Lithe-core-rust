@@ -497,8 +497,9 @@ or removing a command fails until the table changes in the same commit.
 | `agents.projection` | Read a bounded conversation view or apply a loaded history page |
 | `agentSessions.configure` | Open the agent session record cache, and with `dataDirectory` the user's usage settings and rate-limit history in the platform's application data |
 | `agentSessions.sync` | Read one agent's changed session files through its plugin |
-| `agentSessions.forget` | Drop one agent's cached session records |
-| `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity, whether each can be resumed, and the whole list's counts with each directory group's `category` (`root`, `temporary`, `hidden`), or find one by its ID |
+| `agentSessions.forget` | Drop one agent's cached session records and archive marks |
+| `agentSessions.archive` | Mark one recorded session archived, or clear the mark, in `archived-sessions.json` in the `dataDirectory`; Lithe's own mark, the agent's files are not changed; user requests only |
+| `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity, whether each can be resumed, and the whole list's counts with each directory group's `category` (`root`, `temporary`, `hidden`), or find one by its ID; `archived` (`include`, `hide`, `only`) filters by the archive mark and archived sessions carry `archived: true` |
 | `agentSessions.search` | Search recorded agent session text; with `snippets: true` each hit carries a `snippet` and the UTF-8 byte ranges of its matched words |
 | `agentSessions.read` | Read one recorded range as messages and where the next page starts |
 | `agentSessions.page` | Read a bounded whole-line window before or after a recorded byte cursor, growing only for a long source line |
@@ -10066,7 +10067,8 @@ answers `{changed: true}`. Missing, unknown or invalid labels and
 out-of-range values refuse with `agentSessions.invalidExport`. Every
 `agentSessions` command that takes an `agent` key refuses one that is
 malformed or names no declared agent with `agentSessions.unknownAgent` and
-`entry_not_found`.
+`entry_not_found`; `agentSessions.archive` refuses only a malformed key, so a
+session of a removed agent can still be restored.
 
 `agentSessions.subagents` takes `{agent, sessionID}` and answers `{subagents,
 subagentsTruncated}`: the threads the backend's `scan` described in `threads`

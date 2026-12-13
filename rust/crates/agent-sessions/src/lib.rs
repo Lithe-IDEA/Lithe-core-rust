@@ -50,11 +50,12 @@ pub use model::{
     ThreadMeta, Tokens,
 };
 pub use store::{
-    database_file_name, CallEntry, CallFilter, FileFailure, SearchHit, SearchQuery, SessionCounts,
-    SessionEntry, SessionFilter, SessionGroup, SessionOrder, SessionStore, SyncReport, ThreadEntry,
-    MAX_FILTER_DIRECTORIES, MAX_ID_BYTES, MAX_INDEXED_SPAN_BYTES, MAX_LABEL_BYTES, MAX_READ_BYTES,
-    MAX_RECORDS_PER_CHUNK, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE, MAX_SESSION_GROUPS, MAX_STATE_BYTES,
-    MAX_TOOL_USES, SCHEMA_VERSION,
+    archived_key, database_file_name, ArchiveView, CallEntry, CallFilter, FileFailure, SearchHit,
+    SearchQuery, SessionCounts, SessionEntry, SessionFilter, SessionGroup, SessionOrder,
+    SessionStore, SyncReport, ThreadEntry, MAX_FILTER_DIRECTORIES, MAX_ID_BYTES,
+    MAX_INDEXED_SPAN_BYTES, MAX_LABEL_BYTES, MAX_READ_BYTES, MAX_RECORDS_PER_CHUNK,
+    MAX_SEARCH_HITS, MAX_SESSIONS_PAGE, MAX_SESSION_GROUPS, MAX_STATE_BYTES, MAX_TOOL_USES,
+    SCHEMA_VERSION,
 };
 pub use text::{
     preview, snippet, Snippet, PREVIEW_CHARS, SNIPPET_AFTER_CHARS, SNIPPET_BEFORE_CHARS,

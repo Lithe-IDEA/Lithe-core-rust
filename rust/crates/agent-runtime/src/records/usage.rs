@@ -19,6 +19,7 @@
 //! Prices and alerts stay when an agent's records are forgotten, so they are
 //! back when its plugin is installed again.
 
+use super::archive::ArchivedSessions;
 use super::history::{Noted, RateHistory};
 use super::{log, now_ms, refusal, split_record_key, RateSnapshot, Records};
 use crate::catalog::CatalogAgent;
@@ -183,6 +184,8 @@ pub(super) struct UsageState {
     directory: Option<PathBuf>,
     settings: Settings,
     history: RateHistory,
+    /// The sessions the user archived, kept in the same directory.
+    pub(super) archived: ArchivedSessions,
 }
 
 fn model_valid(model: &str) -> bool {
@@ -346,6 +349,7 @@ impl UsageState {
             directory: Some(directory.to_path_buf()),
             settings,
             history,
+            archived: ArchivedSessions::load(directory),
         })
     }
 
