@@ -61,6 +61,7 @@ mod reference_tree;
 mod references;
 mod remote_history;
 mod remote_process;
+mod remotes;
 mod repository;
 mod repository_colors;
 mod requests;

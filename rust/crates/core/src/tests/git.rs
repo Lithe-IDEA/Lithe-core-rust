@@ -2900,6 +2900,79 @@ fn git_write_cherry_picks_reverts_and_resets_a_revision() {
 }
 
 #[test]
+fn git_write_adds_renames_repoints_and_removes_remotes() {
+    let root = temporary_root("git-remotes");
+    fs::create_dir_all(&root).expect("temporary repository should be creatable");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .expect("git should be available")
+        .success());
+    let call = |command: &str, payload: Value| -> Value {
+        let mut payload = payload;
+        payload["root"] = Value::from(root.to_string_lossy().into_owned());
+        let request = serde_json::json!({"id": command, "command": command, "payload": payload});
+        serde_json::from_str(&execute_json(
+            &serde_json::to_string(&request).expect("request should encode"),
+        ))
+        .expect("response should be JSON")
+    };
+    let write = |operation: &str, payload: Value| {
+        let mut payload = payload;
+        payload["operation"] = Value::from(operation);
+        call("git.write", payload)
+    };
+    let remotes = || call("git.remotes", serde_json::json!({}))["data"]["remotes"].clone();
+
+    let added = write(
+        "addRemote",
+        serde_json::json!({"name": "upstream", "url": "https://example.com/a.git"}),
+    );
+    assert_eq!(added["data"]["exitCode"], 0, "{added}");
+    assert_eq!(
+        remotes(),
+        serde_json::json!([{"name": "upstream", "url": "https://example.com/a.git"}])
+    );
+
+    // Git refuses a second remote of the same name; the refusal is its exit code.
+    let duplicate = write(
+        "addRemote",
+        serde_json::json!({"name": "upstream", "url": "https://example.com/b.git"}),
+    );
+    assert_ne!(duplicate["data"]["exitCode"], 0, "{duplicate}");
+
+    let renamed = write(
+        "renameRemote",
+        serde_json::json!({"remote": "upstream", "name": "mirror"}),
+    );
+    assert_eq!(renamed["data"]["exitCode"], 0, "{renamed}");
+    let repointed = write(
+        "setRemoteUrl",
+        serde_json::json!({"remote": "mirror", "url": "git@example.com:b.git"}),
+    );
+    assert_eq!(repointed["data"]["exitCode"], 0, "{repointed}");
+    assert_eq!(
+        remotes(),
+        serde_json::json!([{"name": "mirror", "url": "git@example.com:b.git"}])
+    );
+
+    // A URL that reads as an option never reaches Git.
+    let option = write(
+        "setRemoteUrl",
+        serde_json::json!({"remote": "mirror", "url": "--upload-pack=touch"}),
+    );
+    assert_eq!(option["ok"], false, "{option}");
+    assert_eq!(option["error"]["code"], "invalid_request");
+
+    let removed = write("removeRemote", serde_json::json!({"remote": "mirror"}));
+    assert_eq!(removed["data"]["exitCode"], 0, "{removed}");
+    assert_eq!(remotes(), serde_json::json!([]));
+
+    fs::remove_dir_all(root).expect("temporary repository should be removable");
+}
+
+#[test]
 fn git_write_creates_deletes_and_records_tags() {
     let root = temporary_root("git-tags");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");
