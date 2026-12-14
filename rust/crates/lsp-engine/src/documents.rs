@@ -366,6 +366,7 @@ fn is_stale_sensitive_method(method: &str) -> bool {
     matches!(
         method,
         "textDocument/completion"
+            | "completionItem/resolve"
             | "textDocument/hover"
             | "textDocument/signatureHelp"
             | "textDocument/codeAction"

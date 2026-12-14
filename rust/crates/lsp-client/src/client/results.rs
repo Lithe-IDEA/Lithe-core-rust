@@ -2,18 +2,17 @@
 
 use super::*;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 pub(crate) fn lsp_feature_result_for_method(
     method: Option<&str>,
     result: Option<&Value>,
-    open_documents: &BTreeMap<String, LspClientDocument>,
+    state: &LspClientState,
 ) -> Option<Value> {
     let result = result?;
     match method {
         Some("textDocument/completion") => Some(json!({
-            "items": parse_completion_items(result),
+            "items": parse_completion_items(result, state.server_capabilities.iter().any(|s| s == "completionResolve")),
             "isIncomplete": result.get("isIncomplete").and_then(Value::as_bool).unwrap_or(false)
         })),
         Some("completionItem/resolve") => parse_completion_item(result).map(|item| {
@@ -61,9 +60,9 @@ pub(crate) fn lsp_feature_result_for_method(
             "lenses": parse_code_lenses(result)
         })),
         Some("textDocument/codeAction") => Some(json!({
-            "actions": parse_code_actions(result, open_documents)
+            "actions": parse_code_actions(result, state)
         })),
-        Some("codeAction/resolve") => parse_code_action(result, open_documents).map(|action| {
+        Some("codeAction/resolve") => parse_code_action(result, state, false).map(|action| {
             json!({
                 "action": action
             })
@@ -88,14 +87,28 @@ pub(crate) fn lsp_feature_result_for_method(
     }
 }
 
-fn parse_completion_items(result: &Value) -> Vec<Value> {
+fn parse_completion_items(result: &Value, resolve: bool) -> Vec<Value> {
     let values = result
         .as_array()
         .or_else(|| result.get("items").and_then(Value::as_array));
     let Some(values) = values else {
         return Vec::new();
     };
-    values.iter().filter_map(parse_completion_item).collect()
+    values
+        .iter()
+        .filter_map(|item| {
+            let mut mapped = parse_completion_item(item)?;
+            // Preserve wire positions and opaque server fields; the normalized edit
+            // uses utf16Column, which is not a valid LSP Position on the way back.
+            if resolve
+                && mapped.get("data").is_some()
+                && mapped.get("additionalTextEdits").is_none()
+            {
+                mapped["resolvePayload"] = item.clone();
+            }
+            Some(mapped)
+        })
+        .collect()
 }
 
 fn parse_completion_item(item: &Value) -> Option<Value> {
@@ -873,16 +886,17 @@ fn parse_locations(result: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn parse_code_actions(
-    result: &Value,
-    open_documents: &BTreeMap<String, LspClientDocument>,
-) -> Vec<Value> {
+fn parse_code_actions(result: &Value, state: &LspClientState) -> Vec<Value> {
     let Some(values) = result.as_array() else {
         return Vec::new();
     };
+    let may_resolve = state
+        .server_capabilities
+        .iter()
+        .any(|s| s == "codeActionResolve");
     let mut actions: Vec<Value> = values
         .iter()
-        .filter_map(|action| parse_code_action(action, open_documents))
+        .filter_map(|action| parse_code_action(action, state, may_resolve))
         .collect();
     actions.sort_by_key(|action| {
         let preferred = action
@@ -916,10 +930,7 @@ fn code_action_group(kind: Option<&str>) -> &'static str {
     }
 }
 
-fn parse_code_action(
-    action: &Value,
-    open_documents: &BTreeMap<String, LspClientDocument>,
-) -> Option<Value> {
+fn parse_code_action(action: &Value, state: &LspClientState, may_resolve: bool) -> Option<Value> {
     if action.get("disabled").is_some_and(|value| !value.is_null()) {
         return None;
     }
@@ -946,12 +957,29 @@ fn parse_code_action(
     } else {
         action.get("command").and_then(parse_lsp_command)
     };
+    if action.get("command").is_some_and(|value| !value.is_null()) {
+        let name = command.as_ref()?.get("command")?.as_str()?;
+        if !state
+            .command_providers
+            .values()
+            .any(|commands| commands.contains(name))
+        {
+            return None;
+        }
+    }
     // A code action must be applied as a unit. Never expose only the supported
     // subset of a malformed or partly unsupported WorkspaceEdit.
     let edit = match action.get("edit").filter(|edit| !edit.is_null()) {
-        Some(edit) => Some(WorkspaceEdit::parse(edit, open_documents).ok()?),
+        Some(edit) => Some(WorkspaceEdit::parse(edit, &state.open_documents).ok()?),
         None => None,
     };
+    let edit = edit.filter(|edit| !edit.is_empty());
+    if edit.is_none()
+        && command.is_none()
+        && !(may_resolve && action.get("data").is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
     Some(json!({
         "title": title,
         "kind": kind,
@@ -1074,7 +1102,7 @@ mod highlight_tests {
                 entry(json!(3)),
                 entry(json!(9))
             ])),
-            &BTreeMap::new(),
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(result["truncated"], false);
@@ -1088,7 +1116,7 @@ mod highlight_tests {
             let value = lsp_feature_result_for_method(
                 Some("textDocument/documentHighlight"),
                 Some(&json!(entries)),
-                &BTreeMap::new(),
+                &Default::default(),
             )
             .unwrap();
             assert_eq!(value["ranges"].as_array().unwrap().len(), 4096);

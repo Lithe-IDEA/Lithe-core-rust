@@ -390,6 +390,15 @@ pub fn client_apply_server_message_for_plugin(
                 state.server_capabilities = feature_names_from_capabilities(
                     result.get("capabilities").unwrap_or(&Value::Null),
                 );
+                for (key, method) in [
+                    ("codeActionProvider", "textDocument/codeAction"),
+                    ("executeCommandProvider", "workspace/executeCommand"),
+                ] {
+                    let options = &result["capabilities"][key];
+                    if options.is_object() || options == &Value::Bool(true) {
+                        register_action_provider(&mut state, method, "", options);
+                    }
+                }
                 if plugin_owned
                     && crate::plugin_logging::negotiated(
                         result.get("capabilities").unwrap_or(&Value::Null),
@@ -565,6 +574,8 @@ pub fn client_apply_server_message_for_plugin(
             state.shutdown_requested = false;
             state.server_capabilities.clear();
             state.semantic_token_providers.clear();
+            state.code_action_providers.clear();
+            state.command_providers.clear();
             state.completion_providers.clear();
             state.signature_help_providers.clear();
             state.inlay_hint_providers.clear();
@@ -583,11 +594,7 @@ pub fn client_apply_server_message_for_plugin(
                 message.get("result"),
             )
         } else {
-            lsp_feature_result_for_method(
-                pending.as_deref(),
-                message.get("result"),
-                &state.open_documents,
-            )
+            lsp_feature_result_for_method(pending.as_deref(), message.get("result"), &state)
         };
         events.push(LspClientEvent {
             kind: if message.get("error").is_some() {

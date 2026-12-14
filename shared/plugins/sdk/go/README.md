@@ -1,5 +1,7 @@
 # Lithe plugin backend SDK for Go
 
+[Optional tool downloads](../../contract/v1/README.md#optional-tool-downloads) are declared in `plugin.json`, not an SDK call. Use distinct IDs and archive digests for distributions reporting the same version on the same platform. Do not download these archives or include them in the server resolver response.
+
 The Go module `github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go`,
 package `lithe`, is the official way to write a
 [plugin backend](../../contract/v1/README.md#plugin-backend) in Go: the one

@@ -57,6 +57,10 @@ pub(super) struct WorkspaceEdit {
 }
 
 impl WorkspaceEdit {
+    pub(super) fn is_empty(&self) -> bool {
+        self.edit_count == 0
+    }
+
     pub(super) fn parse(
         edit: &Value,
         open_documents: &BTreeMap<String, LspClientDocument>,

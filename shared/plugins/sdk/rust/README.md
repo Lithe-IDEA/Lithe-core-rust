@@ -1,5 +1,7 @@
 # Lithe plugin backend SDK for Rust
 
+[Optional tool downloads](../../contract/v1/README.md#optional-tool-downloads) are declared in `plugin.json`, not an SDK call. Use distinct IDs and archive digests for distributions reporting the same version on the same platform. Do not download these archives or include them in the server resolver response.
+
 `lithe-plugin-sdk` is the official way to write a
 [plugin backend](../../contract/v1/README.md#plugin-backend) in Rust: the one
 long-lived process a plugin declares under `backend` in `plugin.json`, which
