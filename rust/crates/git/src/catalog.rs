@@ -55,9 +55,16 @@ pub fn command(operation: &str, payload: Value) -> Result<Value, CoreError> {
                     remotes.insert(name.to_owned(), url.to_owned());
                 }
             }
-            Ok(
-                json!({"remotes": remotes.into_iter().map(|(name,url)| json!({"name": name,"url": url})).collect::<Vec<_>>()}),
-            )
+            let mut configured = super::remote_urls::remote_urls(&root)?;
+            let remotes = remotes
+                .into_iter()
+                .map(|(name, url)| {
+                    let raw = configured.remove(&name).unwrap_or_default();
+                    json!({"name": name, "url": url, "urls": raw.urls,
+                        "pushUrls": raw.push_urls, "editable": raw.editable})
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({ "remotes": remotes }))
         }
         "tags" => {
             let output = git_output(&root, &[

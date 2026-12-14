@@ -953,7 +953,8 @@ or removing a command fails until the table changes in the same commit.
 | `remote.runningPrograms` | List the processes and terminals a connection's host session still runs |
 | `remote.endPrograms` | End every process and terminal a connection's host session runs, or the listed ones |
 | `git.historyRewritePreview` | Review undo, message edit, squash, or drop with complete messages, eligibility, and an immutable checkout expectation |
-| `git.remotes` | Return configured fetch remote names and URLs |
+| `git.remotes` | Return configured fetch remote names and URLs, with every raw fetch and push URL |
+| `git.testRemote` | Ask a remote URL for its branches to test the connection |
 | `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
 | `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
@@ -1898,8 +1899,8 @@ An unborn HEAD gives an empty list. See the shared fixtures for
 `fetch`, `pull`, `push`, `pushUpdate`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
 `stashApply`, `stashPop`, `stashDrop`, `deleteRemoteBranch`, `operationContinue`,
 `operationAbort`, `operationSkip`, `createTag`, `deleteTag`, `addRemote`, `renameRemote`, `removeRemote`,
-`setRemoteUrl`, `setPushRemote`, and `setPushDefault`. Optional fields are `paths`, `reference`, `referenceKind`,
-`gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `destination`, `mode`,
+`setRemoteUrl`, `setRemoteUrls`, `setPushRemote`, and `setPushDefault`. Optional fields are `paths`, `reference`, `referenceKind`,
+`gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `urls`, `pushUrls`, `destination`, `mode`,
 `includeUntracked`, `checkout`, `amend`, `author`, `signOff`, `force`, `pushTags`, `expectedPush`, `autoStash`,
 `worktreeMode`, `noCheckout`, `expectedBranch`, `expectedState`, `keepLocalCommits`, and `renameSources`.
 The four history actions require the reviewed `expectedState` described below.
@@ -1922,6 +1923,16 @@ mutation if another configured remote has tracking refs beneath the old name.
 Later entries retain their order and all `pushurl` values remain intact. A first URL
 from an include or another configuration scope returns `invalid_request` without
 editing that file. See the [remote write fixture](../fixtures/git/remote-write-v1.json).
+`setRemoteUrls` takes the `remote`, its nonempty ordered fetch `urls` and its ordered
+`pushUrls`, and makes them the only raw `remote.<name>.url` and `remote.<name>.pushurl`
+values in the repository configuration; an empty `pushUrls` removes every push URL, so
+pushes go to the fetch URLs again. Each URL follows the `addRemote` rule, a list holds at
+most 32 URLs and none twice, and the remote must be configured; otherwise the request
+fails with `invalid_request` before Git runs. When any `url` or `pushurl` entry of the
+remote comes from an include, another scope or a key without a value, the remote is not
+`editable` and the request fails with `invalid_request` without editing any file. The
+values are written one `git config` call at a time and the first refusal stops the
+sequence and is returned. See the [remote URL fixture](../fixtures/git/remote-urls-v1.json).
 
 `renameSources` is a nonempty subset of `paths` accepted only with `discardAll`.
 Omission keeps the existing discard behavior. When supplied, the writer checks
@@ -2617,7 +2628,18 @@ end-exclusive) and stages exactly that change from the original bytes, or fails
 with `GIT_GUTTER_CHANGE_STALE` when the index or saved file no longer shows the
 compared lines. See `rust/fixtures/git/diff-blocks-v1.json`.
 
-`git.remotes` returns `{remotes: [{name, url}]}` for fetch entries. `git.tags`
+`git.remotes` returns `{remotes: [{name, url, urls, pushUrls, editable}]}` for fetch
+entries. `url` is the fetch URL after `insteadOf` rewriting; `urls` and `pushUrls` are
+the raw configured values in order, and `editable` reports whether `setRemoteUrls` can
+replace them (see the `git.write` remote operations).
+
+`git.testRemote` accepts `{root, url}`, where `url` follows the `addRemote` rule and is
+resolved from `root`, and runs `git ls-remote --heads` against it with the request's
+authentication, as a fetch would. It returns `{reachable, branches, authenticationFailed,
+message}`: `branches` counts the branches of a reachable URL and is `null` otherwise, and
+a refusal is an answer, with `message` set to Git's first `fatal:` or `error:` line (else
+its last line) and `authenticationFailed` set when that refusal is a recognized
+credential failure. Only read access is tested, also for a push URL. `git.tags`
 returns `{tags: [{name, objectId, targetId, message, date, isAnnotated}]}`;
 names come from full `refs/tags/` identities even when a branch has the same
 name, and `targetId` is the dereferenced object when Git reports one. These

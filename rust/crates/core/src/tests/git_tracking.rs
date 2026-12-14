@@ -301,3 +301,110 @@ fn set_push_remote_preserves_exact_branch_name_with_unicode_whitespace() {
     );
     assert_eq!(nbsp["pushRemote"], "fork");
 }
+
+#[test]
+fn remote_url_lists_are_read_replaced_and_refused_outside_the_repository() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../fixtures/git/remote-urls-v1.json")).unwrap();
+    let repository = Repository::new("git-remote-urls");
+    let before = &fixture["before"];
+    let remote = before["remote"].as_str().unwrap();
+    for (index, url) in before["urls"].as_array().unwrap().iter().enumerate() {
+        let url = url.as_str().unwrap();
+        if index == 0 {
+            repository.git(&["remote", "add", remote, url]);
+        } else {
+            repository.git(&["config", "--add", &format!("remote.{remote}.url"), url]);
+        }
+    }
+    for url in before["pushUrls"].as_array().unwrap() {
+        repository.git(&[
+            "config",
+            "--add",
+            &format!("remote.{remote}.pushurl"),
+            url.as_str().unwrap(),
+        ]);
+    }
+    let remotes = || repository.call("git.remotes", json!({}))["data"].clone();
+    assert_eq!(remotes()["remotes"][0]["urls"], before["urls"]);
+    assert_eq!(remotes()["remotes"][0]["pushUrls"], before["pushUrls"]);
+
+    repository.write("setRemoteUrls", fixture["request"].clone());
+    assert_eq!(remotes(), fixture["remotes"]);
+
+    repository.write("setRemoteUrls", fixture["clearPushUrls"].clone());
+    let cleared = remotes();
+    assert_eq!(
+        cleared["remotes"][0]["urls"],
+        fixture["clearPushUrls"]["urls"]
+    );
+    assert_eq!(cleared["remotes"][0]["pushUrls"], json!([]));
+
+    // A repeated URL, an empty list or an unknown remote never reaches Git.
+    for payload in [
+        json!({"operation": "setRemoteUrls", "remote": remote, "urls": ["u", "u"]}),
+        json!({"operation": "setRemoteUrls", "remote": remote, "urls": []}),
+        json!({"operation": "setRemoteUrls", "remote": "missing", "urls": ["u"]}),
+    ] {
+        let refused = repository.call("git.write", payload);
+        assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+    }
+
+    // An included URL cannot be removed by rewriting the repository's own file.
+    let included = repository.0.join("included.config");
+    fs::write(
+        &included,
+        format!("[remote \"{remote}\"]\n\tpushurl = ssh://example.invalid/included\n"),
+    )
+    .unwrap();
+    repository.git(&["config", "include.path", included.to_str().unwrap()]);
+    let listed = remotes();
+    assert_eq!(listed["remotes"][0]["editable"], false, "{listed}");
+    assert_eq!(
+        listed["remotes"][0]["pushUrls"],
+        json!(["ssh://example.invalid/included"])
+    );
+    let refused = repository.call("git.write", fixture["request"].clone());
+    assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+    assert_eq!(
+        remotes(),
+        listed,
+        "a refused write must not change the URLs"
+    );
+}
+
+#[test]
+fn test_remote_reports_reachable_and_unreachable_urls() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../fixtures/git/remote-urls-v1.json")).unwrap();
+    let repository = Repository::new("git-test-remote");
+    repository.commit("a.txt", "a\n", "base");
+    let server = Repository::bare("git-test-remote-server");
+    repository.git(&["push", "-q", &server.path(), "main"]);
+
+    let reachable = repository.call("git.testRemote", json!({"url": server.path()}));
+    assert_eq!(
+        reachable["data"], fixture["testRemote"]["reachable"],
+        "{reachable}"
+    );
+
+    let missing = server.0.with_file_name("git-test-remote-missing.git");
+    let unreachable = repository.call("git.testRemote", json!({"url": missing.to_string_lossy()}))
+        ["data"]
+        .clone();
+    let expected = &fixture["testRemote"]["unreachable"];
+    assert_eq!(unreachable["reachable"], expected["reachable"]);
+    assert_eq!(unreachable["branches"], expected["branches"]);
+    assert_eq!(
+        unreachable["authenticationFailed"],
+        expected["authenticationFailed"]
+    );
+    let message = unreachable["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("fatal:") && message.contains("does not appear to be a git repository"),
+        "{unreachable}"
+    );
+
+    let option = repository.call("git.testRemote", json!({"url": "--upload-pack=touch"}));
+    assert_eq!(option["error"]["code"], "invalid_request", "{option}");
+}
