@@ -509,6 +509,9 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
             plugin_response(id, payload, lithe_git::local_exclude_plan_command)
         }
         GitCommand::CommitChecks => plugin_response(id, payload, lithe_git::commit_checks_command),
+        GitCommand::AutoFetchPlan => {
+            plugin_response(id, payload, lithe_git::auto_fetch_plan_command)
+        }
         GitCommand::CommitMessageSources => {
             plugin_response(id, payload, lithe_git::commit_message_sources_command)
         }

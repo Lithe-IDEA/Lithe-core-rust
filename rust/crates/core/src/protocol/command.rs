@@ -1158,6 +1158,8 @@ pub enum GitCommand {
     LocalExcludePlan,
     /// Checks a commit's message and staged TODO comments before it runs (`git.commitChecks`).
     CommitChecks,
+    /// Plans the next background fetch from the interval setting and recent failures (`git.autoFetchPlan`).
+    AutoFetchPlan,
     /// Reads the commit template and the user's recent commit messages (`git.commitMessageSources`).
     CommitMessageSources,
     /// Plans whole-file rollback from Git change identities (`git.rollbackPlan`).
@@ -2115,6 +2117,7 @@ impl CoreCommand {
             "git.write" => Some(Self::Git(GitCommand::Write)),
             "git.localExcludePlan" => Some(Self::Git(GitCommand::LocalExcludePlan)),
             "git.commitChecks" => Some(Self::Git(GitCommand::CommitChecks)),
+            "git.autoFetchPlan" => Some(Self::Git(GitCommand::AutoFetchPlan)),
             "git.commitMessageSources" => Some(Self::Git(GitCommand::CommitMessageSources)),
             "git.rollbackPlan" => Some(Self::Git(GitCommand::RollbackPlan)),
             "git.rollbackPrepare" => Some(Self::Git(GitCommand::RollbackPrepare)),
