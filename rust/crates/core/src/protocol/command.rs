@@ -367,6 +367,8 @@ pub enum AgentsCommand {
     ProvidersRead,
     /// Applies one declared model or provider change (`agentProviders.apply`).
     ProvidersApply,
+    /// Applies a model from Lithe's global provider list to an agent (`agentProviders.useGlobalModel`).
+    ProvidersUseGlobalModel,
     /// Puts an agent's configuration back as Lithe backed it up (`agentProviders.restore`).
     ProvidersRestore,
     /// Shows or hides listed models in Lithe's pickers (`agentProviders.showModels`).
@@ -469,6 +471,7 @@ impl AgentsCommand {
             Self::LibraryEndServerProcess => "agentLibrary.endServerProcess",
             Self::ProvidersRead => "agentProviders.read",
             Self::ProvidersApply => "agentProviders.apply",
+            Self::ProvidersUseGlobalModel => "agentProviders.useGlobalModel",
             Self::ProvidersRestore => "agentProviders.restore",
             Self::ProvidersShowModels => "agentProviders.showModels",
             Self::ProvidersReadModelSettings => "agentProviders.readModelSettings",
@@ -1593,6 +1596,9 @@ impl CoreCommand {
             }
             "agentProviders.read" => Some(Self::Agents(AgentsCommand::ProvidersRead)),
             "agentProviders.apply" => Some(Self::Agents(AgentsCommand::ProvidersApply)),
+            "agentProviders.useGlobalModel" => {
+                Some(Self::Agents(AgentsCommand::ProvidersUseGlobalModel))
+            }
             "agentProviders.restore" => Some(Self::Agents(AgentsCommand::ProvidersRestore)),
             "agentProviders.showModels" => Some(Self::Agents(AgentsCommand::ProvidersShowModels)),
             "agentProviders.readModelSettings" => {

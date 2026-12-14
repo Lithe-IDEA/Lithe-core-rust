@@ -43,6 +43,7 @@ mod headers;
 mod models;
 mod presets;
 mod probe;
+mod settings;
 
 pub(super) use models::{Catalogs, ModelGroup, MAX_HIDDEN};
 
@@ -332,6 +333,9 @@ struct ProviderTargets {
     /// The file that holds the CLI's own model menu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_menu: Option<String>,
+    /// The file that holds plugin-declared agent-specific settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<String>,
 }
 
 /// The answer of a providers `read` function.
@@ -379,6 +383,9 @@ struct ProvidersSnapshot {
     /// Providers the plugin offers to add; empty when it offers none.
     #[serde(default)]
     presets: Vec<presets::Preset>,
+    /// Agent-specific settings declared by the plugin; empty when none.
+    #[serde(default)]
+    settings: Vec<settings::AgentSetting>,
     #[serde(default)]
     targets: ProviderTargets,
 }
@@ -670,12 +677,14 @@ impl ProvidersSnapshot {
             is_environment_name,
         )?;
         self.check_models(&ids, file_ids)?;
+        settings::check(&self.settings, file_ids)?;
         for (field, target) in [
             ("targets.providers", &self.targets.providers),
             ("targets.model", &self.targets.model),
             ("targets.provider", &self.targets.provider),
             ("targets.profile", &self.targets.profile),
             ("targets.modelMenu", &self.targets.model_menu),
+            ("targets.settings", &self.targets.settings),
         ] {
             if target.as_deref().is_some_and(|id| !file_ids.contains(id)) {
                 return Err(field.into());
@@ -782,8 +791,11 @@ impl ProvidersSnapshot {
         model: Option<&str>,
         effort: Option<&str>,
         speed: Option<&str>,
+        allow_unlisted_model: bool,
     ) -> Result<(), CoreError> {
-        if model.is_some_and(|id| !self.models.is_empty() && self.listed(id).is_none()) {
+        if !allow_unlisted_model
+            && model.is_some_and(|id| !self.models.is_empty() && self.listed(id).is_none())
+        {
             return Err(unknown_model());
         }
         let listed = model
@@ -959,6 +971,10 @@ enum ProviderChange {
     SetProfile {
         name: String,
     },
+    SetSetting {
+        id: String,
+        value: String,
+    },
 }
 
 /// The file a change goes to.
@@ -969,6 +985,7 @@ enum Target {
     ModelMenu,
     Provider,
     Profile,
+    Settings,
 }
 
 /// The kinds of level a request names itself, whatever value it gives:
@@ -980,6 +997,10 @@ enum Target {
 pub(super) struct Named {
     effort: bool,
     speed: bool,
+    /// When true, `setModel` is targeting a model from Lithe's global provider
+    /// list (`agentProviders.useGlobalModel`), which may not appear in the
+    /// plugin's built-in `models` catalog.
+    allow_unlisted_model: bool,
 }
 
 /// One effort or speed Core replaced along with a model, by the IDs the
@@ -1080,6 +1101,7 @@ impl ProviderChange {
             Self::SetModelMenu { .. } => Target::ModelMenu,
             Self::SetProvider { .. } => Target::Provider,
             Self::SetProfile { .. } => Target::Profile,
+            Self::SetSetting { .. } => Target::Settings,
         }
     }
 
@@ -1176,6 +1198,7 @@ impl ProviderChange {
             Self::SetSpeed { speed } => check_level_value(Some(speed), "speed"),
             Self::SetModelMenu { models } => check_model_ids(models, "models", MAX_MODELS),
             Self::SetProfile { name } => check_name(name, "name"),
+            Self::SetSetting { id, value } => settings::check_change_fields(id, value),
         };
         fields.map_err(|field| invalid_change(&format!("The change's {field} is invalid.")))
     }
@@ -1229,6 +1252,7 @@ impl ProviderChange {
         snapshot: &ProvidersSnapshot,
         kept_by: ListKeptBy,
         saved: &[SavedProvider],
+        allow_unlisted_model: bool,
     ) -> Result<(), CoreError> {
         let changeable = |id: &str| -> Result<&Provider, CoreError> {
             let provider = snapshot.find(id).ok_or_else(unknown_provider)?;
@@ -1298,15 +1322,20 @@ impl ProviderChange {
                 if speed.is_some() {
                     overridden(snapshot.speed.as_ref().and_then(|s| s.source.as_ref()))?;
                 }
-                snapshot.check_selection(Some(model), effort.as_deref(), speed.as_deref())?;
+                snapshot.check_selection(
+                    Some(model),
+                    effort.as_deref(),
+                    speed.as_deref(),
+                    allow_unlisted_model,
+                )?;
             }
             Self::SetEffort { effort } => {
                 overridden(snapshot.effort.as_ref().and_then(|e| e.source.as_ref()))?;
-                snapshot.check_selection(None, Some(effort), None)?;
+                snapshot.check_selection(None, Some(effort), None, false)?;
             }
             Self::SetSpeed { speed } => {
                 overridden(snapshot.speed.as_ref().and_then(|s| s.source.as_ref()))?;
-                snapshot.check_selection(None, None, Some(speed))?;
+                snapshot.check_selection(None, None, Some(speed), false)?;
             }
             // Core builds the menu from the listed models itself.
             Self::SetModelMenu { .. } => {}
@@ -1329,6 +1358,9 @@ impl ProviderChange {
                     ));
                 }
                 overridden(snapshot.profile.as_ref().and_then(|p| p.source.as_ref()))?;
+            }
+            Self::SetSetting { id, value } => {
+                settings::check_against(&snapshot.settings, id, value)?;
             }
         }
         Ok(())
@@ -1476,6 +1508,7 @@ impl ProviderChange {
             }),
             Self::SetProvider { id } => snapshot.provider.as_ref().is_some_and(|p| p.id == *id),
             Self::SetProfile { name } => snapshot.profile.as_ref().is_some_and(|p| p.name == *name),
+            Self::SetSetting { id, value } => settings::shows_in(&snapshot.settings, id, value),
         }
     }
 }
@@ -1978,13 +2011,13 @@ impl Library {
                         ListKeptBy::Cli => Ok((snapshot, None)),
                     })
                     .and_then(|(snapshot, saved)| {
-                        models::hidden(&config, &key).map(|hidden| (snapshot, saved, hidden))
+                        models::state(&config, &key).map(|state| (snapshot, saved, state))
                     });
                 match read {
-                    Ok((snapshot, saved, hidden)) => {
+                    Ok((snapshot, saved, state)) => {
                         let mut view = snapshot_view(&snapshot, &paths.files);
                         list_view(&mut view, &snapshot, saved.as_deref());
-                        models::shown_view(&mut view, &hidden);
+                        models::shown_view(&mut view, &state);
                         if let (Value::Object(entry), Value::Object(view)) = (&mut entry, view) {
                             entry.extend(view);
                         }
@@ -2040,6 +2073,215 @@ impl Library {
         outcome.map(|applied| applied.answer())
     }
 
+    /// `agentProviders.useGlobalModel`: writes a model from Lithe's global
+    /// custom provider list (`aiProviders.*`) into one agent's CLI
+    /// configuration by matching the global provider's wire protocol against
+    /// the agent's declared `presets[].wire`, then applying `addProvider` or
+    /// `updateProvider`, `setProvider` and `setModel` through the plugin's
+    /// ordinary `edit` function.
+    pub fn use_global_model(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct UseGlobalModelRequest {
+            agent: String,
+            provider_id: String,
+            model_id: String,
+            #[serde(default)]
+            key: Option<Secret>,
+        }
+
+        require_user(user_action_required)?;
+        let request: UseGlobalModelRequest = crate::decode(payload)?;
+        if !is_provider_id(&request.provider_id) {
+            return Err(invalid_change("The change's providerId is invalid."));
+        }
+        check_name(&request.model_id, "modelId")
+            .map_err(|field| invalid_change(&format!("The change's {field} is invalid.")))?;
+        if request.key.as_ref().is_some_and(|key| !key.is_valid()) {
+            return Err(invalid_key());
+        }
+
+        let started = Instant::now();
+        let agent = configurable_agent(runtime, &request.agent)?;
+        let outcome = self.use_global_model_checked(
+            runtime,
+            &agent,
+            &request.provider_id,
+            &request.model_id,
+            request.key,
+        );
+        let applied_outcome = outcome.as_ref().map(|(applied, _, _, _)| Applied {
+            changed: applied.changed,
+            replaced: applied.replaced.clone(),
+        });
+        log_change(
+            &agent,
+            "useGlobalModel",
+            started,
+            &applied_outcome.map_err(Clone::clone),
+        );
+        outcome.map(|(applied, wire, protocol, base_url)| {
+            let mut answer = applied.answer();
+            answer["providerId"] = json!(request.provider_id);
+            answer["modelId"] = json!(request.model_id);
+            answer["wire"] = json!(wire);
+            answer["baseUrl"] = json!(base_url);
+            if let Some(proto) = protocol {
+                answer["protocol"] = json!(proto);
+            }
+            answer
+        })
+    }
+
+    fn use_global_model_checked(
+        &self,
+        runtime: &Runtime,
+        agent: &CatalogAgent,
+        provider_id: &str,
+        model_id: &str,
+        key: Option<Secret>,
+    ) -> Result<(Applied, String, Option<String>, String), CoreError> {
+        let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
+        let config = self.config()?;
+        let global_provider = global::find_provider(&config, provider_id)?;
+        if !global_provider.enabled {
+            return Err(invalid_change("The global provider is disabled."));
+        }
+        let paths = agent_paths(&config, configuration);
+        let snapshot = self.read_and_remember(runtime, agent, &paths)?;
+        let candidates = global_provider.candidate_wires_for_model(model_id);
+        let matched = candidates.into_iter().find_map(|wire| {
+            let url = global_provider.endpoint_for(wire)?;
+            let preset = snapshot
+                .presets
+                .iter()
+                .find(|preset| preset.wire() == Some(wire))?;
+            Some((wire.to_string(), preset.clone(), url.to_string()))
+        });
+        let Some((wire, preset, base_url)) = matched else {
+            return Err(refusal(
+                ErrorCode::NotSupported,
+                "agentProviders.incompatibleProtocol",
+                "This agent declares no preset compatible with the provider's wire protocol.",
+            ));
+        };
+
+        let kept_by = declared.list_kept_by;
+        let agent_key = agent.record_key();
+        let cli_protocol = preset.protocol().map(str::to_string);
+        let key_variable = if kept_by == ListKeptBy::Cli {
+            preset.key_variable().map(str::to_string)
+        } else {
+            None
+        };
+        let existing_cli = snapshot.find(provider_id);
+        let existing_saved = if kept_by == ListKeptBy::Lithe {
+            let saved = saved::load(&config, &agent_key)?;
+            let found = saved.iter().find(|p| p.id == provider_id).cloned();
+            let active = active_saved(&snapshot, &saved).is_some_and(|p| p.id == provider_id);
+            Some((found, active))
+        } else {
+            None
+        };
+        let enabled = if kept_by == ListKeptBy::Cli
+            && existing_cli.is_some_and(|p| p.enabled == Some(false))
+        {
+            Some(true)
+        } else {
+            None
+        };
+        let input = ProviderInput {
+            id: global_provider.id.clone(),
+            name: global_provider.name.clone(),
+            base_url: Some(base_url.clone()),
+            protocol: cli_protocol.clone(),
+            key_variable,
+            enabled,
+            model: (kept_by == ListKeptBy::Lithe).then(|| model_id.to_string()),
+        };
+
+        let mut total = Applied::default();
+        let (exists, needs_update, already_active) = match &existing_saved {
+            Some((Some(saved), active)) => {
+                let differs = saved.name != input.name
+                    || saved.base_url != base_url
+                    || saved.protocol != input.protocol
+                    || saved.model != input.model;
+                (true, differs || key.is_some(), *active)
+            }
+            Some((None, active)) => (false, false, *active),
+            None => match existing_cli {
+                Some(found) => (
+                    true,
+                    !input.is_in(found) || key.is_some(),
+                    snapshot
+                        .provider
+                        .as_ref()
+                        .is_some_and(|p| p.id == provider_id),
+                ),
+                None => (false, false, false),
+            },
+        };
+
+        if exists {
+            if needs_update {
+                let mut change = json!({ "op": "updateProvider", "provider": input });
+                if let Some(secret) = key {
+                    change["key"] = json!(secret);
+                }
+                let step = self.apply_providers_checked(
+                    runtime,
+                    agent,
+                    "updateProvider",
+                    change,
+                    Named::default(),
+                )?;
+                total.absorb(step);
+            }
+        } else {
+            let mut change = json!({ "op": "addProvider", "provider": input });
+            if let Some(secret) = key {
+                change["key"] = json!(secret);
+            }
+            let step = self.apply_providers_checked(
+                runtime,
+                agent,
+                "addProvider",
+                change,
+                Named::default(),
+            )?;
+            total.absorb(step);
+        }
+
+        if declared.operations.iter().any(|op| op == "setProvider") && !already_active {
+            let step = self.apply_providers_checked(
+                runtime,
+                agent,
+                "setProvider",
+                json!({ "op": "setProvider", "id": provider_id }),
+                Named::default(),
+            )?;
+            total.absorb(step);
+        }
+
+        if declared.operations.iter().any(|op| op == "setModel") {
+            let step = self.apply_providers_checked(
+                runtime,
+                agent,
+                "setModel",
+                json!({ "op": "setModel", "model": model_id }),
+                Named {
+                    effort: false,
+                    speed: false,
+                    allow_unlisted_model: true,
+                },
+            )?;
+            total.absorb(step);
+        }
+
+        Ok((total, wire, cli_protocol, base_url))
+    }
+
     /// Makes one change. A `setModel` first carries the new model's
     /// defaults in place of an effort or speed it keeps that the new model
     /// does not take, except the kinds `named` (see
@@ -2076,6 +2318,7 @@ impl Library {
             &snapshot,
             kept_by,
             saved_before.as_deref().unwrap_or_default(),
+            named.allow_unlisted_model,
         )?;
         let applied = |changed| Applied {
             changed,
@@ -2179,6 +2422,11 @@ impl Library {
             Target::ModelMenu => snapshot.targets.model_menu.as_deref(),
             Target::Provider => snapshot.targets.provider.as_deref(),
             Target::Profile => snapshot.targets.profile.as_deref(),
+            Target::Settings => snapshot
+                .targets
+                .settings
+                .as_deref()
+                .or(snapshot.targets.model.as_deref()),
         };
         let Some((target_id, target_path)) = target
             .and_then(|id| paths.files.iter().find(|(file, _)| file == id))

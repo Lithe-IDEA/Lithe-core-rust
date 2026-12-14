@@ -6829,7 +6829,7 @@ provider. Core keeps no preset and no address of its own: without a list
 from the plugin, `presets` is empty and the host offers only a provider the
 user describes.
 
-A preset is `{id, name, description?, kind?, baseUrl?, protocol?, model?,
+A preset is `{id, name, description?, kind?, baseUrl?, protocol?, wire?, model?,
 keyVariable?, keyOptional?, headerNames?, keysUrl?}`; at most 128, IDs
 unique:
 
@@ -6842,8 +6842,11 @@ unique:
   machine); the host may group presets by it.
 - `baseUrl` follows the endpoint rule; a preset without one is a provider
   reached at the user's own address, which the host asks for.
-- `protocol` is the wire protocol as the CLI names it, and `model` the
-  model to use with the provider.
+- `protocol` is the wire protocol as the CLI names it, `wire` is the optional
+  Lithe base wire protocol (`chatCompletions`, `responses`,
+  `anthropicMessages`, or `geminiGenerateContent`) that maps the preset to
+  Lithe's global provider list (`aiProviders.*`), and `model` is the model to
+  use with the provider.
 - `keyVariable` is where the CLI reads the key from, by the environment
   variable name rule. With `listKeptBy: "lithe"` a provider names none, so
   a preset that names one is refused.
@@ -6856,6 +6859,36 @@ unique:
   the host opens it in the browser only on the user's click.
 
 A preset that breaks a rule makes the answer `agentProviders.invalidSnapshot`.
+
+##### Agent-specific settings
+
+A plugin may declare up to 32 agent-specific `settings` in its `read` answer
+so the host can render CLI-specific controls on the Agents page without
+branching on agent IDs. Each entry is
+`{id, label, description?, kind, value?, options?, source?, editable?}`:
+
+- `id` follows the provider ID rule and is unique within `settings`. `label`
+  follows the display name rule; `description` is at most 1024 characters
+  without NUL.
+- `kind` is `toggle` (`value` is `"true"` or `"false"`, no `options`),
+  `select` (1–64 `options` `{id, name?}` with unique token IDs; `value` is
+  empty or one of `options[].id`), or `text` (`value` is at most 256
+  characters without control characters, no `options`). Settings never carry
+  secrets.
+- `source` uses the same layer/file/profile/variable rules as `model`; an
+  `environment` source is read-only (`agentProviders.overridden` on edit).
+- `editable` defaults to `true`. When the manifest lists `"setSetting"` in
+  `operations`, `agentProviders.apply` accepts `{op: "setSetting", id, value}`,
+  validates it against the declared setting, and sends it to `edit` on
+  `targets.settings` (falling back to `targets.model`). Unknown IDs are
+  refused with `agentProviders.unknownSetting`.
+
+`agentProviders.useGlobalModel` (`{agent, providerId, modelId, key?}`, user
+requests only) matches a provider from `aiProviders.*` against the agent's
+`presets[].wire` (refusing with `agentProviders.incompatibleProtocol` when no
+preset declares a compatible wire protocol) and applies `addProvider` or
+`updateProvider`, `setProvider` and `setModel` through the plugin's `edit`
+function.
 
 The host adds a provider from a preset with an ordinary `addProvider`: the
 preset's `id`, `name`, `baseUrl`, `protocol` and `keyVariable` (with

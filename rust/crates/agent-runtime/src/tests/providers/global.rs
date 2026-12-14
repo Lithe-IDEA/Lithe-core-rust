@@ -286,3 +286,348 @@ fn global_providers_refuse_background_changes_and_corrupt_file() {
         "aiProviders.invalidFile"
     );
 }
+
+#[test]
+fn use_global_model_matches_preset_wire_and_writes_cli_config() {
+    let test = ProvidersTest::new("use global model", PROVIDER_GRANTS, ALL_OPERATIONS);
+    test.write_config(sample_config());
+    test.harness
+        .link
+        .set_answer(|function, params| match function {
+            "providers.read" => providers_read(params).map(|mut answer| {
+                answer["models"] = json!([
+                    { "id": "builtin-default", "name": "Built-in Default" }
+                ]);
+                answer["presets"] = json!([
+                    {
+                        "id": "custom-responses",
+                        "name": "OpenAI Responses",
+                        "protocol": "openai-responses",
+                        "wire": "responses",
+                        "keyVariable": "RELAY_API_KEY"
+                    }
+                ]);
+                answer
+            }),
+            "providers.edit" => providers_edit(params, Edit::Apply),
+            other => sample_backend(other, params),
+        });
+
+    // Save two global providers: one supporting responses (compatible) and one supporting only gemini (incompatible).
+    test.harness.run(
+        "aiProviders.save",
+        json!({
+            "provider": {
+                "id": "my-relay",
+                "name": "My Relay",
+                "baseUrl": "https://chat.relay.example.com/v1",
+                "protocol": "chatCompletions",
+                "endpoints": [
+                    { "protocol": "responses", "baseUrl": "https://responses.relay.example.com/v1" }
+                ],
+                "models": [
+                    { "id": "deepseek-r1", "protocol": "responses", "selected": true }
+                ]
+            }
+        }),
+    );
+    test.harness.run(
+        "aiProviders.save",
+        json!({
+            "provider": {
+                "id": "gemini-only",
+                "name": "Gemini Only",
+                "baseUrl": "https://gemini.example.com/v1beta",
+                "protocol": "geminiGenerateContent"
+            }
+        }),
+    );
+    test.harness.run(
+        "aiProviders.save",
+        json!({
+            "provider": {
+                "id": "paused",
+                "name": "Paused",
+                "baseUrl": "https://paused.example.com/v1",
+                "protocol": "responses",
+                "enabled": false
+            }
+        }),
+    );
+
+    // Selecting a model on a compatible global provider writes addProvider + setProvider + setModel
+    // (even though deepseek-r1 is not in the plugin's built-in models catalog).
+    let applied = test.harness.run(
+        "agentProviders.useGlobalModel",
+        json!({
+            "agent": AGENT_KEY,
+            "providerId": "my-relay",
+            "modelId": "deepseek-r1",
+            "key": "sk-synthetic-test-key"
+        }),
+    );
+    assert_eq!(applied["changed"], json!(true));
+    assert_eq!(applied["wire"], json!("responses"));
+    assert_eq!(applied["protocol"], json!("openai-responses"));
+    assert_eq!(
+        applied["baseUrl"],
+        json!("https://responses.relay.example.com/v1")
+    );
+
+    let after = test.read();
+    assert_eq!(after["provider"]["id"], json!("my-relay"));
+    assert_eq!(after["model"]["id"], json!("deepseek-r1"));
+    let written = after["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "my-relay")
+        .expect("my-relay written to CLI config");
+    assert_eq!(
+        written["baseUrl"],
+        json!("https://responses.relay.example.com/v1")
+    );
+    assert_eq!(written["protocol"], json!("openai-responses"));
+    assert_eq!(written["keyVariable"], json!("RELAY_API_KEY"));
+    assert_eq!(written["keySet"], json!(true));
+
+    // Incompatible wire protocol is refused cleanly without touching CLI config.
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({
+                "agent": AGENT_KEY,
+                "providerId": "gemini-only",
+                "modelId": "gemini-2.5-pro"
+            })
+        ),
+        "agentProviders.incompatibleProtocol"
+    );
+
+    // Disabled global provider is refused.
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({
+                "agent": AGENT_KEY,
+                "providerId": "paused",
+                "modelId": "gpt-5"
+            })
+        ),
+        "agentProviders.invalidChange"
+    );
+
+    // Background requests are refused.
+    let previous = trace::replace(trace::Context {
+        op: None,
+        source: Source::Background,
+    });
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({
+                "agent": AGENT_KEY,
+                "providerId": "my-relay",
+                "modelId": "deepseek-r1"
+            })
+        ),
+        "agentLibrary.userActionRequired"
+    );
+    trace::replace(previous);
+}
+
+#[test]
+fn agent_specific_settings_are_checked_and_edited_through_set_setting() {
+    let mut ops = ALL_OPERATIONS.to_vec();
+    ops.push("setSetting");
+    let test = ProvidersTest::new("agent settings", PROVIDER_GRANTS, &ops);
+    test.write_config(json!({
+        "model": "alpha-default",
+        "settings": {
+            "sandboxMode": "workspace-write",
+            "autoApprove": "false",
+            "customPrefix": "lithe"
+        }
+    }));
+    test.harness
+        .link
+        .set_answer(|function, params| match function {
+            "providers.read" => providers_read(params).map(|mut answer| {
+                let config_path = PathBuf::from(params["files"][0]["path"].as_str().unwrap());
+                let cfg = read_json(&config_path);
+                let user = json!({ "layer": "user", "file": "main" });
+                answer["settings"] = json!([
+                    {
+                        "id": "sandboxMode",
+                        "label": "Sandbox mode",
+                        "description": "Controls filesystem isolation.",
+                        "kind": "select",
+                        "value": cfg["settings"]["sandboxMode"].as_str().unwrap_or("workspace-write"),
+                        "options": [
+                            { "id": "read-only", "name": "Read only" },
+                            { "id": "workspace-write", "name": "Workspace write" }
+                        ],
+                        "source": user
+                    },
+                    {
+                        "id": "autoApprove",
+                        "label": "Auto approve",
+                        "kind": "toggle",
+                        "value": cfg["settings"]["autoApprove"].as_str().unwrap_or("false"),
+                        "source": user
+                    },
+                    {
+                        "id": "envLocked",
+                        "label": "Env locked",
+                        "kind": "text",
+                        "value": "from-env",
+                        "source": { "layer": "environment", "variable": "ALPHA_LOCKED" }
+                    }
+                ]);
+                answer["targets"]["settings"] = json!("main");
+                answer
+            }),
+            "providers.edit" => {
+                let change = &params["change"];
+                if change["op"] == "setSetting" {
+                    let staging = PathBuf::from(params["file"]["staging"].as_str().unwrap());
+                    let mut cfg = read_json(&staging);
+                    let id = change["id"].as_str().unwrap();
+                    let val = change["value"].as_str().unwrap();
+                    cfg["settings"][id] = json!(val);
+                    fs::write(&staging, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+                    Ok(json!({
+                        "format": "litheAgentProvidersEdit",
+                        "version": 0,
+                        "changed": true
+                    }))
+                } else {
+                    providers_edit(params, Edit::Apply)
+                }
+            }
+            other => sample_backend(other, params),
+        });
+
+    let before = test.read();
+    assert_eq!(before["settings"].as_array().unwrap().len(), 3);
+
+    // Valid select and toggle edits succeed and reflect in re-read.
+    assert!(test.apply(json!({
+        "op": "setSetting",
+        "id": "sandboxMode",
+        "value": "read-only"
+    })));
+    assert!(test.apply(json!({
+        "op": "setSetting",
+        "id": "autoApprove",
+        "value": "true"
+    })));
+    let after = test.read();
+    assert_eq!(after["settings"][0]["value"], json!("read-only"));
+    assert_eq!(after["settings"][1]["value"], json!("true"));
+
+    // Invalid option, unknown setting, and environment-overridden setting are refused cleanly.
+    assert_eq!(
+        test.refused(json!({ "op": "setSetting", "id": "sandboxMode", "value": "unknown" })),
+        "agentProviders.invalidChange"
+    );
+    assert_eq!(
+        test.refused(json!({ "op": "setSetting", "id": "autoApprove", "value": "maybe" })),
+        "agentProviders.invalidChange"
+    );
+    assert_eq!(
+        test.refused(json!({ "op": "setSetting", "id": "missing", "value": "x" })),
+        "agentProviders.unknownSetting"
+    );
+    assert_eq!(
+        test.refused(json!({ "op": "setSetting", "id": "envLocked", "value": "new" })),
+        "agentProviders.overridden"
+    );
+}
+
+#[test]
+fn show_models_persists_per_agent_global_model_visibility_and_hide_builtin() {
+    let test = ProvidersTest::new("global visibility", PROVIDER_GRANTS, ALL_OPERATIONS);
+    test.write_config(sample_config());
+    test.harness
+        .link
+        .set_answer(|function, params| match function {
+            "providers.read" => providers_read(params).map(|mut answer| {
+                answer["models"] = json!([
+                    { "id": "builtin-a", "name": "Built-in A" },
+                    { "id": "builtin-b", "name": "Built-in B" }
+                ]);
+                answer
+            }),
+            "providers.edit" => providers_edit(params, Edit::Apply),
+            other => sample_backend(other, params),
+        });
+
+    let initial = test.read();
+    assert!(initial.get("hiddenGlobalModels").is_none());
+    assert!(initial.get("hideBuiltinModels").is_none());
+
+    // Hide global models (including one whose model ID itself contains '/') and hide built-in models.
+    let hidden = test.harness.run(
+        "agentProviders.showModels",
+        json!({
+            "agent": AGENT_KEY,
+            "hideGlobal": ["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"],
+            "hideBuiltin": true
+        }),
+    );
+    assert_eq!(hidden["changed"], json!(true));
+
+    let after_hide = test.read();
+    assert_eq!(
+        after_hide["hiddenGlobalModels"],
+        json!(["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"])
+    );
+    assert_eq!(after_hide["hideBuiltinModels"], json!(true));
+
+    // Hiding a built-in model preserves hiddenGlobalModels and hideBuiltinModels.
+    let builtin_hide = test.harness.run(
+        "agentProviders.showModels",
+        json!({
+            "agent": AGENT_KEY,
+            "hide": ["builtin-b"]
+        }),
+    );
+    assert_eq!(builtin_hide["changed"], json!(true));
+    let after_builtin = test.read();
+    assert_eq!(
+        after_builtin["hiddenGlobalModels"],
+        json!(["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"])
+    );
+    assert_eq!(after_builtin["hideBuiltinModels"], json!(true));
+    assert_eq!(after_builtin["models"][1]["shown"], json!(false));
+
+    // Showing one global model and re-enabling built-in updates cleanly.
+    let partial = test.harness.run(
+        "agentProviders.showModels",
+        json!({
+            "agent": AGENT_KEY,
+            "showGlobal": ["relay-one/gpt-5"],
+            "hideBuiltin": false
+        }),
+    );
+    assert_eq!(partial["changed"], json!(true));
+    let after_partial = test.read();
+    assert_eq!(
+        after_partial["hiddenGlobalModels"],
+        json!(["openrouter/anthropic/claude-opus-4"])
+    );
+    assert!(after_partial.get("hideBuiltinModels").is_none());
+
+    // Invalid global model keys and conflicting show/hide are refused cleanly.
+    for payload in [
+        json!({ "agent": AGENT_KEY, "hideGlobal": ["missing-slash"] }),
+        json!({ "agent": AGENT_KEY, "hideGlobal": ["bad id/model"] }),
+        json!({ "agent": AGENT_KEY, "showGlobal": ["relay-one/m"], "hideGlobal": ["relay-one/m"] }),
+    ] {
+        assert_eq!(
+            test.harness.refused("agentProviders.showModels", payload),
+            "agentProviders.invalidChange"
+        );
+    }
+}

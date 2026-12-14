@@ -118,7 +118,7 @@ pub const MAX_CONFIGURATION_FILES: usize = 8;
 
 /// The changes a providers `edit` function can make, in the order the
 /// contract lists them. An agent declares the ones its CLI supports.
-pub const PROVIDER_OPERATIONS: [&str; 10] = [
+pub const PROVIDER_OPERATIONS: [&str; 11] = [
     "addProvider",
     "updateProvider",
     "removeProvider",
@@ -129,6 +129,7 @@ pub const PROVIDER_OPERATIONS: [&str; 10] = [
     "setModelMenu",
     "setProvider",
     "setProfile",
+    "setSetting",
 ];
 
 /// The transports an MCP server connects with, in the order the contract
