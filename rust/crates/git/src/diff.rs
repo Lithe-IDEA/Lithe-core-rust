@@ -552,14 +552,7 @@ fn structured_patch_sections(
 ) -> Result<GitDiffResponse, CoreError> {
     let mut files = Vec::new();
     if !patch.is_empty() {
-        let mut starts = Vec::new();
-        let mut offset = 0;
-        for line in patch.split_inclusive('\n') {
-            if line.starts_with("diff --git ") {
-                starts.push(offset);
-            }
-            offset += line.len();
-        }
+        let mut starts = patch_exchange::file_section_starts(patch);
         if starts.first() != Some(&0) || starts.len() != identities.len() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -569,15 +562,16 @@ fn structured_patch_sections(
         starts.push(patch.len());
         for (identity, range) in identities.into_iter().zip(starts.windows(2)) {
             let section = &patch[range[0]..range[1]];
-            let status = if section
+            let added = section
                 .lines()
-                .any(|line| line.starts_with("new file mode "))
-            {
+                .any(|line| line.starts_with("new file mode "));
+            let deleted = section
+                .lines()
+                .any(|line| line.starts_with("deleted file mode "));
+            // A type change carries both headers; the path itself is modified.
+            let status = if added && !deleted {
                 "A"
-            } else if section
-                .lines()
-                .any(|line| line.starts_with("deleted file mode "))
-            {
+            } else if deleted && !added {
                 "D"
             } else if identity.original_path.is_some() {
                 "R"

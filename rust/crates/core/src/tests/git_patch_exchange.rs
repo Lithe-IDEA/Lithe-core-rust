@@ -1,3 +1,4 @@
+use super::git_commit_files;
 use super::support::temporary_root;
 use crate::execute_json;
 use serde_json::{json, Value};
@@ -1480,6 +1481,86 @@ fn commit_checks_filter_rename_destinations_after_matching_the_index() {
     assert_eq!(
         check(json!({"todo":true,"paths":["old.md","binary.bin","*.md"]})),
         empty
+    );
+}
+
+/// Stages index entries directly, so the test needs neither symbolic link
+/// support nor a file system that accepts non-UTF-8 names.
+fn stage_index_entries(repo: &PatchRepository, entries: &[(&str, &[u8], &[u8])]) {
+    let mut info = Vec::new();
+    for (mode, path, content) in entries {
+        let blob = git_commit_files::git(&repo.0, &["hash-object", "-w", "--stdin"], Some(content));
+        let blob = String::from_utf8(blob).unwrap();
+        info.extend_from_slice(format!("{mode} {}\t", blob.trim()).as_bytes());
+        info.extend_from_slice(path);
+        info.push(0);
+    }
+    git_commit_files::git(
+        &repo.0,
+        &["update-index", "-z", "--index-info"],
+        Some(&info),
+    );
+}
+
+#[test]
+fn commit_checks_pair_type_changes_and_skip_only_non_utf8_paths() {
+    let repo = PatchRepository::new("commit-check-type-change");
+    stage_index_entries(&repo, &[("120000", b"link", b"text.txt")]);
+    repo.git(&["commit", "-qm", "link"]);
+    stage_index_entries(
+        &repo,
+        &[
+            ("100644", b"link", b"line one\n// TODO type change\n"),
+            ("100644", b"b\xff.txt", b"// TODO unreadable name\n"),
+            ("100644", b"ok.txt", b"// FIXME after both\n"),
+        ],
+    );
+    assert_eq!(
+        repo.data("git.commitChecks", json!({"todo": true})),
+        json!({
+            "findings": [
+                {"kind": "todo", "path": "link", "line": 2, "text": "// TODO type change"},
+                {"kind": "todo", "path": "ok.txt", "line": 1, "text": "// FIXME after both"},
+            ],
+            "truncated": false,
+        })
+    );
+}
+
+#[test]
+fn staged_diff_sections_keep_a_type_change_as_one_modified_file() {
+    let repo = PatchRepository::new("diff-type-change");
+    stage_index_entries(&repo, &[("120000", b"link", b"text.txt")]);
+    repo.git(&["commit", "-qm", "link"]);
+    stage_index_entries(
+        &repo,
+        &[
+            ("100644", b"link", b"regular\n"),
+            ("100644", b"ok.txt", b"after\n"),
+        ],
+    );
+    let diff = repo.data(
+        "git.diff",
+        json!({"pathspecs": ["."], "staged": true, "includeFileSections": true}),
+    );
+    let files: Vec<_> = diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (file["path"].clone(), file["status"].clone()))
+        .collect();
+    assert_eq!(
+        files,
+        vec![(json!("link"), json!("M")), (json!("ok.txt"), json!("A"))]
+    );
+    let link = &diff["files"][0];
+    assert!(
+        link["patch"].as_str().unwrap().contains("+regular"),
+        "{link}"
+    );
+    assert!(
+        link["patch"].as_str().unwrap().contains("-text.txt"),
+        "{link}"
     );
 }
 
