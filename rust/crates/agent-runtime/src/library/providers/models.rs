@@ -511,6 +511,7 @@ impl Library {
         let named = Named {
             effort: group.effort.is_some(),
             speed: group.speed.is_some(),
+            allow_unlisted_model: false,
         };
         // Every change is checked before the first is made, so a refused
         // one leaves the configuration as it was.
@@ -520,7 +521,7 @@ impl Library {
             // Checked as it will be made; the change below carries the
             // same defaults again and answers them.
             prepared.carry_defaults(&snapshot, declared, named);
-            prepared.check_against(&snapshot, declared.list_kept_by, &[])?;
+            prepared.check_against(&snapshot, declared.list_kept_by, &[], false)?;
         }
         let mut applied = Applied::default();
         for (op, change) in changes {

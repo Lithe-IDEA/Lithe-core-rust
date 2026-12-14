@@ -44,7 +44,7 @@ const PROTOCOLS: [&str; 4] = [
     "geminiGenerateContent",
 ];
 
-fn is_protocol(name: &str) -> bool {
+pub(super) fn is_protocol(name: &str) -> bool {
     PROTOCOLS.contains(&name)
 }
 
@@ -106,13 +106,13 @@ enum Icon {
 /// One provider of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ListedProvider {
-    id: String,
-    name: String,
-    base_url: String,
-    protocol: String,
+pub(super) struct ListedProvider {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) base_url: String,
+    pub(super) protocol: String,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
-    enabled: bool,
+    pub(super) enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     endpoints: Vec<Endpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,6 +133,39 @@ struct ListedProvider {
     trial_model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     models: Vec<Model>,
+}
+
+impl ListedProvider {
+    /// Returns the endpoint URL configured for `wire`, or `None` when the
+    /// provider has no endpoint configured for that protocol.
+    pub(super) fn endpoint_for(&self, wire: &str) -> Option<&str> {
+        if self.protocol == wire {
+            return Some(self.base_url.as_str());
+        }
+        self.endpoints
+            .iter()
+            .find(|ep| ep.protocol == wire)
+            .map(|ep| ep.base_url.as_str())
+    }
+
+    /// Returns candidate base wire protocols for `model_id` in priority order.
+    /// When `model_id` explicitly pins a protocol on this provider, only that
+    /// protocol is returned; otherwise the provider's primary protocol comes
+    /// first followed by its additional configured endpoints.
+    pub(super) fn candidate_wires_for_model(&self, model_id: &str) -> Vec<&str> {
+        if let Some(model) = self.models.iter().find(|m| m.id == model_id) {
+            if let Some(proto) = model.protocol.as_deref() {
+                return vec![proto];
+            }
+        }
+        let mut wires = vec![self.protocol.as_str()];
+        for ep in &self.endpoints {
+            if !wires.contains(&ep.protocol.as_str()) {
+                wires.push(ep.protocol.as_str());
+            }
+        }
+        wires
+    }
 }
 
 fn check_model_id(id: &str, field: &str) -> Check {
@@ -303,6 +336,14 @@ fn invalid_list() -> CoreError {
         "aiProviders.invalidFile",
         "Lithe's provider list could not be read.",
     )
+}
+
+pub(super) fn find_provider(config: &Config, id: &str) -> Result<ListedProvider, CoreError> {
+    let file = read_list(config)?;
+    file.providers
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(unknown_provider)
 }
 
 fn read_list(config: &Config) -> Result<ListFile, CoreError> {

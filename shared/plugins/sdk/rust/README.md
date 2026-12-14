@@ -943,9 +943,13 @@ seconds:
   speeds it takes and its context window), the `efforts` and `speeds` the CLI
   offers, the `effort` and `speed` in use and the CLI's own model menu
   (`modelMenu`); Core checks a pick against them before calling `edit`.
-  It may also list `presets`, the providers the user can add, and report a
-  provider's `headers` as `{name, valueSet?, variable?}` in place of
-  `headerNames`.
+  It may also list `presets`, the providers the user can add (each with an
+  optional `wire` in `chatCompletions`, `responses`, `anthropicMessages`,
+  `geminiGenerateContent` so Core can match global providers from
+  `aiProviders.*` to this agent), declare agent-specific `settings` (`toggle`,
+  `select` or `text`, changed through `setSetting` when listed in
+  `operations`), and report a provider's `headers` as
+  `{name, valueSet?, variable?}` in place of `headerNames`.
 - `providers.edit` receives `{agentID, file: {id, staging, exists}, change}`,
   where `change.op` is one of the declared `operations`, changes only the
   file at `staging` and answers

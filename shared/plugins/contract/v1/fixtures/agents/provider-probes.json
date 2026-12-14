@@ -32,6 +32,7 @@
         "kind": "vendor",
         "baseUrl": "https://api.vendor.example.com/v1",
         "protocol": "responses",
+        "wire": "responses",
         "model": "vendor-large",
         "keyVariable": "VENDOR_API_KEY",
         "headerNames": ["X-Vendor-Project"],
@@ -43,6 +44,7 @@
         "kind": "relay",
         "baseUrl": "https://relay.example.com/v1",
         "protocol": "chat",
+        "wire": "chatCompletions",
         "keyVariable": "RELAY_API_KEY"
       },
       {
@@ -93,6 +95,7 @@
         "kind": "vendor",
         "baseUrl": "https://api.vendor.example.com/v1",
         "protocol": "responses",
+        "wire": "responses",
         "model": "vendor-large",
         "keyVariable": "VENDOR_API_KEY",
         "headerNames": ["X-Vendor-Project"],
@@ -104,6 +107,7 @@
         "kind": "relay",
         "baseUrl": "https://relay.example.com/v1",
         "protocol": "chat",
+        "wire": "chatCompletions",
         "keyVariable": "RELAY_API_KEY"
       },
       {

@@ -677,7 +677,7 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": {
-                "enum": ["addProvider", "updateProvider", "removeProvider", "setProviderEnabled", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider", "setProfile"]
+                "enum": ["addProvider", "updateProvider", "removeProvider", "setProviderEnabled", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider", "setProfile", "setSetting"]
               }
             },
             "listKeptBy": {
