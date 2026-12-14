@@ -544,3 +544,90 @@ fn agent_specific_settings_are_checked_and_edited_through_set_setting() {
         "agentProviders.overridden"
     );
 }
+
+#[test]
+fn show_models_persists_per_agent_global_model_visibility_and_hide_builtin() {
+    let test = ProvidersTest::new("global visibility", PROVIDER_GRANTS, ALL_OPERATIONS);
+    test.write_config(sample_config());
+    test.harness
+        .link
+        .set_answer(|function, params| match function {
+            "providers.read" => providers_read(params).map(|mut answer| {
+                answer["models"] = json!([
+                    { "id": "builtin-a", "name": "Built-in A" },
+                    { "id": "builtin-b", "name": "Built-in B" }
+                ]);
+                answer
+            }),
+            "providers.edit" => providers_edit(params, Edit::Apply),
+            other => sample_backend(other, params),
+        });
+
+    let initial = test.read();
+    assert!(initial.get("hiddenGlobalModels").is_none());
+    assert!(initial.get("hideBuiltinModels").is_none());
+
+    // Hide global models (including one whose model ID itself contains '/') and hide built-in models.
+    let hidden = test.harness.run(
+        "agentProviders.showModels",
+        json!({
+            "agent": AGENT_KEY,
+            "hideGlobal": ["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"],
+            "hideBuiltin": true
+        }),
+    );
+    assert_eq!(hidden["changed"], json!(true));
+
+    let after_hide = test.read();
+    assert_eq!(
+        after_hide["hiddenGlobalModels"],
+        json!(["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"])
+    );
+    assert_eq!(after_hide["hideBuiltinModels"], json!(true));
+
+    // Hiding a built-in model preserves hiddenGlobalModels and hideBuiltinModels.
+    let builtin_hide = test.harness.run(
+        "agentProviders.showModels",
+        json!({
+            "agent": AGENT_KEY,
+            "hide": ["builtin-b"]
+        }),
+    );
+    assert_eq!(builtin_hide["changed"], json!(true));
+    let after_builtin = test.read();
+    assert_eq!(
+        after_builtin["hiddenGlobalModels"],
+        json!(["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"])
+    );
+    assert_eq!(after_builtin["hideBuiltinModels"], json!(true));
+    assert_eq!(after_builtin["models"][1]["shown"], json!(false));
+
+    // Showing one global model and re-enabling built-in updates cleanly.
+    let partial = test.harness.run(
+        "agentProviders.showModels",
+        json!({
+            "agent": AGENT_KEY,
+            "showGlobal": ["relay-one/gpt-5"],
+            "hideBuiltin": false
+        }),
+    );
+    assert_eq!(partial["changed"], json!(true));
+    let after_partial = test.read();
+    assert_eq!(
+        after_partial["hiddenGlobalModels"],
+        json!(["openrouter/anthropic/claude-opus-4"])
+    );
+    assert!(after_partial.get("hideBuiltinModels").is_none());
+
+    // Invalid global model keys and conflicting show/hide are refused cleanly.
+    for payload in [
+        json!({ "agent": AGENT_KEY, "hideGlobal": ["missing-slash"] }),
+        json!({ "agent": AGENT_KEY, "hideGlobal": ["bad id/model"] }),
+        json!({ "agent": AGENT_KEY, "showGlobal": ["relay-one/m"], "hideGlobal": ["relay-one/m"] }),
+    ] {
+        assert_eq!(
+            test.harness.refused("agentProviders.showModels", payload),
+            "agentProviders.invalidChange"
+        );
+    }
+}

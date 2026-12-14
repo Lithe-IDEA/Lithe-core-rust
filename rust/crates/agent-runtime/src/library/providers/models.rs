@@ -29,9 +29,9 @@ use super::super::{
     Library, MAX_LIBRARY_FILE_BYTES,
 };
 use super::{
-    check_level_value, check_model_ids, declaration, invalid_change, log_change, not_declared,
-    prepared_change, unknown_model, writes_model_menu, Applied, Named, ProviderChange,
-    ProvidersSnapshot,
+    check_level_value, check_model_ids, declaration, global::check_model_id, invalid_change,
+    is_provider_id, log_change, not_declared, prepared_change, unknown_model, writes_model_menu,
+    Applied, Named, ProviderChange, ProvidersSnapshot,
 };
 use crate::catalog::CatalogAgent;
 use crate::Runtime;
@@ -43,18 +43,52 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 const MODELS_FILE: &str = "models.json";
-/// Most hidden models Core keeps for one agent.
+/// Most hidden built-in models Core keeps for one agent.
 pub(in crate::library) const MAX_HIDDEN: usize = 1024;
+/// Most hidden global provider models Core keeps for one agent.
+const MAX_HIDDEN_GLOBAL: usize = 4096;
 
 // ---------------------------------------------------------------------------
 // The switches Core keeps.
 
-/// One agent's switches.
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// One agent's model-visibility switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AgentModels {
+pub(super) struct AgentModels {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    hidden: Vec<String>,
+    pub(super) hidden: Vec<String>,
+    /// Global provider models hidden for this agent, encoded as `"<providerId>/<modelId>"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) hidden_global: Vec<String>,
+    /// Whether the agent's built-in models are hidden in Lithe's pickers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) hide_builtin: bool,
+}
+
+impl AgentModels {
+    fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.hidden_global.is_empty() && !self.hide_builtin
+    }
+}
+
+fn check_global_model_keys(keys: &[String], field: &str, max: usize) -> Result<(), String> {
+    if keys.len() > max {
+        return Err(field.to_string());
+    }
+    let mut seen = BTreeSet::new();
+    for key in keys {
+        let Some((provider_id, model_id)) = key.split_once('/') else {
+            return Err(field.to_string());
+        };
+        if !is_provider_id(provider_id) {
+            return Err(field.to_string());
+        }
+        check_model_id(model_id, field)?;
+        if !seen.insert(key.as_str()) {
+            return Err(field.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// The whole file.
@@ -76,40 +110,51 @@ fn read_file(config: &Config) -> Result<ModelsFile, CoreError> {
             .ok()
             .filter(|file| {
                 file.version == 0
-                    && file
-                        .agents
-                        .values()
-                        .all(|agent| check_model_ids(&agent.hidden, "hidden", MAX_HIDDEN).is_ok())
+                    && file.agents.values().all(|agent| {
+                        check_model_ids(&agent.hidden, "hidden", MAX_HIDDEN).is_ok()
+                            && check_global_model_keys(
+                                &agent.hidden_global,
+                                "hiddenGlobal",
+                                MAX_HIDDEN_GLOBAL,
+                            )
+                            .is_ok()
+                    })
             })
             .ok_or_else(unreadable_file),
     }
 }
 
-/// The models the user hid for the agent, in the order they were hidden.
-pub(super) fn hidden(config: &Config, agent_key: &str) -> Result<Vec<String>, CoreError> {
+/// All visibility switches Core keeps for the agent.
+pub(super) fn state(config: &Config, agent_key: &str) -> Result<AgentModels, CoreError> {
     Ok(read_file(config)?
         .agents
         .remove(agent_key)
-        .map(|agent| agent.hidden)
         .unwrap_or_default())
 }
 
-/// Replaces the agent's hidden models; an empty list removes its entry.
-fn store(config: &Config, agent_key: &str, hidden: &[String]) -> Result<(), CoreError> {
+/// The models the user hid for the agent, in the order they were hidden.
+pub(super) fn hidden(config: &Config, agent_key: &str) -> Result<Vec<String>, CoreError> {
+    Ok(state(config, agent_key)?.hidden)
+}
+
+/// Replaces the agent's visibility state; an empty state removes its entry.
+fn store_state(config: &Config, agent_key: &str, entry: AgentModels) -> Result<(), CoreError> {
     let mut file = read_file(config)?;
-    if hidden.is_empty() {
+    if entry.is_empty() {
         file.agents.remove(agent_key);
     } else {
-        file.agents.insert(
-            agent_key.to_string(),
-            AgentModels {
-                hidden: hidden.to_vec(),
-            },
-        );
+        file.agents.insert(agent_key.to_string(), entry);
     }
     ensure_private_directory(&config.directory)?;
     let bytes = serde_json::to_vec_pretty(&file).map_err(|_| write_failed())?;
     write_replacing(&config.directory.join(MODELS_FILE), &bytes).map_err(|_| write_failed())
+}
+
+/// Replaces the agent's hidden built-in models while preserving its global-model switches.
+fn store(config: &Config, agent_key: &str, hidden: &[String]) -> Result<(), CoreError> {
+    let mut entry = state(config, agent_key)?;
+    entry.hidden = hidden.to_vec();
+    store_state(config, agent_key, entry)
 }
 
 /// Keeps at most [`MAX_HIDDEN`] records, dropping the oldest of the models
@@ -127,15 +172,22 @@ fn pruned(mut hidden: Vec<String>, listed: &BTreeSet<&str>) -> Vec<String> {
     hidden
 }
 
-/// Adds `shown` to each model of an `agentProviders.read` entry.
-pub(super) fn shown_view(view: &mut Value, hidden: &[String]) {
+/// Adds `shown` to each listed model and exposes per-agent global-model switches
+/// (`hiddenGlobalModels`, `hideBuiltinModels`) on an `agentProviders.read` entry.
+pub(super) fn shown_view(view: &mut Value, entry: &AgentModels) {
     if let Some(Value::Array(models)) = view.get_mut("models") {
         for model in models.iter_mut() {
             let shown = model["id"]
                 .as_str()
-                .is_none_or(|id| !hidden.iter().any(|hidden| hidden == id));
+                .is_none_or(|id| !entry.hidden.iter().any(|hidden| hidden == id));
             model["shown"] = json!(shown);
         }
+    }
+    if !entry.hidden_global.is_empty() {
+        view["hiddenGlobalModels"] = json!(entry.hidden_global);
+    }
+    if entry.hide_builtin {
+        view["hideBuiltinModels"] = json!(true);
     }
 }
 
@@ -312,6 +364,12 @@ struct ShowRequest {
     show: Vec<String>,
     #[serde(default)]
     hide: Vec<String>,
+    #[serde(default)]
+    show_global: Vec<String>,
+    #[serde(default)]
+    hide_global: Vec<String>,
+    #[serde(default)]
+    hide_builtin: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,15 +386,15 @@ struct ApplySettingsRequest {
 }
 
 impl Library {
-    /// `agentProviders.showModels`: shows and hides listed models in Lithe's
-    /// pickers, and in the CLI's own menu when the plugin writes it.
+    /// `agentProviders.showModels`: shows and hides listed models and global-provider
+    /// models in Lithe's pickers, and in the CLI's own menu when the plugin writes it.
     pub fn show_models(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         require_user(user_action_required)?;
         let request: ShowRequest = crate::decode(payload)?;
         let started = Instant::now();
         let agent = configurable_agent(runtime, &request.agent)?;
         let outcome = self
-            .show_models_checked(runtime, &agent, request.show, request.hide)
+            .show_models_checked(runtime, &agent, request)
             .map(|changed| Applied {
                 changed,
                 ..Applied::default()
@@ -349,36 +407,80 @@ impl Library {
         &self,
         runtime: &Runtime,
         agent: &CatalogAgent,
-        show: Vec<String>,
-        hide: Vec<String>,
+        request: ShowRequest,
     ) -> Result<bool, CoreError> {
+        let ShowRequest {
+            show,
+            hide,
+            show_global,
+            hide_global,
+            hide_builtin,
+            ..
+        } = request;
         check_model_ids(&show, "show", super::MAX_MODELS)
             .and_then(|()| check_model_ids(&hide, "hide", super::MAX_MODELS))
+            .and_then(|()| check_global_model_keys(&show_global, "showGlobal", MAX_HIDDEN_GLOBAL))
+            .and_then(|()| check_global_model_keys(&hide_global, "hideGlobal", MAX_HIDDEN_GLOBAL))
             .map_err(|field| invalid_change(&format!("The change's {field} is invalid.")))?;
-        if show.is_empty() && hide.is_empty() {
+        let has_builtin = !show.is_empty() || !hide.is_empty();
+        let has_global =
+            !show_global.is_empty() || !hide_global.is_empty() || hide_builtin.is_some();
+        if !has_builtin && !has_global {
             return Err(invalid_change(
                 "A change shows or hides at least one model.",
             ));
         }
-        if show.iter().any(|id| hide.contains(id)) {
+        if show.iter().any(|id| hide.contains(id))
+            || show_global.iter().any(|id| hide_global.contains(id))
+        {
             return Err(invalid_change("A change shows or hides a model, not both."));
         }
-        self.change_hidden(runtime, agent, |listed, mut hidden| {
-            if show
-                .iter()
-                .chain(&hide)
-                .any(|id| !listed.contains(id.as_str()))
-            {
-                return Err(unknown_model());
-            }
-            hidden.retain(|id| !show.contains(id));
-            for id in hide {
-                if !hidden.contains(&id) {
-                    hidden.push(id);
+        let mut changed = false;
+        if has_builtin {
+            changed |= self.change_hidden(runtime, agent, |listed, mut hidden| {
+                if show
+                    .iter()
+                    .chain(&hide)
+                    .any(|id| !listed.contains(id.as_str()))
+                {
+                    return Err(unknown_model());
+                }
+                hidden.retain(|id| !show.contains(id));
+                for id in hide {
+                    if !hidden.contains(&id) {
+                        hidden.push(id);
+                    }
+                }
+                Ok(pruned(hidden, listed))
+            })?;
+        }
+        if has_global {
+            let _ = declaration(agent).ok_or_else(not_declared)?;
+            let config = self.config()?;
+            let key = agent.record_key();
+            let _writing = self.lock_writing();
+            let before = state(&config, &key)?;
+            let mut after = before.clone();
+            after.hidden_global.retain(|id| !show_global.contains(id));
+            for id in hide_global {
+                if !after.hidden_global.contains(&id) {
+                    after.hidden_global.push(id);
                 }
             }
-            Ok(pruned(hidden, listed))
-        })
+            if after.hidden_global.len() > MAX_HIDDEN_GLOBAL {
+                return Err(invalid_change(
+                    "The change's hideGlobal exceeds the maximum hidden global models.",
+                ));
+            }
+            if let Some(hide_flag) = hide_builtin {
+                after.hide_builtin = hide_flag;
+            }
+            if after != before {
+                store_state(&config, &key, after)?;
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
 
     /// Replaces the agent's hidden models with what `change` makes of them,

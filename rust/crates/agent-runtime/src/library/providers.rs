@@ -2011,13 +2011,13 @@ impl Library {
                         ListKeptBy::Cli => Ok((snapshot, None)),
                     })
                     .and_then(|(snapshot, saved)| {
-                        models::hidden(&config, &key).map(|hidden| (snapshot, saved, hidden))
+                        models::state(&config, &key).map(|state| (snapshot, saved, state))
                     });
                 match read {
-                    Ok((snapshot, saved, hidden)) => {
+                    Ok((snapshot, saved, state)) => {
                         let mut view = snapshot_view(&snapshot, &paths.files);
                         list_view(&mut view, &snapshot, saved.as_deref());
-                        models::shown_view(&mut view, &hidden);
+                        models::shown_view(&mut view, &state);
                         if let (Value::Object(entry), Value::Object(view)) = (&mut entry, view) {
                             entry.extend(view);
                         }

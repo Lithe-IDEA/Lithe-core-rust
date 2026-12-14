@@ -168,7 +168,7 @@ impl ListedProvider {
     }
 }
 
-fn check_model_id(id: &str, field: &str) -> Check {
+pub(super) fn check_model_id(id: &str, field: &str) -> Check {
     if id.is_empty()
         || id.len() > MAX_MODEL_ID_BYTES
         || id.chars().any(|c| c.is_control() || c.is_whitespace())
