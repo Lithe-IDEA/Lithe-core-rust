@@ -255,3 +255,25 @@ fn omits_ambiguous_base_text_when_shared_lines_split_ancestor_replacement() {
         layout.blocks
     );
 }
+
+#[test]
+fn mid_file_diff3_block_preserves_trailing_newline_when_base_lacks_eof_newline() {
+    let base = "z\nmiddle\nz";
+    let ours = "a\nmiddle\nz";
+    let theirs = "b\nmiddle\nz";
+    let result = "<<<<<<< HEAD\na\n||||||| base\nz\n=======\nb\n>>>>>>> feature\nmiddle\nz";
+    let layout = merge_layout(&request(ours, theirs, Some(base), result)).unwrap();
+    assert_eq!(layout.blocks.len(), 1);
+    assert_eq!(layout.blocks[0].base_text.as_deref(), Some("z\n"));
+
+    let eof_result = "a\nmiddle\n<<<<<<< HEAD\nx\n||||||| base\nz\n=======\ny\n>>>>>>> feature\n";
+    let eof_layout = merge_layout(&request(
+        "a\nmiddle\nx",
+        "a\nmiddle\ny",
+        Some(base),
+        eof_result,
+    ))
+    .unwrap();
+    assert_eq!(eof_layout.blocks.len(), 1);
+    assert_eq!(eof_layout.blocks[0].base_text.as_deref(), Some("z"));
+}

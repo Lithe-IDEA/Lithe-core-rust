@@ -498,7 +498,7 @@ pub(super) fn write_claims(request: &GitWriteRequest) -> Vec<Claim> {
             request.name.clone().map_or(AllRemotes, Remote),
         ],
         "removeRemote" => vec![Config, request.remote.clone().map_or(AllRemotes, Remote)],
-        "setRemoteUrl" | "setRemoteUrls" => vec![Config],
+        "setRemoteUrl" | "setRemoteUrls" | "setPushRemote" | "setPushDefault" => vec![Config],
         // Unsupported operations fail validation; claim everything meanwhile.
         _ => vec![Repository],
     };
