@@ -52,6 +52,16 @@ pub enum Mode {
     EchoEnv,
     /// Copies standard input to standard output until EOF and exits with status 0.
     EchoInput,
+    /// Starts a [`Mode::Linger`] child that shares its standard streams and
+    /// exits with status 0 without waiting for it: a helper that outlives Git
+    /// and still holds its output pipes.
+    Abandon,
+    /// Writes [`QUICK_OUTPUT`] and then as many `O` bytes as its second
+    /// argument says to standard output, copies its standard output and error
+    /// handles into the running process whose ID is its first argument, and
+    /// exits with status 0. On Windows this is what a process outside the tree
+    /// that inherited the output pipes looks like; elsewhere it fails.
+    HandOff,
 }
 
 /// How a [`Mode::McpServer`] fixture behaves.
@@ -114,7 +124,7 @@ pub fn parse_process_mark(mark: &str) -> Option<(u32, u64)> {
 
 impl Mode {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Hold,
         Self::Parent,
         Self::Failure,
@@ -127,6 +137,8 @@ impl Mode {
         Self::Burst,
         Self::EchoEnv,
         Self::EchoInput,
+        Self::Abandon,
+        Self::HandOff,
     ];
 
     /// The argument that selects this mode.
@@ -144,6 +156,8 @@ impl Mode {
             Self::Burst => "burst",
             Self::EchoEnv => "echo-env",
             Self::EchoInput => "echo-input",
+            Self::Abandon => "abandon",
+            Self::HandOff => "hand-off",
         }
     }
 

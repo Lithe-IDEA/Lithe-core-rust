@@ -162,6 +162,8 @@ pub fn run_with_options(
     };
     started();
     let mut exited_at = None;
+    // Cleared once the tree query fails; the drain deadline then decides alone.
+    let mut check_tree = true;
     let capture_stdout = matches!(options.stdout_mode, StdoutMode::Capture);
     loop {
         if cancelled() {
@@ -195,6 +197,56 @@ pub fn run_with_options(
         }
         if result.status.is_some() && spawned.pipes_eof() {
             break;
+        }
+        // A pipe without EOF after the child exited is held by a writer that may still write,
+        // or, on Windows, by an unrelated process that inherited it (platform::Spawned::tree_ended).
+        // Once the owned tree is gone nothing can write any more: drain what the pipes hold and
+        // finish, instead of failing a complete answer at the drain deadline (#3067). One poll
+        // interval first lets an ordinary exit reach EOF without the extra query.
+        let settled = exited_at.filter(|time| time.elapsed() >= POLL_INTERVAL);
+        if let (Some(time), false, true) = (settled, made_progress, check_tree) {
+            match spawned.tree_ended() {
+                Ok(false) => {}
+                Ok(true) => {
+                    // Bounded by what the pipes already hold: nothing writes any more.
+                    let drained = loop {
+                        match spawned.pump_pipes(
+                            capture_stdout.then_some(&mut result.stdout),
+                            &mut result.stderr,
+                            &mut output,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => break Ok(()),
+                            Err(error) => break Err(error),
+                        }
+                    };
+                    if let Err(error) = drained {
+                        result.failure = Some(error);
+                        break;
+                    }
+                    if let Some(streams) = spawned.release_held_pipes() {
+                        crate::failure_log::emit(
+                            "vcs.host.held_pipe_skipped",
+                            &[
+                                ("streams", serde_json::json!(streams)),
+                                (
+                                    "wait_ms",
+                                    serde_json::json!(time.elapsed().as_millis() as u64),
+                                ),
+                            ],
+                        );
+                    }
+                    break;
+                }
+                Err(error) => {
+                    check_tree = false;
+                    crate::failure_log::io::<()>(
+                        "vcs.host.cleanup_failed",
+                        "tree_query",
+                        Err(error),
+                    );
+                }
+            }
         }
         if let Some(time) = exited_at {
             if time.elapsed() >= PIPE_DRAIN_TIMEOUT {
@@ -541,6 +593,19 @@ mod platform {
         }
 
         pub fn finish_pipes(&mut self) {}
+
+        /// Never reports an ended tree: a process group is not closed the way a
+        /// Windows job is, since a helper can leave it with `setsid` and still
+        /// hold the pipes. The pipes are close-on-exec, so other processes this
+        /// host starts do not inherit them, and the drain deadline alone decides.
+        pub fn tree_ended(&self) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        /// Not reached, as [`Spawned::tree_ended`] never reports an ended tree.
+        pub fn release_held_pipes(&mut self) -> Option<&'static str> {
+            None
+        }
     }
 
     fn drain<R: Read>(
@@ -1374,6 +1439,35 @@ mod platform {
         pub fn finish_pipes(&mut self) {
             self.stdout.cancel_if_pending();
             self.stderr.cancel_if_pending();
+        }
+
+        /// Whether no process of the job is left. The job admits no breakaway,
+        /// so then nothing that can write to the pipes runs any more, and every
+        /// byte it wrote is already in them: writes to a pipe are synchronous.
+        ///
+        /// A pipe can still lack EOF then. Its write end is inheritable from
+        /// creation until `spawn` closes it, and in that window another thread
+        /// of this process can start a program that inherits every inheritable
+        /// handle, as `std::process::Command` does. That program keeps the
+        /// write end open for as long as it runs, without ever writing to it.
+        pub fn tree_ended(&self) -> io::Result<bool> {
+            Ok(!self.child.group.has_live_processes()?)
+        }
+
+        /// Ends the streams still open after [`Spawned::tree_ended`], whose write
+        /// ends only processes outside the tree hold, and names them for the log.
+        pub fn release_held_pipes(&mut self) -> Option<&'static str> {
+            let streams = match (self.stdout.eof, self.stderr.eof) {
+                (true, true) => return None,
+                (false, true) => "stdout",
+                (true, false) => "stderr",
+                (false, false) => "both",
+            };
+            for reader in [&mut self.stdout, &mut self.stderr] {
+                reader.cancel_if_pending();
+                reader.eof = true;
+            }
+            Some(streams)
         }
     }
 

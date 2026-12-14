@@ -2669,6 +2669,19 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "vcs.host.held_pipe_skipped",
+        channel: "vcs/git",
+        level: LogLevel::Debug,
+        message: "Git output pipe stayed open in a process outside the Git process tree",
+        fields: &[
+            FieldMetadata { name: "streams", field_type: FieldType::Token, required: true, description: "Output streams whose write end an unrelated process still held after Git and its helpers ended: stdout, stderr or both", reason: None },
+            FieldMetadata { name: "wait", field_type: FieldType::Duration, required: true, description: "Time from Git's exit until the host found its process tree ended and stopped waiting for EOF", reason: None },
+        ],
+        span: None,
+        rate: 60,
+        owner: "lithe-core",
+    },
+    EventMetadata {
         id: "vcs.index_refresh.failed",
         channel: "vcs",
         level: LogLevel::Warn,
