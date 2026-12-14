@@ -224,6 +224,16 @@ pub enum AiCommand {
     InlineEditPlan,
     /// Decodes the replacement text of an inline edit response (`ai.inlineEdit.decode`).
     InlineEditDecode,
+    /// Plans one request that lists or tests a provider's models (`ai.providerProbe.plan`).
+    ProviderProbePlan,
+    /// Plans one request per wire protocol to detect an address's (`ai.providerProbe.detect`).
+    ProviderProbeDetect,
+    /// Decodes a provider check into a category and models (`ai.providerProbe.decode`).
+    ProviderProbeDecode,
+    /// Lists where a provider's icon may be (`ai.providerProbe.iconCandidates`).
+    ProviderProbeIconCandidates,
+    /// Groups model IDs by family, newest first (`ai.providerModels.families`).
+    ProviderModelFamilies,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -388,6 +398,16 @@ pub enum AgentsCommand {
     /// Sends one provider the smallest request of its protocol, through the
     /// agent's plugin (`agentProviders.testConnection`).
     ProvidersTestConnection,
+    /// Lists Lithe's own global model providers (`aiProviders.list`).
+    AiProvidersList,
+    /// Adds or updates one provider of Lithe's global list (`aiProviders.save`).
+    AiProvidersSave,
+    /// Removes one provider and its icon from Lithe's global list (`aiProviders.remove`).
+    AiProvidersRemove,
+    /// Reorders Lithe's global provider list (`aiProviders.reorder`).
+    AiProvidersReorder,
+    /// Saves or removes the icon file of one provider in Lithe's global list (`aiProviders.setIcon`).
+    AiProvidersSetIcon,
 }
 
 impl AgentsCommand {
@@ -462,6 +482,11 @@ impl AgentsCommand {
             Self::PlansCurrent => "agentPlans.current",
             Self::ProvidersFetchModels => "agentProviders.fetchModels",
             Self::ProvidersTestConnection => "agentProviders.testConnection",
+            Self::AiProvidersList => "aiProviders.list",
+            Self::AiProvidersSave => "aiProviders.save",
+            Self::AiProvidersRemove => "aiProviders.remove",
+            Self::AiProvidersReorder => "aiProviders.reorder",
+            Self::AiProvidersSetIcon => "aiProviders.setIcon",
         }
     }
 }
@@ -1492,6 +1517,13 @@ impl CoreCommand {
             "ai.pullRequest.decode" => Some(Self::Ai(AiCommand::PullRequestDecode)),
             "ai.inlineEdit.plan" => Some(Self::Ai(AiCommand::InlineEditPlan)),
             "ai.inlineEdit.decode" => Some(Self::Ai(AiCommand::InlineEditDecode)),
+            "ai.providerProbe.plan" => Some(Self::Ai(AiCommand::ProviderProbePlan)),
+            "ai.providerProbe.detect" => Some(Self::Ai(AiCommand::ProviderProbeDetect)),
+            "ai.providerProbe.decode" => Some(Self::Ai(AiCommand::ProviderProbeDecode)),
+            "ai.providerProbe.iconCandidates" => {
+                Some(Self::Ai(AiCommand::ProviderProbeIconCandidates))
+            }
+            "ai.providerModels.families" => Some(Self::Ai(AiCommand::ProviderModelFamilies)),
             "agents.configure" => Some(Self::Agents(AgentsCommand::Configure)),
             "agents.catalog" => Some(Self::Agents(AgentsCommand::Catalog)),
             "agents.sessions" => Some(Self::Agents(AgentsCommand::Sessions)),
@@ -1580,6 +1612,11 @@ impl CoreCommand {
             "agentProviders.testConnection" => {
                 Some(Self::Agents(AgentsCommand::ProvidersTestConnection))
             }
+            "aiProviders.list" => Some(Self::Agents(AgentsCommand::AiProvidersList)),
+            "aiProviders.save" => Some(Self::Agents(AgentsCommand::AiProvidersSave)),
+            "aiProviders.remove" => Some(Self::Agents(AgentsCommand::AiProvidersRemove)),
+            "aiProviders.reorder" => Some(Self::Agents(AgentsCommand::AiProvidersReorder)),
+            "aiProviders.setIcon" => Some(Self::Agents(AgentsCommand::AiProvidersSetIcon)),
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }

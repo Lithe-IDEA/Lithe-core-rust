@@ -15,6 +15,13 @@ pub(super) fn dispatch(command: AiCommand, id: Option<String>, payload: Value) -
         AiCommand::PullRequestDecode => ai_response(id, "ai.pullRequest.decode", payload),
         AiCommand::InlineEditPlan => ai_response(id, "ai.inlineEdit.plan", payload),
         AiCommand::InlineEditDecode => ai_response(id, "ai.inlineEdit.decode", payload),
+        AiCommand::ProviderProbePlan => ai_response(id, "ai.providerProbe.plan", payload),
+        AiCommand::ProviderProbeDetect => ai_response(id, "ai.providerProbe.detect", payload),
+        AiCommand::ProviderProbeDecode => ai_response(id, "ai.providerProbe.decode", payload),
+        AiCommand::ProviderProbeIconCandidates => {
+            ai_response(id, "ai.providerProbe.iconCandidates", payload)
+        }
+        AiCommand::ProviderModelFamilies => ai_response(id, "ai.providerModels.families", payload),
     }
 }
 

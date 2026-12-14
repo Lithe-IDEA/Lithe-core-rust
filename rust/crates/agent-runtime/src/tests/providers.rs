@@ -683,6 +683,7 @@ impl LibraryHarness {
 }
 
 mod backups;
+mod global;
 mod headers;
 mod keys;
 mod models;

@@ -10,7 +10,7 @@
 //! Core knows no agent: every agent-specific name, argument, protocol and file
 //! layout comes from a plugin manifest and its backend.
 //!
-//! The host drives the runtime with six command families. `agents.*`
+//! The host drives the runtime with seven command families. `agents.*`
 //! covers the catalog of declared agents and the live sessions;
 //! `agentSessions.*` covers the local session records; `agentUsage.*` covers
 //! the usage features plugins implement and the user's usage settings;
@@ -19,8 +19,10 @@
 //! `library` module); `agentProviders.*` reads and changes an agent's model,
 //! model providers and profiles through the same staged copy, and has the
 //! agent's plugin reach a provider over the network when the user asks for
-//! its models or a connection test; `agentPlans.*` keeps each agent's model
-//! and library switches as named plans and applies one in a single step.
+//! its models or a connection test; `aiProviders.*` keeps Lithe's own global
+//! list of model providers shared by every agent; `agentPlans.*` keeps each
+//! agent's model and library switches as named plans and applies one in a
+//! single step.
 //! `agents.cliVersions` compares each CLI the host found installed with the
 //! newest version its plugin reports (the `versions` module). Backends reach
 //! it with
@@ -188,6 +190,11 @@ impl Runtime {
             "agentPlans.current" => self.library.current_plans(self, payload),
             "agentProviders.fetchModels" => self.library.fetch_models(self, payload),
             "agentProviders.testConnection" => self.library.test_connection(self, payload),
+            "aiProviders.list" => self.library.list_ai_providers(),
+            "aiProviders.save" => self.library.save_ai_provider(payload),
+            "aiProviders.remove" => self.library.remove_ai_provider(payload),
+            "aiProviders.reorder" => self.library.reorder_ai_providers(payload),
+            "aiProviders.setIcon" => self.library.set_ai_provider_icon(payload),
             _ => Err(CoreError::new(
                 ErrorCode::NotSupported,
                 format!("Unknown agent command {command}."),
@@ -234,7 +241,7 @@ fn runtime() -> &'static Arc<Runtime> {
 }
 
 /// Runs one `agents.*`, `agentSessions.*`, `agentUsage.*`, `agentLibrary.*`,
-/// `agentProviders.*` or `agentPlans.*` command.
+/// `agentProviders.*`, `aiProviders.*` or `agentPlans.*` command.
 pub fn execute(command: &str, payload: Value) -> Result<Value, CoreError> {
     runtime().execute(command, payload)
 }

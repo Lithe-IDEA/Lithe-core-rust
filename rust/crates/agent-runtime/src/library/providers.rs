@@ -38,6 +38,7 @@
 //! like keys (`headers` module), and reach a provider over the network when
 //! the user asks for its models or a connection test (`probe` module).
 
+mod global;
 mod headers;
 mod models;
 mod presets;

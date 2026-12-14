@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "validProviders": [
+    {
+      "id": "my-relay",
+      "name": "My Relay",
+      "baseUrl": "https://api.example.com/v1",
+      "protocol": "responses",
+      "endpoints": [
+        { "protocol": "chatCompletions", "baseUrl": "https://chat.example.com/v1" },
+        { "protocol": "anthropicMessages", "baseUrl": "https://api.example.com" },
+        { "protocol": "geminiGenerateContent", "baseUrl": "https://gemini.example.com/v1beta" }
+      ],
+      "accounts": [
+        { "id": "primary", "label": "Work", "protocol": "responses" },
+        { "id": "backup", "protocol": "chatCompletions" }
+      ],
+      "activeAccount": "primary",
+      "icon": { "kind": "builtin", "name": "sparkles" },
+      "skipTlsVerify": true,
+      "fetchModels": false,
+      "trialModel": "gpt-5",
+      "models": [
+        { "id": "gpt-5", "name": "GPT-5", "contextWindow": 200000, "protocol": "responses", "selected": true },
+        { "id": "claude-sonnet-4-5", "protocol": "anthropicMessages" }
+      ]
+    },
+    {
+      "id": "local-ollama",
+      "name": "Local Ollama",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "protocol": "chatCompletions",
+      "enabled": false
+    }
+  ],
+  "refusedProviders": [
+    {
+      "case": "emptyId",
+      "provider": { "id": "", "name": "Bad", "baseUrl": "https://api.example.com/v1", "protocol": "responses" },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "idWithSpace",
+      "provider": { "id": "bad id", "name": "Bad", "baseUrl": "https://api.example.com/v1", "protocol": "responses" },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "unknownProtocol",
+      "provider": { "id": "bad-proto", "name": "Bad", "baseUrl": "https://api.example.com/v1", "protocol": "systemOne" },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "endpointWithQuery",
+      "provider": { "id": "bad-url", "name": "Bad", "baseUrl": "https://api.example.com/v1?key=secret", "protocol": "responses" },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "endpointDuplicatesMainProtocol",
+      "provider": {
+        "id": "dup-main",
+        "name": "Dup",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "endpoints": [{ "protocol": "responses", "baseUrl": "https://other.example.com/v1" }]
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "duplicateSecondaryEndpoint",
+      "provider": {
+        "id": "dup-extra",
+        "name": "Dup",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "endpoints": [
+          { "protocol": "chatCompletions", "baseUrl": "https://a.example.com/v1" },
+          { "protocol": "chatCompletions", "baseUrl": "https://b.example.com/v1" }
+        ]
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "accountsWithoutActiveAccount",
+      "provider": {
+        "id": "no-active",
+        "name": "No Active",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "accounts": [{ "id": "primary" }]
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "activeAccountMissingFromAccounts",
+      "provider": {
+        "id": "bad-active",
+        "name": "Bad Active",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "accounts": [{ "id": "primary" }],
+        "activeAccount": "ghost"
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "duplicateModelId",
+      "provider": {
+        "id": "dup-model",
+        "name": "Dup Model",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "models": [{ "id": "gpt-5" }, { "id": "gpt-5" }]
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "zeroContextWindow",
+      "provider": {
+        "id": "zero-ctx",
+        "name": "Zero Ctx",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "models": [{ "id": "gpt-5", "contextWindow": 0 }]
+      },
+      "details": "aiProviders.invalidProvider"
+    }
+  ]
+}
