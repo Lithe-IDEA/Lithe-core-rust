@@ -1203,6 +1203,8 @@ pub enum GitCommand {
     Remotes,
     /// Reports every local branch's upstream and push remote (`git.trackingOverview`).
     TrackingOverview,
+    /// Lists where a reference has pointed, marking commits no ref reaches (`git.reflog`).
+    Reflog,
     /// Reads the index stages of one conflicted file (`git.conflictVersions`).
     ConflictVersions,
     /// Lists tags with object and target identities.
@@ -2179,6 +2181,7 @@ impl CoreCommand {
             "git.historyRewritePreview" => Some(Self::Git(GitCommand::HistoryRewritePreview)),
             "git.remotes" => Some(Self::Git(GitCommand::Remotes)),
             "git.trackingOverview" => Some(Self::Git(GitCommand::TrackingOverview)),
+            "git.reflog" => Some(Self::Git(GitCommand::Reflog)),
             "git.conflictVersions" => Some(Self::Git(GitCommand::ConflictVersions)),
             "git.tags" => Some(Self::Git(GitCommand::Tags)),
             "git.parseCheckoutMetadata" => Some(Self::Git(GitCommand::ParseCheckoutMetadata)),

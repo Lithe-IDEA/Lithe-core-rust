@@ -62,6 +62,7 @@ mod push_rejection;
 mod rebase_session;
 mod reference_tree;
 mod references;
+pub mod reflog;
 mod remote_history;
 mod remote_process;
 mod remotes;
