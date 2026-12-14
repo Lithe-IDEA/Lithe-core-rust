@@ -252,6 +252,10 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),
         },
+        GitCommand::Reflog => match git::reflog::command(payload) {
+            Ok(data) => CoreResponse::success(id, data),
+            Err(error) => CoreResponse::failure(id, error),
+        },
         GitCommand::ConflictVersions => match git::conflict_versions::command(payload) {
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),

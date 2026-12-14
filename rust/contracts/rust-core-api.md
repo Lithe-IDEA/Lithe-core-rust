@@ -955,6 +955,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.historyRewritePreview` | Review undo, message edit, squash, or drop with complete messages, eligibility, and an immutable checkout expectation |
 | `git.remotes` | Return configured fetch remote names and URLs |
 | `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
+| `git.reflog` | Return where a reference has pointed, newest first, marking commits no branch, tag or remote-tracking branch reaches |
 | `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
 | `git.parseCheckoutMetadata` | Interpret bounded HEAD text without filesystem access |
@@ -2640,6 +2641,18 @@ and named by `pushSource`: `branch` (`pushRemote`), `default`
 `candidates` lists the remotes that have a tracking branch named like the
 upstream branch, or like the branch without an upstream, so a host can offer
 `setUpstream` targets to repair a `gone` or `remoteMissing` upstream.
+
+`git.reflog` accepts `{root, reference?, limit?}` and returns `{reference,
+entries, truncated}`. `reference` defaults to `HEAD` and must not start with
+`-` or hold whitespace; `limit` defaults to 200 and must be 1 to 1000. Each
+entry is `{selector, oid, shortOid, action, description, subject, time,
+referenced}`, newest first: `selector` is `<reference>@{<n>}`, `action` and
+`description` are Git's reflog message split at its first `": "` (`commit
+(amend)`, `reset`, `checkout`, `rebase (pick)`…), `subject` is the commit's
+subject, `time` is when the reference moved in Unix seconds, and `referenced`
+is false for a commit that only the reflog still keeps. A reference without a
+reflog returns no entries; `truncated` is true when the reflog has more than
+`limit` entries.
 
 `git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
 path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and
