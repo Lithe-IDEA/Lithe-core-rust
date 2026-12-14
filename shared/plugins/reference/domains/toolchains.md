@@ -4,6 +4,8 @@
 
 ## 中文
 
+通过 [managedRuntimes.toolDownloads](../../contract/v1/README.md#optional-tool-downloads) 可为本插件声明和引用的工具提供按平台锁定的可选版本。同一版本的不同发行版使用不同 ID，重叠平台的归档摘要也必须不同。须有 `runtimes.install` 权限。宿主经用户确认后安装单一归档，结果只作为手选候选；不自动写入项目或全局选择，也不参与服务依赖解析。
+
 插件可以告诉 Lithe 一个工具（JDK、Maven、Node、Go 等）长什么样、去哪里找、怎么判断版本，也可以用后端回答“这台机器装了哪些版本、这个项目要哪个版本”。宿主没有内置任何工具定义、别名表或按工具名的分支：工具定义只来自已启用的插件，Core 负责校验和选择，宿主只做文件系统观察、运行版本探针和启动后端这些本机 I/O。
 
 | 项目 | 内容 |
@@ -197,6 +199,8 @@ Core 的验收测试在主仓库的 [`toolchain_definitions.rs`](https://github.
 ---
 
 ## English
+
+[managedRuntimes.toolDownloads](../../contract/v1/README.md#optional-tool-downloads) offers pinned platform archives for tools this plugin declares and requires. Same-version distributions need distinct IDs and archive digests on overlapping targets. With `runtimes.install`, the host installs one reviewed version as a manual candidate. Installation neither changes project or global pins nor participates in service dependency resolution.
 
 A plugin can tell Lithe what a tool (a JDK, Maven, Node, Go and so on) looks like, where to find it, and how to read its version. A backend can also answer which versions this machine has and which version a project asks for. The host has no built-in tool definitions, alias table, or tool-name branches. Definitions come only from enabled plugins; Core validates and selects; the host performs only native I/O such as filesystem observation, version probes, and backend launches.
 

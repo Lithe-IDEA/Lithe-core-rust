@@ -256,6 +256,10 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),
         },
+        GitCommand::Reflog => match git::reflog::command(payload) {
+            Ok(data) => CoreResponse::success(id, data),
+            Err(error) => CoreResponse::failure(id, error),
+        },
         GitCommand::ConflictVersions => match git::conflict_versions::command(payload) {
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),
@@ -509,6 +513,9 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
             plugin_response(id, payload, lithe_git::local_exclude_plan_command)
         }
         GitCommand::CommitChecks => plugin_response(id, payload, lithe_git::commit_checks_command),
+        GitCommand::AutoFetchPlan => {
+            plugin_response(id, payload, lithe_git::auto_fetch_plan_command)
+        }
         GitCommand::CommitMessageSources => {
             plugin_response(id, payload, lithe_git::commit_message_sources_command)
         }

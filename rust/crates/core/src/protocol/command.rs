@@ -1158,6 +1158,8 @@ pub enum GitCommand {
     LocalExcludePlan,
     /// Checks a commit's message and staged TODO comments before it runs (`git.commitChecks`).
     CommitChecks,
+    /// Plans the next background fetch from the interval setting and recent failures (`git.autoFetchPlan`).
+    AutoFetchPlan,
     /// Reads the commit template and the user's recent commit messages (`git.commitMessageSources`).
     CommitMessageSources,
     /// Plans whole-file rollback from Git change identities (`git.rollbackPlan`).
@@ -1205,6 +1207,8 @@ pub enum GitCommand {
     TrackingOverview,
     /// Asks a remote URL for its branches to test the connection (`git.testRemote`).
     TestRemote,
+    /// Lists where a reference has pointed, marking commits no ref reaches (`git.reflog`).
+    Reflog,
     /// Reads the index stages of one conflicted file (`git.conflictVersions`).
     ConflictVersions,
     /// Lists tags with object and target identities.
@@ -2115,6 +2119,7 @@ impl CoreCommand {
             "git.write" => Some(Self::Git(GitCommand::Write)),
             "git.localExcludePlan" => Some(Self::Git(GitCommand::LocalExcludePlan)),
             "git.commitChecks" => Some(Self::Git(GitCommand::CommitChecks)),
+            "git.autoFetchPlan" => Some(Self::Git(GitCommand::AutoFetchPlan)),
             "git.commitMessageSources" => Some(Self::Git(GitCommand::CommitMessageSources)),
             "git.rollbackPlan" => Some(Self::Git(GitCommand::RollbackPlan)),
             "git.rollbackPrepare" => Some(Self::Git(GitCommand::RollbackPrepare)),
@@ -2182,6 +2187,7 @@ impl CoreCommand {
             "git.remotes" => Some(Self::Git(GitCommand::Remotes)),
             "git.trackingOverview" => Some(Self::Git(GitCommand::TrackingOverview)),
             "git.testRemote" => Some(Self::Git(GitCommand::TestRemote)),
+            "git.reflog" => Some(Self::Git(GitCommand::Reflog)),
             "git.conflictVersions" => Some(Self::Git(GitCommand::ConflictVersions)),
             "git.tags" => Some(Self::Git(GitCommand::Tags)),
             "git.parseCheckoutMetadata" => Some(Self::Git(GitCommand::ParseCheckoutMetadata)),

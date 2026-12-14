@@ -736,6 +736,78 @@ fn client_core_matches_reencoded_windows_uris_from_published_diagnostics() {
 }
 
 #[test]
+fn editor_intentions_follow_registered_kinds_commands_and_resolve_support() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/lsp/editor-intentions-v1.json"
+    ))
+    .unwrap();
+    let mut state = LspClientState::default();
+    apply_dynamic_registration(
+        &mut state,
+        &json!({"params":{"registrations":fixture["registrations"]}}),
+    );
+    let response = |state: &LspClientState, method: &str, result: Value| {
+        let mut state = state.clone();
+        state.pending_requests.insert("1".into(), method.into());
+        client_apply_server_message_for_plugin(state, &json!({"id":1,"result":result}), false)
+            .unwrap()
+            .events[0]
+            .result
+            .clone()
+            .unwrap_or(Value::Null)
+    };
+    let item = &fixture["completion"];
+    let completion = response(&state, "textDocument/completion", json!([item]));
+    assert_eq!(completion["items"][0]["resolvePayload"], *item);
+    for feature in [
+        "codeAction.quickfix",
+        "codeAction.source",
+        "codeAction.source.organizeImports",
+        "codeAction.refactor",
+    ] {
+        assert!(
+            state.server_capabilities.iter().any(|s| s == feature),
+            "{feature}"
+        );
+    }
+    let actions = response(
+        &state,
+        "textDocument/codeAction",
+        fixture["actions"].clone(),
+    );
+    assert_eq!(actions["actions"].as_array().unwrap().len(), 2);
+    assert_eq!(actions["actions"][0]["title"], "Lazy");
+    assert_eq!(actions["actions"][1]["title"], "Run");
+    assert!(response(&state, "codeAction/resolve", fixture["actions"][3].clone()).is_null());
+    apply_dynamic_unregistration(
+        &mut state,
+        &json!({"params":{"unregistrations":[
+            {"method":"textDocument/codeAction","id":"b"},
+            {"method":"workspace/executeCommand","id":"cmd"},
+            {"method":"textDocument/completion","id":"c"}
+        ]}}),
+    );
+    assert!(state.server_capabilities.iter().any(|s| s == "codeActions"));
+    assert!(!state
+        .server_capabilities
+        .iter()
+        .any(|s| s == "codeActionResolve" || s == "completionResolve"));
+    assert_eq!(
+        response(
+            &state,
+            "textDocument/codeAction",
+            fixture["actions"].clone()
+        )["actions"],
+        json!([])
+    );
+    assert!(
+        response(&state, "textDocument/completion", json!([item]))["items"][0]
+            .get("resolvePayload")
+            .is_none()
+    );
+}
+
+#[test]
 fn client_core_preserves_class_completion_namespace_and_import_edits() {
     // Incomplete class items carry the namespace in labelDetails; the import
     // `use` edit arrives only after completionItem/resolve.
@@ -1124,8 +1196,15 @@ fn client_core_rejects_duplicate_shutdown_requests() {
 
 #[test]
 fn client_core_shapes_feature_responses_for_host_models() {
+    let mut state = LspClientState::default();
+    register_action_provider(
+        &mut state,
+        "workspace/executeCommand",
+        "",
+        &json!({"commands":["rust-analyzer.applySourceChange"]}),
+    );
     let opened = client_open_document(ClientOpenDocumentRequest {
-        state: LspClientState::default(),
+        state,
         uri: "file:///tmp/project/main.rs".to_string(),
         language_id: "rust".to_string(),
         text: "fn main() { la }\n".to_string(),
@@ -2471,6 +2550,7 @@ fn client_editor_actions_signature_help_inlay_hints_and_apply_edit_match_fixture
             "result": {
                 "capabilities": {
                     "codeActionProvider": { "resolveProvider": true },
+                    "executeCommandProvider": { "commands": ["workspace.organizeImports"] },
                     "signatureHelpProvider": {
                         "triggerCharacters": ["(", ","],
                         "retriggerCharacters": [","]

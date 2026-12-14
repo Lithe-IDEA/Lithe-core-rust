@@ -199,48 +199,56 @@ fn parse_added_todos(output: &[u8], paths: &[String]) -> Result<(Vec<Value>, boo
         .windows(2)
         .position(|pair| pair == [0, 0])
         .ok_or_else(mismatch)?;
-    let files = patch_exchange::parse_diff_statistics_in_order(&output[..=separator])?;
+    // A path that is not UTF-8 cannot be reported or opened, so only that
+    // file is skipped; its record still holds its place in the pairing.
+    let files = patch_exchange::parse_diff_statistics_keeping_unreadable(&output[..=separator])?;
     let patch = String::from_utf8_lossy(&output[separator + 2..]);
-    let selected: HashSet<_> = paths.iter().map(String::as_str).collect();
-    let mut files = files.iter();
-    let mut findings = Vec::new();
-    let mut path = None;
-    let mut line = 0usize;
-    for text in patch.lines() {
-        if text.starts_with("diff --git ") {
-            let file = files.next().ok_or_else(mismatch)?;
-            path = (file.additions.is_some()
-                && (selected.is_empty() || selected.contains(file.path.as_str())))
-            .then_some(file.path.as_str());
-            line = 0;
-            continue;
-        }
-        let Some(path) = path else { continue };
-        if let Some(header) = text.strip_prefix("@@ ") {
-            line = new_start(header).ok_or_else(mismatch)?;
-            continue;
-        }
-        if line == 0 {
-            continue;
-        }
-        if text.starts_with(' ') || text.is_empty() {
-            line += 1;
-            continue;
-        }
-        let Some(added) = text.strip_prefix('+') else {
-            continue;
-        };
-        if todo_pattern().is_match(added) {
-            if findings.len() == MAX_TODO_FINDINGS {
-                return Ok((findings, true));
-            }
-            let quoted: String = added.trim().chars().take(MAX_TODO_TEXT).collect();
-            findings.push(json!({ "kind": "todo", "path": path, "line": line, "text": quoted }));
-        }
-        line += 1;
-    }
-    if files.next().is_some() {
+    let mut starts = patch_exchange::file_section_starts(&patch);
+    if starts.first() != Some(&0) || starts.len() != files.len() {
         return Err(mismatch());
+    }
+    starts.push(patch.len());
+    let selected: HashSet<_> = paths.iter().map(String::as_str).collect();
+    let mut findings = Vec::new();
+    for (file, range) in files.iter().zip(starts.windows(2)) {
+        let Some(file) = file else { continue };
+        if file.additions.is_none()
+            || !(selected.is_empty() || selected.contains(file.path.as_str()))
+        {
+            continue;
+        }
+        let mut line = 0usize;
+        for text in patch[range[0]..range[1]].lines() {
+            // A type change's second header starts the new object's lines.
+            if text.starts_with("diff --git ") {
+                line = 0;
+                continue;
+            }
+            if let Some(header) = text.strip_prefix("@@ ") {
+                line = new_start(header).ok_or_else(mismatch)?;
+                continue;
+            }
+            if line == 0 {
+                continue;
+            }
+            if text.starts_with(' ') || text.is_empty() {
+                line += 1;
+                continue;
+            }
+            let Some(added) = text.strip_prefix('+') else {
+                continue;
+            };
+            if todo_pattern().is_match(added) {
+                if findings.len() == MAX_TODO_FINDINGS {
+                    return Ok((findings, true));
+                }
+                let quoted: String = added.trim().chars().take(MAX_TODO_TEXT).collect();
+                findings.push(
+                    json!({ "kind": "todo", "path": file.path, "line": line, "text": quoted }),
+                );
+            }
+            line += 1;
+        }
     }
     Ok((findings, false))
 }

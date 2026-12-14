@@ -42,6 +42,7 @@
       ]
     }
   },
+  "downloadManifest": "fixtures/toolchains/tool-downloads.plugin.json",
   "platform": {"os": "linux", "arch": "x86_64"},
   "resolution": {
     "runtimes": [{"id": "engine", "home": "/opt/fixture/runtime", "version": "25.0.2"}],

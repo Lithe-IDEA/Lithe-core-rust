@@ -1821,6 +1821,30 @@ qualified home in that session only. Global toolchain catalogs, project pins and
 project runtime selection remain independent. There is no absolute executable
 answer kind and no runtime directory template variable.
 
+### Optional tool downloads
+
+`managedRuntimes.toolDownloads` (optional, default empty, at most 16) uses
+[the same pinned archive format](fixtures/toolchains/tool-downloads.plugin.json)
+for user-selected tool versions, e.g. compiler or runtime installations. It
+requires the existing backend, dependencies and `runtimes.install` approval.
+Each entry requires `tool` (defined and required here, never bound by this
+plugin's server dependencies), an executable per target, and a `version`
+matching the definition's captured probe value exactly. IDs are unique across
+both lists. Give each distribution a descriptive ID: different distributions
+can report the same tool version, but must have distinct archive digests for
+each overlapping target. Approvals and cache keys identify the specific offer,
+not just its version. Mirrors still require version 1.
+Older Core builds reject the unknown field. No capability version or SDK RPC changes.
+
+Package review includes one `managedRuntime` program per offer with
+`onDemand:true` and the normalized dependency instead of a resolver. Offers
+are never resolver inputs, server tools, or automatic install/update work.
+The host asks again for the single source, version and digest, verifies bytes,
+stages privately, checks the fixed home and executable against workspace
+boundaries and the normal tool probe, then publishes atomically. Listing,
+installing and repairing do not change saved defaults or project pins.
+The backend neither downloads nor gets a new network grant.
+
 ### Managed runtime Core commands
 
 `plugins.managedRuntimes.plan` accepts `{manifest, platform:{os,arch}}` and
@@ -1828,6 +1852,14 @@ returns `{status:"ok", plan:{resolve, dependencies:[...]}}`. Each selected
 dependency contains `id`, `version`, optional `tool`, `os`, `arch`, `url`,
 `sha256`, `archive`, `stripPrefix`, `home`, `executable` and `cacheKey`.
 Without a declaration it returns `plan:{dependencies:[]}` without `resolve`.
+When available, `plan.toolDownloads` lists matching targets only, ordered by tool
+then ID, with the same fields plus opaque `approval`. Pass the approved value
+as `confirmedDownload` with the current manifest and platform to get just
+`plan:{dependencies:[],download:...}`. Changed or unavailable offers return
+`plugin.managedRuntime.unavailable`. Before publication repeat with
+`observedVersion`; mismatch or missing confirmation returns
+`plugin.managedRuntime.invalidResolution`. Use normal operation tracing; do
+not log approval, addresses, digests or paths.
 
 `plugins.managedRuntimes.decodeResolution` accepts
 `{manifest, platform:{os,arch}, result}` and returns

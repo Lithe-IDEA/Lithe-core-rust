@@ -33,6 +33,7 @@ mod git_history_window;
 mod git_inherited_tags;
 mod git_patch_exchange;
 mod git_reference_tree;
+mod git_reflog;
 mod git_remote_checkout;
 mod git_repository_discovery;
 mod git_repository_setup;

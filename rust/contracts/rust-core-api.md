@@ -894,6 +894,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.localExcludePlan` | Plan an append to Git's checkout-local exclude file without file I/O |
 | `git.commitChecks` | Check a commit message against the subject, blank-line and body-line rules, and find the TODO and FIXME comments the staged changes add |
 | `git.commitMessageSources` | Read the configured `commit.template` and the messages of the user's recent commits on HEAD |
+| `git.autoFetchPlan` | Resolve the background fetch interval and backoff, and say whether a background fetch is due, without reading a repository |
 | `git.rollbackPlan` | Plan whole-file rollback from explicit Git status identities without reading or changing a repository |
 | `git.rollbackPrepare` | Recheck selected identities against the repository and return rollback steps |
 | `git.rollbackTargets` | Pick the active change list's changes a toolbar rollback asks about: staged changes, else the row selection, else the whole list |
@@ -956,6 +957,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.remotes` | Return configured fetch remote names and URLs, with every raw fetch and push URL |
 | `git.testRemote` | Ask a remote URL for its branches to test the connection |
 | `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
+| `git.reflog` | Return where a reference has pointed, newest first, marking commits no branch, tag or remote-tracking branch reaches |
 | `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
 | `git.parseCheckoutMetadata` | Interpret bounded HEAD text without filesystem access |
@@ -1889,6 +1891,20 @@ An unborn HEAD gives an empty list. See the shared fixtures for
 [checks](../fixtures/git/commit-checks-v1.json) and
 [message sources](../fixtures/git/commit-message-sources-v1.json).
 
+`git.autoFetchPlan` takes `{ intervalSeconds?, elapsedSeconds?,
+consecutiveFailures?, authenticationFailed? }` and reads no repository; the host
+owns timers, focus and the fetch itself. `intervalSeconds` 0 or absent means
+the default of 300; other values are clamped to 60–3600. `elapsedSeconds` is the
+time since the last background fetch started, or since background fetching
+began when none has run. Each consecutive failure doubles the wait, capped at
+3600. `authenticationFailed` pauses background fetching until a fetch the user
+starts succeeds, so refused credentials are never retried on a timer. The
+response is `{ "intervalSeconds", "defaultIntervalSeconds", "choices": [u64],
+"paused": bool, "due": bool, "delaySeconds": u64 | null }`: `choices` are the
+intervals a settings page offers, `delaySeconds` is the time until the next
+fetch is due (0 when `due`) and `null` while paused. Unknown fields return
+`invalid_request`. See the [shared fixture](../fixtures/git/auto-fetch-plan-v1.json).
+
 ### Typed Git mutations
 
 `git.write` accepts a typed mutation request. Its required `operation` values are
@@ -2662,6 +2678,18 @@ and named by `pushSource`: `branch` (`pushRemote`), `default`
 `candidates` lists the remotes that have a tracking branch named like the
 upstream branch, or like the branch without an upstream, so a host can offer
 `setUpstream` targets to repair a `gone` or `remoteMissing` upstream.
+
+`git.reflog` accepts `{root, reference?, limit?}` and returns `{reference,
+entries, truncated}`. `reference` defaults to `HEAD` and must not start with
+`-` or hold whitespace; `limit` defaults to 200 and must be 1 to 1000. Each
+entry is `{selector, oid, shortOid, action, description, subject, time,
+referenced}`, newest first: `selector` is `<reference>@{<n>}`, `action` and
+`description` are Git's reflog message split at its first `": "` (`commit
+(amend)`, `reset`, `checkout`, `rebase (pick)`…), `subject` is the commit's
+subject, `time` is when the reference moved in Unix seconds, and `referenced`
+is false for a commit that only the reflog still keeps. A reference without a
+reflog returns no entries; `truncated` is true when the reflog has more than
+`limit` entries.
 
 `git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
 path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and
@@ -4264,6 +4292,20 @@ Document highlight ranges preserve the optional LSP kind (`1` Text, `2` Read,
 `line` / `utf16Column`. Nonempty, valid ranges are retained in server order,
 with at most 4096 returned; `truncated` is true when another valid range was
 omitted. A null result returns `{ ranges: [], truncated: false }`.
+When a completion provider supports resolve, candidates with non-null data and
+no eager additional edits carry optional `resolvePayload`, the original LSP item.
+On acceptance pass it unchanged as `completionItem` to `resolveCompletion` with the
+same session and URI. Apply the returned `item`'s primary and additional text
+edits together, only at the original document revision and caret. Do not send
+normalized UTF-16 positions as wire positions. A changed document cancels resolve.
+
+Static and dynamic code action registrations contribute `codeActions` and, for
+explicitly listed kinds or their descendants, `codeAction.quickfix`,
+`codeAction.refactor`, `codeAction.source` and `codeAction.source.organizeImports`.
+No kind list means only the general chooser. Command actions must name a
+registered server command. Empty actions are omitted unless they carry data
+and can still be resolved. See `rust/fixtures/lsp/editor-intentions-v1.json`.
+
 For code actions, `diagnostics` contains the original `LspClientDiagnostic`
 objects returned by Core: nullable integer `severity`, `tags`, and
 `relatedInformation` remain intact, and every range uses zero-based `line` /
@@ -5721,6 +5763,13 @@ sha256,archive,stripPrefix,home,executable,cacheKey}]}}`. The resolver is
 array without a resolver. Targets are exact (`macos|windows|linux`,
 `arm64|x86_64`); `cacheKey` is an opaque lowercase SHA-256 of the normalized
 selected dependency identity, excluding plugin version. A host uses it as given.
+Optional `plan.toolDownloads` contains matching user-installable choices in
+(tool, id) order, with the same artifact fields and opaque `approval` bound to
+the supplied manifest and selected artifact. Passing `confirmedDownload:approval`
+on a fresh plan request returns only `{dependencies:[],download}`, or
+`plugin.managedRuntime.unavailable`. Also pass `observedVersion` after staging
+for exact probe equality; mismatch or evidence without confirmation gives
+`plugin.managedRuntime.invalidResolution`. These choices are not resolver IDs.
 `decodeResolution` accepts `{manifest, platform:{os,arch}, result}` and returns
 `{status:"ok", resolution:{runtimes:[{id,home,version}],missing:[id]}}` with
 both arrays sorted by ID. The arrays must partition every declared ID exactly
