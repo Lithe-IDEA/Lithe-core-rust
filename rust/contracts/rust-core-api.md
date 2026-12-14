@@ -5764,8 +5764,11 @@ array without a resolver. Targets are exact (`macos|windows|linux`,
 `arm64|x86_64`); `cacheKey` is an opaque lowercase SHA-256 of the normalized
 selected dependency identity, excluding plugin version. A host uses it as given.
 Optional `plan.toolDownloads` contains matching user-installable choices in
-(tool, id) order, with the same artifact fields and opaque `approval` bound to
-the supplied manifest and selected artifact. Passing `confirmedDownload:approval`
+(tool, id) order, with the same artifact fields, `vendor` and `release` labels
+(defaulting to ID and version, outside `cacheKey`) and opaque `approval` bound to
+the supplied manifest and selected artifact. `plan.toolDownloadReleases` lists
+`{tool,release,downloads:[id]}` groups: tools by ID, release lines newest first
+in natural order, downloads by case-insensitive vendor then ID. Passing `confirmedDownload:approval`
 on a fresh plan request returns only `{dependencies:[],download}`, or
 `plugin.managedRuntime.unavailable`. Also pass `observedVersion` after staging
 for exact probe equality; mismatch or evidence without confirmation gives

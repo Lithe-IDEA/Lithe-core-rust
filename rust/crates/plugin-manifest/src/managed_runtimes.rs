@@ -50,6 +50,12 @@ struct RuntimeDependency {
     /// An optional plugin-owned tool used only by this plugin's server launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
+    /// Distributor shown when choosing a tool download; downloads only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vendor: Option<String>,
+    /// Release line a tool download is listed under; downloads only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
     artifacts: Vec<RuntimeArtifact>,
 }
 
@@ -176,6 +182,18 @@ impl DeclarativePluginManifest {
                     format!("{field}.version"),
                     "A runtime version is a nonempty upstream identity of at most 128 bytes.",
                 ));
+            }
+            for (name, label) in [
+                ("vendor", &dependency.vendor),
+                ("release", &dependency.release),
+            ] {
+                let Some(label) = label else { continue };
+                if group != "toolDownloads" || !bounded_text(label, 64) {
+                    return Err(invalid(
+                        format!("{field}.{name}"),
+                        "Download vendor and release labels are nonempty text of at most 64 bytes, on tool downloads only.",
+                    ));
+                }
             }
             if group == "toolDownloads" {
                 let Some(tool) = &dependency.tool else {
@@ -359,6 +377,11 @@ impl ManagedRuntimes {
                     .chain_update(identity)
                     .finalize();
                 selected["approval"] = json!(format!("{approval:x}"));
+                // Labels only present the offer; keep them out of cache identity so
+                // naming a distribution never orphans an installed home.
+                selected["vendor"] = json!(dependency.vendor.as_deref().unwrap_or(&dependency.id));
+                selected["release"] =
+                    json!(dependency.release.as_deref().unwrap_or(&dependency.version));
                 downloads.push(selected);
             } else {
                 dependencies.push(selected);
@@ -366,10 +389,75 @@ impl ManagedRuntimes {
         }
         let mut plan = json!({"resolve": self.resolve, "dependencies": dependencies});
         if !downloads.is_empty() {
+            plan["toolDownloadReleases"] = json!(download_releases(&downloads));
             plan["toolDownloads"] = json!(downloads);
         }
         Ok(plan)
     }
+}
+
+/// Groups selected downloads for a version-then-vendor choice: tools by ID,
+/// release lines newest first in natural order, then vendors by name.
+fn download_releases(downloads: &[Value]) -> Vec<Value> {
+    let text = |item: &Value, key: &str| item[key].as_str().unwrap_or_default().to_owned();
+    let mut sorted: Vec<&Value> = downloads.iter().collect();
+    sorted.sort_by(|left, right| {
+        text(left, "tool")
+            .cmp(&text(right, "tool"))
+            .then_with(|| compare_release(&text(right, "release"), &text(left, "release")))
+            .then_with(|| {
+                text(left, "vendor")
+                    .to_lowercase()
+                    .cmp(&text(right, "vendor").to_lowercase())
+            })
+            .then_with(|| text(left, "id").cmp(&text(right, "id")))
+    });
+    let mut releases: Vec<Value> = Vec::new();
+    for item in sorted {
+        let (tool, release) = (text(item, "tool"), text(item, "release"));
+        match releases.last_mut() {
+            Some(group) if group["tool"] == tool && group["release"] == release => {
+                group["downloads"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(item["id"].clone());
+            }
+            _ => releases.push(json!({"tool":tool, "release":release, "downloads":[item["id"]]})),
+        }
+    }
+    releases
+}
+
+/// Natural order: digit runs compare by value, other runs by text, so 8 < 11 < 25.
+fn compare_release(left: &str, right: &str) -> std::cmp::Ordering {
+    fn runs(value: &str) -> Vec<(bool, &str)> {
+        let mut runs = Vec::new();
+        let mut start = 0;
+        let bytes = value.as_bytes();
+        for index in 1..=bytes.len() {
+            if index == bytes.len()
+                || bytes[index].is_ascii_digit() != bytes[start].is_ascii_digit()
+            {
+                runs.push((bytes[start].is_ascii_digit(), &value[start..index]));
+                start = index;
+            }
+        }
+        runs
+    }
+    let (left, right) = (runs(left), runs(right));
+    for (a, b) in left.iter().zip(&right) {
+        let order = match (a, b) {
+            ((true, a), (true, b)) => {
+                let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+                a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+            }
+            ((_, a), (_, b)) => a.cmp(b),
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len())
 }
 
 #[derive(Deserialize)]
