@@ -1834,6 +1834,11 @@ both lists. Give each distribution a descriptive ID: different distributions
 can report the same tool version, but must have distinct archive digests for
 each overlapping target. Approvals and cache keys identify the specific offer,
 not just its version. Mirrors still require version 1.
+Optional `vendor` and `release` labels (nonempty, trimmed, at most 64 bytes,
+tool downloads only) name the distribution and the release line the host lists
+it under, e.g. `"Eclipse Temurin"` and `"21"`. Without them the host shows the ID
+and version. Labels only present an offer: changing them changes approvals but
+not cache keys, so installed homes stay recognized.
 Older Core builds reject the unknown field. No capability version or SDK RPC changes.
 
 Package review includes one `managedRuntime` program per offer with
@@ -1853,7 +1858,10 @@ dependency contains `id`, `version`, optional `tool`, `os`, `arch`, `url`,
 `sha256`, `archive`, `stripPrefix`, `home`, `executable` and `cacheKey`.
 Without a declaration it returns `plan:{dependencies:[]}` without `resolve`.
 When available, `plan.toolDownloads` lists matching targets only, ordered by tool
-then ID, with the same fields plus opaque `approval`. Pass the approved value
+then ID, with the same fields plus opaque `approval`, `vendor` and `release`
+(defaulting to the ID and version). `plan.toolDownloadReleases` groups them as
+`[{tool, release, downloads:[id]}]`: tools by ID, release lines newest first in
+natural order (digit runs by value), then downloads by vendor and ID. Pass the approved value
 as `confirmedDownload` with the current manifest and platform to get just
 `plan:{dependencies:[],download:...}`. Changed or unavailable offers return
 `plugin.managedRuntime.unavailable`. Before publication repeat with

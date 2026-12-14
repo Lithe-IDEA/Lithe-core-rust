@@ -79,6 +79,100 @@ fn same_version_distributions_have_independent_approvals_and_caches() {
 }
 
 #[test]
+fn download_labels_group_choices_without_changing_cache_identity() {
+    let unlabeled = plan(downloads());
+    let mut manifest = downloads();
+    let offers = manifest["managedRuntimes"]["toolDownloads"]
+        .as_array_mut()
+        .unwrap();
+    let template = offers[0].clone();
+    offers.clear();
+    for (id, vendor, release, version, digest) in [
+        ("beta-8", Some("beta"), Some("8"), "8.0", "a"),
+        ("alpha-25", Some("Alpha"), Some("25"), "25.0.1", "b"),
+        ("beta-25", Some("beta"), Some("25"), "25.0.2", "c"),
+        ("plain", None, None, "11.0", "d"),
+    ] {
+        let mut offer = template.clone();
+        offer["id"] = json!(id);
+        offer["version"] = json!(version);
+        offer["artifacts"][0]["sha256"] = json!(digest.repeat(64));
+        if let (Some(vendor), Some(release)) = (vendor, release) {
+            offer["vendor"] = json!(vendor);
+            offer["release"] = json!(release);
+        }
+        offers.push(offer);
+    }
+    let result = plan(manifest.clone());
+    assert_eq!(
+        result["plan"]["toolDownloadReleases"],
+        json!([
+            {"tool":"fixture-runtime","release":"25","downloads":["alpha-25","beta-25"]},
+            {"tool":"fixture-runtime","release":"11.0","downloads":["plain"]},
+            {"tool":"fixture-runtime","release":"8","downloads":["beta-8"]},
+        ])
+    );
+    let plain = result["plan"]["toolDownloads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|offer| offer["id"] == "plain")
+        .unwrap();
+    assert_eq!(
+        (&plain["vendor"], &plain["release"]),
+        (&json!("plain"), &json!("11.0"))
+    );
+
+    // Naming a distribution must not orphan a home installed before the label existed.
+    let first = &unlabeled["plan"]["toolDownloads"][0];
+    let mut named = downloads();
+    named["managedRuntimes"]["toolDownloads"][0]["vendor"] = json!("Example");
+    named["managedRuntimes"]["toolDownloads"][0]["release"] = json!("1");
+    let relabeled = plan(named.clone());
+    assert_eq!(
+        relabeled["plan"]["toolDownloads"][0]["cacheKey"],
+        first["cacheKey"]
+    );
+    let checked = managed_runtime_plan_command(json!({
+        "manifest": named, "platform": fixture()["platform"],
+        "confirmedDownload": relabeled["plan"]["toolDownloads"][0]["approval"]
+    }))
+    .unwrap();
+    assert_eq!(checked["plan"]["download"]["vendor"], "Example");
+}
+
+#[test]
+fn refuses_labels_outside_tool_downloads_and_unbounded_labels() {
+    let mut manifest = downloads();
+    manifest["managedRuntimes"]["dependencies"][0]["vendor"] = json!("Example");
+    assert_eq!(plan(manifest)["status"], "rejected");
+    for (field, value) in [
+        ("vendor", json!("")),
+        ("release", json!(" 25")),
+        ("vendor", json!("x".repeat(65))),
+    ] {
+        let mut manifest = downloads();
+        manifest["managedRuntimes"]["toolDownloads"][0][field] = value;
+        assert_eq!(plan(manifest)["status"], "rejected", "{field}");
+    }
+}
+
+#[test]
+fn release_lines_compare_in_natural_order() {
+    use std::cmp::Ordering::*;
+    for (left, right, order) in [
+        ("8", "11", Less),
+        ("25", "11", Greater),
+        ("017", "17", Equal),
+        ("1.10", "1.9", Greater),
+        ("21-ea", "21", Greater),
+        ("", "1", Less),
+    ] {
+        assert_eq!(compare_release(left, right), order, "{left} {right}");
+    }
+}
+
+#[test]
 fn refuses_ambiguous_unbound_and_unsafe_downloads() {
     for (path, value) in [
         ("/id", json!("server")),
