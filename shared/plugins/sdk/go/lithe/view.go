@@ -90,6 +90,12 @@ type AgentRelay struct {
 	Text       string `json:"text"`
 }
 
+// WorkspaceRelay proposes a turn without binding the grant to a document.
+// Use only when AgentWorkspaceRelays is true.
+func WorkspaceRelay(run string, step int, text string) map[string]any {
+	return map[string]any{"run": run, "step": step, "text": text, "scope": "workspace"}
+}
+
 // ViewEvent is the params of one call to a view function. An optional
 // string field is "" when the host did not send it.
 type ViewEvent struct {
@@ -100,6 +106,8 @@ type ViewEvent struct {
 	AgentPicker bool
 	// AgentRelays permits proposing scoped automatic exchanges.
 	AgentRelays bool
+	// AgentWorkspaceRelays permits proposals without a document.
+	AgentWorkspaceRelays bool
 	// Instance is host-chosen; each ViewOpen starts a new instance.
 	Instance string
 	Surface  ViewSurface
@@ -265,6 +273,11 @@ func parseViewEvent(params any) (*ViewEvent, error) {
 	}
 	if v := object["agentRelays"]; v != nil {
 		if event.AgentRelays, ok = v.(bool); !ok || event.AgentRelays && surface.Kind != SurfaceToolWindow {
+			return nil, invalidViewEvent()
+		}
+	}
+	if v := object["agentWorkspaceRelays"]; v != nil {
+		if event.AgentWorkspaceRelays, ok = v.(bool); !ok || event.AgentWorkspaceRelays && !event.AgentRelays {
 			return nil, invalidViewEvent()
 		}
 	}

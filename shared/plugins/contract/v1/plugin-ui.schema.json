@@ -273,8 +273,13 @@
           "description": "One proposal per tool-window view when agentRelays is true. The host owns the grant and both fresh sessions.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["run", "step", "documentID", "version", "text"],
+          "required": ["run", "step", "text"],
+          "oneOf": [
+            {"required": ["documentID", "version"], "not": {"required": ["scope"]}},
+            {"required": ["scope"], "not": {"anyOf": [{"required": ["documentID"]}, {"required": ["version"]}]}}
+          ],
           "properties": {
+            "scope": { "const": "workspace", "description": "Requires agentWorkspaceRelays and a separate user grant. No document is bound." },
             "run": { "$ref": "#/$defs/id" },
             "documentID": { "$ref": "#/$defs/id" },
             "step": { "type": "integer", "minimum": 1, "maximum": 6 },

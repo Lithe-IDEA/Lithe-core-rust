@@ -445,18 +445,34 @@ impl<'c> Walk<'c> {
             let proposal = object(
                 relay,
                 &field,
-                &["run", "step", "documentID", "version", "text"],
+                &["run", "step", "scope", "documentID", "version", "text"],
             )?;
             identifier(proposal, &field, "run", true)?;
-            identifier(proposal, &field, "documentID", true)?;
+            // Only an explicit workspace scope can omit the document. A missing
+            // or partially bound document must never widen an existing grant.
+            if let Some(scope) = proposal.get("scope") {
+                if scope.as_str() != Some("workspace") {
+                    return Err(fail(at(&field, "scope"), "Expected workspace scope."));
+                }
+                for key in ["documentID", "version"] {
+                    if proposal.contains_key(key) {
+                        return Err(fail(
+                            at(&field, key),
+                            "A workspace relay has no document binding.",
+                        ));
+                    }
+                }
+            } else {
+                identifier(proposal, &field, "documentID", true)?;
+                integer(
+                    proposal,
+                    &field,
+                    "version",
+                    (0, 9_007_199_254_740_991),
+                    true,
+                )?;
+            }
             integer(proposal, &field, "step", (1, 6), true)?;
-            integer(
-                proposal,
-                &field,
-                "version",
-                (0, 9_007_199_254_740_991),
-                true,
-            )?;
             let body = text(proposal, &field, "text", crate::MAX_AGENT_DRAFT_CHARS, true)?;
             if body.is_none_or(|s| s.trim().is_empty()) {
                 return Err(fail(at(&field, "text"), "Relay input cannot be blank."));

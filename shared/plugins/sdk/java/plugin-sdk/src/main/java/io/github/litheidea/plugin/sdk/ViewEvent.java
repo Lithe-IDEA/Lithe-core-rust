@@ -114,6 +114,7 @@ public final class ViewEvent {
     private final boolean agentDrafts;
     private final boolean agentPicker;
     private final boolean agentRelays;
+    private final boolean agentWorkspaceRelays;
 
     private ViewEvent(Map<String, Object> params) {
         kind = Kind.parse(required(params, "event"));
@@ -169,6 +170,11 @@ public final class ViewEvent {
             throw invalid();
         }
         agentRelays = Boolean.TRUE.equals(relays);
+        Object workspace = params.get("agentWorkspaceRelays");
+        agentWorkspaceRelays = Boolean.TRUE.equals(workspace);
+        if ((workspace != null && !(workspace instanceof Boolean)) || (agentWorkspaceRelays && !agentRelays)) {
+            throw invalid();
+        }
         if (agentRelays && toolWindowId == null) {
             throw invalid();
         }
@@ -230,6 +236,21 @@ public final class ViewEvent {
     /** Whether the host offers paired exchanges in this tool window. */
     public boolean agentRelays() {
         return agentRelays;
+    }
+
+    /** Whether proposals without a document binding are supported. */
+    public boolean agentWorkspaceRelays() {
+        return agentWorkspaceRelays;
+    }
+
+    /** An inert workspace proposal. The user still has to grant this run. */
+    public static Map<String, Object> workspaceRelay(String run, int step, String text) {
+        Map<String, Object> proposal = new LinkedHashMap<>();
+        proposal.put("run", run);
+        proposal.put("step", step);
+        proposal.put("scope", "workspace");
+        proposal.put("text", text);
+        return Collections.unmodifiableMap(proposal);
     }
 
     /** An inert step. The host owns provider selection and the expiring grant. */

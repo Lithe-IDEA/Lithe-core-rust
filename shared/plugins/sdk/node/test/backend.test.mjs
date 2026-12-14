@@ -176,6 +176,8 @@ test('a view event without its required shape is refused', () => {
     const relay = event({event:kind,agentRelays:true,node:'n1',surface:{toolWindowID:'x'},
       ...(kind === 'agentRelayReply' ? {value:'review'} : {})});
     assert.equal(checkViewEvent(relay),relay);
+    assert.equal(checkViewEvent({...relay,agentWorkspaceRelays:true}).agentWorkspaceRelays,true);
+    assert.throws(()=>checkViewEvent({...relay,event:'open',agentRelays:false,agentWorkspaceRelays:true}),e=>e.code==='sdk.view.invalidEvent');
     for (const bad of [{agentRelays:false},{value:true},{node:''},{surface:{settingRegionID:'x'}}]) {
       assert.throws(()=>checkViewEvent({...relay,...bad}),e=>e.code==='sdk.view.invalidEvent');
     }

@@ -42,6 +42,8 @@ export function checkViewEvent(params) {
   if (params.agentPicker && !params.agentDrafts) throw invalid();
   if (!isAbsent(params.agentRelays) && typeof params.agentRelays !== 'boolean') throw invalid();
   if (params.agentRelays && isAbsent(surface.toolWindowID)) throw invalid();
+  if (!isAbsent(params.agentWorkspaceRelays) && typeof params.agentWorkspaceRelays !== 'boolean') throw invalid();
+  if (params.agentWorkspaceRelays && !params.agentRelays) throw invalid();
   if (['agentRelayStart', 'agentRelayReply', 'agentRelayStop'].includes(params.event)) {
     const valid = params.event === 'agentRelayReply' ? typeof value === 'string' && value.trim() !== '' : isAbsent(value);
     if (!params.agentRelays || !params.node || !valid) throw invalid();

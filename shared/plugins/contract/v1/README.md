@@ -10000,6 +10000,7 @@ take one, such as [`run/start`](#run-and-debug-sessions) in answer to a
 | `event` | The view event name, including `agentReply`, `agentRelayStart`, `agentRelayReply` and `agentRelayStop` when supported (below) |
 | `instance` | Host-chosen string naming this showing of the view. A new `open` gets a new instance; the same tool window open in two workspaces has two. |
 | `agentRelays` | Optional boolean. Only true for tool windows on a host supporting [bounded agent relays](#bounded-agent-relays). Absent or false disables these proposals and events. |
+| `agentWorkspaceRelays` | Optional boolean. Applies only with `agentRelays: true`. Enables an explicit workspace scope with no document binding. |
 | `agentPicker` | Optional boolean. Requires `agentDrafts`. Enables the [native agent picker](#native-agent-picker) and preview controls in the tool window. |
 | `agentDrafts` | Optional boolean. Only true for tool-window hosts supporting [user-directed drafts](#user-directed-agent-drafts). Missing or false means do not offer draft buttons. |
 | `surface` | `{toolWindowID}` or `{settingRegionID}`: the declaration being drawn |
@@ -10245,27 +10246,43 @@ drafts or local-only actions available.
  "agentRelay":{"run":"check","step":1,"documentID":"d4","version":3,"text":"Check the selected change."}}
 ```
 
+For a run without an open document, require `agentWorkspaceRelays: true` as
+well. Set `scope` to `"workspace"` and omit both `documentID` and `version`.
+This option keeps the same manifest permissions and trust checks. Never
+silently substitute a saved document if the host omits the flag.
+
+```json
+{"type":"button","id":"plan.1","text":"Start",
+ "agentRelay":{"run":"plan","step":1,"scope":"workspace","text":"Propose an implementation and tests."}}
+```
+
+The host shows the project scope and the first input before asking for
+consent. No document is implicitly attached, checked, versioned or saved.
+Agents retain their existing workspace permissions. Keep the scope fixed
+for every step. A new scope requires a fresh run and user confirmation.
+
 - At most one relay button in the entire result. It cannot contain
-  `agentDraft` or `action`. All five fields are required. `run` is a fresh
+  `agentDraft` or `action`. A document proposal requires all five fields and no `scope`. `run` is a fresh
   node-style ID per proposal series. Use a fresh button ID for each step.
   `documentID` is an open document ID in node ID syntax. `version` is
   its nonnegative snapshot revision, at most 9007199254740991. `text`
   follows the draft text limits. `step` is an integer from 1 to 6.
   Core rejects malformed results with `plugin.ui.invalidView` and field.
 - Clicking the enabled first button opens a native confirmation, with the
-  plugin ID, actual saved project file, first input, two agent choices,
+  plugin ID, saved project file or workspace, first input, two agent choices,
   automatic sharing, costs and limits. Each participant gets a new session,
   even if both use the same provider. The grant is local, trusted, limited
-  to that showing, plugin, document and selected pair. It is never restored.
+  to that showing, plugin, project, scope and selected pair. It is never restored.
   Tool approvals and CLI permissions are unchanged. The file binds the
   exchange and does not confine the CLI's filesystem permissions.
 - On `agentRelayStart`, recheck the task and answer with the identical
   first proposal and button ID, now disabled. Returning no proposal ends
   the exchange. One `agentRelayReply` delivers one final, successful answer
   for that exact step. Return a disabled button with the next consecutive
-  step for the same run and document and its current saved revision, or omit
+  step for the same run and scope, or omit
   it to finish. Odd steps go to the first participant and even steps to
-  the second. Recheck the saved document before each delivery. A change
+  the second. For a document proposal, include the same document and its
+  current saved revision. Recheck the saved document before each delivery. A change
   during the second participant's turn invalidates the result.
 - An ordinary render, refresh, retry, duplicate event, manual draft, or
   unsolicited proposal never grants a send. A backend cannot address an

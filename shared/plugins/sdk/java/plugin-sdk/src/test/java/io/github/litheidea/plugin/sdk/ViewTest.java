@@ -30,6 +30,11 @@ class ViewTest {
 
     @Test
     void relayRequiresToolWindowOptInAndScopedValues() {
+        assertEquals("workspace", ViewEvent.workspaceRelay("r", 1, "Plan").get("scope"));
+        Map<String, Object> free = new LinkedHashMap<>(event("surface", map("toolWindowID", "x"), "agentWorkspaceRelays", true));
+        assertThrows(PluginSdkError.class, () -> ViewEvent.parse(free));
+        free.put("agentRelays", true);
+        assertEquals(true, ViewEvent.parse(free).agentWorkspaceRelays());
         assertEquals(2L, ViewEvent.agentRelay("r", 1, "d1", 2, "edit").get("version"));
         for (String name : Arrays.asList("agentRelayStart", "agentRelayReply", "agentRelayStop")) {
             Map<String, Object> data = new LinkedHashMap<>(event("event", name, "agentRelays", true,

@@ -68,6 +68,7 @@ pub fn apply_result_command(payload: Value) -> Result<Value, CoreError> {
                     "view": view, "changed": changed, "agentDrafts": surface == Surface::ToolWindow,
                     "agentPicker": surface == Surface::ToolWindow,
                     "agentRelays": context.agent_relays,
+                    "agentWorkspaceRelays": context.agent_relays,
                     "releaseOnClose": surface == Surface::ToolWindow && view_only_backend(&manifest),
                 }),
             ))
@@ -202,7 +203,7 @@ mod tests {
         assert_eq!(outcome["status"], "ok", "{outcome}");
         assert_eq!(
             outcome["view"],
-            json!({"view": drawn, "changed": true, "agentDrafts": true, "agentPicker": true, "agentRelays": false, "releaseOnClose": false})
+            json!({"view": drawn, "changed": true, "agentDrafts": true, "agentPicker": true, "agentRelays": false, "agentWorkspaceRelays": false, "releaseOnClose": false})
         );
 
         let outcome = apply(
@@ -219,7 +220,12 @@ mod tests {
         let surface = json!({"toolWindowID":"io.github.example.views.panel"});
         let relay = json!({"run":"r","step":1,"documentID":"d","version":1,"text":"Read"});
         let button = json!({"type":"button","id":"b","text":"Run"});
-        for (field, value) in [("agentRelay", relay), ("agentPreview", json!("relay"))] {
+        let workspace = json!({"run":"r","step":1,"scope":"workspace","text":"Plan"});
+        for (field, value) in [
+            ("agentRelay", relay),
+            ("agentRelay", workspace),
+            ("agentPreview", json!("relay")),
+        ] {
             let mut offered = button.clone();
             offered[field] = value;
             let full = apply(surface.clone(), None, json!({"view":[offered]}));

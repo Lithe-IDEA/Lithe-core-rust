@@ -277,6 +277,36 @@ mod tests {
     }
 
     #[test]
+    fn workspace_relays_exclude_document_fields_and_require_explicit_scope() {
+        let fixture = Fixture::new();
+        let tool = fixture.context(Surface::ToolWindow);
+        let good = json!([{"type":"button","id":"run","text":"Run",
+            "agentRelay":{"run":"r1","step":1,"scope":"workspace","text":"Plan"}}]);
+        check(&tool, &good).unwrap();
+        assert_eq!(
+            field(&fixture.context(Surface::Settings), good.clone()),
+            "view[0].agentRelay"
+        );
+        for (key, value) in [
+            ("scope", json!("any")),
+            ("scope", Value::Null),
+            ("documentID", json!("d1")),
+            ("version", json!(0)),
+            ("step", json!(7)),
+        ] {
+            let mut bad = good.clone();
+            bad[0]["agentRelay"][key] = value;
+            assert_eq!(field(&tool, bad), format!("view[0].agentRelay.{key}"));
+        }
+        let mut missing = good;
+        missing[0]["agentRelay"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scope");
+        assert_eq!(field(&tool, missing), "view[0].agentRelay.documentID");
+    }
+
+    #[test]
     fn relays_pin_one_document_and_bound_the_number_of_steps() {
         let fixture = Fixture::new();
         let tool = fixture.context(Surface::ToolWindow);

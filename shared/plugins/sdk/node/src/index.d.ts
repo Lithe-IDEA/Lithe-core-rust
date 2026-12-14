@@ -784,6 +784,8 @@ export interface ViewEvent {
   agentPicker?: boolean;
   /** Optional, tool windows only. Start and stop have no value. Replies contain only final text. */
   agentRelays?: boolean;
+  /** Workspace-scoped exchanges without a document. Requires agentRelays. */
+  agentWorkspaceRelays?: boolean;
   /** Host-chosen; each `open` starts a new instance. */
   instance: string;
   /** The declaration being drawn. */
@@ -867,7 +869,10 @@ export interface ViewButton {
   agentDraft?: { thread: string; text: string; recipient?: string };
   agentPreview?: 'draft' | 'relay';
   width?: 'fill';
-  agentRelay?: { run: string; step: number; documentID: string; version: number; text: string };
+  agentRelay?: { run: string; step: number; text: string } & (
+    | { documentID: string; version: number; scope?: never }
+    | { scope: 'workspace'; documentID?: never; version?: never }
+  );
   /** settings only: a settingActions[] ID, run through the host's confirmation flow instead of sending `click`. */
   action?: string;
   /** A host icon name. */

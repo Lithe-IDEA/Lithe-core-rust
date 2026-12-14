@@ -116,6 +116,18 @@ pub struct AgentRelay {
     pub text: String,
 }
 
+/// A proposal without a document. Requires agent_workspace_relays and user consent.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "scope", rename = "workspace")]
+pub struct WorkspaceRelay {
+    /// Stable for this authorization only.
+    pub run: String,
+    /// Alternating participant step, 1 through 6.
+    pub step: u8,
+    /// Exact input to this turn.
+    pub text: String,
+}
+
 /// The params of one call to a view function.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -127,6 +139,8 @@ pub struct ViewEvent {
     pub agent_picker: bool,
     /// True only when the host offers scoped, user-authorized relays.
     pub agent_relays: bool,
+    /// Also supports a workspace-scoped proposal without a document.
+    pub agent_workspace_relays: bool,
     /// Host-chosen; each [`ViewEventKind::Open`] starts a new instance.
     pub instance: String,
     pub surface: ViewSurface,
@@ -238,6 +252,13 @@ impl ViewEvent {
             None | Some(Value::Null) => false,
             Some(flag) => flag.as_bool().ok_or_else(invalid)?,
         };
+        let agent_workspace_relays = match object.get("agentWorkspaceRelays") {
+            None | Some(Value::Null) => false,
+            Some(flag) => flag.as_bool().ok_or_else(invalid)?,
+        };
+        if agent_workspace_relays && !agent_relays {
+            return Err(invalid());
+        }
         let node = optional("node")?;
         if agent_relays && !matches!(surface, ViewSurface::ToolWindow(_)) {
             return Err(invalid());
@@ -276,6 +297,7 @@ impl ViewEvent {
             agent_drafts,
             agent_picker,
             agent_relays,
+            agent_workspace_relays,
             instance: text("instance").ok_or_else(invalid)?,
             surface,
             language: text("language").ok_or_else(invalid)?,
@@ -410,6 +432,19 @@ mod tests {
 
     #[test]
     fn relay_events_are_scoped_and_payloads_are_distinct() {
+        let workspace = WorkspaceRelay {
+            run: "r1".into(),
+            step: 1,
+            text: "Plan".into(),
+        };
+        assert_eq!(
+            json!(workspace),
+            json!({"run":"r1","step":1,"scope":"workspace","text":"Plan"})
+        );
+        let mut free = event(json!({"surface":{"toolWindowID":"x"},"agentWorkspaceRelays":true}));
+        assert!(ViewEvent::parse(&free).is_err());
+        free["agentRelays"] = json!(true);
+        assert!(ViewEvent::parse(&free).unwrap().agent_workspace_relays);
         let proposal = AgentRelay {
             run: "r1".into(),
             step: 1,

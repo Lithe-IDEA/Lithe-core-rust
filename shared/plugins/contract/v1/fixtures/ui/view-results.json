@@ -35,6 +35,18 @@
       "expected": {"status":"ok","view":"result.view","changed":true}
     },
     {
+      "name": "explicit workspace relay without a document",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[{"type":"button","id":"drive.1","text":"Start","agentRelay":{"run":"run.2","step":1,"scope":"workspace","text":"Plan"}}]},
+      "expected": {"status":"ok","view":"result.view","changed":true}
+    },
+    {
+      "name": "workspace relay cannot also bind a document",
+      "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
+      "result": {"view":[{"type":"button","id":"drive.1","text":"Start","agentRelay":{"run":"run.2","step":1,"scope":"workspace","documentID":"d3","version":0,"text":"Plan"}}]},
+      "expected": {"status":"rejected","field":"result.view[0].agentRelay.documentID"}
+    },
+    {
       "name": "a relay cannot request another step beyond its budget",
       "surface": {"toolWindowID":"dev.lithe.fixture.view-panel.explorer"},
       "result": {"view":[{"type":"button","id":"drive.7","text":"Continue","agentRelay":{"run":"run.1","step":7,"documentID":"d3","version":12,"text":"Again"}}]},

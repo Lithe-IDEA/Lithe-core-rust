@@ -94,7 +94,10 @@ The native sheet still requires user confirmation.
 
 For [bounded paired sessions](../../contract/v1/README.md#bounded-agent-relays),
 check `event.agentRelays()` before adding a button field `agentRelay`
-(`ViewEvent.agentRelay(...)`). Require `documents.read` and bind one saved document.
+(`ViewEvent.agentRelay(...)`). Require `documents.read`. Bind one saved document by default.
+If `event.agentWorkspaceRelays()` is also true, use `ViewEvent.workspaceRelay(...)`
+for an explicit `scope: "workspace"` proposal without documentID or version.
+Keep that scope unchanged after the host asks for consent.
 Reply to `agentRelayStart` with the exact authorized first proposal and
 to each `agentRelayReply` with at most one consecutive step. Both use
 the proposal button ID in `node`. Only the latter includes final text in

@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+func TestWorkspaceRelayRequiresExplicitOptIn(t *testing.T) {
+	if _, err := ParseViewEvent(viewEvent(t, `{"surface":{"toolWindowID":"panel"},"agentWorkspaceRelays":true}`)); err == nil {
+		t.Fatal("accepted workspace relay without relays")
+	}
+	e, err := ParseViewEvent(viewEvent(t, `{"surface":{"toolWindowID":"panel"},"agentRelays":true,"agentWorkspaceRelays":true}`))
+	if err != nil || !e.AgentWorkspaceRelays || WorkspaceRelay("r", 1, "Review")["scope"] != "workspace" {
+		t.Fatal("missing workspace proposal")
+	}
+}
+
 func TestRelayRequiresScopedToolWindowAndCompletedText(t *testing.T) {
 	for _, kind := range []ViewEventKind{ViewAgentRelayStart, ViewAgentRelayReply, ViewAgentRelayStop} {
 		var e map[string]any
