@@ -185,6 +185,13 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         };
         let upstream = match state {
             TrackingState::None => None,
+            TrackingState::Local => {
+                if !resolved_upstream.is_empty() {
+                    Some(resolved_upstream)
+                } else {
+                    upstream_branch.clone()
+                }
+            }
             TrackingState::Tracking | TrackingState::Gone if !resolved_upstream.is_empty() => {
                 Some(resolved_upstream)
             }
@@ -339,7 +346,46 @@ fn invalid_output() -> CoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::counts;
+    use super::{counts, overview, TrackingState};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempRepo(PathBuf);
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            // log-exempt: Test cleanup of a temporary repository; a leftover directory is harmless.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl TempRepo {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "lithe-tracking-repro-{label}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            let repo = Self(path);
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo.git(&["config", "user.name", "Lithe Test"]);
+            repo.git(&["config", "user.email", "test@example.com"]);
+            repo.git(&["commit", "-q", "--allow-empty", "-m", "initial"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&self.0)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        }
+    }
 
     #[test]
     fn parses_track_counts() {
@@ -347,5 +393,21 @@ mod tests {
         assert_eq!(counts("behind 7"), (0, 7));
         assert_eq!(counts("gone"), (0, 0));
         assert_eq!(counts(""), (0, 0));
+    }
+
+    #[test]
+    fn local_branch_upstream_display_name_omits_dot_prefix() {
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+        let repo = TempRepo::new("local-upstream");
+        repo.git(&["branch", "feat"]);
+        repo.git(&["branch", "--set-upstream-to=main", "feat"]);
+        let result = overview(&repo.0.to_string_lossy()).unwrap();
+        let feat = result
+            .branches
+            .iter()
+            .find(|branch| branch.name == "feat")
+            .expect("feat branch present");
+        assert_eq!(feat.state, TrackingState::Local);
+        assert_eq!(feat.upstream.as_deref(), Some("main"));
     }
 }

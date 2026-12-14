@@ -246,8 +246,9 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
         let theirs_text = &request.result[block.theirs.bytes[0]..block.theirs.bytes[1]];
         let real_ours = exact_side_text(ours_text, &ours, ours_span);
         let real_theirs = exact_side_text(theirs_text, &theirs, theirs_span);
+        let at_eof = block.whole.bytes[1] == request.result.len();
         let real_base = base_text.map(|text| {
-            if block.base.is_some() {
+            if block.base.is_some() && at_eof {
                 if let Some((base, _, _)) = &ancestry {
                     if !base.text.ends_with('\n') && text.ends_with('\n') {
                         let trimmed = strip_one_newline(text);
@@ -260,7 +261,6 @@ pub fn merge_layout(request: &MergeLayoutRequest) -> Result<MergeLayoutResponse,
             text
         });
         block.base_text = real_base.map(str::to_string);
-        let at_eof = block.whole.bytes[1] == request.result.len();
         block.resolution = resolve(real_ours, real_theirs, real_base, ws)
             .filter(|res| at_eof || res.text.is_empty() || res.text.ends_with('\n'));
         if base.is_none() {

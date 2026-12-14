@@ -434,3 +434,19 @@ fn checkout_busy_matches_simplified_canonical_git_directories() {
     drop(lease);
     assert!(!checkout_busy(&git_dir, &git_dir));
 }
+
+#[test]
+fn set_push_remote_and_push_default_claim_only_config() {
+    let repository = Repository::new("push-config-claims");
+    let root = repository.root();
+    let set_push_remote = write_request(
+        &root,
+        json!({"operation": "setPushRemote", "name": "main", "remote": "origin"}),
+    );
+    let set_push_default = write_request(
+        &root,
+        json!({"operation": "setPushDefault", "remote": "origin"}),
+    );
+    assert_eq!(write_claims(&set_push_remote), vec![Claim::Config]);
+    assert_eq!(write_claims(&set_push_default), vec![Claim::Config]);
+}
