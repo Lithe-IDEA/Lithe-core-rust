@@ -272,8 +272,11 @@ mod formatting_and_completion_tests {
             &mut state,
             &json!({"params": {"unregisterations": [{"id": "c1", "method": "textDocument/completion"}]}}),
         );
-        // Withdrawing the completion registration also withdraws the feature.
-        assert!(completion_options(&state).is_none());
+        // Withdrawing a dynamic registration must not hide the static provider.
+        assert_eq!(
+            completion_options(&state).unwrap()["triggerCharacters"],
+            json!([".", ":"])
+        );
         assert!(!state.completion_providers.contains_key("c1"));
     }
 

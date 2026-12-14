@@ -4242,6 +4242,20 @@ Document highlight ranges preserve the optional LSP kind (`1` Text, `2` Read,
 `line` / `utf16Column`. Nonempty, valid ranges are retained in server order,
 with at most 4096 returned; `truncated` is true when another valid range was
 omitted. A null result returns `{ ranges: [], truncated: false }`.
+When a completion provider supports resolve, candidates with non-null data and
+no eager additional edits carry optional `resolvePayload`, the original LSP item.
+On acceptance pass it unchanged as `completionItem` to `resolveCompletion` with the
+same session and URI. Apply the returned `item`'s primary and additional text
+edits together, only at the original document revision and caret. Do not send
+normalized UTF-16 positions as wire positions. A changed document cancels resolve.
+
+Static and dynamic code action registrations contribute `codeActions` and, for
+explicitly listed kinds or their descendants, `codeAction.quickfix`,
+`codeAction.refactor`, `codeAction.source` and `codeAction.source.organizeImports`.
+No kind list means only the general chooser. Command actions must name a
+registered server command. Empty actions are omitted unless they carry data
+and can still be resolved. See `rust/fixtures/lsp/editor-intentions-v1.json`.
+
 For code actions, `diagnostics` contains the original `LspClientDiagnostic`
 objects returned by Core: nullable integer `severity`, `tags`, and
 `relatedInformation` remain intact, and every range uses zero-based `line` /
@@ -5699,6 +5713,13 @@ sha256,archive,stripPrefix,home,executable,cacheKey}]}}`. The resolver is
 array without a resolver. Targets are exact (`macos|windows|linux`,
 `arm64|x86_64`); `cacheKey` is an opaque lowercase SHA-256 of the normalized
 selected dependency identity, excluding plugin version. A host uses it as given.
+Optional `plan.toolDownloads` contains matching user-installable choices in
+(tool, id) order, with the same artifact fields and opaque `approval` bound to
+the supplied manifest and selected artifact. Passing `confirmedDownload:approval`
+on a fresh plan request returns only `{dependencies:[],download}`, or
+`plugin.managedRuntime.unavailable`. Also pass `observedVersion` after staging
+for exact probe equality; mismatch or evidence without confirmation gives
+`plugin.managedRuntime.invalidResolution`. These choices are not resolver IDs.
 `decodeResolution` accepts `{manifest, platform:{os,arch}, result}` and returns
 `{status:"ok", resolution:{runtimes:[{id,home,version}],missing:[id]}}` with
 both arrays sorted by ID. The arrays must partition every declared ID exactly

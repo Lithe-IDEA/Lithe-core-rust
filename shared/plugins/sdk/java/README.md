@@ -1,5 +1,7 @@
 # Lithe plugin backend SDK for Java
 
+[Optional tool downloads](../../contract/v1/README.md#optional-tool-downloads) are declared in `plugin.json`, not an SDK call. Use distinct IDs and archive digests for distributions reporting the same version on the same platform. Do not download these archives or include them in the server resolver response.
+
 `lithe-plugin-sdk-java` is the official way to write a plugin backend in Java:
 the process a plugin starts through a `runtime` launch
 (`{ "kind": "runtime", "tool": "java", "minimumVersion": "8", "entry": "backend/app.jar" }`).

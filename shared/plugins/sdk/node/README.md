@@ -1,5 +1,7 @@
 # Lithe plugin backend SDK for Node.js
 
+[Optional tool downloads](../../contract/v1/README.md#optional-tool-downloads) are declared in `plugin.json`, not an SDK call. Use distinct IDs and archive digests for distributions reporting the same version on the same platform. Do not download these archives or include them in the server resolver response.
+
 > This page follows `main`. [Node.js 0.5.0](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md)
 > ships the code at `f7b93972`, including build and VCS providers. Later APIs
 > such as `backend.onReady`, `backend.locale`, `workspace.importRecentProjects`

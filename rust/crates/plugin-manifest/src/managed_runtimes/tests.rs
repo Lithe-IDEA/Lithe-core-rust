@@ -11,6 +11,96 @@ fn fixture() -> Value {
     .unwrap()
 }
 
+fn downloads() -> Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../shared/plugins/contract/v1/fixtures/toolchains/tool-downloads.plugin.json"
+    )))
+    .unwrap()
+}
+
+#[test]
+fn tool_downloads_are_optional_isolated_and_bound_to_review() {
+    let manifest = downloads();
+    let result = plan(manifest.clone());
+    let offers = result["plan"]["toolDownloads"].as_array().unwrap();
+    assert_eq!(offers.len(), 2);
+    assert_ne!(offers[0]["cacheKey"], offers[1]["cacheKey"]);
+    assert_eq!(result["plan"]["dependencies"].as_array().unwrap().len(), 1);
+    let mut request = json!({"manifest":manifest,"platform":fixture()["platform"],"confirmedDownload":offers[1]["approval"]});
+    let check = |request: &Value| managed_runtime_plan_command(request.clone()).unwrap();
+    assert_eq!(
+        check(&request)["plan"],
+        json!({"dependencies":[], "download":offers[1]})
+    );
+    request["observedVersion"] = json!("1.0");
+    assert_eq!(
+        check(&request)["error"]["code"],
+        "plugin.managedRuntime.invalidResolution"
+    );
+    request["observedVersion"] = json!("2.0");
+    assert_eq!(check(&request)["status"], "ok");
+    request["manifest"]["version"] = json!("1.0.1");
+    assert_eq!(
+        check(&request)["error"]["code"],
+        "plugin.managedRuntime.unavailable"
+    );
+    request["platform"]["os"] = json!("windows");
+    assert_eq!(check(&request)["status"], "rejected");
+    let other =
+        managed_runtime_plan_command(json!({"manifest":manifest,"platform":request["platform"]}))
+            .unwrap();
+    assert_eq!(other["status"], "ok");
+    assert!(other["plan"].get("toolDownloads").is_none());
+    let answer = managed_runtime_resolution_command(json!({"manifest":manifest,"platform":fixture()["platform"],"result":{"runtimes":[],"missing":["server"]}})).unwrap();
+    assert_eq!(answer["status"], "ok");
+}
+
+#[test]
+fn same_version_distributions_have_independent_approvals_and_caches() {
+    let mut manifest = downloads();
+    manifest["managedRuntimes"]["toolDownloads"][0]["version"] = json!("2.0");
+    let result = plan(manifest.clone());
+    let offers = result["plan"]["toolDownloads"].as_array().unwrap();
+    assert_eq!(offers.len(), 2);
+    assert_ne!(offers[0]["approval"], offers[1]["approval"]);
+    assert_ne!(offers[0]["cacheKey"], offers[1]["cacheKey"]);
+    for offer in offers {
+        let checked = managed_runtime_plan_command(json!({
+            "manifest": manifest, "platform": fixture()["platform"],
+            "confirmedDownload": offer["approval"], "observedVersion": "2.0"
+        }))
+        .unwrap();
+        assert_eq!(&checked["plan"]["download"], offer);
+    }
+    manifest["managedRuntimes"]["toolDownloads"][0]["artifacts"][0]["sha256"] =
+        offers[1]["sha256"].clone();
+    assert_eq!(plan(manifest)["status"], "rejected");
+}
+
+#[test]
+fn refuses_ambiguous_unbound_and_unsafe_downloads() {
+    for (path, value) in [
+        ("/id", json!("server")),
+        ("/id", json!("release-2")),
+        ("/tool", json!(null)),
+        ("/tool", json!("unknown")),
+        ("/artifacts/0/executable", json!("../escape")),
+        ("/artifacts/0/sha256", json!("bad")),
+        ("/artifacts/0/url", json!("http://example.invalid/archive")),
+    ] {
+        let mut manifest = downloads();
+        *manifest["managedRuntimes"]["toolDownloads"][0]
+            .pointer_mut(path)
+            .unwrap() = value;
+        assert_eq!(plan(manifest)["status"], "rejected", "{path}");
+    }
+    let mut manifest = downloads();
+    manifest["managedRuntimes"]["dependencies"][0] =
+        fixture()["manifest"]["managedRuntimes"]["dependencies"][0].clone();
+    assert_eq!(plan(manifest)["status"], "rejected");
+}
+
 fn plan(manifest: Value) -> Value {
     managed_runtime_plan_command(json!({"manifest": manifest, "platform": fixture()["platform"]}))
         .unwrap()

@@ -23,6 +23,9 @@ const MAX_PATH_BYTES: usize = 4096;
 pub(crate) struct ManagedRuntimes {
     resolve: RuntimeResolver,
     dependencies: Vec<RuntimeDependency>,
+    /// User-confirmed installations, never part of a server's dependency set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tool_downloads: Vec<RuntimeDependency>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -140,8 +143,25 @@ impl DeclarativePluginManifest {
             .collect();
         let mut ids = BTreeSet::new();
         let mut bound_tools = BTreeSet::new();
-        for (index, dependency) in runtimes.dependencies.iter_mut().enumerate() {
-            let field = format!("managedRuntimes.dependencies[{index}]");
+        if runtimes.tool_downloads.len() > MAX_DEPENDENCIES {
+            return Err(invalid(
+                "managedRuntimes.toolDownloads",
+                "At most 16 tool downloads may be offered.",
+            ));
+        }
+        let mut releases = BTreeSet::new();
+        let required = runtimes
+            .dependencies
+            .iter_mut()
+            .enumerate()
+            .map(|(index, value)| ("dependencies", index, value));
+        let optional = runtimes
+            .tool_downloads
+            .iter_mut()
+            .enumerate()
+            .map(|(index, value)| ("toolDownloads", index, value));
+        for (group, index, dependency) in required.chain(optional) {
+            let field = format!("managedRuntimes.{group}[{index}]");
             if !is_identifier(&dependency.id)
                 || dependency.id.len() > 64
                 || !ids.insert(dependency.id.clone())
@@ -157,7 +177,23 @@ impl DeclarativePluginManifest {
                     "A runtime version is a nonempty upstream identity of at most 128 bytes.",
                 ));
             }
-            if let Some(tool) = &dependency.tool {
+            if group == "toolDownloads" {
+                let Some(tool) = &dependency.tool else {
+                    return Err(invalid(
+                        format!("{field}.tool"),
+                        "Downloads must bind a tool.",
+                    ));
+                };
+                if !tool_ids.contains(tool.as_str())
+                    || !self.requires_tools.contains(tool)
+                    || bound_tools.contains(tool)
+                {
+                    return Err(invalid(
+                        format!("{field}.tool"),
+                        "Downloads require a declared, required tool separate from server bindings.",
+                    ));
+                }
+            } else if let Some(tool) = &dependency.tool {
                 if !tool_ids.contains(tool.as_str())
                     || !self.requires_tools.contains(tool)
                     || !bound_tools.insert(tool.clone())
@@ -203,6 +239,22 @@ impl DeclarativePluginManifest {
                         Ok(())
                     },
                 )?;
+                // Different distributions can report the same version. Distinguish
+                // them by ID, but reject aliases of the same target archive.
+                if group == "toolDownloads"
+                    && !releases.insert((
+                        dependency.tool.as_deref(),
+                        dependency.version.as_str(),
+                        artifact.os.clone(),
+                        artifact.arch.clone(),
+                        artifact.sha256.clone(),
+                    ))
+                {
+                    return Err(invalid(
+                        format!("{field}.sha256"),
+                        "The same tool version and target cannot offer the same archive twice.",
+                    ));
+                }
                 for (name, path) in [
                     ("stripPrefix", &artifact.strip_prefix),
                     ("home", &artifact.home),
@@ -229,6 +281,9 @@ impl DeclarativePluginManifest {
         runtimes
             .dependencies
             .sort_by(|left, right| left.id.cmp(&right.id));
+        runtimes
+            .tool_downloads
+            .sort_by(|left, right| (&left.tool, &left.id).cmp(&(&right.tool, &right.id)));
         Ok(())
     }
 }
@@ -244,17 +299,31 @@ impl ManagedRuntimes {
                     "resolve": self.resolve,
                 })
             })
+            .chain(self.tool_downloads.iter().map(|dependency| {
+                json!({
+                    "kind":"managedRuntime", "dependency":dependency, "onDemand":true
+                })
+            }))
             .collect()
     }
 
-    fn plan(&self, platform: &RuntimePlatform) -> Validation<Value> {
+    fn plan(&self, platform: &RuntimePlatform, manifest_key: &[u8]) -> Validation<Value> {
         let mut dependencies = Vec::new();
-        for dependency in &self.dependencies {
+        let mut downloads = Vec::new();
+        for (on_demand, dependency) in self
+            .dependencies
+            .iter()
+            .map(|item| (false, item))
+            .chain(self.tool_downloads.iter().map(|item| (true, item)))
+        {
             let Some(artifact) = dependency
                 .artifacts
                 .iter()
                 .find(|artifact| platform.matches(&artifact.os, &artifact.arch))
             else {
+                if on_demand {
+                    continue;
+                }
                 return Err(PluginRejection::at(
                     "plugin.managedRuntime.unavailable",
                     format!("managedRuntimes.dependencies.{}", dependency.id),
@@ -283,9 +352,23 @@ impl ManagedRuntimes {
             if !artifact.mirrors.is_empty() {
                 selected["mirrors"] = json!(artifact.mirrors);
             }
-            dependencies.push(selected);
+            if on_demand {
+                // Approval covers even mirror, plugin and probe changes; cache keys do not.
+                let approval = Sha256::new()
+                    .chain_update(manifest_key)
+                    .chain_update(identity)
+                    .finalize();
+                selected["approval"] = json!(format!("{approval:x}"));
+                downloads.push(selected);
+            } else {
+                dependencies.push(selected);
+            }
         }
-        Ok(json!({"resolve": self.resolve, "dependencies": dependencies}))
+        let mut plan = json!({"resolve": self.resolve, "dependencies": dependencies});
+        if !downloads.is_empty() {
+            plan["toolDownloads"] = json!(downloads);
+        }
+        Ok(plan)
     }
 }
 
@@ -294,19 +377,55 @@ impl ManagedRuntimes {
 struct PlanRequest {
     manifest: Value,
     platform: RuntimePlatform,
+    #[serde(default)]
+    confirmed_download: Option<String>,
+    #[serde(default)]
+    observed_version: Option<String>,
 }
 
 /// `plugins.managedRuntimes.plan` validates the manifest and selects exact pinned
 /// artifacts. It performs no I/O and does not choose a tool-specific installation.
 pub fn managed_runtime_plan_command(payload: Value) -> Result<Value, CoreError> {
     let request: PlanRequest = decode_payload(payload, "plugins.managedRuntimes.plan")?;
+    let manifest_key = request
+        .manifest
+        .pointer("/managedRuntimes/toolDownloads")
+        .map(|_| Sha256::digest(request.manifest.to_string()));
     Ok(outcome(validate_manifest_value(request.manifest).and_then(
         |manifest| {
             validate_platform(&request.platform)?;
-            let plan = match manifest.managed_runtimes {
-                Some(runtimes) => runtimes.plan(&request.platform)?,
+            let mut plan = match &manifest.managed_runtimes {
+                Some(runtimes) => runtimes.plan(
+                    &request.platform,
+                    manifest_key.as_deref().unwrap_or_default(),
+                )?,
                 None => json!({"dependencies": []}),
             };
+            if let Some(approval) = request.confirmed_download {
+                let download = plan["toolDownloads"]
+                    .as_array()
+                    .and_then(|items| items.iter().find(|item| item["approval"] == approval))
+                    .ok_or_else(|| {
+                        PluginRejection::at(
+                            "plugin.managedRuntime.unavailable",
+                            "confirmedDownload",
+                            "Review the current download before installing.",
+                        )
+                    })?;
+                if request
+                    .observed_version
+                    .is_some_and(|version| download["version"] != version)
+                {
+                    return Err(invalid_resolution(
+                        "The installed tool did not report the approved version.",
+                    ));
+                }
+                plan = json!({"dependencies":[], "download":download});
+            } else if request.observed_version.is_some() {
+                return Err(invalid_resolution(
+                    "Version evidence requires a confirmed download.",
+                ));
+            }
             Ok(("plan", plan))
         },
     )))
@@ -352,7 +471,7 @@ pub fn managed_runtime_resolution_command(payload: Value) -> Result<Value, CoreE
         let Some(declaration) = manifest.managed_runtimes else {
             return Err(invalid_resolution("The plugin declares no managed runtime resolver."));
         };
-        declaration.plan(&request.platform)?;
+        declaration.plan(&request.platform, &[])?;
         let mut result: RuntimeResolution = serde_json::from_value(request.result)
             .map_err(|_| invalid_resolution("The runtime resolver answer has an invalid shape."))?;
         let expected: BTreeSet<&str> = declaration
