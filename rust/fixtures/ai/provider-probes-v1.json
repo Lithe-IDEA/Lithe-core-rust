@@ -1,0 +1,294 @@
+{
+  "version": 1,
+  "plans": [
+    {
+      "case": "chatListModelsFromPastedEndpoint",
+      "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1/chat/completions", "probe": "listModels" },
+      "expected": {
+        "protocol": "chatCompletions",
+        "method": "GET",
+        "url": "https://api.example.com/v1/models",
+        "headers": { "Accept": "application/json" },
+        "credential": { "header": "Authorization", "scheme": "bearer" },
+        "maximumResponseBytes": 8388608,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
+      "case": "anthropicListModelsAddsVersionAndPage",
+      "request": { "protocol": "anthropicMessages", "baseUrl": "https://api.example.com", "probe": "listModels", "pageToken": "model-b" },
+      "expected": {
+        "protocol": "anthropicMessages",
+        "method": "GET",
+        "url": "https://api.example.com/v1/models?limit=1000&after_id=model-b",
+        "headers": { "Accept": "application/json", "anthropic-version": "2023-06-01" },
+        "credential": { "header": "x-api-key", "scheme": "raw" },
+        "maximumResponseBytes": 8388608,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
+      "case": "geminiListModels",
+      "request": { "protocol": "geminiGenerateContent", "baseUrl": "https://gemini.example.com/v1beta/", "probe": "listModels" },
+      "expected": {
+        "protocol": "geminiGenerateContent",
+        "method": "GET",
+        "url": "https://gemini.example.com/v1beta/models?pageSize=1000",
+        "headers": { "Accept": "application/json" },
+        "credential": { "header": "x-goog-api-key", "scheme": "raw" },
+        "maximumResponseBytes": 8388608,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
+      "case": "responsesTestModel",
+      "request": { "protocol": "responses", "baseUrl": "https://api.example.com/v1/models", "probe": "testModel", "model": "example-model" },
+      "expected": {
+        "protocol": "responses",
+        "method": "POST",
+        "url": "https://api.example.com/v1/responses",
+        "headers": { "Accept": "application/json", "Content-Type": "application/json" },
+        "credential": { "header": "Authorization", "scheme": "bearer" },
+        "body": { "model": "example-model", "input": "Reply with OK.", "max_output_tokens": 16, "store": false },
+        "maximumResponseBytes": 65536,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
+      "case": "geminiTestModelFromPastedEndpoint",
+      "request": { "protocol": "geminiGenerateContent", "baseUrl": "https://gemini.example.com/v1beta/models/old:generateContent", "probe": "testModel", "model": "example-model" },
+      "expected": {
+        "protocol": "geminiGenerateContent",
+        "method": "POST",
+        "url": "https://gemini.example.com/v1beta/models/example-model:generateContent",
+        "headers": { "Accept": "application/json", "Content-Type": "application/json" },
+        "credential": { "header": "x-goog-api-key", "scheme": "raw" },
+        "body": { "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK." }] }], "generationConfig": { "maxOutputTokens": 16 } },
+        "maximumResponseBytes": 65536,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
+      "case": "localHttpWithOptIn",
+      "request": { "protocol": "chatCompletions", "baseUrl": "http://localhost:11434/v1", "probe": "listModels", "allowsInsecureHttp": true },
+      "expected": {
+        "protocol": "chatCompletions",
+        "method": "GET",
+        "url": "http://localhost:11434/v1/models",
+        "headers": { "Accept": "application/json" },
+        "credential": { "header": "Authorization", "scheme": "bearer" },
+        "maximumResponseBytes": 8388608,
+        "timeoutMilliseconds": 20000
+      }
+    }
+  ],
+  "refusedPlans": [
+    { "case": "plainHttpWithoutOptIn", "request": { "protocol": "chatCompletions", "baseUrl": "http://api.example.com/v1", "probe": "listModels" }, "message": "AI_PROVIDER_PROBE_INSECURE_ENDPOINT" },
+    { "case": "queryInEndpoint", "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1?key=secret", "probe": "listModels" }, "message": "AI_PROVIDER_PROBE_INVALID_ENDPOINT" },
+    { "case": "userInfoInEndpoint", "request": { "protocol": "responses", "baseUrl": "https://user:pass@api.example.com/v1", "probe": "listModels" }, "message": "AI_PROVIDER_PROBE_INVALID_ENDPOINT" },
+    { "case": "testWithoutModel", "request": { "protocol": "responses", "baseUrl": "https://api.example.com/v1", "probe": "testModel" }, "message": "AI_PROVIDER_PROBE_INVALID_MODEL" },
+    { "case": "unknownProtocol", "request": { "protocol": "systemOne", "baseUrl": "https://api.example.com/v1", "probe": "listModels" }, "message": "AI_PROVIDER_PROBE_UNKNOWN_PROTOCOL" },
+    { "case": "pageTokenForUnpagedList", "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1", "probe": "listModels", "pageToken": "next" }, "message": "AI_PROVIDER_PROBE_INVALID_REQUEST" }
+  ],
+  "detections": [
+    {
+      "case": "withModelTestsEveryProtocol",
+      "request": { "baseUrl": "https://api.example.com/v1/chat/completions", "model": "example-model" },
+      "expectedBaseUrls": [
+        "https://api.example.com/v1",
+        "https://api.example.com/v1",
+        "https://api.example.com/v1",
+        "https://api.example.com/v1"
+      ],
+      "expectedUrls": [
+        "https://api.example.com/v1/responses",
+        "https://api.example.com/v1/chat/completions",
+        "https://api.example.com/v1/messages",
+        "https://api.example.com/v1/models/example-model:generateContent"
+      ],
+      "expectedNeedsModel": []
+    },
+    {
+      "case": "perProtocolEndpointsOverrideMainBaseUrl",
+      "request": {
+        "baseUrl": "https://api.example.com/v1",
+        "endpoints": [
+          { "protocol": "chatCompletions", "baseUrl": "https://chat.example.com/v1" },
+          { "protocol": "geminiGenerateContent", "baseUrl": "https://gemini.example.com/v1beta" }
+        ],
+        "model": "example-model"
+      },
+      "expectedBaseUrls": [
+        "https://api.example.com/v1",
+        "https://chat.example.com/v1",
+        "https://api.example.com/v1",
+        "https://gemini.example.com/v1beta"
+      ],
+      "expectedUrls": [
+        "https://api.example.com/v1/responses",
+        "https://chat.example.com/v1/chat/completions",
+        "https://api.example.com/v1/messages",
+        "https://gemini.example.com/v1beta/models/example-model:generateContent"
+      ],
+      "expectedNeedsModel": []
+    },
+    {
+      "case": "withoutModelListsModels",
+      "request": { "baseUrl": "https://api.example.com/v1", "model": "  " },
+      "expectedBaseUrls": [
+        "https://api.example.com/v1",
+        "https://api.example.com/v1",
+        "https://api.example.com/v1"
+      ],
+      "expectedUrls": [
+        "https://api.example.com/v1/models",
+        "https://api.example.com/v1/models?limit=1000",
+        "https://api.example.com/v1/models?pageSize=1000"
+      ],
+      "expectedNeedsModel": ["responses"]
+    }
+  ],
+  "decodes": [
+    {
+      "case": "openAiStyleList",
+      "request": {
+        "protocol": "chatCompletions", "probe": "listModels", "status": 200, "durationMs": 120,
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"model-a\",\"context_length\":128000},{\"id\":\"model-b\",\"name\":\"Model B\"},{\"id\":\"model-a\"},{\"id\":\"bad id\"},{\"id\":\"\"}]}"
+      },
+      "expected": {
+        "result": { "category": "ok", "status": 200, "durationMs": 120 },
+        "models": [{ "id": "model-a", "contextWindow": 128000 }, { "id": "model-b", "name": "Model B" }]
+      }
+    },
+    {
+      "case": "anthropicListWithNextPage",
+      "request": {
+        "protocol": "anthropicMessages", "probe": "listModels", "status": 200, "durationMs": 80,
+        "body": "{\"data\":[{\"id\":\"model-a\",\"display_name\":\"Model A\",\"type\":\"model\"}],\"has_more\":true,\"last_id\":\"model-a\"}"
+      },
+      "expected": {
+        "result": { "category": "ok", "status": 200, "durationMs": 80 },
+        "models": [{ "id": "model-a", "name": "Model A" }],
+        "nextPageToken": "model-a"
+      }
+    },
+    {
+      "case": "geminiListKeepsGeneratingModels",
+      "request": {
+        "protocol": "geminiGenerateContent", "probe": "listModels", "status": 200, "durationMs": 90,
+        "body": "{\"models\":[{\"name\":\"models/model-a\",\"displayName\":\"Model A\",\"inputTokenLimit\":1048576,\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/embedder\",\"supportedGenerationMethods\":[\"embedContent\"]}]}"
+      },
+      "expected": {
+        "result": { "category": "ok", "status": 200, "durationMs": 90 },
+        "models": [{ "id": "model-a", "name": "Model A", "contextWindow": 1048576 }]
+      }
+    },
+    {
+      "case": "unauthorizedKeepsOnlyTheCode",
+      "request": {
+        "protocol": "chatCompletions", "probe": "testModel", "status": 401, "durationMs": 50,
+        "body": "{\"error\":{\"message\":\"Incorrect API key provided: sk-SECRET\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}"
+      },
+      "expected": { "result": { "category": "unauthorized", "status": 401, "code": "invalid_api_key", "durationMs": 50 } }
+    },
+    {
+      "case": "geminiErrorStatus",
+      "request": {
+        "protocol": "geminiGenerateContent", "probe": "testModel", "status": 400, "durationMs": 40,
+        "body": "{\"error\":{\"code\":400,\"message\":\"API key not valid\",\"status\":\"INVALID_ARGUMENT\"}}"
+      },
+      "expected": { "result": { "category": "requestRejected", "status": 400, "code": "INVALID_ARGUMENT", "durationMs": 40 } }
+    },
+    {
+      "case": "anthropicTestAnswered",
+      "request": {
+        "protocol": "anthropicMessages", "probe": "testModel", "status": 200, "durationMs": 300,
+        "body": "{\"type\":\"message\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"max_tokens\"}"
+      },
+      "expected": { "result": { "category": "ok", "status": 200, "durationMs": 300 } }
+    },
+    {
+      "case": "wrongProtocolAnswerIsInvalid",
+      "request": {
+        "protocol": "responses", "probe": "testModel", "status": 200, "durationMs": 70,
+        "body": "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"
+      },
+      "expected": { "result": { "category": "invalidResponse", "status": 200, "durationMs": 70 } }
+    },
+    {
+      "case": "htmlPageIsInvalid",
+      "request": { "protocol": "chatCompletions", "probe": "listModels", "status": 200, "durationMs": 30, "body": "<html></html>" },
+      "expected": { "result": { "category": "invalidResponse", "status": 200, "durationMs": 30 } }
+    },
+    {
+      "case": "redirectStatus",
+      "request": { "protocol": "chatCompletions", "probe": "listModels", "status": 302, "durationMs": 20 },
+      "expected": { "result": { "category": "redirected", "status": 302, "durationMs": 20 } }
+    },
+    {
+      "case": "transportFailure",
+      "request": { "protocol": "chatCompletions", "probe": "listModels", "failure": "tlsFailed", "status": 200, "durationMs": 15 },
+      "expected": { "result": { "category": "tlsFailed", "durationMs": 15 } }
+    }
+  ],
+  "refusedDecodes": [
+    { "case": "okIsNotAFailure", "request": { "protocol": "chatCompletions", "probe": "listModels", "failure": "ok" } },
+    { "case": "noStatusNoFailure", "request": { "protocol": "chatCompletions", "probe": "listModels", "body": "{}" } },
+    { "case": "statusOutOfRange", "request": { "protocol": "chatCompletions", "probe": "listModels", "status": 99 } }
+  ],
+  "iconCandidates": [
+    {
+      "case": "apiHostFallsBackToSite",
+      "request": { "baseUrl": "https://api.example.com/v1" },
+      "expectedUrls": [
+        "https://example.com/apple-touch-icon.png",
+        "https://example.com/favicon.ico",
+        "https://api.example.com/apple-touch-icon.png",
+        "https://api.example.com/favicon.ico"
+      ]
+    },
+    {
+      "case": "countryCodeSiteKeepsThreeLabels",
+      "request": { "baseUrl": "https://api.example.co.uk" },
+      "expectedUrls": [
+        "https://example.co.uk/apple-touch-icon.png",
+        "https://example.co.uk/favicon.ico",
+        "https://api.example.co.uk/apple-touch-icon.png",
+        "https://api.example.co.uk/favicon.ico"
+      ]
+    },
+    {
+      "case": "localAddressKeepsPort",
+      "request": { "baseUrl": "http://127.0.0.1:8080/v1", "allowsInsecureHttp": true },
+      "expectedUrls": ["http://127.0.0.1:8080/apple-touch-icon.png", "http://127.0.0.1:8080/favicon.ico"]
+    }
+  ],
+  "families": [
+    {
+      "case": "newestOfEachFamilyFirst",
+      "models": [
+        "claude-sonnet-4-20250514",
+        "claude-sonnet-4-5-20250929",
+        "gpt-4.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4o-2024-08-06",
+        "gpt-4o",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "openai/gpt-5",
+        "model-latest",
+        "model-20250101"
+      ],
+      "expected": [
+        { "family": "claude-sonnet", "models": ["claude-sonnet-4-5-20250929", "claude-sonnet-4-20250514"] },
+        { "family": "gpt", "models": ["gpt-5", "gpt-4.1"] },
+        { "family": "gpt-mini", "models": ["gpt-5-mini"] },
+        { "family": "gpt-4o", "models": ["gpt-4o-2024-08-06", "gpt-4o"] },
+        { "family": "gemini-flash", "models": ["gemini-2.5-flash", "gemini-2.0-flash"] },
+        { "family": "openai/gpt", "models": ["openai/gpt-5"] },
+        { "family": "model", "models": ["model-latest", "model-20250101"] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+# AI global provider list and four-protocol probes
+
+Version: 1. Behavioral fixtures: `rust/fixtures/ai/provider-probes-v1.json` and
+`rust/fixtures/agents/ai-providers-v1.json`.
+
+Lithe keeps one global list of custom model providers (`aiProviders.*`, in
+`lithe-agent-runtime`) shared by every agent, and plans/decodes provider checks
+across all four base wire protocols (`ai.providerProbe.*` and
+`ai.providerModels.families`, in `lithe-ai`).
+
+Credentials never cross into Core for either family:
+
+- `aiProviders.*` stores `ai-providers.json` owner-only in the agent library
+  directory (`agentLibrary.configure`), with each account represented by an ID
+  and optional label/protocol. The host keeps each secret under
+  `(providerId, accountId)` in its own credential storage.
+- `ai.providerProbe.*` plans credential-free HTTP requests and decodes HTTP
+  responses into closed categories, short error tokens and model metadata. The
+  host attaches the secret header, sends HTTP without following redirects or
+  cookies, enforces the response byte cap and timeout, and never passes raw
+  keys to Core.
+
+## Provider checks (`lithe-ai`)
+
+Wire protocols are the four base protocols of `lithe-ai`:
+`responses`, `chatCompletions`, `anthropicMessages`, and
+`geminiGenerateContent`.
+
+### `ai.providerProbe.plan`
+
+Request:
+`{ protocol, baseUrl, probe: "listModels" | "testModel", model?, pageToken?, allowsInsecureHttp? }`.
+
+- Validates `baseUrl` with the shared `provider_request` rules (HTTPS unless
+  `allowsInsecureHttp: true`, host required, no userinfo, query or fragment)
+  and strips any pasted protocol suffix (`/chat/completions`, `/responses`,
+  `/messages`, `/models`, `/models/<id>:generateContent`).
+- `listModels`: `GET` with 20 s timeout and 8 MiB response cap. Anthropic
+  adds `anthropic-version: 2023-06-01` and `?limit=1000` (with optional
+  `after_id`); Gemini adds `?pageSize=1000` (with optional `pageToken`).
+  `pageToken` is refused for `responses` and `chatCompletions`.
+- `testModel`: `POST` with 20 s timeout and 64 KiB response cap, sending the
+  smallest completion request (`16` output tokens) for `model`.
+- Result:
+  `{ protocol, method, url, headers, credential: { header, scheme }, body?, maximumResponseBytes, timeoutMilliseconds }`.
+- Error codes (`invalid_request`): `AI_PROVIDER_PROBE_INVALID_REQUEST`,
+  `AI_PROVIDER_PROBE_UNKNOWN_PROTOCOL`, `AI_PROVIDER_PROBE_INVALID_ENDPOINT`,
+  `AI_PROVIDER_PROBE_INSECURE_ENDPOINT`, `AI_PROVIDER_PROBE_INVALID_MODEL`.
+
+### `ai.providerProbe.detect`
+
+Request: `{ baseUrl, endpoints?: [{ protocol, baseUrl }], model?, allowsInsecureHttp? }`.
+
+- Plans one candidate per protocol in preference order (`responses`,
+  `chatCompletions`, `anthropicMessages`, `geminiGenerateContent`), using a
+  protocol's entry from `endpoints` when present and `baseUrl` otherwise.
+- With a nonblank `model`, every protocol plans `testModel` (which distinguishes
+  `responses` from `chatCompletions`). Without `model`, `chatCompletions`,
+  `anthropicMessages` and `geminiGenerateContent` plan `listModels`, and
+  `responses` is returned in `needsModel`.
+- Each candidate matches `ai.providerProbe.plan` plus its normalized `baseUrl`
+  (pasted protocol path stripped, trailing `/` trimmed) so the host can display
+  and adopt it directly.
+- Result: `{ candidates, needsModel }`.
+
+### `ai.providerProbe.decode`
+
+Request: `{ protocol, probe, failure?, status?, body?, durationMs? }`.
+
+- Either `failure` (a host transport failure: `responseTooLarge`, `timeout`,
+  `dnsFailed`, `connectFailed`, `tlsFailed`, `noKey`, `redirected`) or an HTTP
+  `status` in `100..600` is required.
+- Non-`2xx` statuses map to `redirected` (3xx), `unauthorized` (401/403),
+  `notFound` (404), `rateLimited` (429), `requestRejected` (other 4xx) or
+  `serverError` (5xx), keeping only a short safe server error token
+  (`error.code`, `error.type` or `error.status`) and never free-text messages.
+- `2xx` responses must match the protocol's shape (`data[]` / `models[]` for
+  `listModels`, `output[]` / `choices[]` / `content[]` / `candidates[]` for
+  `testModel`); otherwise the category is `invalidResponse`.
+- Result: `{ result: { category, status?, code?, durationMs }, models?, nextPageToken? }`.
+
+### `ai.providerProbe.iconCandidates`
+
+Request: `{ baseUrl, allowsInsecureHttp? }`.
+
+- Returns `{ urls, maximumResponseBytes: 262144, timeoutMilliseconds: 10000 }`.
+- Orders candidate URLs (`/apple-touch-icon.png`, `/favicon.ico`) with the
+  registrable site host before the API host (for example `example.com` before
+  `api.example.com`), keeping ports only on the original host and skipping the
+  site derivation for IP addresses or two-label hosts.
+
+### `ai.providerModels.families`
+
+Request: `{ models: string[] }` (at most 4096 valid model IDs).
+
+- Groups model IDs by word-token family (preserving vendor prefixes such as
+  `openai/`) in first-seen family order, sorting each family's models newest
+  first by numeric version then date (`latest` highest, undated lowest).
+- Result: `{ families: [{ family, models }] }`.
+
+## Global provider list (`lithe-agent-runtime`)
+
+All `aiProviders.*` commands require `agentLibrary.configure` first. Every
+mutating command (`save`, `remove`, `reorder`, `setIcon`) requires a user
+request (`origin.source == "user"`), otherwise failing with
+`permission_denied` (`aiProviders.userActionRequired`).
+
+The list is stored in `<libraryDirectory>/ai-providers.json` (version `0`,
+owner-only) and custom icon images in `<libraryDirectory>/ai-provider-icons/`.
+
+### Provider shape
+
+```json
+{
+  "id": "my-relay",
+  "name": "My Relay",
+  "baseUrl": "https://api.example.com/v1",
+  "protocol": "responses",
+  "enabled": true,
+  "endpoints": [{ "protocol": "anthropicMessages", "baseUrl": "https://api.example.com" }],
+  "accounts": [{ "id": "primary", "label": "Work", "protocol": "responses" }],
+  "activeAccount": "primary",
+  "icon": { "kind": "builtin", "name": "sparkles" },
+  "iconPath": "/abs/path/to/ai-provider-icons/my-relay.png",
+  "skipTlsVerify": false,
+  "fetchModels": true,
+  "trialModel": "gpt-5",
+  "models": [
+    { "id": "gpt-5", "name": "GPT-5", "contextWindow": 200000, "protocol": "responses", "selected": true }
+  ]
+}
+```
+
+Validation rules:
+- At most 256 providers; file at most 8 MiB.
+- `id` and `accounts[].id`: 1–128 ASCII `[A-Za-z0-9._-]`; unique across
+  providers / accounts.
+- `baseUrl` and `endpoints[].baseUrl`: `http` or `https` URL with host, no
+  userinfo, query, fragment, whitespace or control characters (≤ 2048 bytes).
+- `protocol`, `endpoints[].protocol`, `accounts[].protocol`, `models[].protocol`:
+  one of the four wire protocols. `endpoints` holds at most 3 additional
+  protocols, none duplicating `protocol` or each other.
+- `activeAccount` is required and must name an account when `accounts` is
+  non-empty, and must be omitted when `accounts` is empty.
+- `icon`: `{ "kind": "builtin", "name": <id> }` or `{ "kind": "file", "format": "png" | "jpeg" | "ico" | "webp" | "gif" }`.
+  Only `aiProviders.setIcon` writes an icon file; `aiProviders.save` preserves
+  an existing file icon or removes it when switched to builtin/none, and ignores
+  a file icon on a newly added provider.
+- `models`: at most 4096 unique model IDs (1–256 bytes, no whitespace/control);
+  optional `contextWindow` in `1..=1_000_000_000`.
+
+### Commands
+
+- `aiProviders.list`: `{}` → `{ providers }` (each provider with `iconPath`
+  when `icon.kind == "file"`).
+- `aiProviders.save`: `{ provider, previousId? }` → `{ providers }`. Updates in
+  place (moving the icon file when renamed) or appends; refuses duplicate IDs
+  (`entry_exists`, `aiProviders.duplicateId`) and unknown `previousId`
+  (`entry_not_found`, `aiProviders.unknownProvider`).
+- `aiProviders.remove`: `{ id }` → `{ providers }`. Removes the provider and
+  its icon files. The host deletes any stored keys for its accounts.
+- `aiProviders.reorder`: `{ ids }` → `{ providers }`. `ids` must name every
+  provider in the list exactly once (`invalid_request`,
+  `aiProviders.invalidOrder`).
+- `aiProviders.setIcon`: `{ id, data? }` → `{ providers }`. `data` is standard
+  base64 of a PNG, JPEG, ICO, WebP or GIF image (≤ 256 KiB; SVG is refused);
+  omitting `data` removes the icon (`invalid_request`,
+  `aiProviders.invalidIcon`).

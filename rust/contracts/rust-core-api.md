@@ -478,6 +478,11 @@ or removing a command fails until the table changes in the same commit.
 | `ai.pullRequest.decode` | Decode a strict pull request title and description |
 | `ai.inlineEdit.plan` | Plan a credential-free inline edit request |
 | `ai.inlineEdit.decode` | Decode the replacement text of an inline edit response |
+| `ai.providerProbe.plan` | Plan one credential-free request to list models or test a model for one of the four wire protocols |
+| `ai.providerProbe.detect` | Plan one credential-free probe per wire protocol (with normalized `baseUrl` and optional per-protocol endpoint overrides) to detect which protocol an address speaks |
+| `ai.providerProbe.decode` | Decode a provider probe exchange into a closed category, short error code and listed models without echoing response text |
+| `ai.providerProbe.iconCandidates` | List bounded favicon/touch-icon URL candidates for a provider address, site host before API host |
+| `ai.providerModels.families` | Group model IDs by family, sorted newest first, for the latest-of-each-family filter |
 | `agents.configure` | Load the agents enabled plugins declare, with the permissions the user granted |
 | `agents.catalog` | List the configured agents, with whether each checks for a newer CLI and its `install` (`{installers, url?}`: the IDs of the command installers that provide its tool and the install page it declares) |
 | `agents.cliVersions` | Compare each named agent's installed CLI version with the newest one its plugin's `latestVersion` function reported, kept in memory per installation; `check` is `cached` (ask no plugin), `ifStale` (ask once an answer is six hours old, 15 minutes after a failure) or `now` (user requests only); answers each agent's `latest`, `comparison`, `updateAvailable` and `checkFailed`, and `updates`, the update commands of the agents behind, which the host runs in its terminal |
@@ -539,6 +544,11 @@ or removing a command fails until the table changes in the same commit.
 | `agentProviders.applyModelSettings` | Write a group from `agentProviders.readModelSettings` back (user requests only): checks every model, effort and speed change first and changes nothing when one is refused, then makes them, replaces the hidden models and has the CLI's menu follow; an effort or speed the group gives is never replaced, one it leaves out is replaced as for `setModel`; answers `{changed, replaced?}` |
 | `agentProviders.fetchModels` | List the models one provider serves (user requests only), through the plugin's declared `probe` function, which makes the request with its own HTTP client: Core checks the provider, fills in what the agent has, hands a key and headers the user typed only to the plugin with a 20-second budget and an 8 MiB answer limit, waits at most 30 seconds, and answers `{agent, result: {category, status?, code?, durationMs}, models?}` with a closed category and no text; nothing is kept |
 | `agentProviders.testConnection` | Send one provider the smallest request of its protocol (user requests only) through the plugin's declared `probe` function, as `agentProviders.fetchModels` does, with a 64 KiB answer limit; answers `{agent, result: {category, status?, code?, durationMs, model?}}`, a failed connection being a result and not a refusal |
+| `aiProviders.list` | List Lithe's own global model providers from `ai-providers.json` in the agent library directory, with each provider's `iconPath` when it has a saved image file |
+| `aiProviders.save` | Add, update or rename one provider in Lithe's global list (user requests only), keeping `ai-providers.json` owner-only and without any secret values |
+| `aiProviders.remove` | Remove one provider and its saved icon file from Lithe's global list (user requests only); the host removes its accounts' keys |
+| `aiProviders.reorder` | Reorder Lithe's global provider list by the exact list of provider IDs (user requests only) |
+| `aiProviders.setIcon` | Save a validated PNG, JPEG, ICO, WebP or GIF icon (at most 256 KiB, base64) in `ai-provider-icons/` for one provider in Lithe's global list, or remove it (user requests only) |
 | `agentPlans.list` | List the plans the user saved, each agent's model and library switches under a name, from `plans.json` in the library directory, with the file's revision |
 | `agentPlans.capture` | Keep what every configurable agent has now as a new plan or into an existing one, if the plans are still at the revision read (user requests only): only values the plugin declares and the user set, no text and no value the shared redaction rules would change; answers `{revision, plan, skipped}` |
 | `agentPlans.update` | Rename a plan and replace its icon, if the plans are still at the revision read (user requests only) |

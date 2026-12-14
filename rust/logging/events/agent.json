@@ -704,12 +704,37 @@
         "target": {
           "type": "token",
           "required": true,
-          "description": "What stays behind: temporary (the new file a failed write left next to the file it replaces), staging (a staged copy of an agent's configuration file), skillImport (a skill copied or made in staging that did not go into the library), backup (a backup baseline or history entry), backupRecord (the backup record, not put back after a failure), skillBackup (the backups of a removed skill, or the version an earlier reinstall replaced), skillSource (the source record of a removed skill) or skillReplaced (the version a reinstall replaced, not put back after the new one could not take its place)"
+          "description": "What stays behind: temporary (the new file a failed write left next to the file it replaces), staging (a staged copy of an agent's configuration file), skillImport (a skill copied or made in staging that did not go into the library), backup (a backup baseline or history entry), backupRecord (the backup record, not put back after a failure), skillBackup (the backups of a removed skill, or the version an earlier reinstall replaced), skillSource (the source record of a removed skill), skillReplaced (the version a reinstall replaced, not put back after the new one could not take its place) or providerIcon (an image file in ai-provider-icons/ that could not be removed or moved)"
         },
         "error": {
           "type": "error",
           "required": true,
           "description": "Filesystem error category raised by the removal or write, such as PermissionDenied; never a path or file content"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.list_updated",
+      "channel": "agent",
+      "level": "info",
+      "message": "Lithe's global model provider list was saved",
+      "fields": {
+        "added": {
+          "type": "bool",
+          "required": true,
+          "description": "True when aiProviders.save appended a new provider rather than updating an existing entry"
+        },
+        "renamed": {
+          "type": "bool",
+          "required": true,
+          "description": "True when aiProviders.save changed the provider's ID from previousId to a new ID"
+        },
+        "providers": {
+          "type": "int",
+          "required": true,
+          "description": "Total number of providers kept in ai-providers.json after the save completed"
         }
       },
       "rate": 60,

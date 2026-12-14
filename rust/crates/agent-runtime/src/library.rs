@@ -819,6 +819,9 @@ enum Leftover {
     /// The version of a skill a reinstall replaced, not put back after the
     /// new version could not go into the library.
     SkillReplaced,
+    /// An image file for a provider of `aiProviders.*` that could not be
+    /// removed or moved.
+    ProviderIcon,
 }
 
 impl Leftover {
@@ -832,6 +835,7 @@ impl Leftover {
             Leftover::SkillBackup => "skillBackup",
             Leftover::SkillSource => "skillSource",
             Leftover::SkillReplaced => "skillReplaced",
+            Leftover::ProviderIcon => "providerIcon",
         }
     }
 
