@@ -2949,7 +2949,8 @@ fn git_write_adds_renames_repoints_and_removes_remotes() {
     assert_eq!(added["data"]["exitCode"], 0, "{added}");
     assert_eq!(
         remotes(),
-        serde_json::json!([{"name": "upstream", "url": "https://example.com/a.git"}])
+        serde_json::json!([{"name": "upstream", "url": "https://example.com/a.git",
+            "urls": ["https://example.com/a.git"], "pushUrls": [], "editable": true}])
     );
 
     // Git refuses a second remote of the same name; the refusal is its exit code.
@@ -2971,7 +2972,8 @@ fn git_write_adds_renames_repoints_and_removes_remotes() {
     assert_eq!(repointed["data"]["exitCode"], 0, "{repointed}");
     assert_eq!(
         remotes(),
-        serde_json::json!([{"name": "mirror", "url": "git@example.com:b.git"}])
+        serde_json::json!([{"name": "mirror", "url": "git@example.com:b.git",
+            "urls": ["git@example.com:b.git"], "pushUrls": [], "editable": true}])
     );
 
     // A URL that reads as an option never reaches Git.

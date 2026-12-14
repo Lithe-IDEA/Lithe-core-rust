@@ -66,6 +66,7 @@ mod references;
 pub mod reflog;
 mod remote_history;
 mod remote_process;
+mod remote_urls;
 mod remotes;
 mod repository;
 mod repository_colors;
@@ -136,6 +137,7 @@ pub use rebase_session::{
     GitRebaseSessionRequest, GitRebaseStartRequest,
 };
 pub use reference_tree::command as reference_tree_command;
+pub use remote_urls::test_remote as test_remote_command;
 pub use repository_colors::assign_command as repository_color_assignments_command;
 pub use rollback::{rollback_plan_command, rollback_prepare_command};
 pub use rollback_targets::command as rollback_targets_command;

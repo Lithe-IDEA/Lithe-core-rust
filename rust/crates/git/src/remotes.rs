@@ -279,7 +279,7 @@ pub(super) fn execute_push_remote(
 }
 
 /// Keep the exact identity reported by Git, including Unicode whitespace.
-fn remote_name(value: Option<&str>) -> Result<String, CoreError> {
+pub(super) fn remote_name(value: Option<&str>) -> Result<String, CoreError> {
     let name = value.unwrap_or_default();
     if name.is_empty() || is_invalid_ref_name(name) {
         return Err(CoreError::new(
@@ -291,7 +291,7 @@ fn remote_name(value: Option<&str>) -> Result<String, CoreError> {
 }
 
 /// Validates a remote URL: one line that cannot be read as an option.
-fn remote_url(value: Option<&str>) -> Result<String, CoreError> {
+pub(super) fn remote_url(value: Option<&str>) -> Result<String, CoreError> {
     let url = required_text(value, "remote URL")?;
     if url.starts_with('-') || url.chars().any(char::is_control) {
         return Err(CoreError::new(

@@ -125,6 +125,9 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
     if let Some(response) = remotes::execute_push_remote(&root, &request)? {
         return Ok(response);
     }
+    if let Some(response) = remote_urls::execute_set_remote_urls(&root, &request)? {
+        return Ok(response);
+    }
     let mut arguments: Vec<String>;
     // Claims Core can only name after resolving the request, held until Git ran.
     let _resolved_lease: operation_lease::OperationLease;

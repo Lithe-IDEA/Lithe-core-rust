@@ -331,6 +331,12 @@ pub struct GitWriteRequest {
     /// `addRemote` and `setRemoteUrl`: the remote's fetch URL.
     #[serde(default)]
     pub(crate) url: Option<String>,
+    /// `setRemoteUrls`: every fetch URL of the remote, in order.
+    #[serde(default)]
+    pub(crate) urls: Option<Vec<String>>,
+    /// `setRemoteUrls`: every push URL of the remote, in order; empty pushes to `urls`.
+    #[serde(default)]
+    pub(crate) push_urls: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) destination: Option<String>,
     /// Operation-specific strategy, such as reset mode or pull reconciliation.

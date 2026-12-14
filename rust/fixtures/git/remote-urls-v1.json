@@ -1,0 +1,63 @@
+{
+  "before": {
+    "remote": "mirror",
+    "urls": [
+      "https://example.invalid/old.git",
+      "https://example.invalid/backup.git"
+    ],
+    "pushUrls": [
+      "ssh://example.invalid/old-push"
+    ]
+  },
+  "request": {
+    "operation": "setRemoteUrls",
+    "remote": "mirror",
+    "urls": [
+      "https://example.invalid/backup.git",
+      "https://example.invalid/new.git"
+    ],
+    "pushUrls": [
+      "ssh://example.invalid/push",
+      "ssh://example.invalid/second-push"
+    ]
+  },
+  "remotes": {
+    "remotes": [
+      {
+        "name": "mirror",
+        "url": "https://example.invalid/backup.git",
+        "urls": [
+          "https://example.invalid/backup.git",
+          "https://example.invalid/new.git"
+        ],
+        "pushUrls": [
+          "ssh://example.invalid/push",
+          "ssh://example.invalid/second-push"
+        ],
+        "editable": true
+      }
+    ]
+  },
+  "clearPushUrls": {
+    "operation": "setRemoteUrls",
+    "remote": "mirror",
+    "urls": [
+      "https://example.invalid/new.git"
+    ],
+    "pushUrls": []
+  },
+  "testRemote": {
+    "reachable": {
+      "reachable": true,
+      "branches": 1,
+      "authenticationFailed": false,
+      "message": null
+    },
+    "unreachable": {
+      "reachable": false,
+      "branches": null,
+      "authenticationFailed": false,
+      "message": "fatal: '/missing.git' does not appear to be a git repository"
+    }
+  }
+}
