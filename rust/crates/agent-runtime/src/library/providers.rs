@@ -1299,18 +1299,6 @@ impl ProviderChange {
             }
             Ok(provider)
         };
-        // A value an environment variable sets would hide the file's.
-        let overridden = |source: Option<&Source>| {
-            if source.is_some_and(|source| source.layer == Layer::Environment) {
-                Err(refusal(
-                    ErrorCode::NotSupported,
-                    "agentProviders.overridden",
-                    "An environment variable sets this, so changing the file would not take effect.",
-                ))
-            } else {
-                Ok(())
-            }
-        };
         if kept_by == ListKeptBy::Lithe {
             if let Some(checked) = self.check_against_saved(snapshot, saved) {
                 return checked;
@@ -1353,12 +1341,12 @@ impl ProviderChange {
                 effort,
                 speed,
             } => {
-                overridden(snapshot.model.as_ref().and_then(|m| m.source.as_ref()))?;
+                check_not_overridden(snapshot.model.as_ref().and_then(|m| m.source.as_ref()))?;
                 if effort.is_some() {
-                    overridden(snapshot.effort.as_ref().and_then(|e| e.source.as_ref()))?;
+                    check_not_overridden(snapshot.effort.as_ref().and_then(|e| e.source.as_ref()))?;
                 }
                 if speed.is_some() {
-                    overridden(snapshot.speed.as_ref().and_then(|s| s.source.as_ref()))?;
+                    check_not_overridden(snapshot.speed.as_ref().and_then(|s| s.source.as_ref()))?;
                 }
                 snapshot.check_selection(
                     Some(model),
@@ -1368,11 +1356,11 @@ impl ProviderChange {
                 )?;
             }
             Self::SetEffort { effort } => {
-                overridden(snapshot.effort.as_ref().and_then(|e| e.source.as_ref()))?;
+                check_not_overridden(snapshot.effort.as_ref().and_then(|e| e.source.as_ref()))?;
                 snapshot.check_selection(None, Some(effort), None, false)?;
             }
             Self::SetSpeed { speed } => {
-                overridden(snapshot.speed.as_ref().and_then(|s| s.source.as_ref()))?;
+                check_not_overridden(snapshot.speed.as_ref().and_then(|s| s.source.as_ref()))?;
                 snapshot.check_selection(None, None, Some(speed), false)?;
             }
             // Core builds the menu from the listed models itself.
@@ -1384,7 +1372,7 @@ impl ProviderChange {
                 if !saved.iter().any(|provider| provider.id == *id) {
                     snapshot.find(id).ok_or_else(unknown_provider)?;
                 }
-                overridden(snapshot.provider.as_ref().and_then(|p| p.source.as_ref()))?;
+                check_not_overridden(snapshot.provider.as_ref().and_then(|p| p.source.as_ref()))?;
             }
             Self::SetProfile { name } => {
                 if !snapshot
@@ -1398,7 +1386,7 @@ impl ProviderChange {
                         "The agent has no profile with this name.",
                     ));
                 }
-                overridden(snapshot.profile.as_ref().and_then(|p| p.source.as_ref()))?;
+                check_not_overridden(snapshot.profile.as_ref().and_then(|p| p.source.as_ref()))?;
             }
             Self::SetSetting { id, value } => {
                 settings::check_against(&snapshot.settings, id, value)?;
@@ -1563,6 +1551,20 @@ impl ProviderChange {
     }
 }
 
+/// One model of a global provider to have an agent use, as
+/// `agentProviders.useGlobalModel` and the model a plan keeps both ask for
+/// it.
+#[derive(Debug, Clone)]
+struct GlobalSelection<'a> {
+    /// The global provider's ID; the agent's own entry of it may keep
+    /// another ID (see [`activate::agent_entry_id`]).
+    provider_id: &'a str,
+    model_id: &'a str,
+    /// An effort to use with the model; none keeps the one in use.
+    effort: Option<String>,
+    speed: Option<String>,
+}
+
 /// Whether a re-read effort or speed is `wanted`; nothing wanted always
 /// shows.
 fn level_shows(current: Option<&CurrentLevel>, wanted: Option<&str>) -> bool {
@@ -1649,6 +1651,29 @@ fn active_saved<'a>(
     let current = current_provider(snapshot).filter(|provider| !provider.built_in)?;
     let base_url = current.base_url.as_ref()?;
     saved.iter().find(|provider| provider.base_url == *base_url)
+}
+
+/// Refuses a value an environment variable sets: a file Core writes would
+/// not decide what the CLI uses, so the change would not take effect.
+fn check_not_overridden(source: Option<&Source>) -> Result<(), CoreError> {
+    if source.is_some_and(|source| source.layer == Layer::Environment) {
+        Err(refusal(
+            ErrorCode::NotSupported,
+            "agentProviders.overridden",
+            "An environment variable sets this, so changing the file would not take effect.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// The agent did not report the change the plugin's `edit` reported making.
+fn edit_not_applied() -> CoreError {
+    refusal(
+        ErrorCode::ParseFailed,
+        "agentProviders.editNotApplied",
+        "The agent plugin's edit did not make the change.",
+    )
 }
 
 fn unknown_provider() -> CoreError {
@@ -2189,7 +2214,7 @@ impl Library {
         if !is_provider_id(&request.provider_id) {
             return Err(invalid_change("The change's providerId is invalid."));
         }
-        check_name(&request.model_id, "modelId")
+        global::check_model_id(&request.model_id, "modelId")
             .map_err(|field| invalid_change(&format!("The change's {field} is invalid.")))?;
         if request.key.as_ref().is_some_and(|key| !key.is_valid()) {
             return Err(invalid_key());
@@ -2200,8 +2225,12 @@ impl Library {
         let outcome = self.use_global_model_checked(
             runtime,
             &agent,
-            &request.provider_id,
-            &request.model_id,
+            GlobalSelection {
+                provider_id: &request.provider_id,
+                model_id: &request.model_id,
+                effort: None,
+                speed: None,
+            },
             request.key,
         );
         let applied_outcome = outcome.as_ref().map(|(applied, _, _, _)| Applied {
@@ -2227,14 +2256,23 @@ impl Library {
         })
     }
 
+    /// Writes one model of a global provider into the agent's configuration,
+    /// checked before the first change is made. `selection` names the model
+    /// and the effort and speed a plan keeps beside it, which go in the one
+    /// `setModel` the selection writes.
     fn use_global_model_checked(
         &self,
         runtime: &Runtime,
         agent: &CatalogAgent,
-        provider_id: &str,
-        model_id: &str,
+        selection: GlobalSelection<'_>,
         key: Option<Secret>,
     ) -> Result<(Applied, String, Option<String>, String), CoreError> {
+        let GlobalSelection {
+            provider_id,
+            model_id,
+            effort,
+            speed,
+        } = selection;
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         let config = self.config()?;
         let global_provider = global::find_provider(&config, provider_id)?;
@@ -2245,7 +2283,7 @@ impl Library {
         let snapshot = self.read_and_remember(runtime, agent, &paths)?;
         let candidates = global_provider.candidate_wires_for_model(model_id);
         let Some(matched) = candidates
-            .into_iter()
+            .iter()
             .find_map(|wire| activate::wire_match(&global_provider, &snapshot, wire))
         else {
             return Err(activate::incompatible_protocol());
@@ -2256,30 +2294,48 @@ impl Library {
 
         let kept_by = declared.list_kept_by;
         let agent_key = agent.record_key();
+        let declares = |op: &str| {
+            declared.edit.is_some() && declared.operations.iter().any(|declared| declared == op)
+        };
         let cli_protocol = preset.protocol().map(str::to_string);
         let key_variable = if kept_by == ListKeptBy::Cli {
             preset.key_variable().map(str::to_string)
         } else {
             None
         };
-        let existing_cli = snapshot.find(provider_id);
-        let existing_saved = if kept_by == ListKeptBy::Lithe {
-            let saved = saved::load(&config, &agent_key)?;
-            let found = saved.iter().find(|p| p.id == provider_id).cloned();
-            let active = active_saved(&snapshot, &saved).is_some_and(|p| p.id == provider_id);
-            Some((found, active))
-        } else {
-            None
+        let saved = match kept_by {
+            ListKeptBy::Lithe => Some(saved::load(&config, &agent_key)?),
+            ListKeptBy::Cli => None,
+        };
+        // The agent's own entry of the provider: the one under the global
+        // provider's ID, or else the one it keeps for the same endpoint,
+        // which the provider had before the user renamed it. The entry keeps
+        // the ID it has; the answer still names the global provider.
+        let entry_id =
+            activate::agent_entry_id(&global_provider, &snapshot, saved.as_deref(), &candidates);
+        let existing_cli = snapshot.find(&entry_id);
+        let (exists, already_active) = match saved.as_deref() {
+            Some(saved) => (
+                saved.iter().any(|provider| provider.id == entry_id),
+                active_saved(&snapshot, saved).is_some_and(|active| active.id == entry_id),
+            ),
+            None => (
+                existing_cli.is_some(),
+                snapshot
+                    .provider
+                    .as_ref()
+                    .is_some_and(|current| current.id == entry_id),
+            ),
         };
         let enabled = if kept_by == ListKeptBy::Cli
-            && existing_cli.is_some_and(|p| p.enabled == Some(false))
+            && existing_cli.is_some_and(|provider| provider.enabled == Some(false))
         {
             Some(true)
         } else {
             None
         };
         let input = ProviderInput {
-            id: global_provider.id.clone(),
+            id: entry_id.clone(),
             name: global_provider.name.clone(),
             base_url: Some(base_url.clone()),
             protocol: cli_protocol.clone(),
@@ -2287,66 +2343,59 @@ impl Library {
             enabled,
             model: (kept_by == ListKeptBy::Lithe).then(|| model_id.to_string()),
         };
-
-        let agent_models = models::state(&config, &agent_key)?;
-        let mut total = Applied::default();
-        let (exists, needs_update, already_active) = match &existing_saved {
-            Some((Some(saved), active)) => {
-                let differs = saved.name != input.name
-                    || saved.base_url != base_url
-                    || saved.protocol != input.protocol
-                    || saved.model != input.model;
-                (true, differs || key.is_some(), *active)
-            }
-            Some((None, active)) => (false, false, *active),
-            None => match existing_cli {
-                Some(found) => (
-                    true,
-                    !input.is_in(found) || key.is_some(),
-                    snapshot
-                        .provider
-                        .as_ref()
-                        .is_some_and(|p| p.id == provider_id),
-                ),
-                None => (false, false, false),
-            },
-        };
-
-        if exists {
-            if needs_update {
-                let mut change = json!({ "op": "updateProvider", "provider": input });
-                if let Some(secret) = key {
-                    change["key"] = json!(secret);
+        let needs_update = match saved.as_deref() {
+            Some(saved) => match saved.iter().find(|provider| provider.id == entry_id) {
+                Some(entry) => {
+                    entry.name != input.name
+                        || entry.base_url != base_url
+                        || entry.protocol != input.protocol
+                        || entry.model != input.model
+                        || key.is_some()
                 }
-                let step = self.apply_providers_checked(
-                    runtime,
-                    agent,
-                    "updateProvider",
-                    change,
-                    Named::default(),
-                )?;
-                total.absorb(step);
-            }
-        } else {
-            let mut change = json!({ "op": "addProvider", "provider": input });
-            if let Some(secret) = key {
-                change["key"] = json!(secret);
-            }
-            let step = self.apply_providers_checked(
-                runtime,
-                agent,
-                "addProvider",
-                change,
-                Named::default(),
-            )?;
-            total.absorb(step);
+                None => false,
+            },
+            None => existing_cli.is_none_or(|found| !input.is_in(found)) || key.is_some(),
+        };
+        let needs_model = snapshot.model.as_ref().map(|model| model.id.as_str()) != Some(model_id)
+            || effort.is_some()
+            || speed.is_some();
+
+        // What the selection needs the plugin to declare, and the values an
+        // environment variable sets: neither can be reached by a change, so
+        // the request is refused while the configuration is still as it was,
+        // rather than once the provider is already written.
+        if needs_model && !declares("setModel") {
+            return Err(unsupported_operation());
+        }
+        if !already_active && !declares("setProvider") {
+            return Err(unsupported_operation());
+        }
+        if needs_model {
+            check_not_overridden(snapshot.model.as_ref().and_then(|m| m.source.as_ref()))?;
+        }
+        if !already_active {
+            check_not_overridden(snapshot.provider.as_ref().and_then(|p| p.source.as_ref()))?;
         }
 
         // The CLI's own entry lists the activated models and this one.
-        let mut activated = agent_models.clone();
+        let mut activated = models::state(&config, &agent_key)?;
         let model_key = models::global_model_key(provider_id, model_id);
         if !activated.active_global.contains(&model_key) {
             activated.active_global.push(model_key.clone());
+        }
+        let provider_written = !exists || needs_update;
+        let mut steps: Vec<(&'static str, Value, Named)> = Vec::new();
+        if provider_written {
+            let op = if exists {
+                "updateProvider"
+            } else {
+                "addProvider"
+            };
+            let mut change = json!({ "op": op, "provider": input });
+            if let Some(secret) = &key {
+                change["key"] = json!(secret);
+            }
+            steps.push((op, change, Named::default()));
         }
         if kept_by == ListKeptBy::Cli && writes_provider_models(declared) {
             let keep = already_active
@@ -2357,44 +2406,68 @@ impl Library {
             if !listed.iter().any(|model| model.id == model_id) {
                 listed.push(global_provider.provider_model(model_id));
             }
-            let unchanged = !total.changed
-                && existing_cli
-                    .and_then(|found| found.models.as_deref())
-                    .is_some_and(|ids| {
-                        ids.iter().map(String::as_str).collect::<BTreeSet<_>>()
-                            == listed
-                                .iter()
-                                .map(|m| m.id.as_str())
-                                .collect::<BTreeSet<_>>()
-                    });
+            let unchanged = !provider_written
+                && activate::same_models(
+                    existing_cli.and_then(|found| found.models.as_deref()),
+                    &listed,
+                );
             if !unchanged {
-                total.absorb(self.write_entry_models(runtime, agent, provider_id, listed)?);
+                steps.push((
+                    PROVIDER_MODELS_OPERATION,
+                    activate::entry_models_change(&entry_id, listed),
+                    Named {
+                        from_core: true,
+                        ..Named::default()
+                    },
+                ));
             }
         }
-
-        if declared.operations.iter().any(|op| op == "setProvider") && !already_active {
-            let step = self.apply_providers_checked(
-                runtime,
-                agent,
+        if !already_active {
+            steps.push((
                 "setProvider",
-                json!({ "op": "setProvider", "id": provider_id }),
+                json!({ "op": "setProvider", "id": entry_id }),
                 Named::default(),
-            )?;
-            total.absorb(step);
+            ));
         }
-
-        if declared.operations.iter().any(|op| op == "setModel") {
-            let step = self.apply_providers_checked(
-                runtime,
-                agent,
+        if needs_model {
+            steps.push((
                 "setModel",
-                json!({ "op": "setModel", "model": model_id }),
+                json!(ProviderChange::SetModel {
+                    model: model_id.to_string(),
+                    effort: effort.clone(),
+                    speed: speed.clone(),
+                }),
                 Named {
                     allow_unlisted_model: true,
                     ..Named::default()
                 },
+            ));
+        }
+
+        // Every change is checked against the snapshot the agent has now,
+        // before the first is made: the selection makes several changes in a
+        // row and writes each one as it makes it, so a change the snapshot
+        // refuses must refuse the request while nothing has been written.
+        for (op, change, named) in &steps {
+            if matches!(*op, PROVIDER_MODELS_OPERATION | "setProvider") {
+                // Both name the entry the provider change before them adds or
+                // updates, so the snapshot checks them as they are made; the
+                // provider in use, which no change before them moves, is
+                // checked above.
+                continue;
+            }
+            let prepared = prepared_change(declared, op, change.clone())?;
+            prepared.check_against(
+                &snapshot,
+                kept_by,
+                saved.as_deref().unwrap_or_default(),
+                named.allow_unlisted_model,
             )?;
-            total.absorb(step);
+        }
+
+        let mut total = Applied::default();
+        for (op, change, named) in steps {
+            total.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
         }
 
         if activated.active_global.len() <= models::MAX_ACTIVE_GLOBAL {
@@ -2405,6 +2478,25 @@ impl Library {
                 models::store_state(&config, &agent_key, current)?;
                 total.changed = true;
             }
+        }
+
+        // A plugin may reach both the provider and the model with the changes
+        // it made, or not; the answer is success only once the agent reports
+        // the entry in use with this model.
+        let after = self.read_and_remember(runtime, agent, &paths)?;
+        let uses_entry = match kept_by {
+            ListKeptBy::Lithe => {
+                let saved = saved::load(&config, &agent_key)?;
+                active_saved(&after, &saved).is_some_and(|active| active.id == entry_id)
+            }
+            ListKeptBy::Cli => after
+                .provider
+                .as_ref()
+                .is_some_and(|current| current.id == entry_id),
+        };
+        let uses_model = after.model.as_ref().map(|model| model.id.as_str()) == Some(model_id);
+        if !(uses_entry && uses_model) {
+            return Err(edit_not_applied());
         }
 
         Ok((total, wire, cli_protocol, base_url))
@@ -2610,11 +2702,7 @@ impl Library {
             if change.shows_in(&staged, kept) {
                 Ok(())
             } else {
-                Err(refusal(
-                    ErrorCode::ParseFailed,
-                    "agentProviders.editNotApplied",
-                    "The agent plugin's edit did not make the change.",
-                ))
+                Err(edit_not_applied())
             }
         };
         let agent_key = agent.record_key();

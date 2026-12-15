@@ -15,6 +15,7 @@
 //! until the user picks it. Deactivating every model empties the entry's
 //! list and keeps the entry itself, which the user may have changed.
 
+use super::super::saved::SavedProvider;
 use super::super::{
     agent_paths, configurable_agent, require_user, user_action_required, AgentPaths, Library,
 };
@@ -77,6 +78,52 @@ pub(super) fn wire_match(
     })
 }
 
+/// The ID of the entry the agent itself keeps for `global` over `wires`: the
+/// global provider's own ID when the agent keeps an entry under it, else the
+/// ID of an entry it already keeps for an endpoint the provider serves over
+/// one of `wires`, which is the entry the global provider had before the
+/// user renamed it. Renaming the global list keeps the agents' entries as
+/// they are, and a second entry for the same endpoint is refused
+/// (`agentProviders.endpointExists`), so the entry the agent keeps is
+/// reused: it stays the agent's own entry, under the ID it has, with the
+/// credentials the agent's plugin keeps for it. Answers the ID of the entry,
+/// which is the global provider's ID when the agent keeps none.
+pub(super) fn agent_entry_id(
+    global: &ListedProvider,
+    snapshot: &ProvidersSnapshot,
+    saved: Option<&[SavedProvider]>,
+    wires: &[&str],
+) -> String {
+    let endpoints: Vec<&str> = wires
+        .iter()
+        .filter_map(|wire| global.endpoint_for(wire))
+        .collect();
+    let found = match saved {
+        Some(saved) => saved
+            .iter()
+            .find(|provider| provider.id == global.id)
+            .or_else(|| {
+                saved
+                    .iter()
+                    .find(|provider| endpoints.contains(&provider.base_url.as_str()))
+            })
+            .map(|provider| provider.id.clone()),
+        None => snapshot
+            .find(&global.id)
+            .or_else(|| {
+                snapshot.providers.iter().find(|provider| {
+                    !provider.built_in
+                        && provider
+                            .base_url
+                            .as_deref()
+                            .is_some_and(|url| endpoints.contains(&url))
+                })
+            })
+            .map(|provider| provider.id.clone()),
+    };
+    found.unwrap_or_else(|| global.id.clone())
+}
+
 /// The wire protocol the CLI's entry of `global` uses: the one the entry
 /// already has when the provider still serves it, else the first the
 /// provider serves that the agent has a preset for.
@@ -103,15 +150,16 @@ fn entry_wire(
     })
 }
 
-/// The entry the CLI keeps for `global` over `matched`: `enabled` turns a
-/// disabled entry back on.
+/// The entry the CLI keeps for `global` over `matched`, under the ID
+/// `entry_id`; `enabled` turns a disabled entry back on.
 pub(super) fn cli_input(
     global: &ListedProvider,
+    entry_id: &str,
     matched: &WireMatch,
     existing: Option<&Provider>,
 ) -> ProviderInput {
     ProviderInput {
-        id: global.id.clone(),
+        id: entry_id.to_string(),
         name: global.name.clone(),
         base_url: Some(matched.base_url.clone()),
         protocol: matched.preset.protocol().map(str::to_string),
@@ -150,7 +198,8 @@ pub(super) fn entry_models(
     models
 }
 
-fn same_models(listed: Option<&[String]>, models: &[ProviderModel]) -> bool {
+/// Whether the entry's `listed` models name the same IDs as `models`.
+pub(super) fn same_models(listed: Option<&[String]>, models: &[ProviderModel]) -> bool {
     listed.is_some_and(|listed| {
         listed.iter().map(String::as_str).collect::<BTreeSet<_>>()
             == models
@@ -158,6 +207,12 @@ fn same_models(listed: Option<&[String]>, models: &[ProviderModel]) -> bool {
                 .map(|model| model.id.as_str())
                 .collect::<BTreeSet<_>>()
     })
+}
+
+/// The change that writes the whole list of models the CLI's entry `id`
+/// lists; only Core makes it.
+pub(super) fn entry_models_change(id: &str, models: Vec<ProviderModel>) -> Value {
+    json!({ "op": PROVIDER_MODELS_OPERATION, "id": id, "models": models })
 }
 
 pub(super) fn incompatible_protocol() -> CoreError {
@@ -310,7 +365,11 @@ impl Library {
         key: Option<Secret>,
     ) -> Result<Applied, CoreError> {
         let snapshot = self.read_and_remember(runtime, agent, paths)?;
-        let existing = snapshot.find(&global.id);
+        // The CLI's entry is the one it keeps under the global ID, else the
+        // one it keeps for the same endpoint, which the global provider had
+        // before a rename (see [`agent_entry_id`]).
+        let entry_id = agent_entry_id(global, &snapshot, None, &global.wires());
+        let existing = snapshot.find(&entry_id);
         let wanted = active.active_of(&global.id).next().is_some();
         if existing.is_none() && !wanted {
             return Ok(Applied::default());
@@ -325,7 +384,7 @@ impl Library {
         let in_use = snapshot
             .provider
             .as_ref()
-            .is_some_and(|current| current.id == global.id);
+            .is_some_and(|current| current.id == entry_id);
         let keep = in_use
             .then(|| snapshot.model.as_ref().map(|model| model.id.as_str()))
             .flatten();
@@ -334,30 +393,34 @@ impl Library {
         let mut total = Applied::default();
         let mut rewritten = false;
         if !models.is_empty() {
-            total.absorb(self.ensure_cli_entry(runtime, agent, global, &matched, existing, key)?);
+            total.absorb(
+                self.ensure_cli_entry(runtime, agent, global, &entry_id, &matched, existing, key)?,
+            );
             rewritten = total.changed;
         }
         if existing.is_some() || !models.is_empty() {
             let listed = existing.and_then(|found| found.models.as_deref());
             if rewritten || !same_models(listed, &models) {
-                total.absorb(self.write_entry_models(runtime, agent, &global.id, models)?);
+                total.absorb(self.write_entry_models(runtime, agent, &entry_id, models)?);
             }
         }
         Ok(total)
     }
 
-    /// Adds the CLI's entry of `global`, or updates it when it differs or
-    /// a key is given.
+    /// Adds the CLI's entry `entry_id` of `global`, or updates it when it
+    /// differs or a key is given.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn ensure_cli_entry(
         &self,
         runtime: &Runtime,
         agent: &CatalogAgent,
         global: &ListedProvider,
+        entry_id: &str,
         matched: &WireMatch,
         existing: Option<&Provider>,
         key: Option<Secret>,
     ) -> Result<Applied, CoreError> {
-        let input = cli_input(global, matched, existing);
+        let input = cli_input(global, entry_id, matched, existing);
         let op = match existing {
             Some(found) if input.is_in(found) && key.is_none() => {
                 return Ok(Applied::default());
@@ -384,7 +447,7 @@ impl Library {
             runtime,
             agent,
             PROVIDER_MODELS_OPERATION,
-            json!({ "op": PROVIDER_MODELS_OPERATION, "id": id, "models": models }),
+            entry_models_change(id, models),
             Named {
                 from_core: true,
                 ..Named::default()

@@ -34,7 +34,6 @@ const MAX_LIST_PROVIDERS: usize = 256;
 const MAX_ENDPOINTS: usize = 3;
 const MAX_ACCOUNTS: usize = 32;
 const MAX_PROVIDER_MODELS: usize = 4096;
-const MAX_MODEL_ID_BYTES: usize = 256;
 const MAX_ICON_BYTES: usize = 256 * 1024;
 /// The wire protocols Core plans requests for; see `ai.providerProbe.plan`.
 const PROTOCOLS: [&str; 4] = [
@@ -190,11 +189,18 @@ impl ListedProvider {
     }
 }
 
+/// The ID of a model of Lithe's global provider list.
+///
+/// A model of the list reaches an agent only by being written into the
+/// agent's own configuration, where Core checks a model ID by the name rule
+/// ([`check_name`]) and the CLI may hold any ID that rule takes. The global
+/// list holds a model of the list by that rule and no whitespace, so that
+/// every model `aiProviders.save` takes is one `agentProviders.*` can
+/// select, write and read back, and one it could not is refused before the
+/// user saves it.
 pub(super) fn check_model_id(id: &str, field: &str) -> Check {
-    if id.is_empty()
-        || id.len() > MAX_MODEL_ID_BYTES
-        || id.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    check_name(id, field)?;
+    if id.chars().any(char::is_whitespace) {
         return Err(field.to_string());
     }
     Ok(())

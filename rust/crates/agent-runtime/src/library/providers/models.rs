@@ -37,9 +37,9 @@ use super::super::{
     Library, MAX_LIBRARY_FILE_BYTES,
 };
 use super::{
-    check_level_value, check_model_ids, declaration, global::check_model_id, invalid_change,
-    is_provider_id, log_change, not_declared, prepared_change, unknown_model, writes_model_menu,
-    Applied, Named, ProviderChange, ProvidersSnapshot,
+    check_level_value, check_model_ids, declaration, global, global::check_model_id,
+    invalid_change, is_provider_id, log_change, not_declared, prepared_change, unknown_model,
+    writes_model_menu, Applied, Named, ProviderChange, ProvidersSnapshot,
 };
 use crate::catalog::CatalogAgent;
 use crate::Runtime;
@@ -86,6 +86,16 @@ impl AgentModels {
             key.split_once('/')
                 .filter(|(provider, _)| *provider == provider_id)
                 .map(|(_, model)| model)
+        })
+    }
+
+    /// The IDs of the providers whose global models include `model_id`, in
+    /// the order they were activated.
+    pub(super) fn providers_of<'a>(&'a self, model_id: &'a str) -> impl Iterator<Item = &'a str> {
+        self.active_global.iter().filter_map(move |key| {
+            key.split_once('/')
+                .filter(|(_, model)| *model == model_id)
+                .map(|(provider, _)| provider)
         })
     }
 }
@@ -322,6 +332,10 @@ pub(in crate::library) struct ModelGroup {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub speed: Option<String>,
+    /// The provider a plan keeps beside the model, which says which global
+    /// provider a model of Lithe's global list belongs to when several have
+    /// it activated (see [`activated_global_provider`]).
+    pub global_provider: Option<String>,
 }
 
 impl From<ModelSettings> for ModelGroup {
@@ -331,6 +345,7 @@ impl From<ModelSettings> for ModelGroup {
             model: settings.model,
             effort: settings.effort,
             speed: settings.speed,
+            global_provider: None,
         }
     }
 }
@@ -613,31 +628,93 @@ impl Library {
         let config = self.config()?;
         let paths = agent_paths(&config, configuration);
         let snapshot = self.read_and_remember(runtime, agent, &paths)?;
-        // An effort or speed the settings give is the user's, also when it
-        // is the one in use and so no change carries it: Core never
-        // replaces it with the new model's default.
-        let named = Named {
-            effort: group.effort.is_some(),
-            speed: group.speed.is_some(),
-            ..Named::default()
-        };
-        // Every change is checked before the first is made, so a refused
-        // one leaves the configuration as it was.
-        let changes = group.selection_changes(&snapshot);
-        for (op, change) in &changes {
-            let mut prepared = prepared_change(declared, op, change.clone())?;
-            // Checked as it will be made; the change below carries the
-            // same defaults again and answers them.
-            prepared.carry_defaults(&snapshot, declared, named);
-            prepared.check_against(&snapshot, declared.list_kept_by, &[], false)?;
-        }
         let mut applied = Applied::default();
-        for (op, change) in changes {
-            applied.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
+        // A model the plugin does not list may still be one of Lithe's
+        // global provider models, which the user activated for the agent:
+        // that one is written as `agentProviders.useGlobalModel` writes it,
+        // out of the global list, which is what says the agent can use it.
+        // A model of neither is refused by the changes below as before.
+        let global = match group.model.as_deref() {
+            Some(model) if snapshot.listed(model).is_none() => activated_global_provider(
+                &config,
+                &agent.record_key(),
+                model,
+                group.global_provider.as_deref(),
+            )?,
+            _ => None,
+        };
+        if let Some(provider_id) = global {
+            // An effort or speed the group gives goes in the one `setModel`
+            // the global selection writes; one already in use changes
+            // nothing (see [`ModelGroup::selection_changes`]).
+            let differs = |wanted: &Option<String>, now: Option<&str>| {
+                wanted.clone().filter(|wanted| Some(wanted.as_str()) != now)
+            };
+            let selection = super::GlobalSelection {
+                provider_id: &provider_id,
+                model_id: group.model.as_deref().unwrap_or_default(),
+                effort: differs(
+                    &group.effort,
+                    snapshot.effort.as_ref().map(|e| e.id.as_str()),
+                ),
+                speed: differs(&group.speed, snapshot.speed.as_ref().map(|s| s.id.as_str())),
+            };
+            let (made, _, _, _) = self.use_global_model_checked(runtime, agent, selection, None)?;
+            applied.absorb(made);
+        } else {
+            // An effort or speed the settings give is the user's, also when it
+            // is the one in use and so no change carries it: Core never
+            // replaces it with the new model's default.
+            let named = Named {
+                effort: group.effort.is_some(),
+                speed: group.speed.is_some(),
+                ..Named::default()
+            };
+            // Every change is checked before the first is made, so a refused
+            // one leaves the configuration as it was.
+            let changes = group.selection_changes(&snapshot);
+            for (op, change) in &changes {
+                let mut prepared = prepared_change(declared, op, change.clone())?;
+                // Checked as it will be made; the change below carries the
+                // same defaults again and answers them.
+                prepared.carry_defaults(&snapshot, declared, named);
+                prepared.check_against(&snapshot, declared.list_kept_by, &[], false)?;
+            }
+            for (op, change) in changes {
+                applied.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
+            }
         }
         if let Some(hidden) = group.hidden {
             applied.changed |= self.change_hidden(runtime, agent, |_, _| Ok(hidden))?;
         }
         Ok(applied)
     }
+}
+
+/// The global provider a model of Lithe's global list belongs to for the
+/// agent, when the agent has the model activated: `preferred` when it names
+/// one such provider (the provider a plan keeps beside the model), else the
+/// one there is. A model no provider of the list has activated, one a
+/// provider several of them list, and a provider the list no longer has or
+/// has turned off, name none: those stay the plugin's own models to check.
+fn activated_global_provider(
+    config: &Config,
+    agent_key: &str,
+    model_id: &str,
+    preferred: Option<&str>,
+) -> Result<Option<String>, CoreError> {
+    let active = state(config, agent_key)?;
+    let providers: Vec<&str> = active
+        .providers_of(model_id)
+        .filter(|provider_id| {
+            global::find_provider(config, provider_id).is_ok_and(|provider| provider.enabled)
+        })
+        .collect();
+    if let Some(preferred) = preferred.filter(|preferred| providers.contains(preferred)) {
+        return Ok(Some(preferred.to_string()));
+    }
+    Ok(match providers.as_slice() {
+        [only] => Some(only.to_string()),
+        _ => None,
+    })
 }
