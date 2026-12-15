@@ -29,7 +29,7 @@ Wire protocols are the four base protocols of `lithe-ai`:
 ### `ai.providerProbe.plan`
 
 Request:
-`{ protocol, baseUrl, probe: "listModels" | "testModel", model?, pageToken?, allowsInsecureHttp? }`.
+`{ protocol, baseUrl, probe: "listModels" | "testModel", model?, pageToken?, allowsInsecureHttp?, chatTokenLimitField? }`.
 
 - Validates `baseUrl` with the shared `provider_request` rules (HTTPS unless
   `allowsInsecureHttp: true`, host required, no userinfo, query or fragment)
@@ -41,6 +41,10 @@ Request:
   `pageToken` is refused for `responses` and `chatCompletions`.
 - `testModel`: `POST` with 20 s timeout and 64 KiB response cap, sending the
   smallest completion request (`16` output tokens) for `model`.
+- `chatTokenLimitField` is `max_completion_tokens` (default) or `max_tokens`:
+  the output-limit field the host's Chat Completions server reads, encoded as in
+  [AI generation requests](ai-generation-requests.md). It only affects the body
+  of a `chatCompletions` `testModel`; the other protocols carry their own limit.
 - Result:
   `{ protocol, method, url, headers, credential: { header, scheme }, body?, maximumResponseBytes, timeoutMilliseconds }`.
 - Error codes (`invalid_request`): `AI_PROVIDER_PROBE_INVALID_REQUEST`,
@@ -49,7 +53,7 @@ Request:
 
 ### `ai.providerProbe.detect`
 
-Request: `{ baseUrl, endpoints?: [{ protocol, baseUrl }], model?, allowsInsecureHttp? }`.
+Request: `{ baseUrl, endpoints?: [{ protocol, baseUrl }], model?, allowsInsecureHttp?, chatTokenLimitField? }`.
 
 - Plans one candidate per protocol in preference order (`responses`,
   `chatCompletions`, `anthropicMessages`, `geminiGenerateContent`), using a
@@ -60,7 +64,8 @@ Request: `{ baseUrl, endpoints?: [{ protocol, baseUrl }], model?, allowsInsecure
   `responses` is returned in `needsModel`.
 - Each candidate matches `ai.providerProbe.plan` plus its normalized `baseUrl`
   (pasted protocol path stripped, trailing `/` trimmed) so the host can display
-  and adopt it directly.
+  and adopt it directly. `chatTokenLimitField` reaches the `chatCompletions`
+  candidate as it reaches `ai.providerProbe.plan`.
 - Result: `{ candidates, needsModel }`.
 
 ### `ai.providerProbe.decode`
@@ -76,7 +81,11 @@ Request: `{ protocol, probe, failure?, status?, body?, durationMs? }`.
   (`error.code`, `error.type` or `error.status`) and never free-text messages.
 - `2xx` responses must match the protocol's shape (`data[]` / `models[]` for
   `listModels`, `output[]` / `choices[]` / `content[]` / `candidates[]` for
-  `testModel`); otherwise the category is `invalidResponse`.
+  `testModel`); otherwise the category is `invalidResponse`. An Anthropic list
+  also needs Anthropic's own evidence, the boolean `has_more` beside `data[]`
+  and entries typed `"model"`: a compatible gateway answers the same request
+  with an OpenAI list, which carries neither, and a shared list shape alone is
+  not a protocol detection.
 - Result: `{ result: { category, status?, code?, durationMs }, models?, nextPageToken? }`.
 
 ### `ai.providerProbe.iconCandidates`
@@ -121,7 +130,7 @@ owner-only) and custom icon images in `<libraryDirectory>/ai-provider-icons/`.
   "accounts": [{ "id": "primary", "label": "Work", "protocol": "responses" }],
   "activeAccount": "primary",
   "icon": { "kind": "builtin", "name": "sparkles" },
-  "iconPath": "/abs/path/to/ai-provider-icons/my-relay.png",
+  "iconPath": "/abs/path/to/ai-provider-icons/my-relay-d50fa20968cd71f8.png",
   "skipTlsVerify": false,
   "fetchModels": true,
   "trialModel": "gpt-5",
@@ -136,7 +145,11 @@ Validation rules:
 - `id` and `accounts[].id`: 1–128 ASCII `[A-Za-z0-9._-]`; unique across
   providers / accounts.
 - `baseUrl` and `endpoints[].baseUrl`: `http` or `https` URL with host, no
-  userinfo, query, fragment, whitespace or control characters (≤ 2048 bytes).
+  userinfo, query, fragment, whitespace or control characters (≤ 2048 bytes),
+  spelling out the URL syntax `ai.providerProbe.plan` parses, so an address the
+  probe refuses as invalid (`https://relay.example.com:844x/v1`) cannot be
+  saved. Whether plain HTTP may carry a request stays the probe request's
+  decision (`allowsInsecureHttp`).
 - `protocol`, `endpoints[].protocol`, `accounts[].protocol`, `models[].protocol`:
   one of the four wire protocols. `endpoints` holds at most 3 additional
   protocols, none duplicating `protocol` or each other.
@@ -146,6 +159,10 @@ Validation rules:
   Only `aiProviders.setIcon` writes an icon file; `aiProviders.save` preserves
   an existing file icon or removes it when switched to builtin/none, and ignores
   a file icon on a newly added provider.
+- `iconPath` is derived, not stored: `aiProviders.list` returns it for a file
+  icon, and `aiProviders.save` accepts a listed row as it came, dropping the
+  path without reading it. Every other field a provider does not store is
+  refused (`aiProviders.invalidPayload`).
 - `models`: at most 4096 unique model IDs, each 1–128 characters with no
   whitespace or control character: a model of the list is written into an
   agent's configuration, whose model IDs follow the name rule, so every
@@ -155,6 +172,11 @@ Validation rules:
   or controls. Reading and removing those records works; a new save or
   activation must meet the current limit.
 
+Icon files are named `<readable ID prefix>-<digest of the ID>.<extension>` in
+`ai-provider-icons/`, all lowercase ASCII. The digest keeps two IDs that differ
+only in case apart, so a case-insensitive volume never folds them into one
+file; listing, saving, removing and setting a provider all derive the same path.
+
 ### Commands
 
 - `aiProviders.list`: `{}` → `{ providers }` (each provider with `iconPath`
@@ -162,7 +184,8 @@ Validation rules:
 - `aiProviders.save`: `{ provider, previousId? }` → `{ providers }`. Updates in
   place (moving the icon file when renamed) or appends; refuses duplicate IDs
   (`entry_exists`, `aiProviders.duplicateId`) and unknown `previousId`
-  (`entry_not_found`, `aiProviders.unknownProvider`).
+  (`entry_not_found`, `aiProviders.unknownProvider`). A listed row goes back in
+  whole, `iconPath` included.
 - `aiProviders.remove`: `{ id }` → `{ providers }`. Removes the provider and
   its icon files. The host deletes any stored keys for its accounts.
 - `aiProviders.reorder`: `{ ids }` → `{ providers }`. `ids` must name every
@@ -172,3 +195,9 @@ Validation rules:
   base64 of a PNG, JPEG, ICO, WebP or GIF image (≤ 256 KiB; SVG is refused);
   omitting `data` removes the icon (`invalid_request`,
   `aiProviders.invalidIcon`).
+
+Every icon change commits the list before it removes anything: the new image is
+written first, staged next to its target, and the file the list named stays
+until the new list is written. A write that fails therefore leaves the list and
+the icon it names paired, and removes a file the failed call had already put in
+place under a name no list names.

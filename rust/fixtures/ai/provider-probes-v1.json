@@ -55,6 +55,34 @@
       }
     },
     {
+      "case": "chatTestModelNamesTheLimitFieldItsHostReads",
+      "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1", "probe": "testModel", "model": "example-model" },
+      "expected": {
+        "protocol": "chatCompletions",
+        "method": "POST",
+        "url": "https://api.example.com/v1/chat/completions",
+        "headers": { "Accept": "application/json", "Content-Type": "application/json" },
+        "credential": { "header": "Authorization", "scheme": "bearer" },
+        "body": { "model": "example-model", "messages": [{ "role": "user", "content": "Reply with OK." }], "max_completion_tokens": 16 },
+        "maximumResponseBytes": 65536,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
+      "case": "chatTestModelKeepsTheLegacyLimitWhenTheHostNamesIt",
+      "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1", "probe": "testModel", "model": "example-model", "chatTokenLimitField": "max_tokens" },
+      "expected": {
+        "protocol": "chatCompletions",
+        "method": "POST",
+        "url": "https://api.example.com/v1/chat/completions",
+        "headers": { "Accept": "application/json", "Content-Type": "application/json" },
+        "credential": { "header": "Authorization", "scheme": "bearer" },
+        "body": { "model": "example-model", "messages": [{ "role": "user", "content": "Reply with OK." }], "max_tokens": 16 },
+        "maximumResponseBytes": 65536,
+        "timeoutMilliseconds": 20000
+      }
+    },
+    {
       "case": "geminiTestModelFromPastedEndpoint",
       "request": { "protocol": "geminiGenerateContent", "baseUrl": "https://gemini.example.com/v1beta/models/old:generateContent", "probe": "testModel", "model": "example-model" },
       "expected": {
@@ -88,7 +116,8 @@
     { "case": "userInfoInEndpoint", "request": { "protocol": "responses", "baseUrl": "https://user:pass@api.example.com/v1", "probe": "listModels" }, "message": "AI_PROVIDER_PROBE_INVALID_ENDPOINT" },
     { "case": "testWithoutModel", "request": { "protocol": "responses", "baseUrl": "https://api.example.com/v1", "probe": "testModel" }, "message": "AI_PROVIDER_PROBE_INVALID_MODEL" },
     { "case": "unknownProtocol", "request": { "protocol": "systemOne", "baseUrl": "https://api.example.com/v1", "probe": "listModels" }, "message": "AI_PROVIDER_PROBE_UNKNOWN_PROTOCOL" },
-    { "case": "pageTokenForUnpagedList", "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1", "probe": "listModels", "pageToken": "next" }, "message": "AI_PROVIDER_PROBE_INVALID_REQUEST" }
+    { "case": "pageTokenForUnpagedList", "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1", "probe": "listModels", "pageToken": "next" }, "message": "AI_PROVIDER_PROBE_INVALID_REQUEST" },
+    { "case": "unknownChatTokenLimitField", "request": { "protocol": "chatCompletions", "baseUrl": "https://api.example.com/v1", "probe": "testModel", "model": "example-model", "chatTokenLimitField": "max_output_tokens" }, "message": "AI_PROVIDER_PROBE_INVALID_REQUEST" }
   ],
   "detections": [
     {
@@ -170,6 +199,33 @@
         "result": { "category": "ok", "status": 200, "durationMs": 80 },
         "models": [{ "id": "model-a", "name": "Model A" }],
         "nextPageToken": "model-a"
+      }
+    },
+    {
+      "case": "openAiStyleListIsNotAnthropic",
+      "request": {
+        "protocol": "anthropicMessages", "probe": "listModels", "status": 200, "durationMs": 70,
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"model-a\",\"context_length\":128000},{\"id\":\"model-b\",\"name\":\"Model B\"}]}"
+      },
+      "expected": { "result": { "category": "invalidResponse", "status": 200, "durationMs": 70 } }
+    },
+    {
+      "case": "anthropicListWithoutItsPagingField",
+      "request": {
+        "protocol": "anthropicMessages", "probe": "listModels", "status": 200, "durationMs": 70,
+        "body": "{\"data\":[{\"id\":\"model-a\",\"display_name\":\"Model A\",\"type\":\"model\"}]}"
+      },
+      "expected": { "result": { "category": "invalidResponse", "status": 200, "durationMs": 70 } }
+    },
+    {
+      "case": "anthropicEntriesWithoutTheirTypeAreSkipped",
+      "request": {
+        "protocol": "anthropicMessages", "probe": "listModels", "status": 200, "durationMs": 70,
+        "body": "{\"data\":[{\"id\":\"model-a\"},{\"id\":\"model-b\",\"type\":\"model\",\"display_name\":\"Model B\"}],\"has_more\":false}"
+      },
+      "expected": {
+        "result": { "category": "ok", "status": 200, "durationMs": 70 },
+        "models": [{ "id": "model-b", "name": "Model B" }]
       }
     },
     {

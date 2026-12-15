@@ -18,18 +18,23 @@ use super::super::{
     require_user, unreadable_file, write_failed, write_owner_only, Check, Config, Leftover,
     Library, MAX_LIBRARY_FILE_BYTES,
 };
-use super::{is_endpoint, is_provider_id, refusal, MAX_CONTEXT_WINDOW};
+use super::{is_probe_endpoint, is_provider_id, refusal, MAX_CONTEXT_WINDOW};
 use crate::log;
 use base64::Engine as _;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
 const LIST_FILE: &str = "ai-providers.json";
 const ICON_DIRECTORY: &str = "ai-provider-icons";
+/// The image formats a stored icon may have, by their canonical name.
+const ICON_FORMATS: [&str; 5] = ["png", "jpeg", "ico", "webp", "gif"];
+/// Most characters of a provider ID an icon file name keeps for readability.
+const MAX_ICON_NAME_PREFIX: usize = 32;
 const MAX_LIST_PROVIDERS: usize = 256;
 const MAX_ENDPOINTS: usize = 3;
 const MAX_ACCOUNTS: usize = 32;
@@ -224,7 +229,7 @@ impl ListedProvider {
             return Err("id".into());
         }
         check_name(&self.name, "name")?;
-        if !is_endpoint(&self.base_url) {
+        if !is_probe_endpoint(&self.base_url) {
             return Err("baseUrl".into());
         }
         if !is_protocol(&self.protocol) {
@@ -241,7 +246,7 @@ impl ListedProvider {
             {
                 return Err(format!("endpoints[{index}].protocol"));
             }
-            if !is_endpoint(&endpoint.base_url) {
+            if !is_probe_endpoint(&endpoint.base_url) {
                 return Err(format!("endpoints[{index}].baseUrl"));
             }
         }
@@ -347,21 +352,61 @@ fn image_format(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The file name an icon of `id` is stored under: a lowercase prefix of the ID for
+/// readability, then a digest of the ID's bytes. The digest keeps two IDs that differ
+/// only in case apart, since a case-insensitive volume would otherwise give them one
+/// file, and the whole name is ASCII with no character a host refuses in a file name.
+fn icon_file_name(id: &str, extension: &str) -> String {
+    let prefix: String = id
+        .chars()
+        .take(MAX_ICON_NAME_PREFIX)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let digest: String = Sha256::digest(id.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{prefix}-{digest}.{extension}")
+}
+
+/// The file of `id`'s icon at `format`. Saving, removing and setting a provider and
+/// showing it all ask here, so they agree on one name per ID and format.
 fn icon_path(config: &Config, id: &str, format: &str) -> Option<PathBuf> {
     let extension = image_extension(format)?;
     Some(
         config
             .directory
             .join(ICON_DIRECTORY)
-            .join(format!("{id}.{extension}")),
+            .join(icon_file_name(id, extension)),
     )
+}
+
+/// Removes the icon file of `id` at `format`, when there is one.
+fn remove_format_icon(config: &Config, id: &str, format: &str) {
+    if let Some(path) = icon_path(config, id, format) {
+        remove_leftover(&path, Leftover::ProviderIcon);
+    }
 }
 
 /// Removes every icon file of `id`, whatever its format.
 fn remove_icons(config: &Config, id: &str) {
-    for format in ["png", "jpeg", "ico", "webp", "gif"] {
-        if let Some(path) = icon_path(config, id, format) {
-            remove_leftover(&path, Leftover::ProviderIcon);
+    for format in ICON_FORMATS {
+        remove_format_icon(config, id, format);
+    }
+}
+
+/// Removes every icon file of `id` but the one at `format`, which the list names.
+fn remove_other_icons(config: &Config, id: &str, format: &str) {
+    for other in ICON_FORMATS {
+        if other != format {
+            remove_format_icon(config, id, other);
         }
     }
 }
@@ -473,6 +518,17 @@ struct SaveRequest {
     previous_id: Option<String>,
 }
 
+/// Drops the `iconPath` a listed row carries from a save request, so the host can send
+/// the row back whole. The path is derived from the stored icon format and ID and is
+/// never read from a request; every other field a provider does not store still fails
+/// [`decode`].
+fn save_payload(mut payload: Value) -> Value {
+    if let Some(provider) = payload.get_mut("provider").and_then(Value::as_object_mut) {
+        provider.remove("iconPath");
+    }
+    payload
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct IdRequest {
@@ -505,7 +561,7 @@ impl Library {
     /// (or `previousId`) in place.
     pub(crate) fn save_ai_provider(&self, payload: Value) -> Result<Value, CoreError> {
         require_user(refused_change)?;
-        let request: SaveRequest = decode(payload)?;
+        let request: SaveRequest = decode(save_payload(payload))?;
         let mut provider = request.provider;
         provider
             .check(false)
@@ -559,29 +615,53 @@ impl Library {
             }
             None => file.providers.push(provider.clone()),
         }
-        if renamed {
-            super::models::rename_provider(&config, &previous, &provider.id, || {
-                write_list(&config, &file)
-            })?;
-        } else {
-            write_list(&config, &file)?;
-        }
-        if let Some(Icon::File { format }) = &kept_file {
-            let keeps = matches!(provider.icon, Some(Icon::File { .. }));
-            if renamed && keeps {
-                if let (Some(from), Some(to)) = (
-                    icon_path(&config, &previous, format),
-                    icon_path(&config, &provider.id, format),
-                ) {
-                    if from.is_file() {
+        let keeps = matches!(provider.icon, Some(Icon::File { .. }));
+        // The icon file follows a kept icon to the new ID before the list names it, and
+        // goes back when the list cannot be written, so the list never names a file an
+        // interrupted save left behind.
+        let moved = match &kept_file {
+            Some(Icon::File { format }) if renamed && keeps => {
+                let from = icon_path(&config, &previous, format);
+                let to = icon_path(&config, &provider.id, format);
+                match (from, to) {
+                    (Some(from), Some(to)) if from.is_file() => {
+                        // A file under the target name is one no provider names any more.
                         remove_icons(&config, &provider.id);
-                        if let Err(error) = fs::rename(&from, &to) {
-                            leftover_kept(Leftover::ProviderIcon, &error);
+                        match fs::rename(&from, &to) {
+                            Ok(()) => Some((from, to)),
+                            Err(error) => {
+                                leftover_kept(Leftover::ProviderIcon, &error);
+                                None
+                            }
                         }
                     }
+                    _ => None,
                 }
-            } else if !keeps {
+            }
+            _ => None,
+        };
+        let committed = if renamed {
+            super::models::rename_provider(&config, &previous, &provider.id, || {
+                write_list(&config, &file)
+            })
+        } else {
+            write_list(&config, &file)
+        };
+        if let Err(error) = committed {
+            if let Some((from, to)) = moved {
+                if let Err(error) = fs::rename(&to, &from) {
+                    leftover_kept(Leftover::ProviderIcon, &error);
+                }
+            }
+            return Err(error);
+        }
+        // Only a list that went in is what the host reads: an icon it no longer names
+        // is removed now.
+        if let Some(Icon::File { format }) = &kept_file {
+            if !keeps {
                 remove_icons(&config, &previous);
+            } else if renamed {
+                remove_other_icons(&config, &previous, format);
             }
         }
         log(
@@ -667,13 +747,19 @@ impl Library {
         let config = self.config()?;
         let _writing = self.lock_writing();
         let mut file = read_list(&config)?;
-        let provider = file
+        let position = file
             .providers
-            .iter_mut()
-            .find(|provider| provider.id == request.id)
+            .iter()
+            .position(|provider| provider.id == request.id)
             .ok_or_else(unknown_provider)?;
-        remove_icons(&config, &request.id);
-        provider.icon = match image {
+        let previous = match &file.providers[position].icon {
+            Some(Icon::File { format }) => Some(format.clone()),
+            _ => None,
+        };
+        // The new image is written before the list names it, staged next to its target
+        // by `write_owner_only`, and the icon the list names stays until the list goes
+        // in: a write that fails loses neither the list nor the icon it points at.
+        let icon = match image {
             None => None,
             Some((bytes, format)) => {
                 let directory = config.directory.join(ICON_DIRECTORY);
@@ -685,7 +771,29 @@ impl Library {
                 })
             }
         };
-        write_list(&config, &file)?;
+        file.providers[position].icon = icon.clone();
+        if let Err(error) = write_list(&config, &file) {
+            // The unchanged list names no new file; the one this call wrote is not a
+            // replacement of the icon it names, so it is not left behind.
+            if let Some(Icon::File { format }) = &icon {
+                if previous.as_deref() != Some(format.as_str()) {
+                    remove_format_icon(&config, &request.id, format);
+                }
+            }
+            return Err(error);
+        }
+        // The list is what the host reads, so only now are the files it no longer
+        // names removed.
+        match &icon {
+            Some(Icon::File { format }) => remove_other_icons(&config, &request.id, format),
+            _ => remove_icons(&config, &request.id),
+        }
         Ok(view(&config, &file))
     }
+}
+
+/// The name `aiProviders.*` stores the icon of `id` at `format` under.
+#[cfg(test)]
+pub(crate) fn icon_file_name_for_test(id: &str, format: &str) -> Option<String> {
+    image_extension(format).map(|extension| icon_file_name(id, extension))
 }

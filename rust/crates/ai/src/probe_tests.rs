@@ -83,6 +83,44 @@ fn decoding_keeps_categories_codes_and_models_only() {
     }
 }
 
+/// Detection tests a model with the Chat Completions limit field the host named, as
+/// `ai.providerProbe.plan` does: a provider whose models refuse the legacy field is
+/// still recognized.
+#[test]
+fn detection_hands_the_chat_limit_field_to_the_probe() {
+    let body_for = |payload: Value| {
+        execute("ai.providerProbe.detect", payload).unwrap()["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["protocol"] == "chatCompletions")
+            .unwrap()["body"]
+            .clone()
+    };
+    let base = json!({
+        "baseUrl": "https://api.example.com/v1",
+        "model": "example-model"
+    });
+    let default = body_for(base.clone());
+    assert_eq!(default["max_completion_tokens"], 16);
+    assert!(default.get("max_tokens").is_none());
+
+    let mut legacy = base.clone();
+    legacy["chatTokenLimitField"] = json!("max_tokens");
+    let legacy_body = body_for(legacy);
+    assert_eq!(legacy_body["max_tokens"], 16);
+    assert!(legacy_body.get("max_completion_tokens").is_none());
+
+    let mut refused = base;
+    refused["chatTokenLimitField"] = json!("max_output_tokens");
+    assert_eq!(
+        execute("ai.providerProbe.detect", refused)
+            .unwrap_err()
+            .message,
+        "AI_PROVIDER_PROBE_INVALID_REQUEST"
+    );
+}
+
 #[test]
 fn icon_candidates_try_the_site_before_the_api_host() {
     let fixture = fixture();
