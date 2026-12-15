@@ -5,6 +5,8 @@ use base64::Engine as _;
 use lithe_diagnostics::core_events::capture;
 use lithe_request_context::{trace, Source};
 
+mod catalog;
+
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 const JPEG_HEADER: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
 const ICO_HEADER: &[u8] = &[0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
@@ -571,10 +573,16 @@ fn activation_test_with(name: &str, operations: &[&str], lithe: bool) -> Provide
     };
     test.write_config(sample_config());
     let edit = test.edit.clone();
+    let credentials = saved::Credentials::default();
+    let read = if lithe {
+        saved::lithe_read
+    } else {
+        providers_read
+    };
     test.harness
         .link
         .set_answer(move |function, params| match function {
-            "providers.read" => providers_read(params).map(|mut answer| {
+            "providers.read" => read(params).map(|mut answer| {
                 answer["models"] = json!([
                     { "id": "builtin-a", "name": "Built-in A" },
                     { "id": "builtin-b", "name": "Built-in B" }
@@ -602,6 +610,15 @@ fn activation_test_with(name: &str, operations: &[&str], lithe: bool) -> Provide
                 }
                 answer
             }),
+            "providers.edit" if lithe => {
+                let mut params = params.clone();
+                if matches!(*edit.lock().unwrap(), Edit::Wrong)
+                    && params["change"]["provider"].is_object()
+                {
+                    params["change"]["provider"]["models"] = json!(["wrong"]);
+                }
+                saved::lithe_edit(&params, &credentials)
+            }
             "providers.edit" => providers_edit(params, *edit.lock().unwrap()),
             other => sample_backend(other, params),
         });
@@ -1246,28 +1263,121 @@ fn activating_models_updates_a_lithe_kept_providers_switch_list() {
     let mut operations = ALL_OPERATIONS.to_vec();
     operations.push("setProviderModels");
     let test = activation_lithe_test("lithe provider models", &operations);
-    use_global_model(
-        &test,
-        json!({ "providerId": "relay", "modelId": "model-a", "key": "sk-synthetic-test-key" }),
-    );
+    use_global_model(&test, json!({"modelId":"model-a"}));
     let read = test.read();
-    assert_eq!(read["provider"]["id"], json!("relay"));
-    let saved: Value =
-        serde_json::from_slice(&fs::read(test.library.join("saved-providers.json")).unwrap())
-            .unwrap();
-    assert_eq!(saved["agents"][AGENT_KEY][0]["models"], json!(["model-a"]));
+    assert_eq!(read["provider"]["id"], "relay");
+    assert_eq!(relay_entry(&read).unwrap()["models"], json!(["model-a"]));
+    test.apply(json!({"op":"setModel", "model":"builtin-b"}));
     activate(&test, json!({ "activate": ["model-b"] }));
-    let saved: Value =
-        serde_json::from_slice(&fs::read(test.library.join("saved-providers.json")).unwrap())
-            .unwrap();
+    let read = test.read();
+    assert_eq!(read["model"]["id"], "builtin-b");
     assert_eq!(
-        saved["agents"][AGENT_KEY][0]["models"],
+        relay_entry(&read).unwrap()["models"],
         json!(["model-a", "model-b"])
     );
-    // The plugin was asked to rewrite the active provider with the new list.
+    let file = test.library.join("saved-providers.json");
+    assert!(read_json(&file)["agents"][AGENT_KEY][0]
+        .get("models")
+        .is_none());
+    let provider = json!({"id":"relay", "name":"Renamed", "baseUrl":"https://chat.relay.example.com/v1", "protocol":"openai-completions"});
+    test.apply(json!({"op":"updateProvider", "provider":provider}));
+    let edits = test.harness.link.calls_of("providers.edit");
+    let updated = &edits.last().unwrap()["change"]["provider"];
+    assert_eq!(updated["models"], json!(["model-a", "model-b"]));
+    assert_eq!(test.read()["model"]["id"], "builtin-b");
+    let mut forged = provider;
+    forged["models"] = json!(["injected"]);
+    assert_eq!(
+        test.refused(json!({"op":"updateProvider", "provider":forged})),
+        "agentProviders.invalidChange"
+    );
+    test.apply(json!({"op":"setProvider", "id":"official"}));
+    let before = fs::read(&file).unwrap();
+    activate(&test, json!({"deactivate":["model-a"]}));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(
+        relay_entry(&test.read()).unwrap()["models"],
+        json!(["model-b"])
+    );
+    test.apply(json!({"op":"setProvider", "id":"relay"}));
+    assert_eq!(
+        relay_entry(&test.read()).unwrap()["models"],
+        json!(["model-b"])
+    );
+}
+
+#[test]
+fn lithe_switch_list_must_be_confirmed_by_the_active_endpoint() {
+    let mut ops = ALL_OPERATIONS.to_vec();
+    ops.push("setProviderModels");
+    let test = activation_lithe_test("lithe projection failure", &ops);
+    *test.edit.lock().unwrap() = Edit::Wrong;
+    let before = fs::read(test.config_file()).unwrap();
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({"agent":AGENT_KEY,"providerId":"relay","modelId":"model-a"})
+        ),
+        "agentProviders.editNotApplied"
+    );
+    assert_eq!(fs::read(test.config_file()).unwrap(), before);
+    assert!(relay_entry(&test.read()).is_none());
+    *test.edit.lock().unwrap() = Edit::Apply;
+    use_global_model(&test, json!({"modelId":"model-a"}));
+    *test.edit.lock().unwrap() = Edit::Wrong;
+    let before = fs::read(test.config_file()).unwrap();
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.activateGlobalModels",
+            json!({"agent":AGENT_KEY,"providerId":"relay","activate":["model-b"]})
+        ),
+        "agentProviders.editNotApplied"
+    );
+    assert_eq!(fs::read(test.config_file()).unwrap(), before);
+    assert_eq!(test.read()["activeGlobalModels"], json!(["relay/model-a"]));
+}
+
+#[test]
+fn lithe_projection_ignores_legacy_cache_and_follows_wire_and_rename() {
+    let mut ops = ALL_OPERATIONS.to_vec();
+    ops.push("setProviderModels");
+    let test = activation_lithe_test("lithe derived projection", &ops);
+    use_global_model(&test, json!({"modelId":"model-c"}));
+    test.apply(json!({"op":"setProvider", "id":"official"}));
+    let file = test.library.join("saved-providers.json");
+    let mut legacy = read_json(&file);
+    legacy["agents"][AGENT_KEY][0]["models"] = json!(["stale"]);
+    fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut renamed = test.harness.run("aiProviders.list", json!({}))["providers"][0].clone();
+    renamed["id"] = json!("renamed");
+    test.harness.run(
+        "aiProviders.save",
+        json!({"previousId":"relay","provider":renamed}),
+    );
+    activate(
+        &test,
+        json!({"providerId":"renamed","activate":["model-a"]}),
+    );
+    assert_eq!(
+        relay_entry(&test.read()).unwrap()["models"],
+        json!(["model-c", "model-a"])
+    );
+    test.apply(json!({"op":"setModel","providerId":"relay","model":"builtin-a"}));
     let read = test.read();
+    assert_eq!(read["model"]["id"], "builtin-a");
+    assert_eq!(
+        relay_entry(&read).unwrap()["models"],
+        json!(["model-c", "model-a"])
+    );
     assert_eq!(
         read["activeGlobalModels"],
-        json!(["relay/model-a", "relay/model-b"])
+        json!(["renamed/model-c", "renamed/model-a"])
     );
+    assert_eq!(read_json(&file), legacy);
+    activate(
+        &test,
+        json!({"providerId":"renamed","deactivate":["model-c","model-a"]}),
+    );
+    assert_eq!(relay_entry(&test.read()).unwrap()["models"], json!([]));
+    assert_eq!(test.read()["model"]["id"], "builtin-a");
 }

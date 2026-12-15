@@ -656,6 +656,7 @@ impl Library {
             json!(menu),
             None,
             None,
+            &mut super::Changes::default(),
         );
         if edited.is_err() && saved {
             let _writing = self.lock_writing();

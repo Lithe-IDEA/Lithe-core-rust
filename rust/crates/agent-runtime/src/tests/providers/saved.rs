@@ -19,10 +19,10 @@ const LITHE_OPERATIONS: &[&str] = &[
 ];
 
 /// The plugin's stand-in credentials, by provider ID.
-type Credentials = Arc<Mutex<BTreeMap<String, String>>>;
+pub(super) type Credentials = Arc<Mutex<BTreeMap<String, String>>>;
 
 /// `providers.read` of a CLI whose `env` holds one endpoint and its key.
-fn lithe_read(params: &Value) -> Result<Value, AgentCallFailure> {
+pub(super) fn lithe_read(params: &Value) -> Result<Value, AgentCallFailure> {
     let path = params["files"][0]["path"].as_str().unwrap();
     let env = read_json(Path::new(path))["env"].clone();
     let mut providers = vec![json!({ "id": "official", "name": "Official", "builtIn": true })];
@@ -39,6 +39,9 @@ fn lithe_read(params: &Value) -> Result<Value, AgentCallFailure> {
         if let Some(model) = env.get(MODEL) {
             custom["model"] = model.clone();
         }
+        if let Some(models) = env.get("models") {
+            custom["models"] = models.clone();
+        }
         providers.push(custom);
         answer["provider"] = json!({ "id": "custom" });
     } else {
@@ -53,7 +56,10 @@ fn lithe_read(params: &Value) -> Result<Value, AgentCallFailure> {
 
 /// `providers.edit` that keeps keys in `credentials` and writes the chosen
 /// provider's endpoint, key and model into `env`.
-fn lithe_edit(params: &Value, credentials: &Credentials) -> Result<Value, AgentCallFailure> {
+pub(super) fn lithe_edit(
+    params: &Value,
+    credentials: &Credentials,
+) -> Result<Value, AgentCallFailure> {
     let staging = PathBuf::from(params["file"]["staging"].as_str().unwrap());
     let mut config = read_json(&staging);
     let before = config.clone();
@@ -66,6 +72,9 @@ fn lithe_edit(params: &Value, credentials: &Credentials) -> Result<Value, AgentC
             Some(key) => env.insert(TOKEN.into(), json!(key)),
             None => env.remove(TOKEN),
         };
+        if let Some(models) = provider.get("models") {
+            env.insert("models".into(), models.clone());
+        }
         match provider.get("model") {
             Some(model) => env.insert(MODEL.into(), model.clone()),
             None => env.remove(MODEL),
@@ -94,6 +103,7 @@ fn lithe_edit(params: &Value, credentials: &Credentials) -> Result<Value, AgentC
             None => {
                 if let Some(env) = config["env"].as_object_mut() {
                     env.remove(BASE_URL);
+                    env.remove("models");
                     env.remove(TOKEN);
                 }
             }

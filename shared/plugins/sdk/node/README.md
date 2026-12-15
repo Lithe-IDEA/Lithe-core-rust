@@ -767,13 +767,17 @@ seconds:
   change is refused. A plugin that declares `setModelMenu` receives
   `{op: "setModelMenu", models}` from Core, never from the host, with the
   listed models Lithe shows, and writes them into the CLI's own menu.
-  Likewise one that declares `setProviderModels` (with `addProvider`,
-  where the CLI keeps the list of providers) receives
-  `{op: "setProviderModels", id, models}` from Core when the user
-  activates global models for the agent, writes exactly those models
-  (`{id, name?, contextWindow?}`) into the provider's entry, reports
-  the entry's model IDs as `models` in `read`, and keeps them on
-  `addProvider` and `updateProvider`.
+  Declare `setProviderModels` with `addProvider` to reflect activated models
+  through the same JSON functions. Report each entry's IDs in `read` as `models`.
+  With `listKeptBy: "cli"`, write `{op: "setProviderModels", id, models}`
+  (items `{id, name?, contextWindow?}`) to `targets.modelCatalog` if supplied,
+  otherwise `targets.providers`. Keep other entries and preserve lists on add
+  or update. For a separate catalog, handle repeated `setProvider` to bind it
+  and catalog refresh after switching, editing only the supplied staged file.
+  With `listKeptBy: "lithe"`, instead accept optional `provider.models` (IDs)
+  on provider edits and switches. Apply it to the active endpoint (empty clears,
+  absent preserves), keep the live model on list-only updates and report the
+  exact ID set. See [Global models](../../contract/v1/README.md#global-models).
 - Keys are write-only: a `change` may carry a `key` (or `clearKey`) for
   `edit` to write, and `read` reports only `keySet`, never the value; no
   answer, error or log carries a key. Headers are reported by name, with

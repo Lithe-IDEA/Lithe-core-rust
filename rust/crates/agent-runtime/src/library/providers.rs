@@ -39,6 +39,7 @@
 //! the user asks for its models or a connection test (`probe` module).
 
 mod activate;
+mod changes;
 mod global;
 mod headers;
 mod models;
@@ -48,6 +49,7 @@ mod settings;
 
 pub(super) use models::{Catalogs, ModelGroup, MAX_HIDDEN};
 
+use changes::Changes;
 use headers::HeaderInput;
 
 use super::backups;
@@ -895,10 +897,6 @@ struct ProviderInput {
     /// The model to use with the provider; only where Lithe keeps the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
-    /// The models activated for the provider; only where the plugin writes
-    /// them into the CLI's own switch list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    models: Option<Vec<String>>,
 }
 
 impl ProviderInput {
@@ -921,7 +919,7 @@ impl ProviderInput {
             base_url: self.base_url.clone().unwrap_or_default(),
             protocol: self.protocol.clone(),
             model: self.model.clone(),
-            models: self.models.clone(),
+            legacy_models: (),
             key_set,
         }
     }
@@ -1254,13 +1252,29 @@ impl ProviderChange {
 
     /// A saved provider selection carries its definition, not the host's
     /// indication of whether the plugin holds a key.
-    fn plugin_params(&self, saved: &[SavedProvider]) -> Value {
+    fn plugin_params(&self, kept: Option<Kept<'_>>, snapshot: &ProvidersSnapshot) -> Value {
         let mut params = json!(self);
+        let Some(kept) = kept else { return params };
+        if let Self::UpdateProvider { .. } = self {
+            params["active"] = json!(kept.in_use);
+        }
         if let Self::SetProvider { id } = self {
-            if let Some(chosen) = saved.iter().find(|provider| provider.id == *id) {
+            if let Some(chosen) = kept.saved.iter().find(|provider| provider.id == *id) {
                 params["provider"] = json!(chosen);
                 if let Some(fields) = params["provider"].as_object_mut() {
                     fields.remove("keySet");
+                }
+            }
+        }
+        if let Some(ids) = kept.models {
+            if let Some(provider) = params.get_mut("provider") {
+                provider["models"] = json!(ids);
+                // A list-only update must preserve the live model, not replay
+                // the model remembered for the last provider switch.
+                if kept.in_use && provider.get("model").is_none() {
+                    if let Some(current) = &snapshot.model {
+                        provider["model"] = json!(current.id);
+                    }
                 }
             }
         }
@@ -1486,9 +1500,7 @@ impl ProviderChange {
             } => {
                 if let Some(entry) = after.iter_mut().find(|entry| entry.id == provider.id) {
                     let key_set = key.is_some() || (entry.key_set && !*clear_key);
-                    let models = provider.models.clone().or_else(|| entry.models.clone());
                     *entry = provider.saved(key_set);
-                    entry.models = models;
                 }
             }
             Self::RemoveProvider { id } => after.retain(|entry| entry.id != *id),
@@ -1503,7 +1515,12 @@ impl ProviderChange {
         let key_shows = |found: &Provider, key: &Option<Secret>, clear_key: bool| {
             (key.is_none() || found.key_set) && (!clear_key || !found.key_set)
         };
-        if let Some(Kept { saved, in_use }) = kept {
+        if let Some(Kept {
+            saved,
+            in_use,
+            models,
+        }) = kept
+        {
             return match self {
                 // A saved provider that is not in use has nothing in the
                 // configuration to show: the plugin keeps its key in its
@@ -1517,11 +1534,14 @@ impl ProviderChange {
                     ..
                 } => active_saved(snapshot, saved).is_some_and(|active| {
                     active.id == provider.id
+                        && models.is_none_or(|ids| shows_models(snapshot, ids))
                         && current_provider(snapshot)
                             .is_some_and(|found| key_shows(found, key, *clear_key))
                 }),
                 Self::SetProvider { id } if saved.iter().any(|provider| provider.id == *id) => {
-                    active_saved(snapshot, saved).is_some_and(|active| active.id == *id)
+                    active_saved(snapshot, saved).is_some_and(|active| {
+                        active.id == *id && models.is_none_or(|ids| shows_models(snapshot, ids))
+                    })
                 }
                 _ => self.shows_in(snapshot, None),
             };
@@ -1668,6 +1688,16 @@ struct Kept<'a> {
     /// Whether the provider an `updateProvider` changes is the one in use,
     /// which the plugin then writes into the configuration too.
     in_use: bool,
+    /// The derived projection handed to the active endpoint.
+    models: Option<&'a [String]>,
+}
+
+fn shows_models(snapshot: &ProvidersSnapshot, expected: &[String]) -> bool {
+    current_provider(snapshot)
+        .and_then(|p| p.models.as_deref())
+        .is_some_and(|listed| {
+            listed.iter().collect::<BTreeSet<_>>() == expected.iter().collect::<BTreeSet<_>>()
+        })
 }
 
 /// The saved provider the configuration currently uses: the one whose
@@ -1894,7 +1924,13 @@ fn snapshot_view(snapshot: &ProvidersSnapshot, files: &[(String, PathBuf)]) -> V
 /// saved provider with its endpoint, and the saved providers not in use
 /// follow, as Lithe keeps them; what is in use is always what the plugin
 /// read from the configuration.
-fn list_view(view: &mut Value, snapshot: &ProvidersSnapshot, saved: Option<&[SavedProvider]>) {
+fn list_view(
+    view: &mut Value,
+    snapshot: &ProvidersSnapshot,
+    saved: Option<&[SavedProvider]>,
+    state: &models::AgentModels,
+    globals: &[global::ListedProvider],
+) -> Result<(), CoreError> {
     let active = saved.and_then(|saved| active_saved(snapshot, saved));
     let current_id = snapshot
         .provider
@@ -1923,22 +1959,33 @@ fn list_view(view: &mut Value, snapshot: &ProvidersSnapshot, saved: Option<&[Sav
         }
     }
     let Some(saved) = saved else {
-        return;
+        return Ok(());
     };
     let listed: Vec<Value> = saved
         .iter()
         .filter(|provider| active.is_none_or(|active| active.id != provider.id))
         .map(|provider| {
             let mut entry = json!(provider);
+            if let Some(global) = globals
+                .iter()
+                .find(|global| state.entry_id(&global.id) == provider.id)
+            {
+                if let Some(ids) =
+                    activate::saved_models(global, state, snapshot, provider, false, false)?
+                {
+                    entry["models"] = json!(ids);
+                }
+            }
             entry["saved"] = json!(true);
             entry["origin"] = json!("lithe");
-            entry
+            Ok(entry)
         })
-        .collect();
+        .collect::<Result<_, CoreError>>()?;
     match view.get_mut("providers") {
         Some(Value::Array(providers)) => providers.extend(listed),
         _ => view["providers"] = json!(listed),
     }
+    Ok(())
 }
 
 /// The operation of the change to the CLI's own model menu.
@@ -2158,12 +2205,22 @@ impl Library {
                     })
                     .and_then(|(snapshot, saved)| {
                         models::state(&config, &key).map(|state| (snapshot, saved, state))
+                    })
+                    .and_then(|(snapshot, saved, state)| {
+                        let globals = if saved.as_ref().is_some_and(|entries| !entries.is_empty())
+                            && writes_provider_models(declared)
+                        {
+                            global::providers(&config)?
+                        } else {
+                            Vec::new()
+                        };
+                        let mut view = snapshot_view(&snapshot, &paths.files);
+                        list_view(&mut view, &snapshot, saved.as_deref(), &state, &globals)?;
+                        models::shown_view(&mut view, &state);
+                        Ok(view)
                     });
                 match read {
-                    Ok((snapshot, saved, state)) => {
-                        let mut view = snapshot_view(&snapshot, &paths.files);
-                        list_view(&mut view, &snapshot, saved.as_deref());
-                        models::shown_view(&mut view, &state);
+                    Ok(view) => {
                         if let (Value::Object(entry), Value::Object(view)) = (&mut entry, view) {
                             entry.extend(view);
                         }
@@ -2295,14 +2352,20 @@ impl Library {
         selection: GlobalSelection<'_>,
         key: Option<Secret>,
     ) -> Result<(Applied, String, Option<String>, String), CoreError> {
-        let _identity = self
-            .renaming
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let lock = self.activation_lock(&agent.record_key());
-        let _activation = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.provider_changes(agent, |config, changes| {
+            self.select_global(runtime, agent, selection, key, config, changes)
+        })
+    }
+
+    fn select_global(
+        &self,
+        runtime: &Runtime,
+        agent: &CatalogAgent,
+        selection: GlobalSelection<'_>,
+        key: Option<Secret>,
+        config: &Config,
+        changes: &mut Changes,
+    ) -> Result<(Applied, String, Option<String>, String), CoreError> {
         let GlobalSelection {
             provider_id,
             model_id,
@@ -2310,12 +2373,11 @@ impl Library {
             speed,
         } = selection;
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
-        let config = self.config()?;
-        let global_provider = global::find_provider(&config, provider_id)?;
+        let global_provider = global::find_provider(config, provider_id)?;
         if !global_provider.enabled {
             return Err(invalid_change("The global provider is disabled."));
         }
-        let paths = agent_paths(&config, configuration);
+        let paths = agent_paths(config, configuration);
         let snapshot = self.read_and_remember(runtime, agent, &paths)?;
         let candidates = global_provider.candidate_wires_for_model(model_id);
         let Some(matched) = candidates
@@ -2340,14 +2402,14 @@ impl Library {
             None
         };
         let saved = match kept_by {
-            ListKeptBy::Lithe => Some(saved::load(&config, &agent_key)?),
+            ListKeptBy::Lithe => Some(saved::load(config, &agent_key)?),
             ListKeptBy::Cli => None,
         };
-        let mut activated = models::state(&config, &agent_key)?;
+        let mut activated = models::state(config, &agent_key)?;
         let model_key = models::global_model_key(provider_id, model_id);
         let newly_active = !activated.active_global.contains(&model_key);
         if newly_active {
-            activated.active_global.push(model_key.clone());
+            activated.active_global.push(model_key);
         }
         activated.check_activation(provider_id)?;
         let entry_id = activated.entry_id(provider_id).to_owned();
@@ -2372,7 +2434,7 @@ impl Library {
         } else {
             None
         };
-        let mut input = ProviderInput {
+        let input = ProviderInput {
             id: entry_id.clone(),
             name: global_provider.name.clone(),
             base_url: Some(base_url.clone()),
@@ -2380,42 +2442,19 @@ impl Library {
             key_variable,
             enabled,
             model: (kept_by == ListKeptBy::Lithe).then(|| model_id.to_string()),
-            models: None,
         };
-        if kept_by == ListKeptBy::Lithe && writes_provider_models(declared) {
-            let mut listed =
-                activate::entry_models(&global_provider, &activated, &wire, None, None);
-            let old = saved
-                .as_deref()
-                .and_then(|list| list.iter().find(|provider| provider.id == entry_id))
-                .and_then(|entry| entry.models.as_deref());
-            let keep = already_active
-                .then(|| snapshot.model.as_ref().map(|model| model.id.as_str()))
-                .flatten()
-                .filter(|keep| {
-                    old.is_some_and(|ids| ids.iter().any(|id| id == keep))
-                        && global_provider.has_model(keep)
-                        && global_provider
-                            .candidate_wires_for_model(keep)
-                            .contains(&wire.as_str())
-                        && !listed.iter().any(|model| model.id == *keep)
-                });
-            if let Some(keep) = keep {
-                listed.push(global_provider.provider_model(keep));
-            }
-            if !listed.iter().any(|model| model.id == model_id) {
-                listed.push(global_provider.provider_model(model_id));
-            }
-            activate::check_capacity(
+        let expected = if kept_by == ListKeptBy::Lithe && writes_provider_models(declared) {
+            activate::saved_models(
                 &global_provider,
-                &snapshot,
                 &activated,
-                &wire,
-                &listed,
+                &snapshot,
+                &input.saved(false),
+                already_active,
                 newly_active,
-            )?;
-            input.models = Some(listed.into_iter().map(|model| model.id).collect());
-        }
+            )?
+        } else {
+            None
+        };
         let needs_update = match saved.as_deref() {
             Some(saved) => match saved.iter().find(|provider| provider.id == entry_id) {
                 Some(entry) => {
@@ -2423,7 +2462,10 @@ impl Library {
                         || entry.base_url != base_url
                         || entry.protocol != input.protocol
                         || entry.model != input.model
-                        || entry.models != input.models
+                        || (already_active
+                            && expected
+                                .as_deref()
+                                .is_some_and(|ids| !shows_models(&snapshot, ids)))
                         || key.is_some()
                 }
                 None => false,
@@ -2542,9 +2584,13 @@ impl Library {
             )?;
         }
 
-        let mut total = Applied::default();
+        changes.activated = Some(activated);
+        let mut total = Applied {
+            changed: newly_active,
+            ..Applied::default()
+        };
         for (op, change, named) in steps {
-            total.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
+            total.absorb(self.apply_step(runtime, agent, op, change, named, config, changes)?);
         }
 
         // A plugin may reach both the provider and the model with the changes
@@ -2553,7 +2599,7 @@ impl Library {
         let after = self.read_and_remember(runtime, agent, &paths)?;
         let uses_entry = match kept_by {
             ListKeptBy::Lithe => {
-                let saved = saved::load(&config, &agent_key)?;
+                let saved = changes.saved(config, &agent_key)?;
                 active_saved(&after, &saved).is_some_and(|active| active.id == entry_id)
             }
             ListKeptBy::Cli => after
@@ -2562,17 +2608,15 @@ impl Library {
                 .is_some_and(|current| current.id == entry_id),
         };
         let uses_model = after.model.as_ref().map(|model| model.id.as_str()) == Some(model_id);
-        if !(uses_entry && uses_model) {
+        if !(uses_entry
+            && uses_model
+            && expected
+                .as_deref()
+                .is_none_or(|ids| shows_models(&after, ids)))
+        {
             return Err(edit_not_applied());
         }
 
-        if newly_active {
-            let _writing = self.lock_writing();
-            let mut current = models::state(&config, &agent_key)?;
-            current.active_global.push(model_key);
-            models::store_state(&config, &agent_key, current)?;
-            total.changed = true;
-        }
         Ok((total, wire, cli_protocol, base_url))
     }
 
@@ -2587,6 +2631,22 @@ impl Library {
         op: &str,
         change: Value,
         named: Named,
+    ) -> Result<Applied, CoreError> {
+        self.provider_changes(agent, |config, changes| {
+            self.apply_step(runtime, agent, op, change, named, config, changes)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_step(
+        &self,
+        runtime: &Runtime,
+        agent: &CatalogAgent,
+        op: &str,
+        change: Value,
+        named: Named,
+        config: &Config,
+        changes: &mut Changes,
     ) -> Result<Applied, CoreError> {
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         if op == MODEL_MENU_OPERATION {
@@ -2620,12 +2680,11 @@ impl Library {
         let mut change = prepared_change(declared, op, change)?;
         let kept_by = declared.list_kept_by;
 
-        let config = self.config()?;
-        let paths = agent_paths(&config, configuration);
+        let paths = agent_paths(config, configuration);
         let agent_key = agent.record_key();
         let snapshot = self.read_and_remember(runtime, agent, &paths)?;
         let saved_before = match kept_by {
-            ListKeptBy::Lithe => Some(saved::load(&config, &agent_key)?),
+            ListKeptBy::Lithe => Some(changes.saved(config, &agent_key)?),
             ListKeptBy::Cli => None,
         };
         // The carried defaults are checked and written like values the
@@ -2654,73 +2713,146 @@ impl Library {
             replaced: replaced.clone(),
         };
         let Some(saved_before) = saved_before else {
-            let params = json!(change);
-            return self
-                .edit_providers(
+            let follow = if writes_provider_models(declared) && snapshot.separate_catalog() {
+                snapshot.catalog_follow_up(
+                    config,
+                    &agent_key,
+                    changes,
+                    switch.as_ref().unwrap_or(&change),
+                )?
+            } else {
+                None
+            };
+            if let Some(next) = &follow {
+                let op = match next {
+                    ProviderChange::SetProvider { .. } => "setProvider",
+                    _ => PROVIDER_MODELS_OPERATION,
+                };
+                if !declared.operations.iter().any(|operation| operation == op) {
+                    return Err(unsupported_operation());
+                }
+                next.check(kept_by)?;
+                next.check_against(&snapshot, kept_by, &[], false)?;
+            }
+            let mut changed = self.edit_providers(
+                runtime,
+                agent,
+                config,
+                &paths,
+                &snapshot,
+                &change,
+                json!(change),
+                None,
+                switch.as_ref(),
+                changes,
+            )?;
+            if let Some(next) = follow {
+                // Both editors read the other target at its real path. Keep
+                // the sequence bounded rather than scheduling recursively.
+                changed |= self.edit_providers(
                     runtime,
                     agent,
-                    &config,
+                    config,
                     &paths,
                     &snapshot,
-                    &change,
-                    params,
+                    &next,
+                    json!(next),
                     None,
-                    switch.as_ref(),
-                )
-                .map(applied);
+                    None,
+                    changes,
+                )?;
+                // A switch binds against the old cache. If refreshing it
+                // crosses the empty/nonempty boundary, reconcile the binding
+                // once, without replaying a combined model change.
+                if let ProviderChange::SetProviderModels { id, models } = &next {
+                    let previous = snapshot.find(id).and_then(|entry| entry.models.as_ref());
+                    if previous.is_some_and(|ids| ids.is_empty() != models.is_empty()) {
+                        let select = switch.as_ref().unwrap_or(&change);
+                        changed |= self.edit_providers(
+                            runtime,
+                            agent,
+                            config,
+                            &paths,
+                            &snapshot,
+                            select,
+                            json!(select),
+                            None,
+                            None,
+                            changes,
+                        )?;
+                    }
+                }
+                let after = self.read_and_remember(runtime, agent, &paths)?;
+                if !change.shows_in(&after, None)
+                    || !next.shows_in(&after, None)
+                    || switch
+                        .as_ref()
+                        .is_some_and(|first| !first.shows_in(&after, None))
+                {
+                    return Err(edit_not_applied());
+                }
+            }
+            return Ok(applied(changed));
         };
 
-        // Lithe keeps the list: the saved providers change first, and go
-        // back as they were when the plugin's part fails.
-        let saved_after = change.saved_after(&saved_before);
-        let mut params = change.plugin_params(&saved_before);
-        let mut in_use = false;
+        let active = active_saved(&snapshot, &saved_before);
+        let in_use = matches!(&change, ProviderChange::UpdateProvider {provider,..} if active.is_some_and(|entry|entry.id == provider.id));
         let calls_plugin = match &change {
             ProviderChange::AddProvider { key, .. } => key.is_some(),
-            ProviderChange::UpdateProvider {
-                provider,
-                key,
-                clear_key,
-                ..
-            } => {
-                in_use = active_saved(&snapshot, &saved_before)
-                    .is_some_and(|active| active.id == provider.id);
-                params["active"] = json!(in_use);
+            ProviderChange::UpdateProvider { key, clear_key, .. } => {
                 key.is_some() || *clear_key || in_use
             }
             _ => true,
         };
+        let saved_after = change.saved_after(&saved_before);
+        let selected = switch.as_ref().unwrap_or(&change);
+        let target = match selected {
+            ProviderChange::SetProvider { id } => Some(id),
+            ProviderChange::AddProvider { provider, .. }
+            | ProviderChange::UpdateProvider { provider, .. } => Some(&provider.id),
+            _ => None,
+        };
+        let projection = match saved_after.iter().find(|entry| Some(&entry.id) == target) {
+            Some(entry) if calls_plugin && writes_provider_models(declared) => {
+                let current = active.is_some_and(|old| old.id == entry.id);
+                changes
+                    .projection(config, &agent_key, &snapshot, entry, current)?
+                    .or_else(|| {
+                        // An unmanaged endpoint has no global projection. Preserve
+                        // the list reported by the CLI when editing it in place.
+                        if in_use {
+                            current_provider(&snapshot)?.models.clone()
+                        } else {
+                            None
+                        }
+                    })
+            }
+            _ => None,
+        };
         let listed = saved_after != saved_before;
-        if listed {
-            let _writing = self.lock_writing();
-            saved::store(&config, &agent_key, saved_after.clone())?;
-        }
-        let edited = if calls_plugin {
-            self.edit_providers(
+        let kept = Some(Kept {
+            saved: &saved_after,
+            in_use,
+            models: projection.as_deref(),
+        });
+        let params = change.plugin_params(kept, &snapshot);
+        let edited = calls_plugin
+            && self.edit_providers(
                 runtime,
                 agent,
-                &config,
+                config,
                 &paths,
                 &snapshot,
                 &change,
                 params,
-                Some(Kept {
-                    saved: &saved_after,
-                    in_use,
-                }),
+                kept,
                 switch.as_ref(),
-            )
-        } else {
-            Ok(false)
-        };
-        if edited.is_err() && listed {
-            let _writing = self.lock_writing();
-            // The plugin's refusal is what the user needs to see; a list
-            // that cannot be put back reads as it was written.
-            // log-exempt: Same failure already recorded: this put-back follows the plugin edit failure returned below, which `apply` logs as agent.providers.change_failed and the request trace records; a list it cannot put back keeps the provider the user just saved, shown as saved.
-            let _ = saved::store(&config, &agent_key, saved_before);
+                changes,
+            )?;
+        if listed {
+            changes.saved = Some(saved_after);
         }
-        edited.map(|changed| applied(changed || listed))
+        Ok(applied(edited || listed))
     }
 
     /// Hands `change` (as `params`, which may carry more than the change)
@@ -2741,6 +2873,7 @@ impl Library {
         params: Value,
         kept: Option<Kept<'_>>,
         switch: Option<&ProviderChange>,
+        changes: &mut Changes,
     ) -> Result<bool, CoreError> {
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         let edit = declared.edit.as_deref().ok_or_else(not_declared)?;
@@ -2809,7 +2942,7 @@ impl Library {
             let Some(switch) = switch else {
                 return edit_one(staging, exists, &params);
             };
-            let first = switch.plugin_params(kept.map_or(&[], |kept| kept.saved));
+            let first = switch.plugin_params(kept, snapshot);
             // A plugin cannot smuggle an unreported edit into the other
             // operation's commit, even when one half is already in use.
             let mut changed = false;
@@ -2842,7 +2975,7 @@ impl Library {
         // The same ID a library change uses for this file, so the file keeps
         // one baseline whichever kind of change came first.
         let backup_id = paths.backup_id(&target_path, &target_id);
-        self.edit_staged(
+        let written = self.edit_staged_tracked(
             config,
             &target_path,
             super::StagedBackup {
@@ -2852,8 +2985,13 @@ impl Library {
             },
             edit_file,
             shows_change,
-        )
-        .map(|written| written.is_some())
+        )?;
+        if let Some(file) = written {
+            changes.files.push(file);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 

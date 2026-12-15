@@ -672,7 +672,7 @@
               "$ref": "#/$defs/pluginFunctionID"
             },
             "operations": {
-              "description": "The changes edit makes; Core refuses any other with agentProviders.unsupportedOperation. setModelMenu means the plugin writes the listed models Lithe shows into the CLI's own model menu, and setProviderModels that it writes the global models activated for the agent into the CLI's entry of their provider (with addProvider and listKeptBy cli); the host never sends either.",
+              "description": "The changes edit makes; Core refuses any other with agentProviders.unsupportedOperation. setModelMenu means the plugin writes the listed models Lithe shows into the CLI's own model menu, and setProviderModels requires addProvider with either listKeptBy value. For cli, edit writes model objects to targets.modelCatalog (default targets.providers); for lithe, provider.models carries projected IDs on provider edits and switches instead. The host never sends either operation.",
               "type": "array",
               "minItems": 1,
               "uniqueItems": true,

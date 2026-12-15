@@ -30,12 +30,21 @@ pub(super) struct SavedProvider {
     pub protocol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The models activated for this provider in the agent's switch list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub models: Option<Vec<String>>,
+    /// Accept the obsolete cache on disk but never use or persist it.
+    #[serde(
+        default,
+        rename = "models",
+        skip_serializing,
+        deserialize_with = "discard_models"
+    )]
+    pub legacy_models: (),
     /// Whether the plugin keeps a key for the provider.
     #[serde(default)]
     pub key_set: bool,
+}
+
+fn discard_models<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(decoder).map(|_| ())
 }
 
 /// The whole file.

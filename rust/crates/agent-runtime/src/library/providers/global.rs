@@ -377,6 +377,11 @@ fn invalid_list() -> CoreError {
     )
 }
 
+/// Read the global definitions once when projecting several saved entries.
+pub(super) fn providers(config: &Config) -> Result<Vec<ListedProvider>, CoreError> {
+    Ok(read_list(config)?.providers)
+}
+
 pub(super) fn find_provider(config: &Config, id: &str) -> Result<ListedProvider, CoreError> {
     let file = read_list(config)?;
     file.providers
