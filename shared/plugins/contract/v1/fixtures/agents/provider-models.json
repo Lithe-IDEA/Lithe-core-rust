@@ -1,0 +1,32 @@
+{
+  "description": "API-45 provider edit sequences. Operations and listKeptBy are manifest fields; targets and models are read fragments. Each edit pairs the staged file ID with the plugin-only change.",
+  "cli": {
+    "listKeptBy": "cli",
+    "operations": ["addProvider", "setProviderModels", "setProvider", "setModel"],
+    "targets": { "providers": "main", "provider": "main", "model": "main", "modelCatalog": "catalog" },
+    "bindSelected": [
+      { "file": "catalog", "change": { "op": "setProviderModels", "id": "relay", "models": [{ "id": "a", "name": "A", "contextWindow": 128000 }] } },
+      { "file": "main", "change": { "op": "setProvider", "id": "relay" } }
+    ],
+    "switchToCached": [
+      { "file": "main", "change": { "op": "setProvider", "id": "other" } },
+      { "file": "catalog", "change": { "op": "setProviderModels", "id": "other", "models": [{ "id": "b" }] } }
+    ],
+    "providersAfterSwitch": [{ "id": "relay", "models": ["a"] }, { "id": "other", "models": ["b"] }],
+    "invalidTarget": { "modelCatalog": "undeclared", "code": "agentProviders.invalidSnapshot" }
+  },
+  "lithe": {
+    "listKeptBy": "lithe",
+    "operations": ["addProvider", "updateProvider", "setProvider", "setProviderModels"],
+    "targets": { "providers": "main", "provider": "main" },
+    "saved": { "id": "relay", "name": "Relay", "baseUrl": "https://relay.example/v1", "model": "a" },
+    "inactive": { "activeGlobalModels": ["relay/a"], "models": ["a"], "edits": [] },
+    "switch": { "file": "main", "change": { "op": "setProvider", "id": "relay", "provider": { "id": "relay", "name": "Relay", "baseUrl": "https://relay.example/v1", "model": "a", "models": ["a"] } } },
+    "activateWithLiveModel": {
+      "liveModel": "b",
+      "activeGlobalModels": ["relay/a", "relay/b"],
+      "edit": { "file": "main", "change": { "op": "updateProvider", "active": true, "provider": { "id": "relay", "name": "Relay", "baseUrl": "https://relay.example/v1", "model": "b", "models": ["a", "b"] } } },
+      "mismatch": { "models": ["a"], "code": "agentProviders.editNotApplied" }
+    }
+  }
+}

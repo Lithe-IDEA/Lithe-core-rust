@@ -2873,6 +2873,19 @@ impl Library {
         edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
         shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
     ) -> Result<Option<String>, CoreError> {
+        self.edit_staged_tracked(config, target, backup, edit, shows_change)
+            .map(|written| written.map(|file| file.digest))
+    }
+
+    /// Keep the preimage and backup receipt until a multi-file edit finishes.
+    fn edit_staged_tracked(
+        &self,
+        config: &Config,
+        target: &Path,
+        backup: StagedBackup<'_>,
+        edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
+        shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
+    ) -> Result<Option<StagedWrite>, CoreError> {
         let real = real_file(target)?;
         let original = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).map_err(read_failure)?;
         let staging = self.stage(config, &real, original.as_deref())?;
@@ -2914,7 +2927,13 @@ impl Library {
                 backups::undo(taken);
                 return Err(error);
             }
-            Ok(Some(digest(&edited)))
+            Ok(Some(StagedWrite {
+                path: real,
+                original,
+                digest: digest(&edited),
+                backup: taken,
+                id: backup.file.to_owned(),
+            }))
         })();
         remove_leftover(&staging, Leftover::Staging);
         outcome
@@ -3070,6 +3089,15 @@ fn library_hook<'a>(
         .iter()
         .find(|hook| hook.id == id)
         .ok_or_else(unknown_item)
+}
+
+/// A checked write that a later step in the same command may need to reverse.
+struct StagedWrite {
+    id: String,
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+    digest: String,
+    backup: backups::Taken,
 }
 
 /// What [`Library::edit_staged`] backs a file up as before replacing it.

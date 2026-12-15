@@ -34,7 +34,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/run/` | Run sessions and console links: `tool-reference-launch` names its runtimes by tool-definition ID and declares output link matchers; `run-start.json` holds what `run.decodeStart` returns for each case, including the rejections, and `output-link-matchers.json` the golden matches and resolutions |
 | `fixtures/vcs/` | A version control provider |
 | `fixtures/keymap-import/` | Two independent shortcut import providers sharing one packaged backend |
-| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
+| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `provider-models.json` gives separate catalog and Lithe-kept edit sequences; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
 | `fixtures/project-generators/` | Project generators: template files (`templates/`), a scaffolding command, and an archive download; `project-generator-tool-field.plugin.json` with `templates/tool-field/` picks tool installations with `tool` fields; `project-plans.json` holds golden `project.*` form evaluations, generation plans, and name checks, and a case's optional `manifest` names the fixture it runs against (`project-generator.plugin.json` by default) |
 | `fixtures/toolchains/` | Production-shape fixtures for tool definitions and a packaged toolchain provider; they require `toolDefinitions` and `toolchainProviders`, which a host advertises only when it implements them |
 | `fixtures/package-trust/` | `publisher-bundled.plugin.json` and `signature-vectors.json`: public cross-platform vectors for the package publisher signature: the RFC 8032 test key, a fixed package with non-ASCII file names, its canonical payload, RFC 8032 deterministic signature, and content digest. Both platforms must build the same canonical payload and digest and accept the recorded signature; signers that add randomness, such as CryptoKit, check the signature by verification instead of byte comparison |
@@ -5268,7 +5268,7 @@ and keeps no name or icon of its own for any agent.
 | `mcpServers` | `{transports?, fields?}`: what the CLI's MCP servers can hold, as `read` reports them and `edit` writes them (see [MCP servers](#mcp-servers)). Needs `read`. `transports` lists the transports the CLI connects with, each of `stdio`, `http` and `sse` at most once and at least one; absent is all three. `fields` lists the server fields the CLI keeps beyond name, transport, command, arguments and URL, each at most once: `environment`, `headers`, `enabled`, `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Added within `agents` 0. |
 | `hooks` | `{events}`: what the CLI calls each portable hook event it runs and each matcher that narrows it (see [Hooks](#hooks)). Needs `read`. `events` maps at least one portable event to `{event, matchers?}`. `event` is the CLI's name for it, 1–64 ASCII letters, digits and `_`, a different one for each portable event. `matchers` maps matchers the portable event takes to the CLI's matcher for each, 1–256 characters without leading or trailing whitespace or control characters, a different one for each. A portable event or matcher left out is one the CLI does not run or cannot narrow to. Added within `agents` 0. |
 | `subagents`, `commands`, `rules` | `{roots, extension, fields?}`: the directory of the CLI's user subagents, slash commands or rules, one file per document in the CLI's own format (see [Subagents, commands and rules](#subagents-commands-and-rules)). Needs `read`. `extension` is what every document file's name ends with after a `.`, without that `.`: 1–32 bytes of lowercase ASCII letters and digits in parts joined by single dots, such as `md`, `toml` or `agent.md`. `fields` lists the fields of the category the CLI keeps, each at most once: for `subagents` `model`, `effort`, `tools`, `skills` and `mcpServers`; for `commands` `argumentHint` and `model`; for `rules` `paths`. Absent is none. Added within `agents` 0. |
-| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProviderModels`, `setProvider` and `setProfile`; `setProviderModels` needs `addProvider` and `listKeptBy: "cli"` (added within `agents` 0). `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
+| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProviderModels`, `setProvider` and `setProfile`; `setProviderModels` needs `addProvider` with either `listKeptBy` value (added within `agents` 0). `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
 
 - A configuration declares at least one of `instructions`, `skills`,
   `files`, `subagents`, `commands` and `rules`. A function ID is
@@ -6610,7 +6610,7 @@ Core commits only after a re-read confirms both values.
 change (see [Listed models](#listed-models)); `apply` refuses it as
 `agentProviders.invalidChange`. So is `setProviderModels`
 (`{op: "setProviderModels", id, models}`), which Core makes when the user
-activates global models for the agent (see
+activates global models or switches providers with a separate catalog (see
 [Global models](#global-models)).
 
 `provider` in a change is `{id, name, baseUrl?, protocol?, keyVariable?,
@@ -6820,16 +6820,15 @@ ID.
   refuses another saved provider's `baseUrl`
   (`agentProviders.endpointExists`), and `removeProvider` refuses the
   provider in use (`agentProviders.activeProvider`); switch first.
-- Core saves the list first and then calls the plugin's `edit`: `addProvider`
+- Core stages the list and calls the plugin's `edit` for `addProvider`
   with a `key`, `updateProvider` with a `key`, `clearKey` or of the provider
-  in use, `removeProvider`, and `setProvider`. When the call or its check
-  fails, Core puts the list back as it was, so a list never names a key the
-  plugin did not store. A change with nothing for the plugin changes only
+  in use, `removeProvider`, and `setProvider`. Core commits the list only after
+  the command and its read-back checks succeed. A change with nothing for the plugin changes only
   the list, and `apply` answers `changed: true`.
 - `edit`'s `change` then carries more than the host gave: `updateProvider`
   has `active`, whether the provider is in use (the plugin then writes it
   into the configuration too); `setProvider` of a saved provider has
-  `provider: {id, name, baseUrl, protocol?, model?}`, which the plugin
+  `provider: {id, name, baseUrl, protocol?, model?, models?}`, which the plugin
   writes with the key it keeps, or without a key when it keeps none (then
   `read` says `keySet: false`; this is not an error). `setProvider` of a
   built-in provider has no `provider`: the plugin removes the endpoint and
@@ -6964,12 +6963,41 @@ model switch offers them too. Core reads the agent and:
   must report exactly those IDs as the entry's `models`
   (`agentProviders.editNotApplied`).
 
-A model pinned to another protocol stays activated in Lithe only.
-Deactivating every model of the provider writes an empty `models` and
-keeps the entry, which the user may have changed. When a change of the
-entry fails, Core puts the activated models back and answers the
-refusal. Elsewhere, and for a plugin without `setProviderModels`, the
-activation is Lithe's alone and the CLI's configuration stays as it is.
+A model pinned to another protocol stays activated in Lithe only. Clearing
+activation keeps the entry and writes an empty list unless retaining the
+listed current model. Without `setProviderModels`, activation is local to Lithe.
+
+**Separate CLI catalog.** A CLI-kept list may use `targets.modelCatalog`
+for `setProviderModels` instead of `targets.providers`. When explicitly
+set and different from `targets.provider`, each edit still changes only its
+own staged file. After writing a nonempty list for the selected provider,
+Core repeats `setProvider` to bind the catalog. After switching to a custom
+entry with listed models (including a combined provider/model switch),
+Core calls `setProviderModels` to refresh the selected view. Preserve other
+entries' caches. A plain switch rebuilds stale lists from matching activations
+when possible; unmanaged lists keep their IDs. Follow-ups do not recurse.
+Both operations must be declared or Core refuses the required follow-up
+with `agentProviders.unsupportedOperation`.
+
+**Lithe-kept list.** With `listKeptBy: "lithe"`, declaring `setProviderModels`
+opts into a projection, not a separate edit operation. For a matching saved
+global entry Core derives `models` from activations for its wire on read
+(inactive entries) and switch. It ignores legacy lists in `saved-providers.json`
+and drops them on rewrite. Only plugin-bound changes may carry
+`provider.models` (up to 512 IDs, not model objects); omission leaves the
+list alone, `[]` clears it. Inactive activation does not edit the CLI.
+When the active list differs, Core sends `updateProvider` with `active: true`,
+preserving the live model rather than replaying a saved default. A listed
+current model still available on that wire can remain without reactivation.
+On switch or active update, report the exact ID set on the current provider
+in `read`, or Core refuses with `agentProviders.editNotApplied`.
+
+Core commits saved definitions and activation last. On failure it attempts
+to reverse this command's file writes and backup records in reverse order;
+it does not overwrite an intervening edit (`agentLibrary.fileChanged`).
+This does not undo external plugin side effects. Older Core versions may
+reject `targets.modelCatalog` as `agentProviders.invalidSnapshot` or refuse
+this Lithe declaration; omit these opt-ins when targeting those hosts.
 
 `agentProviders.useGlobalModel {agent, providerId, modelId, key?}`, only
 for a request whose origin is the user, has the agent use one model of an
@@ -7186,9 +7214,10 @@ configuration `read`, and answers within 10 seconds exactly:
   shows now, each once. A plugin that declares `setModelMenu` reports it,
   every listed model when the CLI's configuration keeps no menu of its
   own;
-- `targets`: `{providers?, model?, provider?, profile?, modelMenu?}`, the
+- `targets`: `{providers?, model?, provider?, profile?, modelMenu?, settings?, modelCatalog?}`, the
   declared file `id` each kind of change goes to: `setModel`, `setEffort`
-  and `setSpeed` go to `model`.
+  and `setSpeed` go to `model`; `setProviderModels` goes to `modelCatalog`
+  if present, otherwise `providers`.
 
 A `source` is `{layer, file?, path?, variable?, profile?}`: `layer` is
 `user`, `profile`, `default` or `environment`; `file` is a declared file's
@@ -7245,7 +7274,7 @@ a key in its answer, an error message or a log. `setModel` writes the
 `effort` and `speed` it carries with the model; `setModelMenu` makes the
 CLI's own model menu show exactly `models`, which the plugin may write as
 the CLI's allow list, as a list of hidden models, or by removing the CLI's
-restriction when `models` holds every listed model. `setProviderModels`
+restriction when `models` holds every listed model. With CLI-kept entries, `setProviderModels`
 makes the provider `id` list exactly `models`, in the CLI's own field for
 a provider's models, with the `name` and `contextWindow` each gives, and
 keeps everything else of the entry; `addProvider` and `updateProvider`
