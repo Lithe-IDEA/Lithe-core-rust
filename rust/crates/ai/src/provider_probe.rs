@@ -6,7 +6,7 @@
 //! closed set, the HTTP status, the server's own error code and the models listed: nothing
 //! of the server's text, which may quote a key, comes back.
 
-use crate::provider_request::{endpoint_url, EndpointError, WireProtocol};
+use crate::provider_request::{endpoint_url, ChatTokenField, EndpointError, WireProtocol};
 use crate::{AiError, AiErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -79,6 +79,11 @@ enum Probe {
 // ---------------------------------------------------------------------------
 // Planning.
 
+/// Keep the original probe body for hosts that do not select a limit field.
+fn default_chat_token_field() -> ChatTokenField {
+    ChatTokenField::MaxTokens
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanRequest {
@@ -93,6 +98,10 @@ struct PlanRequest {
     page_token: Option<String>,
     #[serde(default)]
     allows_insecure_http: bool,
+    /// The limit field the host's Chat Completions server reads, when the probe tests
+    /// a model with that protocol; the other protocols encode their own limit.
+    #[serde(default = "default_chat_token_field")]
+    chat_token_limit_field: ChatTokenField,
 }
 
 /// Validates the endpoint, then removes a protocol path the user pasted with the address,
@@ -156,17 +165,23 @@ fn list_url(
     Ok(url)
 }
 
-fn test_body(protocol: WireProtocol, model: &str) -> Value {
+fn test_body(protocol: WireProtocol, model: &str, chat_token_field: ChatTokenField) -> Value {
     let prompt = "Reply with OK.";
     match protocol {
         WireProtocol::Responses => json!({
             "model": model, "input": prompt,
             "max_output_tokens": TEST_OUTPUT_TOKENS, "store": false
         }),
-        WireProtocol::ChatCompletions => json!({
-            "model": model, "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": TEST_OUTPUT_TOKENS
-        }),
+        WireProtocol::ChatCompletions => {
+            // Both fields carry the same budget; which one a server reads is the host's
+            // knowledge of that provider, so it names the field here.
+            let mut body = json!({
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}]
+            });
+            body[chat_token_field.field_name()] = json!(TEST_OUTPUT_TOKENS);
+            body
+        }
         WireProtocol::AnthropicMessages => json!({
             "model": model, "messages": [{"role": "user", "content": prompt}],
             "max_tokens": TEST_OUTPUT_TOKENS
@@ -195,6 +210,7 @@ fn plan(
     model: Option<&str>,
     page_token: Option<&str>,
     allows_insecure_http: bool,
+    chat_token_field: ChatTokenField,
 ) -> Result<Value, AiError> {
     if page_token.is_some_and(|token| {
         token.is_empty()
@@ -237,7 +253,7 @@ fn plan(
             json!({
                 "method": "POST",
                 "url": url.to_string(),
-                "body": test_body(protocol, model),
+                "body": test_body(protocol, model, chat_token_field),
                 "maximumResponseBytes": TEST_RESPONSE_BYTES,
             })
         }
@@ -259,6 +275,7 @@ pub(crate) fn plan_command(payload: Value) -> Result<Value, AiError> {
         request.model.as_deref(),
         request.page_token.as_deref(),
         request.allows_insecure_http,
+        request.chat_token_limit_field,
     )
 }
 
@@ -281,6 +298,10 @@ struct DetectRequest {
     model: Option<String>,
     #[serde(default)]
     allows_insecure_http: bool,
+    /// The Chat Completions limit field the host's provider reads; the candidate that
+    /// tests `chatCompletions` sends it, as `ai.providerProbe.plan` does.
+    #[serde(default = "default_chat_token_field")]
+    chat_token_limit_field: ChatTokenField,
 }
 
 /// `ai.providerProbe.detect`: one request per protocol, in the order detection prefers.
@@ -327,6 +348,7 @@ pub(crate) fn detect_command(payload: Value) -> Result<Value, AiError> {
             model,
             None,
             request.allows_insecure_http,
+            request.chat_token_limit_field,
         )?;
         candidate["baseUrl"] = json!(normalized.as_str().trim_end_matches('/'));
         candidates.push(candidate);
@@ -468,7 +490,11 @@ fn listed_models(
             (body.get("data")?.as_array()?, None)
         }
         WireProtocol::AnthropicMessages => {
-            let next = (body.get("has_more").and_then(Value::as_bool) == Some(true))
+            // Anthropic pages every list answer and types every entry; a bare `data`
+            // array is also what an OpenAI-compatible gateway returns for the same
+            // request, so it is not on its own evidence of this protocol.
+            let has_more = body.get("has_more").and_then(Value::as_bool)?;
+            let next = has_more
                 .then(|| bounded_text(body.get("last_id"), MAX_PAGE_TOKEN_BYTES))
                 .flatten();
             (body.get("data")?.as_array()?, next)
@@ -480,7 +506,15 @@ fn listed_models(
     };
     let mut seen = BTreeSet::new();
     let mut models = Vec::new();
+    let mut has_type_evidence = items.is_empty() || protocol != WireProtocol::AnthropicMessages;
     for item in items {
+        if protocol == WireProtocol::AnthropicMessages
+            && item.get("type").and_then(Value::as_str) != Some("model")
+        {
+            // An answer that does not type its entries is not Anthropic's model list.
+            continue;
+        }
+        has_type_evidence = true;
         let model = match protocol {
             WireProtocol::GeminiGenerateContent => {
                 let generates = item
@@ -524,7 +558,7 @@ fn listed_models(
             break;
         }
     }
-    Some((models, next))
+    has_type_evidence.then_some((models, next))
 }
 
 /// Whether a `2xx` test answer is what the protocol answers: a completion, even one cut

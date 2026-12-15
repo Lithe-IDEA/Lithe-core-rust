@@ -93,7 +93,7 @@ mod servers;
 mod skills;
 
 #[cfg(test)]
-pub(crate) use providers::is_endpoint_for_test;
+pub(crate) use providers::{icon_file_name_for_test, is_endpoint_for_test};
 
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;

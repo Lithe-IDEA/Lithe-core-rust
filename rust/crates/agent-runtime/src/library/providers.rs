@@ -46,6 +46,8 @@ mod presets;
 mod probe;
 mod settings;
 
+#[cfg(test)]
+pub(crate) use global::icon_file_name_for_test;
 pub(super) use models::{Catalogs, ModelGroup, MAX_HIDDEN};
 
 use headers::HeaderInput;
@@ -465,6 +467,15 @@ fn is_endpoint(url: &str) -> bool {
         |v6| v6.split(']').next().unwrap_or_default(),
     );
     !authority.contains('@') && !host.is_empty()
+}
+
+/// An endpoint of Lithe's global provider list: every rule of [`is_endpoint`],
+/// which the stored addresses of agent plugins also follow, and the URL syntax
+/// `ai.providerProbe.plan` parses. A port or host the probe cannot parse is
+/// refused here, so a saved provider is never one its own probe calls invalid.
+/// Whether plain HTTP may carry a request stays the probe request's decision.
+fn is_probe_endpoint(url: &str) -> bool {
+    is_endpoint(url) && url::Url::parse(url).is_ok_and(|parsed| parsed.host_str().is_some())
 }
 
 fn check_names(names: &[String], field: &str, valid: fn(&str) -> bool) -> Check {

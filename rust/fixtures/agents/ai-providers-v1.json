@@ -134,6 +134,85 @@
         "models": [{ "id": "gpt-5", "contextWindow": 0 }]
       },
       "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "endpointWithNonNumericPort",
+      "provider": { "id": "bad-port", "name": "Bad Port", "baseUrl": "https://relay.example.com:844x/v1", "protocol": "responses" },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "endpointWithOutOfRangePort",
+      "provider": { "id": "huge-port", "name": "Huge Port", "baseUrl": "https://relay.example.com:99999/v1", "protocol": "responses" },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "secondaryEndpointWithNonNumericPort",
+      "provider": {
+        "id": "bad-extra-port",
+        "name": "Bad Extra Port",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "endpoints": [{ "protocol": "chatCompletions", "baseUrl": "https://chat.example.com:844x/v1" }]
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
+      "case": "unknownFieldNextToTheDerivedIconPath",
+      "provider": {
+        "id": "extra-field",
+        "name": "Extra Field",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "iconPath": "/abs/path/to/ai-provider-icons/extra-field-0000000000000000.png",
+        "note": "a field a provider does not store"
+      },
+      "details": "aiProviders.invalidPayload"
+    }
+  ],
+  "iconFiles": [
+    {
+      "case": "readablePrefixThenTheDigestOfTheId",
+      "id": "my-relay",
+      "format": "png",
+      "fileName": "my-relay-d50fa20968cd71f8.png"
+    },
+    {
+      "case": "eachFormatKeepsItsOwnExtension",
+      "id": "my-relay",
+      "format": "jpeg",
+      "fileName": "my-relay-d50fa20968cd71f8.jpg"
+    },
+    {
+      "case": "idsThatDifferOnlyInCaseNeverShareAFile",
+      "id": "MY-RELAY",
+      "format": "png",
+      "fileName": "my-relay-3d11f34a9b9eac1e.png"
+    },
+    {
+      "case": "aDotInTheIdBecomesAHyphenInThePrefix",
+      "id": "my.relay",
+      "format": "webp",
+      "fileName": "my-relay-eb2f568dd0e33926.webp"
+    },
+    {
+      "case": "anOverlongIdKeepsOnlyItsPrefix",
+      "id": "abcdefghijklmnopqrstuvwxyz0123456789",
+      "format": "gif",
+      "fileName": "abcdefghijklmnopqrstuvwxyz012345-011fc2994e39d251.gif"
+    }
+  ],
+  "listedRoundTrip": [
+    {
+      "case": "aListedRowGoesBackIntoASave",
+      "provider": {
+        "id": "round-trip",
+        "name": "Round Trip",
+        "baseUrl": "https://round.example.com/v1",
+        "protocol": "responses"
+      },
+      "iconFormat": "png",
+      "iconFileName": "round-trip-dc81959e0da05f99.png",
+      "renamed": { "name": "Round Trip Renamed" }
     }
   ]
 }

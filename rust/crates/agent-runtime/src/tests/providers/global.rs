@@ -1,6 +1,7 @@
 //! Lithe's global model provider list (`aiProviders.*`).
 
 use super::*;
+use crate::library::icon_file_name_for_test;
 use base64::Engine as _;
 use lithe_diagnostics::core_events::capture;
 use lithe_request_context::{trace, Source};
@@ -224,14 +225,20 @@ fn global_providers_rename_reorder_remove_and_icons_stay_consistent() {
     assert!(!new_icon.exists());
 
     // Clearing icon via setIcon with omitted data works, and remove deletes its icon file.
-    harness.run(
+    let with_beta_icon = harness.run(
         "aiProviders.setIcon",
         json!({ "id": "beta", "data": base64::engine::general_purpose::STANDARD.encode(PNG_HEADER) }),
     );
-    let beta_icon = harness
-        .dir
-        .path()
-        .join("library/ai-provider-icons/beta.png");
+    let beta_icon = PathBuf::from(
+        with_beta_icon["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "beta")
+            .unwrap()["iconPath"]
+            .as_str()
+            .unwrap(),
+    );
     assert!(beta_icon.is_file());
     let after_remove = harness.run("aiProviders.remove", json!({ "id": "beta" }));
     assert!(!beta_icon.exists());
@@ -248,6 +255,382 @@ fn global_providers_rename_reorder_remove_and_icons_stay_consistent() {
     );
     let cleared = harness.run("aiProviders.setIcon", json!({ "id": "gamma" }));
     assert!(cleared["providers"][0].get("icon").is_none());
+}
+
+/// Icon files are named after a readable prefix of the provider ID plus a digest of
+/// the ID, so two IDs or two formats never share one file on a case-insensitive
+/// volume, and every `aiProviders.*` command asks for the same file.
+#[test]
+fn global_provider_icons_keep_ids_that_differ_only_in_case_apart() {
+    let fixture = fixture();
+    for case in fixture["iconFiles"].as_array().unwrap() {
+        assert_eq!(
+            icon_file_name_for_test(
+                case["id"].as_str().unwrap(),
+                case["format"].as_str().unwrap()
+            )
+            .as_deref(),
+            case["fileName"].as_str(),
+            "{}",
+            case["case"]
+        );
+    }
+    assert_ne!(
+        icon_file_name_for_test("Alpha", "png"),
+        icon_file_name_for_test("alpha", "png"),
+        "IDs that differ only in case are stored apart"
+    );
+
+    let harness = global_harness("ai providers icon names");
+    let alpha = |id: &str, icon: bool| {
+        let mut provider = json!({
+            "id": id,
+            "name": "Alpha",
+            "baseUrl": "https://alpha.example.com/v1",
+            "protocol": "responses"
+        });
+        if icon {
+            provider["icon"] = json!({ "kind": "file", "format": "png" });
+        }
+        provider
+    };
+    harness.run(
+        "aiProviders.save",
+        json!({ "provider": alpha("Alpha", false) }),
+    );
+    let png = base64::engine::general_purpose::STANDARD.encode(PNG_HEADER);
+    let with_icon = harness.run("aiProviders.setIcon", json!({ "id": "Alpha", "data": png }));
+    let before = PathBuf::from(with_icon["providers"][0]["iconPath"].as_str().unwrap());
+    assert_eq!(
+        before.file_name().unwrap().to_str().unwrap(),
+        icon_file_name_for_test("Alpha", "png").unwrap()
+    );
+
+    // Renaming to the same ID in another case moves the icon to the new ID's file.
+    let renamed = harness.run(
+        "aiProviders.save",
+        json!({ "provider": alpha("alpha", true), "previousId": "Alpha" }),
+    );
+    let after = PathBuf::from(renamed["providers"][0]["iconPath"].as_str().unwrap());
+    assert_eq!(
+        after.file_name().unwrap().to_str().unwrap(),
+        icon_file_name_for_test("alpha", "png").unwrap()
+    );
+    assert!(!before.exists(), "the icon is no longer under the old ID");
+    assert_eq!(fs::read(&after).unwrap(), PNG_HEADER);
+
+    // The other case of the same ID is another provider with an icon of its own.
+    harness.run(
+        "aiProviders.save",
+        json!({ "provider": alpha("ALPHA", false) }),
+    );
+    let jpeg = base64::engine::general_purpose::STANDARD.encode(JPEG_HEADER);
+    let other = harness.run(
+        "aiProviders.setIcon",
+        json!({ "id": "ALPHA", "data": jpeg }),
+    );
+    let other_icon = PathBuf::from(
+        other["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "ALPHA")
+            .unwrap()["iconPath"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_ne!(other_icon, after);
+    assert_eq!(
+        fs::read(&after).unwrap(),
+        PNG_HEADER,
+        "the icon of the other case is untouched"
+    );
+
+    // Removing one of them removes only its own icon.
+    let remaining = harness.run("aiProviders.remove", json!({ "id": "alpha" }));
+    assert!(!after.exists());
+    assert!(other_icon.is_file());
+    assert_eq!(remaining["providers"][0]["id"], "ALPHA");
+    assert_eq!(
+        PathBuf::from(remaining["providers"][0]["iconPath"].as_str().unwrap()),
+        other_icon
+    );
+}
+
+/// A row `aiProviders.list` returned, `iconPath` included, goes back into
+/// `aiProviders.save` as it came; the path is derived, never read from a request.
+#[test]
+fn global_providers_save_the_row_the_list_returned() {
+    let fixture = fixture();
+    let harness = global_harness("ai providers listed round trip");
+    for case in fixture["listedRoundTrip"].as_array().unwrap() {
+        let provider = case["provider"].clone();
+        let id = provider["id"].as_str().unwrap().to_owned();
+        let icon_format = case["iconFormat"].as_str().unwrap();
+        let bytes = match icon_format {
+            "png" => PNG_HEADER,
+            other => panic!("the fixture names an icon format this test has no bytes for: {other}"),
+        };
+        harness.run("aiProviders.save", json!({ "provider": provider }));
+        harness.run(
+            "aiProviders.setIcon",
+            json!({
+                "id": id,
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes)
+            }),
+        );
+        let listed = harness.run("aiProviders.list", json!({}));
+        let row = |answer: &Value| {
+            answer["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id.as_str())
+                .unwrap()
+                .clone()
+        };
+        let mut listed_row = row(&listed);
+        let icon_path = PathBuf::from(listed_row["iconPath"].as_str().unwrap());
+        assert_eq!(
+            icon_path.file_name().unwrap().to_str().unwrap(),
+            case["iconFileName"].as_str().unwrap(),
+            "{}",
+            case["case"]
+        );
+        assert!(icon_path.is_file(), "{}", case["case"]);
+
+        // Change the name only, and send the row back whole.
+        listed_row["name"] = case["renamed"]["name"].clone();
+        let saved = harness.run(
+            "aiProviders.save",
+            json!({ "provider": listed_row, "previousId": id }),
+        );
+        let saved_row = row(&saved);
+        assert_eq!(
+            saved_row["name"], case["renamed"]["name"],
+            "{}",
+            case["case"]
+        );
+        assert_eq!(
+            saved_row["icon"],
+            json!({ "kind": "file", "format": icon_format })
+        );
+        assert_eq!(
+            PathBuf::from(saved_row["iconPath"].as_str().unwrap()),
+            icon_path
+        );
+        assert_eq!(fs::read(&icon_path).unwrap(), bytes, "{}", case["case"]);
+
+        // `iconPath` is derived on the way out, so the stored list never holds it.
+        let stored =
+            fs::read_to_string(harness.dir.path().join("library/ai-providers.json")).unwrap();
+        assert!(!stored.contains("iconPath"), "{}", case["case"]);
+    }
+
+    // A path a client sends is never a way to a file: a new provider that names one
+    // gets no icon, whichever file it names.
+    let outside = harness.dir.path().join("outside.png");
+    fs::write(&outside, PNG_HEADER).unwrap();
+    let spoofed = json!({
+        "id": "spoofed",
+        "name": "Spoofed",
+        "baseUrl": "https://spoofed.example.com/v1",
+        "protocol": "responses",
+        "iconPath": path_text(&outside)
+    });
+    let saved = harness.run("aiProviders.save", json!({ "provider": spoofed }));
+    let spoofed_row = saved["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "spoofed")
+        .unwrap();
+    assert!(spoofed_row.get("icon").is_none());
+    assert!(spoofed_row.get("iconPath").is_none());
+}
+
+#[test]
+fn legacy_addresses_can_be_repaired_or_removed() {
+    let h = global_harness("legacy endpoints");
+    let valid = fixture()["validProviders"][0].clone();
+    h.run("aiProviders.save", json!({"provider": valid}));
+    let path = h.dir.path().join("library/ai-providers.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for field in ["/providers/0/baseUrl", "/providers/0/endpoints/0/baseUrl"] {
+        *file.pointer_mut(field).unwrap() = json!("https://relay.example.com:844x/v1");
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let listed = h.run("aiProviders.list", json!({}));
+        assert_eq!(listed.pointer(field), file.pointer(field));
+        assert_eq!(
+            h.refused(
+                "aiProviders.save",
+                json!({"provider": listed["providers"][0]})
+            ),
+            "aiProviders.invalidProvider"
+        );
+        h.run("aiProviders.save", json!({"provider": valid}));
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        h.run("aiProviders.remove", json!({"id":"my-relay"}));
+        *file.pointer_mut(field).unwrap() = json!("https://relay.example.com/v1");
+    }
+}
+
+#[test]
+fn legacy_icon_survives_failed_rename_and_follows_successful_rename() {
+    let h = global_harness("legacy icon");
+    h.run(
+        "aiProviders.save",
+        json!({"provider":fixture()["validProviders"][0]}),
+    );
+    let list = h.run("aiProviders.setIcon", json!({"id":"my-relay", "data":base64::engine::general_purpose::STANDARD.encode(PNG_HEADER)}));
+    let mut row = list["providers"][0].clone();
+    let path = PathBuf::from(row["iconPath"].as_str().unwrap());
+    let legacy = path.with_file_name("my-relay.png");
+    fs::rename(&path, &legacy).unwrap();
+    let listed = h.run("aiProviders.list", json!({}));
+    assert_eq!(
+        fs::read(listed["providers"][0]["iconPath"].as_str().unwrap()).unwrap(),
+        PNG_HEADER
+    );
+    row["id"] = json!("beta");
+    let request = json!({"previousId":"my-relay", "provider":row});
+    let target = path.with_file_name(icon_file_name_for_test("beta", "png").unwrap());
+    fs::create_dir(&target).unwrap();
+    assert_eq!(
+        h.refused("aiProviders.save", request.clone()),
+        "agentLibrary.writeFailed"
+    );
+    assert_eq!(h.run("aiProviders.list", json!({})), listed);
+    assert_eq!(fs::read(&legacy).unwrap(), PNG_HEADER);
+    fs::remove_dir(&target).unwrap();
+    h.run("aiProviders.save", request);
+    assert_eq!(fs::read(target).unwrap(), PNG_HEADER);
+    assert!(!legacy.exists());
+}
+
+/// An icon that cannot be written leaves the icon the list names in place.
+#[test]
+fn an_icon_that_cannot_be_written_keeps_the_one_the_list_names() {
+    let harness = global_harness("ai providers icon write failure");
+    harness.run(
+        "aiProviders.save",
+        json!({ "provider": {
+            "id": "alpha",
+            "name": "Alpha",
+            "baseUrl": "https://alpha.example.com/v1",
+            "protocol": "responses"
+        }}),
+    );
+    let with_png = harness.run(
+        "aiProviders.setIcon",
+        json!({
+            "id": "alpha",
+            "data": base64::engine::general_purpose::STANDARD.encode(PNG_HEADER)
+        }),
+    );
+    let icon = PathBuf::from(with_png["providers"][0]["iconPath"].as_str().unwrap());
+
+    // Something else takes the name the JPEG would have, so writing it fails the way
+    // a full disk fails a fresh write.
+    let blocked = icon
+        .parent()
+        .unwrap()
+        .join(icon_file_name_for_test("alpha", "jpeg").unwrap());
+    fs::create_dir(&blocked).unwrap();
+    assert_eq!(
+        harness.refused(
+            "aiProviders.setIcon",
+            json!({
+                "id": "alpha",
+                "data": base64::engine::general_purpose::STANDARD.encode(JPEG_HEADER)
+            })
+        ),
+        "agentLibrary.writeFailed"
+    );
+
+    let listed = harness.run("aiProviders.list", json!({}));
+    assert_eq!(
+        listed["providers"][0]["icon"],
+        json!({ "kind": "file", "format": "png" })
+    );
+    assert_eq!(
+        PathBuf::from(listed["providers"][0]["iconPath"].as_str().unwrap()),
+        icon
+    );
+    assert_eq!(fs::read(&icon).unwrap(), PNG_HEADER);
+}
+
+/// An icon file the list was never written to name is not left behind, and the icon
+/// the list does name stays until the list changes.
+#[cfg(unix)]
+#[test]
+fn an_icon_the_list_could_not_name_is_removed_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let harness = global_harness("ai providers list write failure");
+    let library = harness.dir.path().join("library");
+    harness.run(
+        "aiProviders.save",
+        json!({ "provider": {
+            "id": "alpha",
+            "name": "Alpha",
+            "baseUrl": "https://alpha.example.com/v1",
+            "protocol": "responses"
+        }}),
+    );
+    let with_png = harness.run(
+        "aiProviders.setIcon",
+        json!({
+            "id": "alpha",
+            "data": base64::engine::general_purpose::STANDARD.encode(PNG_HEADER)
+        }),
+    );
+    let icon = PathBuf::from(with_png["providers"][0]["iconPath"].as_str().unwrap());
+    let jpeg = library
+        .join("ai-provider-icons")
+        .join(icon_file_name_for_test("alpha", "jpeg").unwrap());
+
+    // The icon directory stays writable; the list that would name the icon does not.
+    let original = fs::metadata(&library).unwrap().permissions();
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o555)).unwrap();
+    let replaced = harness.refused(
+        "aiProviders.setIcon",
+        json!({
+            "id": "alpha",
+            "data": base64::engine::general_purpose::STANDARD.encode(JPEG_HEADER)
+        }),
+    );
+    let cleared = harness.refused("aiProviders.setIcon", json!({ "id": "alpha" }));
+    let mut renamed = with_png["providers"][0].clone();
+    renamed["id"] = json!("beta");
+    let failed = harness.refused(
+        "aiProviders.save",
+        json!({"provider":renamed,"previousId":"alpha"}),
+    );
+    let target = icon.with_file_name(icon_file_name_for_test("beta", "png").unwrap());
+    assert_eq!(fs::read(&icon).unwrap(), PNG_HEADER);
+    let mut replacement = PNG_HEADER.to_vec();
+    replacement.push(1);
+    harness.run("aiProviders.setIcon", json!({"id":"alpha", "data":base64::engine::general_purpose::STANDARD.encode(&replacement)}));
+    fs::set_permissions(&library, original).unwrap();
+    assert_eq!(failed, "agentLibrary.writeFailed");
+    assert!(!target.exists());
+
+    assert_eq!(replaced, "agentLibrary.writeFailed");
+    assert_eq!(cleared, "agentLibrary.writeFailed");
+    assert!(
+        !jpeg.exists(),
+        "the icon the list never named is removed again"
+    );
+    let listed = harness.run("aiProviders.list", json!({}));
+    assert_eq!(
+        listed["providers"][0]["icon"],
+        json!({ "kind": "file", "format": "png" })
+    );
+    assert_eq!(
+        PathBuf::from(listed["providers"][0]["iconPath"].as_str().unwrap()),
+        icon
+    );
+    assert_eq!(fs::read(&icon).unwrap(), replacement);
 }
 
 #[test]
