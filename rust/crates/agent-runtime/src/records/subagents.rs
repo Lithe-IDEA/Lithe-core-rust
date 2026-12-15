@@ -126,6 +126,7 @@ impl Records {
         let filter = CallFilter {
             agents: vec![agent.to_owned()],
             session_id: Some(session.session_id.clone()),
+            session_ids: Vec::new(),
             since_ms: None,
             until_ms: None,
         };
