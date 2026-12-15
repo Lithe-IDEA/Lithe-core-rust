@@ -196,7 +196,11 @@ fn scan(params: &Value) -> Value {
                 "sessionID": record["session"],
                 "startedAtMs": record["at"],
                 "model": record["model"],
-                "tokens": { "input": record["input"], "output": record["output"] },
+                "tokens": {
+                    "input": record["input"],
+                    "output": record["output"],
+                    "cacheRead": record["cacheRead"],
+                },
                 "firstTokenMs": record["first"],
                 "durationMs": record["duration"],
                 "range": range,
@@ -3731,4 +3735,135 @@ fn overview_matches_the_shared_calendar_and_legacy_totals() {
     for key in ["summaries", "groups", "series"] {
         assert_eq!(result[key], json!([]));
     }
+}
+
+#[test]
+fn records_list_and_stats_support_batch_session_ids_title_cache_and_paging() {
+    let harness = Harness::new("paged-stats", ALL_GRANTS);
+    let now = crate::now_ms();
+    let dir = harness
+        .dir
+        .path()
+        .join("home")
+        .join(".sample")
+        .join("sessions")
+        .join("project");
+    fs::create_dir_all(&dir).unwrap();
+    // Write three sessions with distinct token totals, timestamps and cwds so
+    // ordering, paging and batch sessionIDs filtering are all distinguishable.
+    for (name, id, cwd, input, cache_read, at_ms, title) in [
+        ("s1.jsonl", "s1", "/work/a", 100, 900, now - 30_000, "first session"),
+        ("s2.jsonl", "s2", "/work/b", 500, 0, now - 10_000, "second session"),
+        ("s3.jsonl", "s3", "/work/c", 200, 100, now - 20_000, "third session"),
+    ] {
+        let lines = format!(
+            "{}\n{}\n{}\n",
+            json!({"type":"session","id":id,"cwd":cwd,"at":at_ms}),
+            json!({"type":"user","session":id,"text":title,"at":at_ms}),
+            json!({"type":"call","session":id,"key":format!("c-{id}"),"at":at_ms,"model":"sample-model","input":input,"output":50,"cacheRead":cache_read}),
+        );
+        fs::write(dir.join(name), lines).unwrap();
+    }
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+
+    // Batch sessionIDs on agentSessions.list returns only the requested IDs
+    // and caches resolved titles across repeated reads.
+    let subset = harness.run(
+        "agentSessions.list",
+        json!({ "sessionIDs": ["s1", "s3"], "titles": true }),
+    );
+    let ids: Vec<&str> = subset["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["s3", "s1"], "{subset}");
+    let title_reads_first = harness.link.calls_of("sessions.read").len();
+    assert_eq!(title_reads_first, 1);
+
+    let cached = harness.run(
+        "agentSessions.list",
+        json!({ "sessionIDs": ["s1", "s3"], "titles": true }),
+    );
+    assert_eq!(cached["sessions"][0]["title"], "third session");
+    assert_eq!(cached["sessions"][1]["title"], "first session");
+    assert_eq!(
+        harness.link.calls_of("sessions.read").len(),
+        title_reads_first,
+        "second titles read should hit the in-memory title cache without calling the plugin"
+    );
+
+    // Order by total tokens (s1: 1050, s2: 550, s3: 350) with top-2 limit.
+    let by_tokens = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "orderBy": "tokens", "limit": 2 }),
+    );
+    assert_eq!(by_tokens["totalSummaries"], 3, "{by_tokens}");
+    let top_tokens: Vec<&str> = by_tokens["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"]["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(top_tokens, vec!["s1", "s2"]);
+
+    // Order by uncached tokens (s2: 550, s3: 250, s1: 150) with offset 1, limit 2.
+    let by_uncached = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "orderBy": "uncachedTokens", "offset": 1, "limit": 2 }),
+    );
+    assert_eq!(by_uncached["totalSummaries"], 3, "{by_uncached}");
+    let uncached_ids: Vec<&str> = by_uncached["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"]["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(uncached_ids, vec!["s3", "s1"]);
+
+    // Order by lastStartedAt (s2, s3, s1) and batch sessionIDs filter.
+    let by_recent = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "orderBy": "lastStartedAt", "limit": 2 }),
+    );
+    let recent_ids: Vec<&str> = by_recent["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"]["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(recent_ids, vec!["s2", "s3"]);
+
+    let filtered = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "sessionIDs": ["s2", "s3"] }),
+    );
+    assert_eq!(filtered["summaries"].as_array().map(Vec::len), Some(2));
+
+    // Invalid paging and sessionIDs are refused cleanly.
+    assert_eq!(
+        harness.refused(
+            "agentSessions.stats",
+            json!({ "groupBy": "session", "limit": 0 }),
+        ),
+        "agentSessions.invalidPage"
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.stats",
+            json!({ "groupBy": "session", "limit": 501 }),
+        ),
+        "agentSessions.invalidPage"
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.list",
+            json!({ "sessionIDs": [""] }),
+        ),
+        "agents.invalidPayload"
+    );
 }

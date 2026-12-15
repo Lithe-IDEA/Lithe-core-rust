@@ -15,8 +15,9 @@ use lithe_protocol::CoreError;
 use sha2::{Digest, Sha256};
 
 /// Most bytes of whole lines handed to a parser at once. A single longer line
-/// (up to [`MAX_LINE_BYTES`]) is handed over alone.
-pub const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// (up to [`MAX_LINE_BYTES`]) is handed over alone. Kept at 512 KiB so
+/// incremental JSON-RPC sync chunks do not inflate plugin backend heaps.
+pub const MAX_CHUNK_BYTES: usize = 512 * 1024;
 
 /// Longest line, newline included, handed to a parser. Agents can write a
 /// whole attachment on one line; longer lines are skipped, counted in the

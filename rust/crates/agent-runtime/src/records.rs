@@ -29,12 +29,13 @@ use lithe_agent_sessions::pricing::{call_cost, Price, PriceTable};
 use lithe_agent_sessions::stats::messages::MessageCounter;
 use lithe_agent_sessions::stats::sessions::SessionTally;
 use lithe_agent_sessions::stats::{
-    call_speed, model_name, CallSelector, GroupBy, Overview, OverviewQuery, SpeedRanker, Summarizer,
+    call_speed, model_name, sort_summaries, CallSelector, GroupBy, Overview, OverviewQuery,
+    SpeedRanker, Summarizer, Summary, SummaryOrder,
 };
 use lithe_agent_sessions::{
     discover, ArchiveView, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery,
     SessionEntry, SessionFilter, SessionOrder, SessionParser, SessionSource, SessionStore,
-    MAX_FILTER_DIRECTORIES, MAX_READ_BYTES, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
+    MAX_FILTER_DIRECTORIES, MAX_ID_BYTES, MAX_READ_BYTES, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
 };
 use lithe_lsp_engine::agent_host::AgentHostFailure;
 use lithe_plugin_agents::SessionSourceDeclaration;
@@ -166,6 +167,68 @@ struct RateFile {
     agents: BTreeMap<String, RateSnapshot>,
 }
 
+/// Most resolved session titles held in memory across `agentSessions.list`
+/// calls so repeated tab/period switches do not re-read session files or wake
+/// plugin backends.
+const MAX_TITLE_CACHE_ENTRIES: usize = 2048;
+
+/// Cache key for a resolved session title: invalidated automatically when the
+/// file is re-indexed (`generation`) or its title byte range changes.
+type TitleCacheKey = (String, String, i64, u64, u64);
+
+/// Bounded FIFO cache of resolved session titles.
+#[derive(Default)]
+struct TitleCache {
+    entries: HashMap<TitleCacheKey, Option<String>>,
+    order: VecDeque<TitleCacheKey>,
+}
+
+impl TitleCache {
+    fn get(&self, key: &TitleCacheKey) -> Option<Option<String>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: TitleCacheKey, title: Option<String>) {
+        if self.entries.contains_key(&key) {
+            self.entries.insert(key, title);
+            return;
+        }
+        while self.entries.len() >= MAX_TITLE_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, title);
+    }
+
+    fn remove_agent(&mut self, agent: &str) {
+        self.entries.retain(|key, _| key.0 != agent);
+        self.order.retain(|key| key.0 != agent);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+fn validate_session_ids(session_ids: &[String]) -> Result<(), CoreError> {
+    if session_ids.len() > MAX_SESSIONS_PAGE
+        || session_ids.iter().any(|id| {
+            id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control)
+        })
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid agent command payload: sessionIDs",
+        )
+        .with_details("agents.invalidPayload"));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct Records {
     writer: Mutex<Option<SessionStore>>,
@@ -177,6 +240,7 @@ pub(crate) struct Records {
     prices: RwLock<Option<PriceTable>>,
     rate_limits: Mutex<BTreeMap<String, RateSnapshot>>,
     usage: Mutex<usage::UsageState>,
+    title_cache: Mutex<TitleCache>,
 }
 
 fn not_configured() -> CoreError {
@@ -274,6 +338,10 @@ impl Records {
             *self.lock_writer() = Some(writer);
             *self.lock_reader() = Some(reader);
             *self.lock_rates() = load_rate_file(&cache_directory);
+            self.title_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         }
         if let Some(usage) = usage {
             *self.lock_usage() = usage;
@@ -433,6 +501,10 @@ impl Records {
         }
         self.forget_history(&key);
         self.forget_archived(&key);
+        self.title_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove_agent(&key);
         log(
             "agent.records.removed",
             [
@@ -468,6 +540,8 @@ impl Records {
             active_since_ms: Option<i64>,
             #[serde(rename = "sessionID", default)]
             session_id: Option<String>,
+            #[serde(rename = "sessionIDs", default)]
+            session_ids: Vec<String>,
             #[serde(default)]
             order: ListOrder,
             #[serde(default)]
@@ -495,6 +569,7 @@ impl Records {
             )
             .with_details("agents.invalidPayload"));
         }
+        validate_session_ids(&request.session_ids)?;
         let Some(agents) = allowed_agents(runtime, request.agents) else {
             let mut answer = json!({ "sessions": [] });
             if request.counts {
@@ -510,6 +585,7 @@ impl Records {
             cwd_under: request.cwd_under,
             active_since_ms: request.active_since_ms,
             session_id: request.session_id,
+            session_ids: request.session_ids,
             order: match request.order {
                 ListOrder::Updated => SessionOrder::Updated,
                 ListOrder::Started => SessionOrder::Started,
@@ -520,7 +596,7 @@ impl Records {
             archived,
             agents,
         };
-        let (entries, title_bytes, counts) = {
+        let (entries, counts) = {
             let reader = self.lock_reader();
             let store = reader.as_ref().ok_or_else(not_configured)?;
             let entries = store.sessions(&filter)?;
@@ -529,69 +605,116 @@ impl Records {
             } else {
                 None
             };
-            let mut title_bytes = Vec::with_capacity(entries.len());
-            for entry in &entries {
-                let bytes = match (request.titles, entry.title_range) {
-                    (true, Some(range)) => store
-                        .read_range(&entry.agent, &entry.path, range)
-                        .ok()
-                        .flatten(),
-                    _ => None,
-                };
-                title_bytes.push(bytes);
-            }
-            (entries, title_bytes, counts)
+            (entries, counts)
         };
 
         let mut titles: Vec<Option<String>> = vec![None; entries.len()];
         if request.titles {
-            let config = self.config().ok_or_else(not_configured)?;
-            // One read call per agent and source, with every title of it.
-            let mut groups: BTreeMap<(String, usize), Vec<usize>> = BTreeMap::new();
-            let mut routes: BTreeMap<String, Option<(CatalogAgent, Vec<RootedSource>)>> =
-                BTreeMap::new();
-            for (index, entry) in entries.iter().enumerate() {
-                if title_bytes[index].is_none() {
-                    continue;
-                }
-                let rooted = routes.entry(entry.agent.clone()).or_insert_with(|| {
-                    let agent = runtime.catalog.find_key(&entry.agent)?;
-                    let sources = rooted_sources(&agent, &config);
-                    Some((agent, sources))
-                });
-                let Some((_, sources)) = rooted else { continue };
-                if let Some(source) = source_index(sources, Path::new(&entry.path)) {
-                    groups
-                        .entry((entry.agent.clone(), source))
-                        .or_default()
-                        .push(index);
+            let mut title_keys: Vec<Option<TitleCacheKey>> = Vec::with_capacity(entries.len());
+            let mut missing_indexes: Vec<usize> = Vec::new();
+            {
+                let cache = self
+                    .title_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for (index, entry) in entries.iter().enumerate() {
+                    let Some(range) = entry.title_range else {
+                        title_keys.push(None);
+                        continue;
+                    };
+                    let key = (
+                        entry.agent.clone(),
+                        entry.path.clone(),
+                        entry.generation,
+                        range.start,
+                        range.end,
+                    );
+                    if let Some(cached) = cache.get(&key) {
+                        titles[index] = cached;
+                    } else {
+                        missing_indexes.push(index);
+                    }
+                    title_keys.push(Some(key));
                 }
             }
-            for ((key, source), indexes) in groups {
-                let Some(Some((agent, sources))) = routes.get(&key) else {
-                    continue;
-                };
-                let items: Vec<Value> = indexes
-                    .iter()
-                    .map(|index| {
-                        json!({
-                            "path": entries[*index].path,
-                            "lines": text_lines(title_bytes[*index].as_deref().unwrap_or_default()),
+            if !missing_indexes.is_empty() {
+                let mut title_bytes: Vec<Option<Vec<u8>>> = vec![None; entries.len()];
+                {
+                    let reader = self.lock_reader();
+                    let store = reader.as_ref().ok_or_else(not_configured)?;
+                    for &index in &missing_indexes {
+                        let entry = &entries[index];
+                        if let Some(range) = entry.title_range {
+                            title_bytes[index] = store
+                                .read_range(&entry.agent, &entry.path, range)
+                                .ok()
+                                .flatten();
+                        }
+                    }
+                }
+                let config = self.config().ok_or_else(not_configured)?;
+                // One read call per agent and source, with every uncached title of it.
+                let mut groups: BTreeMap<(String, usize), Vec<usize>> = BTreeMap::new();
+                let mut routes: BTreeMap<String, Option<(CatalogAgent, Vec<RootedSource>)>> =
+                    BTreeMap::new();
+                for &index in &missing_indexes {
+                    if title_bytes[index].is_none() {
+                        continue;
+                    }
+                    let entry = &entries[index];
+                    let rooted = routes.entry(entry.agent.clone()).or_insert_with(|| {
+                        let agent = runtime.catalog.find_key(&entry.agent)?;
+                        let sources = rooted_sources(&agent, &config);
+                        Some((agent, sources))
+                    });
+                    let Some((_, sources)) = rooted else { continue };
+                    if let Some(source) = source_index(sources, Path::new(&entry.path)) {
+                        groups
+                            .entry((entry.agent.clone(), source))
+                            .or_default()
+                            .push(index);
+                    }
+                }
+                let mut resolved: Vec<(TitleCacheKey, Option<String>)> = Vec::new();
+                for ((key, source), indexes) in groups {
+                    let Some(Some((agent, sources))) = routes.get(&key) else {
+                        continue;
+                    };
+                    let items: Vec<Value> = indexes
+                        .iter()
+                        .map(|index| {
+                            json!({
+                                "path": entries[*index].path,
+                                "lines": text_lines(title_bytes[*index].as_deref().unwrap_or_default()),
+                            })
                         })
-                    })
-                    .collect();
-                let Ok(answers) = call_read(
-                    &*runtime.link,
-                    agent,
-                    &sources[source].source,
-                    "titles",
-                    items,
-                    false,
-                ) else {
-                    continue;
-                };
-                for (index, answer) in indexes.iter().zip(answers) {
-                    titles[*index] = decode_title(&answer);
+                        .collect();
+                    let Ok(answers) = call_read(
+                        &*runtime.link,
+                        agent,
+                        &sources[source].source,
+                        "titles",
+                        items,
+                        false,
+                    ) else {
+                        continue;
+                    };
+                    for (index, answer) in indexes.iter().zip(answers) {
+                        let title = decode_title(&answer);
+                        titles[*index] = title.clone();
+                        if let Some(cache_key) = title_keys[*index].take() {
+                            resolved.push((cache_key, title));
+                        }
+                    }
+                }
+                if !resolved.is_empty() {
+                    let mut cache = self
+                        .title_cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for (cache_key, title) in resolved {
+                        cache.insert(cache_key, title);
+                    }
                 }
             }
         }
@@ -1047,12 +1170,34 @@ impl Records {
     /// `agentSessions.stats`: usage of the readable agents for the host.
     pub fn stats(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum SummaryOrderRequest {
+            Tokens,
+            UncachedTokens,
+            Cost,
+            CostUncached,
+            LastStartedAt,
+        }
+        impl SummaryOrderRequest {
+            fn into_order(self) -> SummaryOrder {
+                match self {
+                    Self::Tokens => SummaryOrder::Tokens,
+                    Self::UncachedTokens => SummaryOrder::UncachedTokens,
+                    Self::Cost => SummaryOrder::Cost,
+                    Self::CostUncached => SummaryOrder::CostUncached,
+                    Self::LastStartedAt => SummaryOrder::LastStartedAt,
+                }
+            }
+        }
+        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct StatsRequest {
             #[serde(default)]
             agents: Option<Vec<String>>,
             #[serde(rename = "sessionID", default)]
             session_id: Option<String>,
+            #[serde(rename = "sessionIDs", default)]
+            session_ids: Vec<String>,
             #[serde(default)]
             since_ms: Option<i64>,
             #[serde(default)]
@@ -1060,6 +1205,12 @@ impl Records {
             group_by: String,
             #[serde(default)]
             split_by: Option<String>,
+            #[serde(default)]
+            order_by: Option<SummaryOrderRequest>,
+            #[serde(default)]
+            offset: Option<usize>,
+            #[serde(default)]
+            limit: Option<usize>,
             #[serde(default)]
             utc_offset_seconds: i32,
             #[serde(default)]
@@ -1098,6 +1249,17 @@ impl Records {
             top: usize,
         }
         let request: StatsRequest = crate::decode(payload)?;
+        validate_session_ids(&request.session_ids)?;
+        if request
+            .limit
+            .is_some_and(|limit| limit == 0 || limit > MAX_SESSIONS_PAGE)
+        {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidPage",
+                "Ask for 1 to 500 summaries.",
+            ));
+        }
         let group_by = parse_group_by(
             &request.group_by,
             request.utc_offset_seconds,
@@ -1153,9 +1315,12 @@ impl Records {
         let filter = readable.map(|agents| CallFilter {
             agents,
             session_id: request.session_id,
+            session_ids: request.session_ids,
             since_ms: request.since_ms,
             until_ms: request.until_ms,
         });
+        let paged =
+            request.order_by.is_some() || request.offset.is_some() || request.limit.is_some();
         let mut answer = match &request.overview {
             Some(calendar) => self.overview(
                 filter.as_ref(),
@@ -1166,11 +1331,17 @@ impl Records {
                 request.detail,
             )?,
             None => match &filter {
-                None => json!({ "summaries": [], "speeds": [] }),
+                None => {
+                    let mut empty = json!({ "summaries": [], "speeds": [] });
+                    if paged {
+                        empty["totalSummaries"] = json!(0);
+                    }
+                    empty
+                }
                 Some(filter) => {
                     let reader = self.lock_reader();
                     let store = reader.as_ref().ok_or_else(not_configured)?;
-                    let (summaries, speeds) = self.summarize(
+                    let (mut summaries, speeds) = self.summarize(
                         store,
                         filter,
                         group_by,
@@ -1178,7 +1349,25 @@ impl Records {
                         &selector,
                         request.detail,
                     )?;
-                    json!({ "summaries": summaries, "speeds": speeds })
+                    let total_summaries = summaries.len();
+                    if let Some(order) = request.order_by {
+                        sort_summaries(&mut summaries, order.into_order());
+                    }
+                    if request.offset.is_some() || request.limit.is_some() {
+                        let start = request.offset.unwrap_or(0).min(summaries.len());
+                        let end = request.limit.map_or(summaries.len(), |limit| {
+                            start.saturating_add(limit).min(summaries.len())
+                        });
+                        summaries = summaries[start..end].to_vec();
+                    }
+                    let mut result = json!({
+                        "summaries": serde_json::to_value(summaries).unwrap_or_else(|_| json!([])),
+                        "speeds": speeds,
+                    });
+                    if paged {
+                        result["totalSummaries"] = json!(total_summaries);
+                    }
+                    result
                 }
             },
         };
@@ -1386,6 +1575,7 @@ impl Records {
         let filter = CallFilter {
             agents,
             session_id: request.session_id,
+            session_ids: Vec::new(),
             since_ms: request.since_ms,
             until_ms: request.until_ms,
         };
@@ -1451,7 +1641,7 @@ impl Records {
         split_by: Option<GroupBy>,
         selector: &CallSelector,
         detailed: bool,
-    ) -> Result<(Value, Value), CoreError> {
+    ) -> Result<(Vec<Summary>, Value), CoreError> {
         let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
         let mut summarizer = Summarizer::new(group_by, prices.as_ref());
         if let Some(split_by) = split_by {
@@ -1470,7 +1660,7 @@ impl Records {
             Ok(())
         })?;
         Ok((
-            serde_json::to_value(summarizer.finish()).unwrap_or_else(|_| json!([])),
+            summarizer.finish(),
             serde_json::to_value(speeds.finish()).unwrap_or_else(|_| json!([])),
         ))
     }
@@ -1546,20 +1736,26 @@ impl Records {
             let filter = CallFilter {
                 agents,
                 session_id: None,
+                session_ids: Vec::new(),
                 since_ms: Some(since_ms),
                 until_ms: Some(until_ms),
             };
-            self.summarize(
-                store,
-                &filter,
-                group_by,
-                None,
-                &CallSelector::default(),
-                false,
+            let (summaries, speeds) = self
+                .summarize(
+                    store,
+                    &filter,
+                    group_by,
+                    None,
+                    &CallSelector::default(),
+                    false,
+                )
+                .map_err(|_| {
+                    AgentHostFailure::new(codes::HOST_FAILED, "Could not sum the session records.")
+                })?;
+            (
+                serde_json::to_value(summaries).unwrap_or_else(|_| json!([])),
+                speeds,
             )
-            .map_err(|_| {
-                AgentHostFailure::new(codes::HOST_FAILED, "Could not sum the session records.")
-            })?
         };
         Ok(json!({
             "sinceMs": since_ms,

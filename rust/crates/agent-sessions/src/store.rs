@@ -330,6 +330,9 @@ pub struct CallFilter {
     pub agents: Vec<String>,
     /// Only calls of this session.
     pub session_id: Option<String>,
+    /// Only calls of these sessions; empty does not filter. At most
+    /// [`MAX_SESSIONS_PAGE`].
+    pub session_ids: Vec<String>,
     /// Only calls that started at or after this time, in Unix milliseconds.
     pub since_ms: Option<i64>,
     /// Only calls that started before this time, in Unix milliseconds.
@@ -373,6 +376,9 @@ pub struct SessionFilter {
     pub active_since_ms: Option<i64>,
     /// Only the session with this ID, in the agent's own ID format.
     pub session_id: Option<String>,
+    /// Only sessions whose ID is in this list; empty does not filter. At most
+    /// [`MAX_SESSIONS_PAGE`].
+    pub session_ids: Vec<String>,
     /// Which sessions come first.
     pub order: SessionOrder,
     /// Sessions to skip, for the next page.
@@ -572,7 +578,8 @@ pub struct SessionFile {
 /// The sessions a [`SessionFilter`] selects, before its order and page, one
 /// row per session: the copy the other fields come from. Parameters: `?1`
 /// agents, `?2` cwd, `?3` active since, `?4` session ID, `?5` the
-/// directories of `cwd_under`.
+/// directories of `cwd_under`, `?6` archived keys, `?7` archive view code,
+/// `?8` session IDs.
 macro_rules! selected_sessions {
     () => {
         "WITH ranked AS (
@@ -588,6 +595,8 @@ macro_rules! selected_sessions {
             WHERE (json_array_length(?1) = 0
                    OR f.agent IN (SELECT value FROM json_each(?1)))
               AND (?4 IS NULL OR s.session_id = ?4)
+              AND (json_array_length(?8) = 0
+                   OR s.session_id IN (SELECT value FROM json_each(?8)))
             WINDOW whole AS (PARTITION BY f.agent, s.session_id)
         ),
         selected AS (
@@ -812,6 +821,7 @@ impl SessionStore {
             JOIN files f ON f.id = w.file_id
             WHERE (json_array_length(?1) = 0 OR w.agent IN (SELECT value FROM json_each(?1)))
               AND (?2 IS NULL OR r.session_id = ?2)
+              AND (json_array_length(?5) = 0 OR r.session_id IN (SELECT value FROM json_each(?5)))
               AND w.started_at_ms >= COALESCE(?3, -9223372036854775808)
               AND w.started_at_ms <= COALESCE(?4, 9223372036854775807) AND (?4 IS NULL OR w.started_at_ms < ?4)
             ORDER BY w.started_at_ms, w.agent, w.call_key";
@@ -824,7 +834,8 @@ impl SessionStore {
                 agents_json(&filter.agents)?,
                 filter.session_id,
                 filter.since_ms,
-                filter.until_ms
+                filter.until_ms,
+                session_ids_json(&filter.session_ids)?
             ])
             .map_err(|error| sql_error("Could not query agent calls", error))?;
         let mut visited = 0;
@@ -863,6 +874,8 @@ impl SessionStore {
                 WHERE (json_array_length(?1) = 0
                        OR f.agent IN (SELECT value FROM json_each(?1)))
                   AND (?2 IS NULL OR s.session_id = ?2)
+                  AND (json_array_length(?5) = 0
+                       OR s.session_id IN (SELECT value FROM json_each(?5)))
             )
             SELECT sp.at_ms
             FROM chosen c
@@ -878,7 +891,8 @@ impl SessionStore {
                 agents_json(&filter.agents)?,
                 filter.session_id,
                 filter.since_ms,
-                filter.until_ms
+                filter.until_ms,
+                session_ids_json(&filter.session_ids)?
             ])
             .map_err(failed)?;
         let mut visited = 0;
@@ -899,10 +913,10 @@ impl SessionStore {
                    first_started_ms, last_updated_ms, agent_version, title_start, title_end,
                    cursor_offset, file_id, generation
             FROM selected
-            ORDER BY CASE WHEN ?8 = 1 THEN first_started_ms
+            ORDER BY CASE WHEN ?9 = 1 THEN first_started_ms
                           ELSE COALESCE(last_updated_ms, first_started_ms) END DESC NULLS LAST,
                      agent, session_id
-            LIMIT ?9 OFFSET ?10"
+            LIMIT ?10 OFFSET ?11"
         );
         let list = |error| sql_error("Could not list agent sessions", error);
         let limit = filter.limit.min(MAX_SESSIONS_PAGE);
@@ -918,6 +932,7 @@ impl SessionStore {
                         directories_json(&filter.cwd_under)?,
                         archived_json(&filter.archived)?,
                         filter.archive.code(),
+                        session_ids_json(&filter.session_ids)?,
                         i64::from(filter.order == SessionOrder::Started),
                         limit,
                         filter.offset
@@ -1015,12 +1030,13 @@ impl SessionStore {
             FROM selected
             GROUP BY cwd
             ORDER BY active DESC NULLS LAST, cwd
-            LIMIT ?8"
+            LIMIT ?9"
         );
         let count = |error| sql_error("Could not count agent sessions", error);
         let agents = agents_json(&filter.agents)?;
         let directories = directories_json(&filter.cwd_under)?;
         let archived = archived_json(&filter.archived)?;
+        let session_ids = session_ids_json(&filter.session_ids)?;
         let total = self
             .connection
             .prepare_cached(TOTAL)
@@ -1033,7 +1049,8 @@ impl SessionStore {
                     filter.session_id,
                     directories,
                     archived,
-                    filter.archive.code()
+                    filter.archive.code(),
+                    session_ids
                 ],
                 |row| row.get(0),
             )
@@ -1049,6 +1066,7 @@ impl SessionStore {
                     directories,
                     archived,
                     filter.archive.code(),
+                    session_ids,
                     MAX_SESSION_GROUPS + 1
                 ],
                 |row| {
@@ -2168,6 +2186,17 @@ fn invalid_output(field: &str) -> CoreError {
 fn agents_json(agents: &[String]) -> Result<String, CoreError> {
     serde_json::to_string(agents)
         .map_err(|_| CoreError::new(ErrorCode::InvalidRequest, "The agent filter is not valid"))
+}
+
+fn session_ids_json(session_ids: &[String]) -> Result<String, CoreError> {
+    if session_ids.len() > MAX_SESSIONS_PAGE {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Too many session IDs in one filter",
+        ));
+    }
+    serde_json::to_string(session_ids)
+        .map_err(|_| CoreError::new(ErrorCode::InvalidRequest, "The session ID filter is not valid"))
 }
 
 /// The directories of [`SessionFilter::cwd_under`] as a JSON array, without

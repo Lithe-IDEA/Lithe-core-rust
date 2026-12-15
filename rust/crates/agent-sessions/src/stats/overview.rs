@@ -572,6 +572,7 @@ impl Period<'_> {
             since_ms: Some(start),
             until_ms: Some(end),
             session_id: None,
+            session_ids: Vec::new(),
         };
         let mut cells = BTreeMap::new();
         store.for_each_call(&filter, |entry| {
@@ -658,7 +659,8 @@ impl SessionStore {
         let reusable = matches!(series, GroupBy::Day { .. })
             && selector.words.is_empty()
             && selector.cwds.is_empty()
-            && filter.session_id.is_none();
+            && filter.session_id.is_none()
+            && filter.session_ids.is_empty();
         let mut warning = if reusable { period.warm(self)? } else { None };
         let snapshot = self.connection.unchecked_transaction().map_err(db_error)?;
         let mut repair: Option<(String, i64, i64)> = None;
