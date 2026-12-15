@@ -1241,6 +1241,21 @@ impl ProviderChange {
         fields.map_err(|field| invalid_change(&format!("The change's {field} is invalid.")))
     }
 
+    /// A saved provider selection carries its definition, not the host's
+    /// indication of whether the plugin holds a key.
+    fn plugin_params(&self, saved: &[SavedProvider]) -> Value {
+        let mut params = json!(self);
+        if let Self::SetProvider { id } = self {
+            if let Some(chosen) = saved.iter().find(|provider| provider.id == *id) {
+                params["provider"] = json!(chosen);
+                if let Some(fields) = params["provider"].as_object_mut() {
+                    fields.remove("keySet");
+                }
+            }
+        }
+        params
+    }
+
     /// Lets a `setModel` that keeps an effort or speed the new model does
     /// not take carry the new model's default in its place, in the same
     /// change, so the plugin writes both at once (see [`carry_default`]).
@@ -1557,7 +1572,7 @@ impl ProviderChange {
 #[derive(Debug, Clone)]
 struct GlobalSelection<'a> {
     /// The global provider's ID; the agent's own entry of it may keep
-    /// another ID (see [`activate::agent_entry_id`]).
+    /// another ID (see [`models::AgentModels::entry_id`]).
     provider_id: &'a str,
     model_id: &'a str,
     /// An effort to use with the model; none keeps the one in use.
@@ -2267,6 +2282,14 @@ impl Library {
         selection: GlobalSelection<'_>,
         key: Option<Secret>,
     ) -> Result<(Applied, String, Option<String>, String), CoreError> {
+        let _identity = self
+            .renaming
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = self.activation_lock(&agent.record_key());
+        let _activation = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let GlobalSelection {
             provider_id,
             model_id,
@@ -2307,12 +2330,14 @@ impl Library {
             ListKeptBy::Lithe => Some(saved::load(&config, &agent_key)?),
             ListKeptBy::Cli => None,
         };
-        // The agent's own entry of the provider: the one under the global
-        // provider's ID, or else the one it keeps for the same endpoint,
-        // which the provider had before the user renamed it. The entry keeps
-        // the ID it has; the answer still names the global provider.
-        let entry_id =
-            activate::agent_entry_id(&global_provider, &snapshot, saved.as_deref(), &candidates);
+        let mut activated = models::state(&config, &agent_key)?;
+        let model_key = models::global_model_key(provider_id, model_id);
+        let newly_active = !activated.active_global.contains(&model_key);
+        if newly_active {
+            activated.active_global.push(model_key.clone());
+        }
+        activated.check_activation(provider_id)?;
+        let entry_id = activated.entry_id(provider_id).to_owned();
         let existing_cli = snapshot.find(&entry_id);
         let (exists, already_active) = match saved.as_deref() {
             Some(saved) => (
@@ -2377,12 +2402,6 @@ impl Library {
             check_not_overridden(snapshot.provider.as_ref().and_then(|p| p.source.as_ref()))?;
         }
 
-        // The CLI's own entry lists the activated models and this one.
-        let mut activated = models::state(&config, &agent_key)?;
-        let model_key = models::global_model_key(provider_id, model_id);
-        if !activated.active_global.contains(&model_key) {
-            activated.active_global.push(model_key.clone());
-        }
         let provider_written = !exists || needs_update;
         let mut steps: Vec<(&'static str, Value, Named)> = Vec::new();
         if provider_written {
@@ -2406,6 +2425,14 @@ impl Library {
             if !listed.iter().any(|model| model.id == model_id) {
                 listed.push(global_provider.provider_model(model_id));
             }
+            activate::check_capacity(
+                &global_provider,
+                &snapshot,
+                &activated,
+                &wire,
+                &listed,
+                newly_active,
+            )?;
             let unchanged = !provider_written
                 && activate::same_models(
                     existing_cli.and_then(|found| found.models.as_deref()),
@@ -2456,7 +2483,8 @@ impl Library {
                 // checked above.
                 continue;
             }
-            let prepared = prepared_change(declared, op, change.clone())?;
+            let mut prepared = prepared_change(declared, op, change.clone())?;
+            prepared.carry_defaults(&snapshot, declared, *named);
             prepared.check_against(
                 &snapshot,
                 kept_by,
@@ -2468,16 +2496,6 @@ impl Library {
         let mut total = Applied::default();
         for (op, change, named) in steps {
             total.absorb(self.apply_providers_checked(runtime, agent, op, change, named)?);
-        }
-
-        if activated.active_global.len() <= models::MAX_ACTIVE_GLOBAL {
-            let _writing = self.lock_writing();
-            let mut current = models::state(&config, &agent_key)?;
-            if !current.active_global.contains(&model_key) {
-                current.active_global.push(model_key);
-                models::store_state(&config, &agent_key, current)?;
-                total.changed = true;
-            }
         }
 
         // A plugin may reach both the provider and the model with the changes
@@ -2499,6 +2517,13 @@ impl Library {
             return Err(edit_not_applied());
         }
 
+        if newly_active {
+            let _writing = self.lock_writing();
+            let mut current = models::state(&config, &agent_key)?;
+            current.active_global.push(model_key);
+            models::store_state(&config, &agent_key, current)?;
+            total.changed = true;
+        }
         Ok((total, wire, cli_protocol, base_url))
     }
 
@@ -2525,6 +2550,24 @@ impl Library {
                 "The models a provider lists follow the global models activated for the agent; change them with agentProviders.activateGlobalModels.",
             ));
         }
+        // providerId belongs to the host request only. The plugin still gets
+        // its two declared operations, both on the same staged copy.
+        let mut change = change;
+        let switch = if op == "setModel" {
+            change
+                .as_object_mut()
+                .and_then(|fields| fields.remove("providerId"))
+                .map(|id| {
+                    prepared_change(
+                        declared,
+                        "setProvider",
+                        json!({"op":"setProvider", "id":id}),
+                    )
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let mut change = prepared_change(declared, op, change)?;
         let kept_by = declared.list_kept_by;
 
@@ -2545,6 +2588,18 @@ impl Library {
             saved_before.as_deref().unwrap_or_default(),
             named.allow_unlisted_model,
         )?;
+        if let Some(switch) = &switch {
+            if snapshot.targets.provider != snapshot.targets.model {
+                // Never commit half a choice across independent files.
+                return Err(unsupported_operation());
+            }
+            switch.check_against(
+                &snapshot,
+                kept_by,
+                saved_before.as_deref().unwrap_or_default(),
+                false,
+            )?;
+        }
         let applied = |changed| Applied {
             changed,
             replaced: replaced.clone(),
@@ -2553,7 +2608,15 @@ impl Library {
             let params = json!(change);
             return self
                 .edit_providers(
-                    runtime, agent, &config, &paths, &snapshot, &change, params, None,
+                    runtime,
+                    agent,
+                    &config,
+                    &paths,
+                    &snapshot,
+                    &change,
+                    params,
+                    None,
+                    switch.as_ref(),
                 )
                 .map(applied);
         };
@@ -2561,7 +2624,7 @@ impl Library {
         // Lithe keeps the list: the saved providers change first, and go
         // back as they were when the plugin's part fails.
         let saved_after = change.saved_after(&saved_before);
-        let mut params = json!(change);
+        let mut params = change.plugin_params(&saved_before);
         let mut in_use = false;
         let calls_plugin = match &change {
             ProviderChange::AddProvider { key, .. } => key.is_some(),
@@ -2575,16 +2638,6 @@ impl Library {
                     .is_some_and(|active| active.id == provider.id);
                 params["active"] = json!(in_use);
                 key.is_some() || *clear_key || in_use
-            }
-            ProviderChange::SetProvider { id } => {
-                if let Some(chosen) = saved_before.iter().find(|provider| provider.id == *id) {
-                    let mut definition = json!(chosen);
-                    if let Value::Object(fields) = &mut definition {
-                        fields.remove("keySet");
-                    }
-                    params["provider"] = definition;
-                }
-                true
             }
             _ => true,
         };
@@ -2606,6 +2659,7 @@ impl Library {
                     saved: &saved_after,
                     in_use,
                 }),
+                switch.as_ref(),
             )
         } else {
             Ok(false)
@@ -2637,6 +2691,7 @@ impl Library {
         change: &ProviderChange,
         params: Value,
         kept: Option<Kept<'_>>,
+        switch: Option<&ProviderChange>,
     ) -> Result<bool, CoreError> {
         let (configuration, declared) = declaration(agent).ok_or_else(not_declared)?;
         let edit = declared.edit.as_deref().ok_or_else(not_declared)?;
@@ -2664,7 +2719,7 @@ impl Library {
             ));
         };
 
-        let edit_file = |staging: &Path, exists: bool| -> Result<bool, CoreError> {
+        let edit_one = |staging: &Path, exists: bool, params: &Value| -> Result<bool, CoreError> {
             let backend = link
                 .session_for(&agent.plugin_id, edit, None)
                 .ok_or_else(backend_unavailable)?;
@@ -2696,10 +2751,34 @@ impl Library {
                 })?;
             Ok(answer.changed)
         };
+        let edit_file = |staging: &Path, exists: bool| -> Result<bool, CoreError> {
+            let Some(switch) = switch else {
+                return edit_one(staging, exists, &params);
+            };
+            let first = switch.plugin_params(kept.map_or(&[], |kept| kept.saved));
+            // A plugin cannot smuggle an unreported edit into the other
+            // operation's commit, even when one half is already in use.
+            let mut changed = false;
+            for step in [&first, &params] {
+                let read = || {
+                    super::read_bounded(staging, super::MAX_CONFIGURATION_FILE_BYTES)
+                        .map_err(super::read_failure)
+                };
+                let before = read()?;
+                if edit_one(staging, exists || changed, step)? {
+                    changed = true;
+                } else if read()? != before {
+                    return Err(edit_not_applied());
+                }
+            }
+            Ok(changed)
+        };
         let shows_change = |staging: &Path| -> Result<(), CoreError> {
             let staged_files = with_staged(&paths.files, &target_id, staging);
             let staged = read_providers(link, agent, configuration, declared, &staged_files)?;
-            if change.shows_in(&staged, kept) {
+            if change.shows_in(&staged, kept)
+                && switch.is_none_or(|first| first.shows_in(&staged, kept))
+            {
                 Ok(())
             } else {
                 Err(edit_not_applied())

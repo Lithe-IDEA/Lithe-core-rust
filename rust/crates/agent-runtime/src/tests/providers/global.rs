@@ -940,6 +940,232 @@ fn a_global_model_the_plugin_cannot_reach_is_refused_before_anything_is_written(
 }
 
 #[test]
+fn legacy_global_ids_remain_readable_but_cannot_be_activated() {
+    let test = activation_test("legacy global ids", ALL_OPERATIONS);
+    let path = test.library.join("ai-providers.json");
+    let mut file = read_json(&path);
+    let long = "a".repeat(256);
+    file["providers"][0]["trialModel"] = json!("t".repeat(129));
+    file["providers"][0]["models"][0]["id"] = json!(long);
+    fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let list = test.harness.run("aiProviders.list", json!({}));
+    assert_eq!(list["providers"], file["providers"]);
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.activateGlobalModels",
+            json!({"agent": AGENT_KEY, "providerId": "relay", "activate": [long]})
+        ),
+        "agentProviders.invalidChange"
+    );
+    test.harness
+        .run("aiProviders.remove", json!({"id": "paused"}));
+    let mut repaired = list["providers"][0].clone();
+    repaired["trialModel"] = json!("short");
+    repaired["models"][0]["id"] = json!("short");
+    test.harness
+        .run("aiProviders.save", json!({"provider": repaired}));
+}
+
+#[test]
+fn legacy_hidden_globals_do_not_activate_or_erase_builtin_switches() {
+    let test = activation_test("legacy switches", ALL_OPERATIONS);
+    let path = test.library.join("models.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({"version": 0, "agents": {AGENT_KEY: {
+            "hiddenGlobal": ["relay/model-b"], "hidden": ["builtin-a"], "hideBuiltin": true
+        }}}))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(test.read()["activeGlobalModels"], json!([]));
+    activate(&test, json!({"activate": ["model-a"]}));
+    let read = test.read();
+    assert_eq!(read["hideBuiltinModels"], true);
+    assert_eq!(read["models"][0]["shown"], false);
+    assert_eq!(read["activeGlobalModels"], json!(["relay/model-a"]));
+    assert!(read_json(&path)["agents"][AGENT_KEY]
+        .get("hiddenGlobal")
+        .is_none());
+}
+
+#[test]
+fn shared_endpoints_do_not_merge_cli_entries_but_renames_keep_their_entry() {
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_test("distinct global entries", &operations);
+    let mut other = test.harness.run("aiProviders.list", json!({}))["providers"][0].clone();
+    other["id"] = json!("other");
+    test.harness
+        .run("aiProviders.save", json!({"provider": other}));
+    activate(&test, json!({"activate": ["model-a"], "key": "test-first"}));
+    activate(
+        &test,
+        json!({"providerId": "other", "activate": ["model-b"], "key": "test-second"}),
+    );
+    let entries = &read_json(&test.config_file())["providers"];
+    assert_eq!(entries["relay"]["models"], json!(["model-a"]));
+    assert_eq!(entries["relay"]["key"], "test-first");
+    assert_eq!(entries["other"]["models"], json!(["model-b"]));
+    other["id"] = json!("renamed");
+    test.harness.run(
+        "aiProviders.save",
+        json!({"previousId": "other", "provider": other}),
+    );
+    use_global_model(
+        &test,
+        json!({"providerId": "renamed", "modelId": "model-b"}),
+    );
+    let read = test.read();
+    assert_eq!(read["provider"]["id"], "other");
+    assert_eq!(read["globalEntries"]["renamed"], "other");
+    assert_eq!(
+        read["activeGlobalModels"],
+        json!(["relay/model-a", "renamed/model-b"])
+    );
+}
+
+#[test]
+fn full_activation_lists_refuse_selection_before_any_write() {
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_test("activation capacity", &operations);
+    let mut relay = test.harness.run("aiProviders.list", json!({}))["providers"][0].clone();
+    let ids: Vec<_> = (0..513).map(|n| format!("model-{n}")).collect();
+    relay["models"] = ids.iter().map(|id| json!({"id": id})).collect();
+    test.harness
+        .run("aiProviders.save", json!({"provider": relay}));
+    activate(&test, json!({"activate": &ids[..512]}));
+    let path = test.library.join("models.json");
+    // An already active selection needs no additional slot.
+    use_global_model(&test, json!({"modelId":ids[511]}));
+    let before = fs::read(test.config_file()).unwrap();
+    let mut state = read_json(&path);
+    // Replacing the active switch does not remove the current CLI model.
+    assert_eq!(test.harness.refused("agentProviders.activateGlobalModels", json!({
+        "agent":AGENT_KEY, "providerId":"relay", "deactivate":[ids[511]], "activate":[ids[512]]
+    })), "agentProviders.invalidChange");
+    assert_eq!(read_json(&path), state);
+    for count in [512, 1024] {
+        if count == 1024 {
+            state["agents"][AGENT_KEY]["activeGlobal"] =
+                (0..1024).map(|n| json!(format!("missing/{n}"))).collect();
+            fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+        for (op, change) in [
+            (
+                "agentProviders.activateGlobalModels",
+                json!({"activate": [ids[512]]}),
+            ),
+            (
+                "agentProviders.useGlobalModel",
+                json!({"modelId": ids[512]}),
+            ),
+        ] {
+            let mut request = change;
+            request["agent"] = json!(AGENT_KEY);
+            request["providerId"] = json!("relay");
+            assert_eq!(
+                test.harness.refused(op, request),
+                "agentProviders.invalidChange"
+            );
+            assert_eq!(fs::read(test.config_file()).unwrap(), before);
+            assert_eq!(read_json(&path), state);
+        }
+    }
+}
+
+#[test]
+fn failed_activation_cannot_undo_a_concurrent_selection() {
+    use std::sync::mpsc;
+    const LIMIT: Duration = Duration::from_secs(5);
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_test("activation rollback gate", &operations);
+    let (entered, waiting) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let first = AtomicBool::new(true);
+    test.harness.link.set_answer(move |function, params| match function {
+        "providers.read" => providers_read(params).map(|mut answer| {
+            answer["presets"] = json!([{"id":"custom-chat", "name":"Chat", "wire":"chatCompletions", "protocol":"chat"}]);
+            answer
+        }),
+        "providers.edit" if first.swap(false, Ordering::SeqCst) => {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(LIMIT).map_err(|_| failure("plugin.timeout"))?;
+            Err(failure("plugin.failed"))
+        }
+        "providers.edit" => providers_edit(params, Edit::Apply),
+        other => sample_backend(other, params),
+    });
+    let runtime = &test.harness.runtime;
+    let gate = runtime.library.activation_lock(AGENT_KEY);
+    let run = |command: &'static str, payload: Value| {
+        let runtime = runtime.clone();
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            trace::replace(trace::Context {
+                op: None,
+                source: Source::User,
+            });
+            send.send(runtime.execute(command, payload)).unwrap();
+        });
+        (worker, receive)
+    };
+    let (a, failed) = run(
+        "agentProviders.activateGlobalModels",
+        json!({"agent":AGENT_KEY,"providerId":"relay","activate":["model-a"]}),
+    );
+    waiting.recv_timeout(LIMIT).unwrap();
+    let (b, selected) = run(
+        "agentProviders.useGlobalModel",
+        json!({"agent":AGENT_KEY,"providerId":"relay","modelId":"model-b"}),
+    );
+    let deadline = Instant::now() + LIMIT;
+    while Arc::strong_count(&gate) < 3 && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let queued = Arc::strong_count(&gate) == 3 && gate.try_lock().is_err();
+    release.send(()).unwrap();
+    let failure = failed.recv_timeout(LIMIT).unwrap().unwrap_err();
+    selected.recv_timeout(LIMIT).unwrap().unwrap();
+    a.join().unwrap();
+    b.join().unwrap();
+    assert!(queued, "selection did not queue behind activation");
+    assert_eq!(
+        failure.details.as_deref(),
+        Some("agentProviders.editFailed")
+    );
+    let after = test.read();
+    assert_eq!(after["activeGlobalModels"], json!(["relay/model-b"]));
+    assert_eq!(relay_entry(&after).unwrap()["models"], json!(["model-b"]));
+}
+
+#[test]
+fn provider_and_model_share_one_checked_staging_file() {
+    let test = activation_test("combined selection", ALL_OPERATIONS);
+    let request = json!({"op": "setModel", "providerId": "local", "model": "builtin-a"});
+    let before = fs::read(test.config_file()).unwrap();
+    test.harness
+        .link
+        .set_answer(|function, params| match function {
+            "providers.read" => providers_read(params),
+            "providers.edit" if params["change"]["op"] == "setModel" => {
+                Err(failure("plugin.failed"))
+            }
+            "providers.edit" => providers_edit(params, Edit::Apply),
+            other => sample_backend(other, params),
+        });
+    assert_eq!(test.refused(request.clone()), "agentProviders.editFailed");
+    assert_eq!(fs::read(test.config_file()).unwrap(), before);
+    let test = activation_test("combined selection success", ALL_OPERATIONS);
+    assert!(test.apply(request));
+    assert_eq!(test.read()["provider"]["id"], "local");
+    assert_eq!(test.read()["model"]["id"], "builtin-a");
+}
+
+#[test]
 fn a_global_model_id_of_128_characters_round_trips() {
     let mut operations = ALL_OPERATIONS.to_vec();
     operations.push("setProviderModels");

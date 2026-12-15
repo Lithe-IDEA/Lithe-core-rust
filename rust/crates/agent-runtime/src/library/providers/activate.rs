@@ -15,14 +15,9 @@
 //! until the user picks it. Deactivating every model empties the entry's
 //! list and keeps the entry itself, which the user may have changed.
 
-use super::super::saved::SavedProvider;
-use super::super::{
-    agent_paths, configurable_agent, require_user, user_action_required, AgentPaths, Library,
-};
+use super::super::{agent_paths, configurable_agent, require_user, user_action_required, Library};
 use super::global::{self, ListedProvider};
-use super::models::{
-    check_global_model_keys, global_model_key, state, store_state, AgentModels, MAX_ACTIVE_GLOBAL,
-};
+use super::models::{check_global_model_keys, global_model_key, state, store_state, AgentModels};
 use super::presets::Preset;
 use super::{
     declaration, invalid_change, invalid_key, is_provider_id, log_change, not_declared, refusal,
@@ -76,52 +71,6 @@ pub(super) fn wire_match(
         preset: preset.clone(),
         base_url: base_url.to_string(),
     })
-}
-
-/// The ID of the entry the agent itself keeps for `global` over `wires`: the
-/// global provider's own ID when the agent keeps an entry under it, else the
-/// ID of an entry it already keeps for an endpoint the provider serves over
-/// one of `wires`, which is the entry the global provider had before the
-/// user renamed it. Renaming the global list keeps the agents' entries as
-/// they are, and a second entry for the same endpoint is refused
-/// (`agentProviders.endpointExists`), so the entry the agent keeps is
-/// reused: it stays the agent's own entry, under the ID it has, with the
-/// credentials the agent's plugin keeps for it. Answers the ID of the entry,
-/// which is the global provider's ID when the agent keeps none.
-pub(super) fn agent_entry_id(
-    global: &ListedProvider,
-    snapshot: &ProvidersSnapshot,
-    saved: Option<&[SavedProvider]>,
-    wires: &[&str],
-) -> String {
-    let endpoints: Vec<&str> = wires
-        .iter()
-        .filter_map(|wire| global.endpoint_for(wire))
-        .collect();
-    let found = match saved {
-        Some(saved) => saved
-            .iter()
-            .find(|provider| provider.id == global.id)
-            .or_else(|| {
-                saved
-                    .iter()
-                    .find(|provider| endpoints.contains(&provider.base_url.as_str()))
-            })
-            .map(|provider| provider.id.clone()),
-        None => snapshot
-            .find(&global.id)
-            .or_else(|| {
-                snapshot.providers.iter().find(|provider| {
-                    !provider.built_in
-                        && provider
-                            .base_url
-                            .as_deref()
-                            .is_some_and(|url| endpoints.contains(&url))
-                })
-            })
-            .map(|provider| provider.id.clone()),
-    };
-    found.unwrap_or_else(|| global.id.clone())
 }
 
 /// The wire protocol the CLI's entry of `global` uses: the one the entry
@@ -185,17 +134,39 @@ pub(super) fn entry_models(
         .active_of(&global.id)
         .filter(|id| global.has_model(id) && global.candidate_wires_for_model(id).contains(&wire))
         .map(|id| global.provider_model(id))
-        .take(MAX_MODELS)
         .collect();
     let listed = existing.and_then(|found| found.models.as_deref());
     if let Some(keep) =
         keep.filter(|keep| listed.is_some_and(|ids| ids.iter().any(|id| id == keep)))
     {
-        if models.len() < MAX_MODELS && !models.iter().any(|model| model.id == keep) {
+        if !models.iter().any(|model| model.id == keep) {
             models.push(global.provider_model(keep));
         }
     }
     models
+}
+
+/// Never truncate a CLI entry: a successful activation must be selectable.
+pub(super) fn check_capacity(
+    global: &ListedProvider,
+    snapshot: &ProvidersSnapshot,
+    active: &AgentModels,
+    current: &str,
+    models: &[ProviderModel],
+    adding: bool,
+) -> Result<(), CoreError> {
+    // An unpinned addition also consumes a slot when the CLI switches wires.
+    let overflows = |wire: &str| {
+        wire != current
+            && wire_match(global, snapshot, wire).is_some()
+            && entry_models(global, active, wire, None, None).len() > MAX_MODELS
+    };
+    if models.len() > MAX_MODELS || (adding && global.wires().into_iter().any(overflows)) {
+        return Err(invalid_change(&format!(
+            "A CLI entry lists at most {MAX_MODELS} models."
+        )));
+    }
+    Ok(())
 }
 
 /// Whether the entry's `listed` models name the same IDs as `models`.
@@ -276,6 +247,14 @@ impl Library {
         agent: &CatalogAgent,
         request: ActivateRequest,
     ) -> Result<Applied, CoreError> {
+        let _identity = self
+            .renaming
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = self.activation_lock(&agent.record_key());
+        let _activation = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ActivateRequest {
             provider_id,
             activate,
@@ -301,107 +280,96 @@ impl Library {
         }
 
         let agent_key = agent.record_key();
-        let (before, after) = {
-            let _writing = self.lock_writing();
-            let before = state(&config, &agent_key)?;
-            let mut after = before.clone();
-            after.active_global.retain(|key| {
-                !deactivate
-                    .iter()
-                    .any(|id| *key == global_model_key(&provider_id, id))
-            });
-            for id in &activate {
-                let key = global_model_key(&provider_id, id);
-                if !after.active_global.contains(&key) {
-                    after.active_global.push(key);
+        let mut after = state(&config, &agent_key)?;
+        let before = after.active_global.clone();
+        let removed: BTreeSet<_> = deactivate
+            .iter()
+            .map(|id| global_model_key(&provider_id, id))
+            .collect();
+        after.active_global.retain(|key| !removed.contains(key));
+        for id in &activate {
+            let key = global_model_key(&provider_id, id);
+            if !after.active_global.contains(&key) {
+                after.active_global.push(key);
+            }
+        }
+        after.check_activation(&provider_id)?;
+        let syncs = declared.list_kept_by == ListKeptBy::Cli && writes_provider_models(declared);
+        let entry = if let Some(global) = global.as_ref().filter(|_| syncs) {
+            let paths = agent_paths(&config, configuration);
+            let snapshot = self.read_and_remember(runtime, agent, &paths)?;
+            let entry_id = after.entry_id(&provider_id);
+            let existing = snapshot.find(entry_id);
+            let wanted = after.active_of(&provider_id).next().is_some();
+            let keep = snapshot
+                .provider
+                .as_ref()
+                .filter(|p| p.id == entry_id)
+                .and_then(|_| snapshot.model.as_ref().map(|model| model.id.as_str()));
+            match entry_wire(global, &snapshot, existing) {
+                Some(matched) if wanted || existing.is_some() => {
+                    let models = entry_models(global, &after, &matched.wire, existing, keep);
+                    check_capacity(
+                        global,
+                        &snapshot,
+                        &after,
+                        &matched.wire,
+                        &models,
+                        !activate.is_empty(),
+                    )?;
+                    Some((global, matched, existing.cloned(), models))
                 }
+                None if wanted => return Err(incompatible_protocol()),
+                _ => None,
             }
-            if after.active_global.len() > MAX_ACTIVE_GLOBAL {
-                return Err(invalid_change(&format!(
-                    "An agent has at most {MAX_ACTIVE_GLOBAL} activated global models."
-                )));
-            }
-            if after != before {
-                store_state(&config, &agent_key, after.clone())?;
-            }
-            (before, after)
+        } else {
+            None
         };
+        // Merge only the activation list: a concurrent visibility change is independent.
+        let store = |active| {
+            let _writing = self.lock_writing();
+            let mut current = state(&config, &agent_key)?;
+            current.active_global = active;
+            store_state(&config, &agent_key, current)
+        };
+        let changed = before != after.active_global;
+        if changed {
+            store(after.active_global.clone())?;
+        }
         let mut total = Applied {
-            changed: after != before,
+            changed,
             ..Applied::default()
         };
-
-        let syncs = declared.list_kept_by == ListKeptBy::Cli && writes_provider_models(declared);
-        if let (true, Some(global)) = (syncs, global.as_ref()) {
-            let paths = agent_paths(&config, configuration);
-            match self.sync_entry(runtime, agent, &paths, global, &after, key) {
-                Ok(synced) => total.absorb(synced),
-                Err(error) => {
-                    // The activation follows the CLI's entry: put it back.
-                    // Should that fail too, the next activation writes the
-                    // entry again.
-                    if after != before {
-                        let _writing = self.lock_writing();
-                        if let Ok(mut current) = state(&config, &agent_key) {
-                            current.active_global = before.active_global;
-                            let _ = store_state(&config, &agent_key, current);
-                        }
-                    }
-                    return Err(error);
+        if let Some((global, matched, existing, models)) = entry {
+            let entry_id = after.entry_id(&provider_id);
+            let sync = || {
+                let mut rewritten = false;
+                if !models.is_empty() {
+                    let update = self.ensure_cli_entry(
+                        runtime,
+                        agent,
+                        global,
+                        entry_id,
+                        &matched,
+                        existing.as_ref(),
+                        key,
+                    )?;
+                    rewritten = update.changed;
+                    total.absorb(update);
                 }
-            }
-        }
-        Ok(total)
-    }
-
-    /// Has the CLI's entry of `global` list the models activated for it.
-    fn sync_entry(
-        &self,
-        runtime: &Runtime,
-        agent: &CatalogAgent,
-        paths: &AgentPaths,
-        global: &ListedProvider,
-        active: &AgentModels,
-        key: Option<Secret>,
-    ) -> Result<Applied, CoreError> {
-        let snapshot = self.read_and_remember(runtime, agent, paths)?;
-        // The CLI's entry is the one it keeps under the global ID, else the
-        // one it keeps for the same endpoint, which the global provider had
-        // before a rename (see [`agent_entry_id`]).
-        let entry_id = agent_entry_id(global, &snapshot, None, &global.wires());
-        let existing = snapshot.find(&entry_id);
-        let wanted = active.active_of(&global.id).next().is_some();
-        if existing.is_none() && !wanted {
-            return Ok(Applied::default());
-        }
-        let Some(matched) = entry_wire(global, &snapshot, existing) else {
-            return if wanted {
-                Err(incompatible_protocol())
-            } else {
-                Ok(Applied::default())
+                let listed = existing.as_ref().and_then(|found| found.models.as_deref());
+                if (existing.is_some() || !models.is_empty())
+                    && (rewritten || !same_models(listed, &models))
+                {
+                    total.absorb(self.write_entry_models(runtime, agent, entry_id, models)?);
+                }
+                Ok(())
             };
-        };
-        let in_use = snapshot
-            .provider
-            .as_ref()
-            .is_some_and(|current| current.id == entry_id);
-        let keep = in_use
-            .then(|| snapshot.model.as_ref().map(|model| model.id.as_str()))
-            .flatten();
-        let models = entry_models(global, active, &matched.wire, existing, keep);
-
-        let mut total = Applied::default();
-        let mut rewritten = false;
-        if !models.is_empty() {
-            total.absorb(
-                self.ensure_cli_entry(runtime, agent, global, &entry_id, &matched, existing, key)?,
-            );
-            rewritten = total.changed;
-        }
-        if existing.is_some() || !models.is_empty() {
-            let listed = existing.and_then(|found| found.models.as_deref());
-            if rewritten || !same_models(listed, &models) {
-                total.absorb(self.write_entry_models(runtime, agent, &entry_id, models)?);
+            if let Err(error) = sync() {
+                if changed {
+                    store(before)?;
+                }
+                return Err(error);
             }
         }
         Ok(total)

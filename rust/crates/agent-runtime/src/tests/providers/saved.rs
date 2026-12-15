@@ -469,6 +469,26 @@ fn a_global_model_reuses_the_saved_entry_of_the_same_endpoint_after_a_rename() {
     assert_eq!(lithe.env()[MODEL], "relay-large");
     assert_eq!(lithe.credentials.lock().unwrap()["relay"], KEY);
 
+    // The one-endpoint configuration cannot distinguish two saved accounts.
+    test.harness
+        .run("aiProviders.save", json!({"provider": provider("other")}));
+    let before = fs::read(test.config_file()).unwrap();
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({
+                "agent":AGENT_KEY, "providerId":"other", "modelId":"relay-huge", "key":"other-key"
+            })
+        ),
+        "agentProviders.endpointExists"
+    );
+    assert_eq!(fs::read(test.config_file()).unwrap(), before);
+    assert_eq!(lithe.credentials.lock().unwrap()["relay"], KEY);
+    assert_eq!(
+        test.read()["activeGlobalModels"],
+        json!(["relay/relay-large"])
+    );
+
     // The user renames the global provider, which keeps its endpoint. The
     // agent's own entry keeps the ID it has, and selecting another model of
     // the renamed provider reuses it instead of adding a second entry for
@@ -498,7 +518,7 @@ fn a_global_model_reuses_the_saved_entry_of_the_same_endpoint_after_a_rename() {
     assert_eq!(read["model"]["id"], json!("relay-huge"));
     assert_eq!(
         read["activeGlobalModels"],
-        json!(["relay/relay-large", "relay-new/relay-huge"])
+        json!(["relay-new/relay-large", "relay-new/relay-huge"])
     );
     let saved = read["providers"]
         .as_array()

@@ -207,8 +207,19 @@ pub(super) fn check_model_id(id: &str, field: &str) -> Check {
 }
 
 impl ListedProvider {
-    /// The first field that breaks a rule, as `save` refuses it.
-    fn check(&self) -> Check {
+    /// Version zero also admitted up to 256 bytes before the CLI name limit.
+    /// Keep those records editable, without accepting them in a new save.
+    fn check(&self, stored: bool) -> Check {
+        let check_id = |id: &str, field: &str| {
+            if stored
+                && !id.is_empty()
+                && id.len() <= 256
+                && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Ok(());
+            }
+            check_model_id(id, field)
+        };
         if !is_provider_id(&self.id) {
             return Err("id".into());
         }
@@ -264,7 +275,7 @@ impl ListedProvider {
             _ => {}
         }
         if let Some(model) = &self.trial_model {
-            check_model_id(model, "trialModel")?;
+            check_id(model, "trialModel")?;
         }
         if self.models.len() > MAX_PROVIDER_MODELS {
             return Err("models".into());
@@ -272,7 +283,7 @@ impl ListedProvider {
         let mut models = BTreeSet::new();
         for (index, model) in self.models.iter().enumerate() {
             let field = format!("models[{index}]");
-            check_model_id(&model.id, &format!("{field}.id"))?;
+            check_id(&model.id, &format!("{field}.id"))?;
             if !models.insert(model.id.as_str()) {
                 return Err(format!("{field}.id"));
             }
@@ -381,7 +392,7 @@ fn read_list(config: &Config) -> Result<ListFile, CoreError> {
         return Ok(ListFile::default());
     };
     let file: ListFile = serde_json::from_slice(&bytes).map_err(|_| invalid_list())?;
-    if file.version != 0 || file.providers.iter().any(|p| p.check().is_err()) {
+    if file.version != 0 || file.providers.iter().any(|p| p.check(true).is_err()) {
         return Err(invalid_list());
     }
     Ok(file)
@@ -496,8 +507,19 @@ impl Library {
         require_user(refused_change)?;
         let request: SaveRequest = decode(payload)?;
         let mut provider = request.provider;
-        provider.check().map_err(|field| invalid_provider(&field))?;
+        provider
+            .check(false)
+            .map_err(|field| invalid_provider(&field))?;
         let config = self.config()?;
+        let _rename = request
+            .previous_id
+            .as_ref()
+            .filter(|id| **id != provider.id)
+            .map(|_| {
+                self.renaming
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
         let _writing = self.lock_writing();
         let mut file = read_list(&config)?;
         let previous = request
@@ -537,7 +559,13 @@ impl Library {
             }
             None => file.providers.push(provider.clone()),
         }
-        write_list(&config, &file)?;
+        if renamed {
+            super::models::rename_provider(&config, &previous, &provider.id, || {
+                write_list(&config, &file)
+            })?;
+        } else {
+            write_list(&config, &file)?;
+        }
         if let Some(Icon::File { format }) = &kept_file {
             let keeps = matches!(provider.icon, Some(Icon::File { .. }));
             if renamed && keeps {

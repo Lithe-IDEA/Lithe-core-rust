@@ -150,7 +150,10 @@ Validation rules:
   whitespace or control character: a model of the list is written into an
   agent's configuration, whose model IDs follow the name rule, so every
   model the list saves is one `agentProviders.*` can select, write and read
-  back; optional `contextWindow` in `1..=1_000_000_000`.
+  back; optional `contextWindow` in `1..=1_000_000_000`. Version 0 files
+  may still contain model and trial IDs up to 256 bytes without whitespace
+  or controls. Reading and removing those records works; a new save or
+  activation must meet the current limit.
 
 ### Commands
 

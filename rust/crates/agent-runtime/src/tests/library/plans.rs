@@ -1046,11 +1046,32 @@ fn a_plan_restores_a_global_model_the_plugin_does_not_list() {
     assert_eq!(plans.config()["model"], json!("relay-deep"));
     assert_eq!(plans.config()["provider"], json!("relay"));
 
+    // A manually configured provider with the same model is not the relay.
+    let mut local = plans.config();
+    local["provider"] = json!("local");
+    local["effort"] = json!("high");
+    plans.write_config(local.clone());
+    let own = plans.capture("local model");
+    local["effort"] = json!("low");
+    plans.write_config(local);
+    plans.apply(own["plan"]["id"].as_str().unwrap());
+    assert_eq!(plans.config()["provider"], "local");
+    assert_eq!(plans.config()["effort"], "high");
+    plans.run(
+        "agentProviders.apply",
+        json!({"agent": AGENT_KEY, "change": {"op": "setProvider", "id": "relay"}}),
+    );
+
     // A model neither the plugin nor the global list has stays refused.
     plans.test.harness.run(
         "agentProviders.apply",
         json!({ "agent": AGENT_KEY, "change": { "op": "setModel", "model": "alpha-large" } }),
     );
+    let mut relay = plans.run("aiProviders.list", json!({}))["providers"][0].clone();
+    relay["models"] = json!([]);
+    plans.run("aiProviders.save", json!({"provider": relay}));
+    assert_eq!(plans.apply(&id)["agents"][0]["result"], "failed");
+    assert_eq!(plans.config()["model"], "alpha-large");
     plans
         .test
         .harness

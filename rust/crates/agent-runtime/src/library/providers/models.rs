@@ -65,6 +65,12 @@ pub(super) const MAX_ACTIVE_GLOBAL: usize = 1024;
 pub(super) struct AgentModels {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) hidden: Vec<String>,
+    /// The old exclusion list is not an opt-in. Drop it on the next write.
+    #[serde(default, skip_serializing)]
+    hidden_global: Vec<String>,
+    /// Only explicit renames can make an agent entry differ from the global ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) global_entries: BTreeMap<String, String>,
     /// Global provider models activated for this agent, in the order they
     /// were activated, each `"<providerId>/<modelId>"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -76,7 +82,30 @@ pub(super) struct AgentModels {
 
 impl AgentModels {
     fn is_empty(&self) -> bool {
-        self.hidden.is_empty() && self.active_global.is_empty() && !self.hide_builtin
+        self.hidden.is_empty()
+            && self.active_global.is_empty()
+            && self.global_entries.is_empty()
+            && !self.hide_builtin
+    }
+
+    pub(super) fn entry_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.global_entries.get(id).map_or(id, String::as_str)
+    }
+
+    pub(super) fn check_activation(&self, id: &str) -> Result<(), CoreError> {
+        if self
+            .global_entries
+            .iter()
+            .any(|(owner, entry)| owner != id && entry == id)
+        {
+            return Err(super::provider_exists());
+        }
+        if self.active_global.len() > MAX_ACTIVE_GLOBAL {
+            return Err(invalid_change(&format!(
+                "An agent has at most {MAX_ACTIVE_GLOBAL} activated global models."
+            )));
+        }
+        Ok(())
     }
 
     /// The model IDs activated for `provider_id`, in the order they were
@@ -130,7 +159,7 @@ pub(super) fn check_global_model_keys(
 }
 
 /// The whole file.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ModelsFile {
     #[serde(default)]
@@ -150,6 +179,10 @@ fn read_file(config: &Config) -> Result<ModelsFile, CoreError> {
                 file.version == 0
                     && file.agents.values().all(|agent| {
                         check_model_ids(&agent.hidden, "hidden", MAX_HIDDEN).is_ok()
+                            && agent
+                                .global_entries
+                                .iter()
+                                .all(|(id, entry)| is_provider_id(id) && is_provider_id(entry))
                             && check_global_model_keys(
                                 &agent.active_global,
                                 "activeGlobal",
@@ -187,8 +220,64 @@ pub(super) fn store_state(
     } else {
         file.agents.insert(agent_key.to_string(), entry);
     }
+    write_file(config, &file)
+}
+
+/// The caller holds the library write lock. Save the original switches for
+/// rollback if the provider list cannot be committed.
+pub(super) fn rename_provider(
+    config: &Config,
+    old: &str,
+    new: &str,
+    commit: impl FnOnce() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let original = read_file(config)?;
+    let mut file = original.clone();
+    let mut changed = false;
+    for state in file.agents.values_mut() {
+        if state.active_of(old).next().is_none() && !state.global_entries.contains_key(old) {
+            continue;
+        }
+        let entry = state
+            .global_entries
+            .remove(old)
+            .unwrap_or_else(|| old.to_string());
+        if state.global_entries.contains_key(new)
+            || state.global_entries.values().any(|id| id == new)
+        {
+            return Err(super::provider_exists());
+        }
+        if entry != new {
+            state.global_entries.insert(new.to_string(), entry);
+        }
+        let mut seen = BTreeSet::new();
+        state.active_global.retain_mut(|key| {
+            if let Some((id, model)) = key.split_once('/') {
+                if id == old {
+                    *key = global_model_key(new, model);
+                }
+            }
+            seen.insert(key.clone())
+        });
+        changed = true;
+    }
+    if !changed {
+        return commit();
+    }
+    write_file(config, &file)?;
+    if let Err(error) = commit() {
+        write_file(config, &original)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_file(config: &Config, file: &ModelsFile) -> Result<(), CoreError> {
     ensure_private_directory(&config.directory)?;
-    let bytes = serde_json::to_vec_pretty(&file).map_err(|_| write_failed())?;
+    let bytes = serde_json::to_vec_pretty(file).map_err(|_| write_failed())?;
+    if bytes.len() as u64 > MAX_LIBRARY_FILE_BYTES {
+        return Err(write_failed());
+    }
     write_replacing(&config.directory.join(MODELS_FILE), &bytes).map_err(|_| write_failed())
 }
 
@@ -227,6 +316,9 @@ pub(super) fn shown_view(view: &mut Value, entry: &AgentModels) {
         }
     }
     view["activeGlobalModels"] = json!(entry.active_global);
+    if !entry.global_entries.is_empty() {
+        view["globalEntries"] = json!(entry.global_entries);
+    }
     if entry.hide_builtin {
         view["hideBuiltinModels"] = json!(true);
     }
@@ -332,9 +424,8 @@ pub(in crate::library) struct ModelGroup {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub speed: Option<String>,
-    /// The provider a plan keeps beside the model, which says which global
-    /// provider a model of Lithe's global list belongs to when several have
-    /// it activated (see [`activated_global_provider`]).
+    /// The provider a plan requires, even when only one other provider
+    /// has activated a model with this ID (see [`activated_global_provider`]).
     pub global_provider: Option<String>,
 }
 
@@ -564,6 +655,7 @@ impl Library {
             &menu,
             json!(menu),
             None,
+            None,
         );
         if edited.is_err() && saved {
             let _writing = self.lock_writing();
@@ -691,12 +783,8 @@ impl Library {
     }
 }
 
-/// The global provider a model of Lithe's global list belongs to for the
-/// agent, when the agent has the model activated: `preferred` when it names
-/// one such provider (the provider a plan keeps beside the model), else the
-/// one there is. A model no provider of the list has activated, one a
-/// provider several of them list, and a provider the list no longer has or
-/// has turned off, name none: those stay the plugin's own models to check.
+/// A plan's provider constrains the selection, including its retained CLI
+/// ID after a rename. Without a provider, only an unambiguous match works.
 fn activated_global_provider(
     config: &Config,
     agent_key: &str,
@@ -704,17 +792,17 @@ fn activated_global_provider(
     preferred: Option<&str>,
 ) -> Result<Option<String>, CoreError> {
     let active = state(config, agent_key)?;
-    let providers: Vec<&str> = active
+    let mut candidates = active
         .providers_of(model_id)
-        .filter(|provider_id| {
-            global::find_provider(config, provider_id).is_ok_and(|provider| provider.enabled)
-        })
-        .collect();
-    if let Some(preferred) = preferred.filter(|preferred| providers.contains(preferred)) {
-        return Ok(Some(preferred.to_string()));
-    }
-    Ok(match providers.as_slice() {
-        [only] => Some(only.to_string()),
-        _ => None,
+        .filter(|id| preferred.is_none_or(|wanted| wanted == *id || wanted == active.entry_id(id)))
+        .filter(|id| {
+            global::find_provider(config, id)
+                .is_ok_and(|provider| provider.enabled && provider.has_model(model_id))
+        });
+    let first = candidates.next();
+    Ok(if candidates.next().is_none() {
+        first.map(str::to_owned)
+    } else {
+        None
     })
 }

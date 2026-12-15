@@ -6596,6 +6596,12 @@ without `providers`):
 | `{op: "setProvider", id}` | sets the provider the CLI uses | `provider` |
 | `{op: "setProfile", name}` | sets the profile the CLI uses (`agentProviders.unknownProfile`) | `profile` |
 
+A host can include `providerId` on `agentProviders.apply`'s `setModel`.
+Core checks both declared operations and sends the plugin separate
+`setProvider` and `setModel` edits on one staged file, without the host-only
+field. Different target files are refused (`agentProviders.unsupportedOperation`).
+Core commits only after a re-read confirms both values.
+
 `setModelMenu` is a change only Core makes, when the models Lithe shows
 change (see [Listed models](#listed-models)); `apply` refuses it as
 `agentProviders.invalidChange`. So is `setProviderModels`
@@ -6917,7 +6923,9 @@ in the order they were activated; `read` gives them as
 `activeGlobalModels`, always there and empty at first. An agent keeps at
 most 1024. A global provider or model the list no longer has stays
 activated until the user deactivates it; the host shows only those the
-list still has.
+list still has. An old `hiddenGlobal` exclusion list is ignored, not activated.
+A plan requires a live, enabled provider that still lists the model and
+that matches the captured provider or its retained entry.
 
 `agentProviders.activateGlobalModels {agent, providerId, activate?,
 deactivate?, key?}` runs only for a request whose origin is the user
@@ -6976,12 +6984,17 @@ the model is reached over that the agent has a preset for
   declares it, a model the plugin need not list.
 
 The agent's entry of the provider is the one under the global provider's
-ID, or else the one it already keeps for the same endpoint, which the
-provider had before the user renamed it (`aiProviders.save`
-`previousId`): a second entry for the endpoint would be refused
-(`agentProviders.endpointExists`). The entry keeps the ID it has and the
+ID unless `aiProviders.save` with `previousId` migrated its activations.
+`read` then gives `globalEntries`, mapping renamed global IDs to retained
+agent IDs. Equal endpoints do not establish identity: distinct IDs stay
+separate, or are refused before writing (`agentProviders.endpointExists`
+for a conflicting saved provider). The entry keeps the ID it has and the
 key the agent's plugin keeps for it; `providerId` in the answer is always
 the global provider's.
+
+Activation and selection serialize per agent. Both refuse overflow before
+writing (`agentProviders.invalidChange`): 1024 activations per agent and
+512 models per CLI entry, including the current model retained in it.
 
 Core checks every change the selection makes against the agent's read
 before it makes the first: the model or provider an environment variable
