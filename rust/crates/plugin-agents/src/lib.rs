@@ -1464,13 +1464,13 @@ fn check_providers(
         .iter()
         .any(|op| op == "setProviderModels")
     {
-        // Core adds the CLI's entry of a global provider before it writes
-        // the entry's models, and only a CLI keeps models per provider.
-        let adds_providers = providers.operations.iter().any(|op| op == "addProvider");
-        if !adds_providers || providers.list_kept_by == ListKeptBy::Lithe {
+        // Core adds the provider's entry before it writes its models: into
+        // the CLI's provider list, or into an entry Lithe keeps and the
+        // plugin reflects in the CLI's own model menu.
+        if !providers.operations.iter().any(|op| op == "addProvider") {
             return Err(invalid(
                 format!("{field}.operations"),
-                "setProviderModels comes with addProvider where the CLI keeps the list of providers.",
+                "setProviderModels comes with addProvider.",
             ));
         }
     }

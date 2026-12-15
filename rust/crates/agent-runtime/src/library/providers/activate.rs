@@ -15,16 +15,19 @@
 //! until the user picks it. Deactivating every model empties the entry's
 //! list and keeps the entry itself, which the user may have changed.
 
-use super::super::{agent_paths, configurable_agent, require_user, user_action_required, Library};
+use super::super::{
+    agent_paths, configurable_agent, require_user, user_action_required, AgentPaths, Library,
+};
 use super::global::{self, ListedProvider};
 use super::models::{check_global_model_keys, global_model_key, state, store_state, AgentModels};
 use super::presets::Preset;
 use super::{
-    declaration, invalid_change, invalid_key, is_provider_id, log_change, not_declared, refusal,
-    unknown_model, writes_provider_models, Applied, Named, Provider, ProviderInput, ProviderModel,
-    ProvidersSnapshot, Secret, MAX_MODELS, PROVIDER_MODELS_OPERATION,
+    active_saved, declaration, invalid_change, invalid_key, is_provider_id, log_change,
+    not_declared, refusal, saved, unknown_model, writes_provider_models, Applied, Named, Provider,
+    ProviderInput, ProviderModel, ProvidersSnapshot, Secret, MAX_MODELS, PROVIDER_MODELS_OPERATION,
 };
 use crate::catalog::CatalogAgent;
+use crate::library::Config;
 use crate::Runtime;
 use lithe_plugin_agents::ListKeptBy;
 use lithe_protocol::{CoreError, ErrorCode};
@@ -117,6 +120,7 @@ pub(super) fn cli_input(
             .is_some_and(|found| found.enabled == Some(false))
             .then_some(true),
         model: None,
+        models: None,
     }
 }
 
@@ -372,7 +376,100 @@ impl Library {
                 return Err(error);
             }
         }
+        if declared.list_kept_by == ListKeptBy::Lithe && writes_provider_models(declared) {
+            if let Some(global) = global.as_ref() {
+                let paths = agent_paths(&config, configuration);
+                if let Err(error) = self.sync_lithe_models(
+                    runtime,
+                    agent,
+                    &config,
+                    &paths,
+                    global,
+                    &after,
+                    !activate.is_empty(),
+                ) {
+                    if changed {
+                        store(before)?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
         Ok(total)
+    }
+
+    /// Writes the activated models of `global` into the switch list of a
+    /// provider Lithe keeps, when the plugin writes that list itself: the
+    /// saved entry gets them for a later switch, and the plugin's active
+    /// settings are updated when this provider is the one in use.
+    #[allow(clippy::too_many_arguments)]
+    fn sync_lithe_models(
+        &self,
+        runtime: &Runtime,
+        agent: &CatalogAgent,
+        config: &Config,
+        paths: &AgentPaths,
+        global: &ListedProvider,
+        after: &AgentModels,
+        adding: bool,
+    ) -> Result<(), CoreError> {
+        let agent_key = agent.record_key();
+        let snapshot = self.read_and_remember(runtime, agent, paths)?;
+        let saved_before = saved::load(config, &agent_key)?;
+        let entry_id = after.entry_id(&global.id);
+        let Some(position) = saved_before
+            .iter()
+            .position(|provider| provider.id == entry_id)
+        else {
+            return Ok(());
+        };
+        let Some(matched) = entry_wire(global, &snapshot, None) else {
+            return Ok(());
+        };
+        let active =
+            active_saved(&snapshot, &saved_before).is_some_and(|entry| entry.id == entry_id);
+        let old = saved_before[position].models.clone();
+        let mut models = entry_models(global, after, &matched.wire, None, None);
+        if active {
+            if let Some(keep) = snapshot.model.as_ref().map(|model| model.id.as_str()) {
+                let kept = old
+                    .as_ref()
+                    .is_some_and(|ids| ids.iter().any(|id| id == keep))
+                    && global.has_model(keep)
+                    && global
+                        .candidate_wires_for_model(keep)
+                        .contains(&matched.wire.as_str())
+                    && !models.iter().any(|model| model.id == keep);
+                if kept {
+                    models.push(global.provider_model(keep));
+                }
+            }
+            check_capacity(global, &snapshot, after, &matched.wire, &models, adding)?;
+        }
+        let ids: Vec<String> = models.into_iter().map(|model| model.id).collect();
+        if old.as_deref() == Some(ids.as_slice()) {
+            return Ok(());
+        }
+        if !active {
+            let mut saved_after = saved_before;
+            saved_after[position].models = Some(ids);
+            let _writing = self.lock_writing();
+            return saved::store(config, &agent_key, saved_after);
+        }
+        let entry = &saved_before[position];
+        let input = ProviderInput {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            base_url: Some(entry.base_url.clone()),
+            protocol: entry.protocol.clone(),
+            key_variable: None,
+            enabled: None,
+            model: entry.model.clone(),
+            models: Some(ids),
+        };
+        let change = json!({ "op": "updateProvider", "provider": input });
+        self.apply_providers_checked(runtime, agent, "updateProvider", change, Named::default())?;
+        Ok(())
     }
 
     /// Adds the CLI's entry `entry_id` of `global`, or updates it when it

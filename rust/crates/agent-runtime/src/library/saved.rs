@@ -30,6 +30,9 @@ pub(super) struct SavedProvider {
     pub protocol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The models activated for this provider in the agent's switch list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
     /// Whether the plugin keeps a key for the provider.
     #[serde(default)]
     pub key_set: bool,

@@ -895,6 +895,10 @@ struct ProviderInput {
     /// The model to use with the provider; only where Lithe keeps the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// The models activated for the provider; only where the plugin writes
+    /// them into the CLI's own switch list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<String>>,
 }
 
 impl ProviderInput {
@@ -917,6 +921,7 @@ impl ProviderInput {
             base_url: self.base_url.clone().unwrap_or_default(),
             protocol: self.protocol.clone(),
             model: self.model.clone(),
+            models: self.models.clone(),
             key_set,
         }
     }
@@ -1481,7 +1486,9 @@ impl ProviderChange {
             } => {
                 if let Some(entry) = after.iter_mut().find(|entry| entry.id == provider.id) {
                     let key_set = key.is_some() || (entry.key_set && !*clear_key);
+                    let models = provider.models.clone().or_else(|| entry.models.clone());
                     *entry = provider.saved(key_set);
+                    entry.models = models;
                 }
             }
             Self::RemoveProvider { id } => after.retain(|entry| entry.id != *id),
@@ -2365,7 +2372,7 @@ impl Library {
         } else {
             None
         };
-        let input = ProviderInput {
+        let mut input = ProviderInput {
             id: entry_id.clone(),
             name: global_provider.name.clone(),
             base_url: Some(base_url.clone()),
@@ -2373,7 +2380,42 @@ impl Library {
             key_variable,
             enabled,
             model: (kept_by == ListKeptBy::Lithe).then(|| model_id.to_string()),
+            models: None,
         };
+        if kept_by == ListKeptBy::Lithe && writes_provider_models(declared) {
+            let mut listed =
+                activate::entry_models(&global_provider, &activated, &wire, None, None);
+            let old = saved
+                .as_deref()
+                .and_then(|list| list.iter().find(|provider| provider.id == entry_id))
+                .and_then(|entry| entry.models.as_deref());
+            let keep = already_active
+                .then(|| snapshot.model.as_ref().map(|model| model.id.as_str()))
+                .flatten()
+                .filter(|keep| {
+                    old.is_some_and(|ids| ids.iter().any(|id| id == keep))
+                        && global_provider.has_model(keep)
+                        && global_provider
+                            .candidate_wires_for_model(keep)
+                            .contains(&wire.as_str())
+                        && !listed.iter().any(|model| model.id == *keep)
+                });
+            if let Some(keep) = keep {
+                listed.push(global_provider.provider_model(keep));
+            }
+            if !listed.iter().any(|model| model.id == model_id) {
+                listed.push(global_provider.provider_model(model_id));
+            }
+            activate::check_capacity(
+                &global_provider,
+                &snapshot,
+                &activated,
+                &wire,
+                &listed,
+                newly_active,
+            )?;
+            input.models = Some(listed.into_iter().map(|model| model.id).collect());
+        }
         let needs_update = match saved.as_deref() {
             Some(saved) => match saved.iter().find(|provider| provider.id == entry_id) {
                 Some(entry) => {
@@ -2381,6 +2423,7 @@ impl Library {
                         || entry.base_url != base_url
                         || entry.protocol != input.protocol
                         || entry.model != input.model
+                        || entry.models != input.models
                         || key.is_some()
                 }
                 None => false,
