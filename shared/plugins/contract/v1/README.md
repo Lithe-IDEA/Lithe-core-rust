@@ -1837,8 +1837,12 @@ not just its version. Mirrors still require version 1.
 Optional `vendor` and `release` labels (nonempty, trimmed, at most 64 bytes,
 tool downloads only) name the distribution and the release line the host lists
 it under, e.g. `"Eclipse Temurin"` and `"21"`. Without them the host shows the ID
-and version. Labels only present an offer: changing them changes approvals but
-not cache keys, so installed homes stay recognized.
+and version. A label carries no control characters or surrounding whitespace,
+both download labels share one schema definition that counts 64 characters
+while Core limits the same label to 64 UTF-8 bytes, and a written `null` is a
+manifest error rather than an omitted label. Labels only present an offer:
+changing them changes approvals but not cache keys, so installed homes stay
+recognized.
 Older Core builds reject the unknown field. No capability version or SDK RPC changes.
 
 Package review includes one `managedRuntime` program per offer with

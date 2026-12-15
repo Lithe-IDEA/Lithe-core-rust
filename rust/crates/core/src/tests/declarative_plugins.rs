@@ -84,6 +84,8 @@ const RUN_CONFIGURATION_TYPES_FIXTURE: &str =
 const BEFORE_LAUNCH_TASKS_FIXTURE: &str =
     contract_file!("fixtures/before-launch-tasks/before-launch-tasks.plugin.json");
 const INVALID_MANIFESTS: &str = contract_file!("fixtures/manifest/invalid-manifests.json");
+const TOOL_DOWNLOADS_FIXTURE: &str =
+    contract_file!("fixtures/toolchains/tool-downloads.plugin.json");
 const AGENTS_FIXTURE: &str = contract_file!("fixtures/agents/agents.plugin.json");
 const TERMINAL_AGENT_FIXTURE: &str = contract_file!("fixtures/agents/terminal-agent.plugin.json");
 const COMMAND_PLANS: &str = contract_file!("fixtures/languages/command-plans.json");
@@ -127,6 +129,7 @@ fn fixture(name: &str) -> Value {
         "before-launch-tasks.plugin.json" => BEFORE_LAUNCH_TASKS_FIXTURE,
         "agents.plugin.json" => AGENTS_FIXTURE,
         "terminal-agent.plugin.json" => TERMINAL_AGENT_FIXTURE,
+        "tool-downloads.plugin.json" => TOOL_DOWNLOADS_FIXTURE,
         other => panic!("unknown fixture {other}"),
     };
     serde_json::from_str(source).expect("fixture manifest is JSON")
