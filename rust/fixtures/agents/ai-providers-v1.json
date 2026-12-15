@@ -114,6 +114,17 @@
       "details": "aiProviders.invalidProvider"
     },
     {
+      "case": "modelIdTooLong",
+      "provider": {
+        "id": "long-model",
+        "name": "Long Model",
+        "baseUrl": "https://api.example.com/v1",
+        "protocol": "responses",
+        "models": [{ "id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm" }]
+      },
+      "details": "aiProviders.invalidProvider"
+    },
+    {
       "case": "zeroContextWindow",
       "provider": {
         "id": "zero-ctx",

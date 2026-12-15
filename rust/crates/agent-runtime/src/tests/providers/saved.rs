@@ -423,3 +423,92 @@ fn a_saved_provider_is_probed_with_the_key_the_plugin_keeps() {
         "Lithe keeps no header values for a saved provider"
     );
 }
+
+#[test]
+fn a_global_model_reuses_the_saved_entry_of_the_same_endpoint_after_a_rename() {
+    let lithe = LitheTest::new("saved global model rename");
+    let test = &lithe.test;
+    let (kept, fails) = (lithe.credentials.clone(), lithe.failing.clone());
+    test.harness
+        .link
+        .set_answer(move |function, params| match function {
+            "providers.read" => lithe_read(params).map(|mut answer| {
+                answer["models"] = json!([{ "id": "own-model", "name": "Own model" }]);
+                answer["presets"] = json!([{
+                    "id": "custom-chat",
+                    "name": "Chat Completions",
+                    "protocol": "openai-completions",
+                    "wire": "chatCompletions"
+                }]);
+                answer
+            }),
+            "providers.edit" if *fails.lock().unwrap() => Err(failure("plugin.failed")),
+            "providers.edit" => lithe_edit(params, &kept),
+            other => sample_backend(other, params),
+        });
+    let provider = |id: &str| {
+        json!({
+            "id": id,
+            "name": "Relay",
+            "baseUrl": "https://relay.example.test",
+            "protocol": "chatCompletions",
+            "models": [{ "id": "relay-large" }, { "id": "relay-huge" }]
+        })
+    };
+    test.harness
+        .run("aiProviders.save", json!({ "provider": provider("relay") }));
+
+    // The user picks a model of the global provider for the agent: the entry
+    // Lithe saves for the agent holds the endpoint, its key and the model.
+    let selected = test.harness.run(
+        "agentProviders.useGlobalModel",
+        json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": "relay-large", "key": KEY }),
+    );
+    assert_eq!(selected["providerId"], json!("relay"));
+    assert_eq!(selected["changed"], json!(true));
+    assert_eq!(lithe.env()[MODEL], "relay-large");
+    assert_eq!(lithe.credentials.lock().unwrap()["relay"], KEY);
+
+    // The user renames the global provider, which keeps its endpoint. The
+    // agent's own entry keeps the ID it has, and selecting another model of
+    // the renamed provider reuses it instead of adding a second entry for
+    // the endpoint, which Core would refuse.
+    test.harness.run(
+        "aiProviders.save",
+        json!({ "provider": provider("relay-new"), "previousId": "relay" }),
+    );
+    let selected = test.harness.run(
+        "agentProviders.useGlobalModel",
+        json!({ "agent": AGENT_KEY, "providerId": "relay-new", "modelId": "relay-huge" }),
+    );
+    assert_eq!(
+        selected["providerId"],
+        json!("relay-new"),
+        "the answer names the global provider"
+    );
+    assert_eq!(selected["modelId"], json!("relay-huge"));
+    assert_eq!(lithe.env()[MODEL], "relay-huge");
+    assert_eq!(
+        lithe.credentials.lock().unwrap()["relay"],
+        KEY,
+        "the key stays the agent's own entry's"
+    );
+    let read = test.read();
+    assert_eq!(read["provider"]["id"], json!("relay"));
+    assert_eq!(read["model"]["id"], json!("relay-huge"));
+    assert_eq!(
+        read["activeGlobalModels"],
+        json!(["relay/relay-large", "relay-new/relay-huge"])
+    );
+    let saved = read["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|provider| provider["saved"] == true)
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(saved.len(), 1, "one entry for the endpoint");
+    assert_eq!(saved[0]["id"], json!("relay"), "the entry keeps its own ID");
+    assert_eq!(saved[0]["model"], json!("relay-huge"));
+    assert_eq!(saved[0]["keySet"], json!(true));
+}

@@ -910,3 +910,156 @@ fn plans_follow_the_shared_fixture() {
     assert_eq!(listed["plans"], fixture["file"]["plans"]);
     assert_ne!(listed["revision"], "empty");
 }
+
+const GLOBAL_PLAN_OPERATIONS: &[&str] = &[
+    "addProvider",
+    "updateProvider",
+    "setProvider",
+    "setModel",
+    "setEffort",
+    "setProfile",
+];
+
+/// `providers.read` of a CLI that keeps its providers in `main` beside its
+/// model and offers a preset over the wire a global provider is served on.
+fn plan_global_read(params: &Value) -> Result<Value, AgentCallFailure> {
+    let mut snapshot = plan_providers_read(params)?;
+    let file = params["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|file| file["id"] == "main"))
+        .ok_or_else(|| failure("plugin.params.invalid"))?;
+    let config = read_file(Path::new(file["path"].as_str().unwrap()));
+    let user = json!({ "layer": "user", "file": "main" });
+    let mut providers = vec![json!({ "id": "local", "name": "Local", "builtIn": true })];
+    if let Some(table) = config["providers"].as_object() {
+        for (id, provider) in table {
+            let mut row = provider.clone();
+            row["id"] = json!(id);
+            row["keySet"] = json!(row.as_object_mut().unwrap().remove("key").is_some());
+            row["source"] = user.clone();
+            providers.push(row);
+        }
+    }
+    snapshot["providers"] = json!(providers);
+    snapshot["targets"]["providers"] = json!("main");
+    snapshot["targets"]["provider"] = json!("main");
+    if let Some(provider) = config["provider"].as_str() {
+        snapshot["provider"] = json!({ "id": provider, "source": user });
+    }
+    snapshot["presets"] = json!([{
+        "id": "custom-chat",
+        "name": "Chat Completions",
+        "protocol": "openai-completions",
+        "wire": "chatCompletions",
+        "keyVariable": "SAMPLE_TOKEN"
+    }]);
+    Ok(snapshot)
+}
+
+fn plan_global_edit(params: &Value) -> Result<Value, AgentCallFailure> {
+    let staging = PathBuf::from(params["file"]["staging"].as_str().unwrap());
+    let change = &params["change"];
+    let write = |config: Value| {
+        fs::write(&staging, serde_json::to_vec(&config).unwrap()).unwrap();
+        Ok(json!({ "format": "litheAgentProvidersEdit", "version": 0, "changed": true }))
+    };
+    match change["op"].as_str().unwrap() {
+        "addProvider" | "updateProvider" => {
+            let mut config = read_file(&staging);
+            let mut provider = change["provider"].clone();
+            let id = provider["id"].as_str().unwrap().to_string();
+            provider.as_object_mut().unwrap().remove("id");
+            config["providers"][id.as_str()] = provider;
+            write(config)
+        }
+        "setProvider" => {
+            let mut config = read_file(&staging);
+            config["provider"] = change["id"].clone();
+            write(config)
+        }
+        _ => plan_providers_edit(params),
+    }
+}
+
+#[test]
+fn a_plan_restores_a_global_model_the_plugin_does_not_list() {
+    let plans =
+        PlanTest::with_manifest("plans global model", plan_manifest(GLOBAL_PLAN_OPERATIONS));
+    plans
+        .test
+        .harness
+        .link
+        .set_answer(move |function, params| match function {
+            "configuration.read" => configuration_read(params),
+            "configuration.edit" => configuration_edit(params, &Edit::Apply),
+            "providers.read" => plan_global_read(params),
+            "providers.edit" => plan_global_edit(params),
+            other => sample_backend(other, params),
+        });
+    plans.test.harness.run(
+        "aiProviders.save",
+        json!({
+            "provider": {
+                "id": "relay",
+                "name": "Relay",
+                "baseUrl": "https://chat.relay.example.com/v1",
+                "protocol": "chatCompletions",
+                "models": [{ "id": "relay-deep" }]
+            }
+        }),
+    );
+
+    // The user picks a model of a global provider: Lithe writes it into the
+    // agent, which does not list it, and activates it.
+    plans.run(
+        "agentProviders.useGlobalModel",
+        json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": "relay-deep" }),
+    );
+    assert_eq!(plans.config()["model"], json!("relay-deep"));
+
+    // The plan keeps the model and the provider it came from.
+    let captured = plans.capture("global model");
+    let id = captured["plan"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        captured["plan"]["agents"][AGENT_KEY]["model"],
+        json!("relay-deep")
+    );
+    assert_eq!(
+        captured["plan"]["agents"][AGENT_KEY]["provider"],
+        json!("relay")
+    );
+
+    // The user switches to a model the plugin lists; applying the plan puts
+    // the global model back, which only the global selection path writes.
+    plans.test.harness.run(
+        "agentProviders.apply",
+        json!({ "agent": AGENT_KEY, "change": { "op": "setModel", "model": "alpha-large" } }),
+    );
+    assert_eq!(plans.config()["model"], json!("alpha-large"));
+    let preview = plans.preview(&id);
+    assert_eq!(
+        preview["agents"][0]["changes"],
+        json!([{ "item": "model", "from": "alpha-large", "to": "relay-deep" }])
+    );
+    let applied = plans.apply(&id);
+    assert_eq!(applied["agents"][0]["result"], json!("applied"));
+    assert_eq!(plans.config()["model"], json!("relay-deep"));
+    assert_eq!(plans.config()["provider"], json!("relay"));
+
+    // A model neither the plugin nor the global list has stays refused.
+    plans.test.harness.run(
+        "agentProviders.apply",
+        json!({ "agent": AGENT_KEY, "change": { "op": "setModel", "model": "alpha-large" } }),
+    );
+    plans
+        .test
+        .harness
+        .run("aiProviders.remove", json!({ "id": "relay" }));
+    let applied = plans.apply(&id);
+    assert_eq!(applied["agents"][0]["result"], json!("failed"));
+    assert_eq!(
+        applied["agents"][0]["items"][0]["reason"],
+        json!("agentProviders.unknownModel")
+    );
+    assert_eq!(plans.config()["model"], json!("alpha-large"));
+}

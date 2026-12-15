@@ -6975,6 +6975,23 @@ the model is reached over that the agent has a preset for
   provider is not in use, and the model with `setModel` when the plugin
   declares it, a model the plugin need not list.
 
+The agent's entry of the provider is the one under the global provider's
+ID, or else the one it already keeps for the same endpoint, which the
+provider had before the user renamed it (`aiProviders.save`
+`previousId`): a second entry for the endpoint would be refused
+(`agentProviders.endpointExists`). The entry keeps the ID it has and the
+key the agent's plugin keeps for it; `providerId` in the answer is always
+the global provider's.
+
+Core checks every change the selection makes against the agent's read
+before it makes the first: the model or provider an environment variable
+sets (`agentProviders.overridden`), a change the plugin does not declare
+(`agentProviders.unsupportedOperation`) and every change the snapshot
+rules out refuse the request with the configuration as it was. It
+answers success only once the agent reports the entry in use with the
+model (`agentProviders.editNotApplied`), which a plugin may reach with
+one change or several.
+
 It activates the model for the agent and answers `{changed, replaced?,
 providerId, modelId, wire, baseUrl, protocol?}`: `wire` is the protocol
 picked, `baseUrl` the endpoint and `protocol` the CLI's name for it.
@@ -7537,7 +7554,11 @@ them, one agent after another, one failure never stopping the others:
 1. `setProfile`, then `setProvider`, as `agentProviders.apply` makes them;
 2. `model`, `effort` and `speed` as one `applyModelSettings` group without
    `hidden`: every change is checked before the first is made, and a value
-   the plan gives is never replaced with the new model's default;
+   the plan gives is never replaced with the new model's default; a model
+   of an `aiProviders.*` provider the agent has activated, which the
+   plugin does not list, goes as `agentProviders.useGlobalModel` writes it,
+   the provider the plan keeps beside it naming the one when several have
+   the model;
 3. `hiddenModels` as an `applyModelSettings` group of `hidden` alone;
 4. MCP servers, hooks and skills as `agentLibrary.apply` `put`, `remove`,
    `link` and `unlink` make them: through the plugin's staged copy, backed

@@ -817,3 +817,179 @@ fn activate_global_models_without_provider_models_keeps_the_cli_configuration() 
         "agents.invalidPayload"
     );
 }
+
+/// `agentProviders.useGlobalModel` for the `relay` provider of
+/// [`activation_test`].
+fn use_global_model(test: &ProvidersTest, payload: Value) -> Value {
+    let mut request = json!({ "agent": AGENT_KEY, "providerId": "relay" });
+    for (key, value) in payload.as_object().unwrap() {
+        request[key.as_str()] = value.clone();
+    }
+    test.harness.run("agentProviders.useGlobalModel", request)
+}
+
+#[test]
+fn a_global_model_the_environment_pins_refuses_before_the_provider_is_written() {
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_test("global model pinned", &operations);
+
+    // The CLI's model is one an environment variable sets, so no file Core
+    // writes decides it: the selection is refused before the provider is
+    // written, which would leave the CLI on the relay with the old model.
+    let mut config = sample_config();
+    config["env"]["ALPHA_MODEL"] = json!("alpha-default");
+    test.write_config(config);
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": "model-a" })
+        ),
+        "agentProviders.overridden"
+    );
+    let after = test.read();
+    assert_eq!(after["provider"]["id"], "alpha");
+    assert_eq!(after["model"]["id"], "alpha-default");
+    assert!(relay_entry(&after).is_none(), "no entry was added");
+    assert_eq!(after["activeGlobalModels"], json!([]));
+
+    // The provider in use is one an environment variable sets: the same.
+    test.write_config(sample_config());
+    let edit = test.edit.clone();
+    test.harness
+        .link
+        .set_answer(move |function, params| match function {
+            "providers.read" => providers_read(params).map(|mut answer| {
+                answer["models"] = json!([{ "id": "builtin-a", "name": "Built-in A" }]);
+                answer["presets"] = json!([{
+                    "id": "custom-chat",
+                    "name": "Chat Completions",
+                    "protocol": "openai-completions",
+                    "wire": "chatCompletions",
+                    "keyVariable": "RELAY_API_KEY"
+                }]);
+                answer["provider"] =
+                    json!({ "id": "alpha", "source": { "layer": "environment", "variable": "ALPHA_PROVIDER" } });
+                answer
+            }),
+            "providers.edit" => providers_edit(params, *edit.lock().unwrap()),
+            other => sample_backend(other, params),
+        });
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": "model-a" })
+        ),
+        "agentProviders.overridden"
+    );
+    let after = test.read();
+    assert_eq!(after["provider"]["id"], "alpha");
+    assert_eq!(after["model"]["id"], "alpha-large");
+    assert!(relay_entry(&after).is_none(), "no entry was added");
+}
+
+#[test]
+fn a_global_model_the_plugin_cannot_reach_is_refused_before_anything_is_written() {
+    // A plugin that adds and switches providers but cannot change the model.
+    let operations = [
+        "addProvider",
+        "updateProvider",
+        "removeProvider",
+        "setProvider",
+    ];
+    let test = activation_test("global model no setModel", &operations);
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": "model-a" })
+        ),
+        "agentProviders.unsupportedOperation"
+    );
+    let after = test.read();
+    assert_eq!(
+        after["provider"]["id"], "alpha",
+        "the provider did not change"
+    );
+    assert_eq!(after["model"]["id"], "alpha-large");
+    assert!(relay_entry(&after).is_none(), "no entry was added");
+    assert_eq!(after["activeGlobalModels"], json!([]));
+
+    // A plugin that changes the model but not the provider in use.
+    let operations = [
+        "addProvider",
+        "updateProvider",
+        "removeProvider",
+        "setModel",
+    ];
+    let test = activation_test("global model no setProvider", &operations);
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": "model-a" })
+        ),
+        "agentProviders.unsupportedOperation"
+    );
+    let after = test.read();
+    assert_eq!(after["provider"]["id"], "alpha");
+    assert_eq!(
+        after["model"]["id"], "alpha-large",
+        "the model did not change"
+    );
+    assert!(relay_entry(&after).is_none(), "no entry was added");
+    assert_eq!(after["activeGlobalModels"], json!([]));
+}
+
+#[test]
+fn a_global_model_id_of_128_characters_round_trips() {
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_test("global model id length", &operations);
+    let longest = "m".repeat(128);
+    let provider = json!({
+        "id": "relay",
+        "name": "Relay",
+        "baseUrl": "https://chat.relay.example.com/v1",
+        "protocol": "chatCompletions",
+        "models": [{ "id": longest }]
+    });
+    test.harness.run(
+        "aiProviders.save",
+        json!({ "provider": provider, "previousId": "relay" }),
+    );
+
+    // One character more is not a model the agent's configuration holds, so
+    // the list refuses it too, before the user can pick it.
+    let mut too_long = provider.clone();
+    too_long["models"] = json!([{ "id": format!("{longest}m") }]);
+    assert_eq!(
+        test.harness.refused(
+            "aiProviders.save",
+            json!({ "provider": too_long, "previousId": "relay" })
+        ),
+        "aiProviders.invalidProvider"
+    );
+
+    // The longest model ID the agent's own configuration holds is selected,
+    // written and read back.
+    let answer = use_global_model(&test, json!({ "modelId": longest }));
+    assert_eq!(answer["changed"], json!(true));
+    assert_eq!(answer["modelId"], json!(longest));
+    let after = test.read();
+    assert_eq!(after["model"]["id"], json!(longest));
+    assert_eq!(after["provider"]["id"], json!("relay"));
+    assert_eq!(
+        after["activeGlobalModels"],
+        json!([format!("relay/{longest}")])
+    );
+    let entry = relay_entry(&after).unwrap();
+    assert_eq!(entry["models"], json!([longest]));
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.useGlobalModel",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "modelId": format!("{longest}m") })
+        ),
+        "agentProviders.invalidChange",
+        "one character more than the agent holds"
+    );
+    assert_eq!(test.read()["model"]["id"], json!(longest));
+}
