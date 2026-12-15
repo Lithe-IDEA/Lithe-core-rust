@@ -148,6 +148,11 @@ fn providers_edit(params: &Value, edit: Edit) -> Result<Value, AgentCallFailure>
             } else if change["clearKey"] != true && !kept.is_null() {
                 provider["key"] = kept;
             }
+            // An update keeps the models listed under the provider.
+            let models = config["providers"][id.as_str()]["models"].clone();
+            if !models.is_null() {
+                provider["models"] = models;
+            }
             config["providers"][id.as_str()] = provider;
         }
         "removeProvider" => {
@@ -159,6 +164,15 @@ fn providers_edit(params: &Value, edit: Edit) -> Result<Value, AgentCallFailure>
         "setProviderEnabled" => {
             config["providers"][change["id"].as_str().unwrap()]["enabled"] =
                 change["enabled"].clone();
+        }
+        "setProviderModels" => {
+            let ids: Vec<Value> = change["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|model| model["id"].clone())
+                .collect();
+            config["providers"][change["id"].as_str().unwrap()]["models"] = json!(ids);
         }
         "setModel" => config["model"] = change["model"].clone(),
         "setProvider" => config["provider"] = change["id"].clone(),

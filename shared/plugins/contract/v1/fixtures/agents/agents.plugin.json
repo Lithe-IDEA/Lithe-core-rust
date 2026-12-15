@@ -172,6 +172,7 @@
             "setEffort",
             "setSpeed",
             "setModelMenu",
+            "setProviderModels",
             "setProvider"
           ],
           "editsHeaders": true,

@@ -116,7 +116,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 const LIBRARY_FILE: &str = "library.json";
@@ -171,6 +171,11 @@ pub(crate) struct Library {
     /// Held while a change checks and replaces a file, so two changes never
     /// interleave. Never held across a backend call.
     writing: Mutex<()>,
+    /// Serializes an agent's activation, plugin edits and possible rollback.
+    /// The registry itself is never locked across a backend call.
+    activations: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
+    /// A rename migrates every agent's keys and must not split an activation.
+    renaming: RwLock<()>,
     /// The models each agent's plugin last listed.
     catalogs: providers::Catalogs,
     /// The server checks running now.
@@ -1856,6 +1861,22 @@ impl Library {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or_else(not_configured)
+    }
+
+    /// Shared by activation and selection; tests observe when the second
+    /// caller has reached the same gate without depending on scheduling.
+    pub(crate) fn activation_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .activations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(key.to_string(), Arc::downgrade(&lock));
+        lock
     }
 
     fn lock_writing(&self) -> MutexGuard<'_, ()> {

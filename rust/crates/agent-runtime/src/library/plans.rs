@@ -1382,6 +1382,9 @@ impl Library {
                 model: given(Item::Model, &plan.model),
                 effort: given(Item::Effort, &plan.effort),
                 speed: given(Item::Speed, &plan.speed),
+                // The provider the plan keeps beside the model, which says
+                // which global provider a global model came from.
+                global_provider: given(Item::Provider, &plan.provider),
             };
             let started = Instant::now();
             let outcome = self.apply_model_group(runtime, agent, group);

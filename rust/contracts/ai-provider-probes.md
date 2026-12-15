@@ -146,8 +146,14 @@ Validation rules:
   Only `aiProviders.setIcon` writes an icon file; `aiProviders.save` preserves
   an existing file icon or removes it when switched to builtin/none, and ignores
   a file icon on a newly added provider.
-- `models`: at most 4096 unique model IDs (1–256 bytes, no whitespace/control);
-  optional `contextWindow` in `1..=1_000_000_000`.
+- `models`: at most 4096 unique model IDs, each 1–128 characters with no
+  whitespace or control character: a model of the list is written into an
+  agent's configuration, whose model IDs follow the name rule, so every
+  model the list saves is one `agentProviders.*` can select, write and read
+  back; optional `contextWindow` in `1..=1_000_000_000`. Version 0 files
+  may still contain model and trial IDs up to 256 bytes without whitespace
+  or controls. Reading and removing those records works; a new save or
+  activation must meet the current limit.
 
 ### Commands
 

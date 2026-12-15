@@ -34,7 +34,6 @@ const MAX_LIST_PROVIDERS: usize = 256;
 const MAX_ENDPOINTS: usize = 3;
 const MAX_ACCOUNTS: usize = 32;
 const MAX_PROVIDER_MODELS: usize = 4096;
-const MAX_MODEL_ID_BYTES: usize = 256;
 const MAX_ICON_BYTES: usize = 256 * 1024;
 /// The wire protocols Core plans requests for; see `ai.providerProbe.plan`.
 const PROTOCOLS: [&str; 4] = [
@@ -158,6 +157,12 @@ impl ListedProvider {
                 return vec![proto];
             }
         }
+        self.wires()
+    }
+
+    /// The wire protocols the provider serves: its primary protocol first,
+    /// then those of its additional endpoints.
+    pub(super) fn wires(&self) -> Vec<&str> {
         let mut wires = vec![self.protocol.as_str()];
         for ep in &self.endpoints {
             if !wires.contains(&ep.protocol.as_str()) {
@@ -166,21 +171,55 @@ impl ListedProvider {
         }
         wires
     }
+
+    /// Whether the provider lists a model with this ID.
+    pub(super) fn has_model(&self, model_id: &str) -> bool {
+        self.models.iter().any(|model| model.id == model_id)
+    }
+
+    /// The model with this ID as a `setProviderModels` lists it; only its
+    /// ID when the provider no longer lists it.
+    pub(super) fn provider_model(&self, model_id: &str) -> super::ProviderModel {
+        let found = self.models.iter().find(|model| model.id == model_id);
+        super::ProviderModel {
+            id: model_id.to_string(),
+            name: found.and_then(|model| model.name.clone()),
+            context_window: found.and_then(|model| model.context_window),
+        }
+    }
 }
 
+/// The ID of a model of Lithe's global provider list.
+///
+/// A model of the list reaches an agent only by being written into the
+/// agent's own configuration, where Core checks a model ID by the name rule
+/// ([`check_name`]) and the CLI may hold any ID that rule takes. The global
+/// list holds a model of the list by that rule and no whitespace, so that
+/// every model `aiProviders.save` takes is one `agentProviders.*` can
+/// select, write and read back, and one it could not is refused before the
+/// user saves it.
 pub(super) fn check_model_id(id: &str, field: &str) -> Check {
-    if id.is_empty()
-        || id.len() > MAX_MODEL_ID_BYTES
-        || id.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    check_name(id, field)?;
+    if id.chars().any(char::is_whitespace) {
         return Err(field.to_string());
     }
     Ok(())
 }
 
 impl ListedProvider {
-    /// The first field that breaks a rule, as `save` refuses it.
-    fn check(&self) -> Check {
+    /// Version zero also admitted up to 256 bytes before the CLI name limit.
+    /// Keep those records editable, without accepting them in a new save.
+    fn check(&self, stored: bool) -> Check {
+        let check_id = |id: &str, field: &str| {
+            if stored
+                && !id.is_empty()
+                && id.len() <= 256
+                && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Ok(());
+            }
+            check_model_id(id, field)
+        };
         if !is_provider_id(&self.id) {
             return Err("id".into());
         }
@@ -236,7 +275,7 @@ impl ListedProvider {
             _ => {}
         }
         if let Some(model) = &self.trial_model {
-            check_model_id(model, "trialModel")?;
+            check_id(model, "trialModel")?;
         }
         if self.models.len() > MAX_PROVIDER_MODELS {
             return Err("models".into());
@@ -244,7 +283,7 @@ impl ListedProvider {
         let mut models = BTreeSet::new();
         for (index, model) in self.models.iter().enumerate() {
             let field = format!("models[{index}]");
-            check_model_id(&model.id, &format!("{field}.id"))?;
+            check_id(&model.id, &format!("{field}.id"))?;
             if !models.insert(model.id.as_str()) {
                 return Err(format!("{field}.id"));
             }
@@ -353,7 +392,7 @@ fn read_list(config: &Config) -> Result<ListFile, CoreError> {
         return Ok(ListFile::default());
     };
     let file: ListFile = serde_json::from_slice(&bytes).map_err(|_| invalid_list())?;
-    if file.version != 0 || file.providers.iter().any(|p| p.check().is_err()) {
+    if file.version != 0 || file.providers.iter().any(|p| p.check(true).is_err()) {
         return Err(invalid_list());
     }
     Ok(file)
@@ -468,8 +507,19 @@ impl Library {
         require_user(refused_change)?;
         let request: SaveRequest = decode(payload)?;
         let mut provider = request.provider;
-        provider.check().map_err(|field| invalid_provider(&field))?;
+        provider
+            .check(false)
+            .map_err(|field| invalid_provider(&field))?;
         let config = self.config()?;
+        let _rename = request
+            .previous_id
+            .as_ref()
+            .filter(|id| **id != provider.id)
+            .map(|_| {
+                self.renaming
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
         let _writing = self.lock_writing();
         let mut file = read_list(&config)?;
         let previous = request
@@ -509,7 +559,13 @@ impl Library {
             }
             None => file.providers.push(provider.clone()),
         }
-        write_list(&config, &file)?;
+        if renamed {
+            super::models::rename_provider(&config, &previous, &provider.id, || {
+                write_list(&config, &file)
+            })?;
+        } else {
+            write_list(&config, &file)?;
+        }
         if let Some(Icon::File { format }) = &kept_file {
             let keeps = matches!(provider.icon, Some(Icon::File { .. }));
             if renamed && keeps {

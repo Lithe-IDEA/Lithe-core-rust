@@ -962,6 +962,13 @@ seconds:
   change is refused. A plugin that declares `setModelMenu` receives
   `{op: "setModelMenu", models}` from Core, never from the host, with the
   listed models Lithe shows, and writes them into the CLI's own menu.
+  Likewise one that declares `setProviderModels` (with `addProvider`,
+  where the CLI keeps the list of providers) receives
+  `{op: "setProviderModels", id, models}` from Core when the user
+  activates global models for the agent, writes exactly those models
+  (`{id, name?, contextWindow?}`) into the provider's entry, reports
+  the entry's model IDs as `models` in `read`, and keeps them on
+  `addProvider` and `updateProvider`.
 - Keys are write-only: a `change` may carry a `key` (or `clearKey`) for
   `edit` to write, and `read` reports only `keySet`, never the value; no
   answer, error or log carries a key. Headers are reported by name, with

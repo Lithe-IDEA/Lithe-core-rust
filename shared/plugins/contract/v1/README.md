@@ -5268,7 +5268,7 @@ and keeps no name or icon of its own for any agent.
 | `mcpServers` | `{transports?, fields?}`: what the CLI's MCP servers can hold, as `read` reports them and `edit` writes them (see [MCP servers](#mcp-servers)). Needs `read`. `transports` lists the transports the CLI connects with, each of `stdio`, `http` and `sse` at most once and at least one; absent is all three. `fields` lists the server fields the CLI keeps beyond name, transport, command, arguments and URL, each at most once: `environment`, `headers`, `enabled`, `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Added within `agents` 0. |
 | `hooks` | `{events}`: what the CLI calls each portable hook event it runs and each matcher that narrows it (see [Hooks](#hooks)). Needs `read`. `events` maps at least one portable event to `{event, matchers?}`. `event` is the CLI's name for it, 1–64 ASCII letters, digits and `_`, a different one for each portable event. `matchers` maps matchers the portable event takes to the CLI's matcher for each, 1–256 characters without leading or trailing whitespace or control characters, a different one for each. A portable event or matcher left out is one the CLI does not run or cannot narrow to. Added within `agents` 0. |
 | `subagents`, `commands`, `rules` | `{roots, extension, fields?}`: the directory of the CLI's user subagents, slash commands or rules, one file per document in the CLI's own format (see [Subagents, commands and rules](#subagents-commands-and-rules)). Needs `read`. `extension` is what every document file's name ends with after a `.`, without that `.`: 1–32 bytes of lowercase ASCII letters and digits in parts joined by single dots, such as `md`, `toml` or `agent.md`. `fields` lists the fields of the category the CLI keeps, each at most once: for `subagents` `model`, `effort`, `tools`, `skills` and `mcpServers`; for `commands` `argumentHint` and `model`; for `rules` `paths`. Absent is none. Added within `agents` 0. |
-| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProvider` and `setProfile`. `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
+| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProviderModels`, `setProvider` and `setProfile`; `setProviderModels` needs `addProvider` and `listKeptBy: "cli"` (added within `agents` 0). `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
 
 - A configuration declares at least one of `instructions`, `skills`,
   `files`, `subagents`, `commands` and `rules`. A function ID is
@@ -6600,9 +6600,18 @@ without `providers`):
 | `{op: "setProvider", id}` | sets the provider the CLI uses | `provider` |
 | `{op: "setProfile", name}` | sets the profile the CLI uses (`agentProviders.unknownProfile`) | `profile` |
 
+A host can include `providerId` on `agentProviders.apply`'s `setModel`.
+Core checks both declared operations and sends the plugin separate
+`setProvider` and `setModel` edits on one staged file, without the host-only
+field. Different target files are refused (`agentProviders.unsupportedOperation`).
+Core commits only after a re-read confirms both values.
+
 `setModelMenu` is a change only Core makes, when the models Lithe shows
 change (see [Listed models](#listed-models)); `apply` refuses it as
-`agentProviders.invalidChange`.
+`agentProviders.invalidChange`. So is `setProviderModels`
+(`{op: "setProviderModels", id, models}`), which Core makes when the user
+activates global models for the agent (see
+[Global models](#global-models)).
 
 `provider` in a change is `{id, name, baseUrl?, protocol?, keyVariable?,
 enabled?, model?}`; the provider's query parameters, and its headers when
@@ -6731,11 +6740,15 @@ record is kept, and the model is hidden again when the plugin lists it
 again. An agent keeps at most 1024 records; a change that would keep more
 drops the oldest records of models the plugin no longer lists.
 
-`agentProviders.showModels {agent, show?, hide?}` runs only for a request
-whose origin is the user (`agentLibrary.userActionRequired`). `show` and
-`hide` are each at most 512 distinct model IDs, together at least one and
-no ID in both (`agentProviders.invalidChange`), each a model the plugin
-lists (`agentProviders.unknownModel`). Core checks them against the models
+`agentProviders.showModels {agent, show?, hide?, hideBuiltin?}` runs only
+for a request whose origin is the user (`agentLibrary.userActionRequired`).
+`show` and `hide` are each at most 512 distinct model IDs, no ID in both
+(`agentProviders.invalidChange`), each a model the plugin lists
+(`agentProviders.unknownModel`); with `hideBuiltin`, which hides (`true`)
+or shows (`false`) the agent's listed models as a whole and gives `read`
+`hideBuiltinModels: true` while they are hidden, they may both be empty,
+and otherwise at least one is given. The models activated from Lithe's
+global list (see [Global models](#global-models)) are not switched here. Core checks them against the models
 the plugin listed when Core last read the agent, and reads the agent when
 it has not yet. It answers `{changed}`, `false` when every model already
 was as asked.
@@ -6887,13 +6900,6 @@ branching on agent IDs. Each entry is
   `targets.settings` (falling back to `targets.model`). Unknown IDs are
   refused with `agentProviders.unknownSetting`.
 
-`agentProviders.useGlobalModel` (`{agent, providerId, modelId, key?}`, user
-requests only) matches a provider from `aiProviders.*` against the agent's
-`presets[].wire` (refusing with `agentProviders.incompatibleProtocol` when no
-preset declares a compatible wire protocol) and applies `addProvider` or
-`updateProvider`, `setProvider` and `setModel` through the plugin's `edit`
-function.
-
 The host adds a provider from a preset with an ordinary `addProvider`: the
 preset's `id`, `name`, `baseUrl`, `protocol` and `keyVariable` (with
 `listKeptBy: "lithe"`, `model` too) as the user confirmed them, the `key`
@@ -6901,6 +6907,111 @@ the user typed and, for an agent that declares `editsHeaders`, the headers
 the user filled in. Core records no link between a provider and a preset;
 the change follows every rule of `apply`. Elsewhere the host may set the
 preset's `model` with `setModel` once the provider is in use.
+
+##### Global models
+
+Lithe keeps one list of custom providers for every agent
+(`aiProviders.*`). An agent offers none of their models until the user
+activates them for it; its model picker then lists the agent's own models
+and the global models activated for it. Added within `agents` 0.
+
+A global provider reaches an agent over a wire protocol the agent has a
+preset for: a preset whose `wire` is one the provider serves (see
+[Provider presets](#provider-presets)). A model pinned to one protocol is
+reached only over it; any other over the provider's primary protocol, then
+those of its other endpoints, in that order.
+
+Core keeps the activated models of each agent in its `models.json` in the
+library directory (owner-only, no secrets), as `"<providerId>/<modelId>"`
+in the order they were activated; `read` gives them as
+`activeGlobalModels`, always there and empty at first. An agent keeps at
+most 1024. A global provider or model the list no longer has stays
+activated until the user deactivates it; the host shows only those the
+list still has. An old `hiddenGlobal` exclusion list is ignored, not activated.
+A plan requires a live, enabled provider that still lists the model and
+that matches the captured provider or its retained entry.
+
+`agentProviders.activateGlobalModels {agent, providerId, activate?,
+deactivate?, key?}` runs only for a request whose origin is the user
+(`agentLibrary.userActionRequired`). `activate` and `deactivate` are each
+at most 512 distinct model IDs of the global provider `providerId`,
+together at least one and no ID in both (`agentProviders.invalidChange`).
+Activating needs a provider the list has, enabled
+(`agentProviders.invalidChange`), and models it lists
+(`agentProviders.unknownModel`); deactivating works also once the provider
+or model is gone. `key` is the global provider's key, write-only like any
+`key`, for the CLI's entry of the provider. It answers `{changed}`, `false`
+when every model already was as asked.
+
+Where the CLI keeps the list of providers and the plugin declares
+`setProviderModels`, the CLI's own entry of the global provider, under the
+global provider's `id`, follows the activated models, so the CLI's own
+model switch offers them too. Core reads the agent and:
+
+- picks the protocol: the entry's own when the provider still serves it
+  and the agent has a preset for it, else the first the provider serves
+  that the agent has a preset for (`agentProviders.incompatibleProtocol`
+  when there is none and a model is activated);
+- with at least one activated model the protocol reaches, adds the entry
+  with `addProvider`, or updates it with `updateProvider` when its name,
+  endpoint, protocol or key variable differ, it is turned off or a `key` is
+  given, from the preset's `protocol` and `keyVariable` and the provider's
+  endpoint for the protocol;
+- calls `edit` with `{op: "setProviderModels", id, models}`, the activated
+  models the protocol reaches in the order they were activated, each
+  `{id, name?, contextWindow?}` as the global list has it, and the model
+  the CLI uses with the entry when the entry lists it. The re-read copy
+  must report exactly those IDs as the entry's `models`
+  (`agentProviders.editNotApplied`).
+
+A model pinned to another protocol stays activated in Lithe only.
+Deactivating every model of the provider writes an empty `models` and
+keeps the entry, which the user may have changed. When a change of the
+entry fails, Core puts the activated models back and answers the
+refusal. Elsewhere, and for a plugin without `setProviderModels`, the
+activation is Lithe's alone and the CLI's configuration stays as it is.
+
+`agentProviders.useGlobalModel {agent, providerId, modelId, key?}`, only
+for a request whose origin is the user, has the agent use one model of an
+enabled global provider. Core reads the agent, picks the first protocol
+the model is reached over that the agent has a preset for
+(`agentProviders.incompatibleProtocol` with none), and through `edit`:
+
+- adds the provider with `addProvider`, or updates it with
+  `updateProvider` when it differs or a `key` is given; with
+  `listKeptBy: "lithe"`, `model` is the model;
+- where the CLI keeps the list of providers and the plugin declares
+  `setProviderModels`, writes the entry's models as above, with this one
+  among them;
+- sets the provider with `setProvider` when the plugin declares it and the
+  provider is not in use, and the model with `setModel` when the plugin
+  declares it, a model the plugin need not list.
+
+The agent's entry of the provider is the one under the global provider's
+ID unless `aiProviders.save` with `previousId` migrated its activations.
+`read` then gives `globalEntries`, mapping renamed global IDs to retained
+agent IDs. Equal endpoints do not establish identity: distinct IDs stay
+separate, or are refused before writing (`agentProviders.endpointExists`
+for a conflicting saved provider). The entry keeps the ID it has and the
+key the agent's plugin keeps for it; `providerId` in the answer is always
+the global provider's.
+
+Activation and selection serialize per agent. Both refuse overflow before
+writing (`agentProviders.invalidChange`): 1024 activations per agent and
+512 models per CLI entry, including the current model retained in it.
+
+Core checks every change the selection makes against the agent's read
+before it makes the first: the model or provider an environment variable
+sets (`agentProviders.overridden`), a change the plugin does not declare
+(`agentProviders.unsupportedOperation`) and every change the snapshot
+rules out refuse the request with the configuration as it was. It
+answers success only once the agent reports the entry in use with the
+model (`agentProviders.editNotApplied`), which a plugin may reach with
+one change or several.
+
+It activates the model for the agent and answers `{changed, replaced?,
+providerId, modelId, wire, baseUrl, protocol?}`: `wire` is the protocol
+picked, `baseUrl` the endpoint and `protocol` the CLI's name for it.
 
 ##### Request headers
 
@@ -7045,6 +7156,9 @@ configuration `read`, and answers within 10 seconds exactly:
   `headerNames` (see [Request headers](#request-headers)).
   `enabled` is left out when the CLI has no on/off switch; `builtIn` marks a
   provider built into the CLI, which is shown and never changed;
+  `models?` (added within `agents` 0) is at most 512 model IDs the
+  provider's entry lists, reported by a plugin that declares
+  `setProviderModels`;
 - `profiles`: at most 64 `{name, model?, provider?, source?}`, names unique;
 - `profile?`: `{name, source?}`, the profile in use;
 - `account?`: `{label}`, who is signed in as the plugin labels it;
@@ -7131,7 +7245,11 @@ a key in its answer, an error message or a log. `setModel` writes the
 `effort` and `speed` it carries with the model; `setModelMenu` makes the
 CLI's own model menu show exactly `models`, which the plugin may write as
 the CLI's allow list, as a list of hidden models, or by removing the CLI's
-restriction when `models` holds every listed model. With `editsHeaders`,
+restriction when `models` holds every listed model. `setProviderModels`
+makes the provider `id` list exactly `models`, in the CLI's own field for
+a provider's models, with the `name` and `contextWindow` each gives, and
+keeps everything else of the entry; `addProvider` and `updateProvider`
+keep the models an entry lists. With `editsHeaders`,
 `headers` in `change` is the provider's whole list of headers: the plugin
 writes each header with a `value`, keeps the value it has for a header
 without one (matching the name with ASCII case ignored), and removes the
@@ -7453,7 +7571,11 @@ them, one agent after another, one failure never stopping the others:
 1. `setProfile`, then `setProvider`, as `agentProviders.apply` makes them;
 2. `model`, `effort` and `speed` as one `applyModelSettings` group without
    `hidden`: every change is checked before the first is made, and a value
-   the plan gives is never replaced with the new model's default;
+   the plan gives is never replaced with the new model's default; a model
+   of an `aiProviders.*` provider the agent has activated, which the
+   plugin does not list, goes as `agentProviders.useGlobalModel` writes it,
+   the provider the plan keeps beside it naming the one when several have
+   the model;
 3. `hiddenModels` as an `applyModelSettings` group of `hidden` alone;
 4. MCP servers, hooks and skills as `agentLibrary.apply` `put`, `remove`,
    `link` and `unlink` make them: through the plugin's staged copy, backed

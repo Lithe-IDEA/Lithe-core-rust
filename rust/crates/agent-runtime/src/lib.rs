@@ -178,6 +178,9 @@ impl Runtime {
             "agentProviders.read" => self.library.read_providers(self, payload),
             "agentProviders.apply" => self.library.apply_providers(self, payload),
             "agentProviders.useGlobalModel" => self.library.use_global_model(self, payload),
+            "agentProviders.activateGlobalModels" => {
+                self.library.activate_global_models(self, payload)
+            }
             "agentProviders.restore" => self.library.restore_backup(self, payload),
             "agentProviders.showModels" => self.library.show_models(self, payload),
             "agentProviders.readModelSettings" => self.library.read_model_settings(self, payload),

@@ -5659,6 +5659,7 @@
                         "setEffort",
                         "setSpeed",
                         "setModelMenu",
+                        "setProviderModels",
                         "setProvider"
                       ],
                       "editsHeaders": true,
@@ -5878,6 +5879,7 @@
                         "setEffort",
                         "setSpeed",
                         "setModelMenu",
+                        "setProviderModels",
                         "setProvider"
                       ],
                       "editsHeaders": true,
