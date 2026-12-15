@@ -552,7 +552,23 @@ fn agent_specific_settings_are_checked_and_edited_through_set_setting() {
 
 /// A plugin that keeps models per provider, with presets for two wires.
 fn activation_test(name: &str, operations: &[&str]) -> ProvidersTest {
-    let test = ProvidersTest::new(name, PROVIDER_GRANTS, operations);
+    activation_test_with(name, operations, false)
+}
+
+/// The same test for a plugin where Lithe keeps the list of providers and the
+/// plugin writes the active provider's models into the CLI's own menu.
+fn activation_lithe_test(name: &str, operations: &[&str]) -> ProvidersTest {
+    activation_test_with(name, operations, true)
+}
+
+fn activation_test_with(name: &str, operations: &[&str], lithe: bool) -> ProvidersTest {
+    let test = if lithe {
+        let mut manifest = providers_manifest(operations);
+        manifest["agents"][0]["configuration"]["providers"]["listKeptBy"] = json!("lithe");
+        ProvidersTest::with_manifest(name, PROVIDER_GRANTS, manifest)
+    } else {
+        ProvidersTest::new(name, PROVIDER_GRANTS, operations)
+    };
     test.write_config(sample_config());
     let edit = test.edit.clone();
     test.harness
@@ -579,6 +595,11 @@ fn activation_test(name: &str, operations: &[&str]) -> ProvidersTest {
                         "keyVariable": "RELAY_API_KEY"
                     }
                 ]);
+                if lithe {
+                    for preset in answer["presets"].as_array_mut().unwrap() {
+                        preset.as_object_mut().unwrap().remove("keyVariable");
+                    }
+                }
                 answer
             }),
             "providers.edit" => providers_edit(params, *edit.lock().unwrap()),
@@ -1218,4 +1239,35 @@ fn a_global_model_id_of_128_characters_round_trips() {
         "one character more than the agent holds"
     );
     assert_eq!(test.read()["model"]["id"], json!(longest));
+}
+
+#[test]
+fn activating_models_updates_a_lithe_kept_providers_switch_list() {
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_lithe_test("lithe provider models", &operations);
+    use_global_model(
+        &test,
+        json!({ "providerId": "relay", "modelId": "model-a", "key": "sk-synthetic-test-key" }),
+    );
+    let read = test.read();
+    assert_eq!(read["provider"]["id"], json!("relay"));
+    let saved: Value =
+        serde_json::from_slice(&fs::read(test.library.join("saved-providers.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["agents"][AGENT_KEY][0]["models"], json!(["model-a"]));
+    activate(&test, json!({ "activate": ["model-b"] }));
+    let saved: Value =
+        serde_json::from_slice(&fs::read(test.library.join("saved-providers.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["agents"][AGENT_KEY][0]["models"],
+        json!(["model-a", "model-b"])
+    );
+    // The plugin was asked to rewrite the active provider with the new list.
+    let read = test.read();
+    assert_eq!(
+        read["activeGlobalModels"],
+        json!(["relay/model-a", "relay/model-b"])
+    );
 }
