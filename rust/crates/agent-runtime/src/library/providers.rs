@@ -341,6 +341,10 @@ struct ProviderTargets {
     /// The file that holds plugin-declared agent-specific settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<String>,
+    /// The file that lists the models of providers the CLI keeps, where the
+    /// CLI reads a separate model catalog (Codex's `model_catalog_json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_catalog: Option<String>,
 }
 
 /// The answer of a providers `read` function.
@@ -693,6 +697,7 @@ impl ProvidersSnapshot {
             ("targets.profile", &self.targets.profile),
             ("targets.modelMenu", &self.targets.model_menu),
             ("targets.settings", &self.targets.settings),
+            ("targets.modelCatalog", &self.targets.model_catalog),
         ] {
             if target.as_deref().is_some_and(|id| !file_ids.contains(id)) {
                 return Err(field.into());
@@ -1009,6 +1014,7 @@ enum Target {
     Providers,
     Model,
     ModelMenu,
+    ModelCatalog,
     Provider,
     Profile,
     Settings,
@@ -1125,8 +1131,8 @@ impl ProviderChange {
             Self::AddProvider { .. }
             | Self::UpdateProvider { .. }
             | Self::RemoveProvider { .. }
-            | Self::SetProviderEnabled { .. }
-            | Self::SetProviderModels { .. } => Target::Providers,
+            | Self::SetProviderEnabled { .. } => Target::Providers,
+            Self::SetProviderModels { .. } => Target::ModelCatalog,
             Self::SetModel { .. } | Self::SetEffort { .. } | Self::SetSpeed { .. } => Target::Model,
             Self::SetModelMenu { .. } => Target::ModelMenu,
             Self::SetProvider { .. } => Target::Provider,
@@ -2700,6 +2706,11 @@ impl Library {
             Target::Providers => snapshot.targets.providers.as_deref(),
             Target::Model => snapshot.targets.model.as_deref(),
             Target::ModelMenu => snapshot.targets.model_menu.as_deref(),
+            Target::ModelCatalog => snapshot
+                .targets
+                .model_catalog
+                .as_deref()
+                .or(snapshot.targets.providers.as_deref()),
             Target::Provider => snapshot.targets.provider.as_deref(),
             Target::Profile => snapshot.targets.profile.as_deref(),
             Target::Settings => snapshot
