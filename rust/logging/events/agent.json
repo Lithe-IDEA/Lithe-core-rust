@@ -809,7 +809,7 @@
         "change": {
           "type": "token",
           "required": true,
-          "description": "Operation applied, such as addProvider, setModel or setSetting; showModels when the models Lithe's pickers show changed, applyModelSettings when a group of model settings was written back, useGlobalModel when a model from Lithe's global provider list was written into the agent"
+          "description": "Operation applied, such as addProvider, setModel or setSetting; showModels when the models Lithe's pickers show changed, applyModelSettings when a group of model settings was written back, useGlobalModel when a model from Lithe's global provider list was written into the agent, activateGlobalModels when the global models activated for the agent changed"
         },
         "changed": {
           "type": "bool",
@@ -854,7 +854,7 @@
         "change": {
           "type": "token",
           "required": true,
-          "description": "Operation asked for, such as addProvider, setModel or setSetting, or showModels, applyModelSettings or useGlobalModel; invalid when it is not one"
+          "description": "Operation asked for, such as addProvider, setModel or setSetting, or showModels, applyModelSettings, useGlobalModel or activateGlobalModels; invalid when it is not one"
         },
         "reason": {
           "type": "token",

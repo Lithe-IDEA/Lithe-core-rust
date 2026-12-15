@@ -334,7 +334,7 @@ fn agents_are_reviewed_programs() {
                 "instructions": ["${env:EXAMPLE_HOME}/INSTRUCTIONS.md", "${userHome}/.example/INSTRUCTIONS.md"],
                 "skills": ["${userHome}/.example/skills"],
                 "providers": {
-                    "operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider"],
+                    "operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProviderModels", "setProvider"],
                     "probes": ["fetchModels", "testConnection"],
                     "editsHeaders": true
                 },

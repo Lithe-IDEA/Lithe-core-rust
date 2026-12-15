@@ -38,6 +38,7 @@
 //! like keys (`headers` module), and reach a provider over the network when
 //! the user asks for its models or a connection test (`probe` module).
 
+mod activate;
 mod global;
 mod headers;
 mod models;
@@ -222,6 +223,10 @@ struct Provider {
     /// Absent when the CLI has no on/off switch for providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
+    /// The IDs of the models the configuration lists under this provider,
+    /// from a plugin that declares `setProviderModels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<String>>,
     /// Built into the CLI: shown, never changed or removed.
     #[serde(default)]
     built_in: bool,
@@ -618,6 +623,9 @@ impl ProvidersSnapshot {
             if let Some(model) = &provider.model {
                 check_name(model, &format!("{field}.model"))?;
             }
+            if let Some(models) = &provider.models {
+                check_model_ids(models, &format!("{field}.models"), MAX_MODELS)?;
+            }
             check_names(
                 &provider.header_names,
                 &format!("{field}.headerNames"),
@@ -965,6 +973,13 @@ enum ProviderChange {
     SetModelMenu {
         models: Vec<String>,
     },
+    /// The whole list of models the configuration lists under a provider
+    /// the CLI keeps. Core makes this change when the user activates global
+    /// provider models for the agent; the host never does.
+    SetProviderModels {
+        id: String,
+        models: Vec<ProviderModel>,
+    },
     SetProvider {
         id: String,
     },
@@ -975,6 +990,17 @@ enum ProviderChange {
         id: String,
         value: String,
     },
+}
+
+/// One model a `setProviderModels` lists under a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProviderModel {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
 }
 
 /// The file a change goes to.
@@ -1001,6 +1027,9 @@ pub(super) struct Named {
     /// list (`agentProviders.useGlobalModel`), which may not appear in the
     /// plugin's built-in `models` catalog.
     allow_unlisted_model: bool,
+    /// When true, Core makes the change itself and it may be a
+    /// `setProviderModels`, which the host never makes.
+    from_core: bool,
 }
 
 /// One effort or speed Core replaced along with a model, by the IDs the
@@ -1096,7 +1125,8 @@ impl ProviderChange {
             Self::AddProvider { .. }
             | Self::UpdateProvider { .. }
             | Self::RemoveProvider { .. }
-            | Self::SetProviderEnabled { .. } => Target::Providers,
+            | Self::SetProviderEnabled { .. }
+            | Self::SetProviderModels { .. } => Target::Providers,
             Self::SetModel { .. } | Self::SetEffort { .. } | Self::SetSpeed { .. } => Target::Model,
             Self::SetModelMenu { .. } => Target::ModelMenu,
             Self::SetProvider { .. } => Target::Provider,
@@ -1197,6 +1227,14 @@ impl ProviderChange {
             Self::SetEffort { effort } => check_level_value(Some(effort), "effort"),
             Self::SetSpeed { speed } => check_level_value(Some(speed), "speed"),
             Self::SetModelMenu { models } => check_model_ids(models, "models", MAX_MODELS),
+            Self::SetProviderModels { id, models } => {
+                if kept_by == ListKeptBy::Lithe {
+                    return Err(invalid_change(
+                        "A provider lists its models only where the CLI keeps the list of providers.",
+                    ));
+                }
+                check_provider_models(id, models)
+            }
             Self::SetProfile { name } => check_name(name, "name"),
             Self::SetSetting { id, value } => settings::check_change_fields(id, value),
         };
@@ -1339,6 +1377,9 @@ impl ProviderChange {
             }
             // Core builds the menu from the listed models itself.
             Self::SetModelMenu { .. } => {}
+            Self::SetProviderModels { id, .. } => {
+                changeable(id)?;
+            }
             Self::SetProvider { id } => {
                 if !saved.iter().any(|provider| provider.id == *id) {
                     snapshot.find(id).ok_or_else(unknown_provider)?;
@@ -1506,6 +1547,15 @@ impl ProviderChange {
             Self::SetModelMenu { models } => snapshot.model_menu.as_ref().is_some_and(|menu| {
                 menu.iter().collect::<BTreeSet<_>>() == models.iter().collect::<BTreeSet<_>>()
             }),
+            Self::SetProviderModels { id, models } => snapshot.find(id).is_some_and(|found| {
+                found.models.as_ref().is_some_and(|listed| {
+                    listed.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                        == models
+                            .iter()
+                            .map(|m| m.id.as_str())
+                            .collect::<BTreeSet<_>>()
+                })
+            }),
             Self::SetProvider { id } => snapshot.provider.as_ref().is_some_and(|p| p.id == *id),
             Self::SetProfile { name } => snapshot.profile.as_ref().is_some_and(|p| p.name == *name),
             Self::SetSetting { id, value } => settings::shows_in(&snapshot.settings, id, value),
@@ -1523,6 +1573,35 @@ fn level_shows(current: Option<&CurrentLevel>, wanted: Option<&str>) -> bool {
 fn check_level_value(value: Option<&str>, field: &str) -> Check {
     if value.is_some_and(|value| !is_token(value)) {
         return Err(field.to_string());
+    }
+    Ok(())
+}
+
+/// The fields of a `setProviderModels`: a provider ID and at most
+/// `MAX_MODELS` models with distinct IDs.
+fn check_provider_models(id: &str, models: &[ProviderModel]) -> Check {
+    if !is_provider_id(id) {
+        return Err("id".into());
+    }
+    if models.len() > MAX_MODELS {
+        return Err("models".into());
+    }
+    let mut seen = BTreeSet::new();
+    for (index, model) in models.iter().enumerate() {
+        let field = format!("models[{index}]");
+        check_name(&model.id, &format!("{field}.id"))?;
+        if !seen.insert(model.id.as_str()) {
+            return Err(format!("{field}.id"));
+        }
+        if let Some(name) = &model.name {
+            check_name(name, &format!("{field}.name"))?;
+        }
+        if model
+            .context_window
+            .is_some_and(|tokens| tokens == 0 || tokens > MAX_CONTEXT_WINDOW)
+        {
+            return Err(format!("{field}.contextWindow"));
+        }
     }
     Ok(())
 }
@@ -1812,6 +1891,20 @@ fn list_view(view: &mut Value, snapshot: &ProvidersSnapshot, saved: Option<&[Sav
 /// The operation of the change to the CLI's own model menu.
 const MODEL_MENU_OPERATION: &str = "setModelMenu";
 
+/// The operation of the change to the models the CLI lists under one of
+/// its providers.
+const PROVIDER_MODELS_OPERATION: &str = "setProviderModels";
+
+/// Whether the agent's plugin writes the models the CLI lists under a
+/// provider.
+fn writes_provider_models(declared: &ProvidersDeclaration) -> bool {
+    declared.edit.is_some()
+        && declared
+            .operations
+            .iter()
+            .any(|op| op == PROVIDER_MODELS_OPERATION)
+}
+
 /// Whether the agent's plugin writes the CLI's own model menu.
 fn writes_model_menu(declared: &ProvidersDeclaration) -> bool {
     declared.edit.is_some()
@@ -1832,7 +1925,7 @@ fn prepared_change(
     if op == "invalid" {
         let host_operations: Vec<&str> = PROVIDER_OPERATIONS
             .into_iter()
-            .filter(|op| *op != MODEL_MENU_OPERATION)
+            .filter(|op| *op != MODEL_MENU_OPERATION && *op != PROVIDER_MODELS_OPERATION)
             .collect();
         return Err(invalid_change(&format!(
             "A change's op is one of {}.",
@@ -2077,8 +2170,9 @@ impl Library {
     /// custom provider list (`aiProviders.*`) into one agent's CLI
     /// configuration by matching the global provider's wire protocol against
     /// the agent's declared `presets[].wire`, then applying `addProvider` or
-    /// `updateProvider`, `setProvider` and `setModel` through the plugin's
-    /// ordinary `edit` function.
+    /// `updateProvider`, `setProviderModels` where the plugin declares it,
+    /// `setProvider` and `setModel` through the plugin's ordinary `edit`
+    /// function. The model is activated for the agent too.
     pub fn use_global_model(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         #[derive(Debug, Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2150,21 +2244,15 @@ impl Library {
         let paths = agent_paths(&config, configuration);
         let snapshot = self.read_and_remember(runtime, agent, &paths)?;
         let candidates = global_provider.candidate_wires_for_model(model_id);
-        let matched = candidates.into_iter().find_map(|wire| {
-            let url = global_provider.endpoint_for(wire)?;
-            let preset = snapshot
-                .presets
-                .iter()
-                .find(|preset| preset.wire() == Some(wire))?;
-            Some((wire.to_string(), preset.clone(), url.to_string()))
-        });
-        let Some((wire, preset, base_url)) = matched else {
-            return Err(refusal(
-                ErrorCode::NotSupported,
-                "agentProviders.incompatibleProtocol",
-                "This agent declares no preset compatible with the provider's wire protocol.",
-            ));
+        let Some(matched) = candidates
+            .into_iter()
+            .find_map(|wire| activate::wire_match(&global_provider, &snapshot, wire))
+        else {
+            return Err(activate::incompatible_protocol());
         };
+        let wire = matched.wire.clone();
+        let base_url = matched.base_url.clone();
+        let preset = matched.preset.clone();
 
         let kept_by = declared.list_kept_by;
         let agent_key = agent.record_key();
@@ -2200,6 +2288,7 @@ impl Library {
             model: (kept_by == ListKeptBy::Lithe).then(|| model_id.to_string()),
         };
 
+        let agent_models = models::state(&config, &agent_key)?;
         let mut total = Applied::default();
         let (exists, needs_update, already_active) = match &existing_saved {
             Some((Some(saved), active)) => {
@@ -2253,6 +2342,36 @@ impl Library {
             total.absorb(step);
         }
 
+        // The CLI's own entry lists the activated models and this one.
+        let mut activated = agent_models.clone();
+        let model_key = models::global_model_key(provider_id, model_id);
+        if !activated.active_global.contains(&model_key) {
+            activated.active_global.push(model_key.clone());
+        }
+        if kept_by == ListKeptBy::Cli && writes_provider_models(declared) {
+            let keep = already_active
+                .then(|| snapshot.model.as_ref().map(|model| model.id.as_str()))
+                .flatten();
+            let mut listed =
+                activate::entry_models(&global_provider, &activated, &wire, existing_cli, keep);
+            if !listed.iter().any(|model| model.id == model_id) {
+                listed.push(global_provider.provider_model(model_id));
+            }
+            let unchanged = !total.changed
+                && existing_cli
+                    .and_then(|found| found.models.as_deref())
+                    .is_some_and(|ids| {
+                        ids.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                            == listed
+                                .iter()
+                                .map(|m| m.id.as_str())
+                                .collect::<BTreeSet<_>>()
+                    });
+            if !unchanged {
+                total.absorb(self.write_entry_models(runtime, agent, provider_id, listed)?);
+            }
+        }
+
         if declared.operations.iter().any(|op| op == "setProvider") && !already_active {
             let step = self.apply_providers_checked(
                 runtime,
@@ -2271,12 +2390,21 @@ impl Library {
                 "setModel",
                 json!({ "op": "setModel", "model": model_id }),
                 Named {
-                    effort: false,
-                    speed: false,
                     allow_unlisted_model: true,
+                    ..Named::default()
                 },
             )?;
             total.absorb(step);
+        }
+
+        if activated.active_global.len() <= models::MAX_ACTIVE_GLOBAL {
+            let _writing = self.lock_writing();
+            let mut current = models::state(&config, &agent_key)?;
+            if !current.active_global.contains(&model_key) {
+                current.active_global.push(model_key);
+                models::store_state(&config, &agent_key, current)?;
+                total.changed = true;
+            }
         }
 
         Ok((total, wire, cli_protocol, base_url))
@@ -2298,6 +2426,11 @@ impl Library {
         if op == MODEL_MENU_OPERATION {
             return Err(invalid_change(
                 "The CLI's model menu follows the models Lithe shows; change them with agentProviders.showModels.",
+            ));
+        }
+        if op == PROVIDER_MODELS_OPERATION && !named.from_core {
+            return Err(invalid_change(
+                "The models a provider lists follow the global models activated for the agent; change them with agentProviders.activateGlobalModels.",
             ));
         }
         let mut change = prepared_change(declared, op, change)?;

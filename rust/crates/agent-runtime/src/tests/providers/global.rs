@@ -289,7 +289,9 @@ fn global_providers_refuse_background_changes_and_corrupt_file() {
 
 #[test]
 fn use_global_model_matches_preset_wire_and_writes_cli_config() {
-    let test = ProvidersTest::new("use global model", PROVIDER_GRANTS, ALL_OPERATIONS);
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = ProvidersTest::new("use global model", PROVIDER_GRANTS, &operations);
     test.write_config(sample_config());
     test.harness
         .link
@@ -390,6 +392,9 @@ fn use_global_model_matches_preset_wire_and_writes_cli_config() {
     assert_eq!(written["protocol"], json!("openai-responses"));
     assert_eq!(written["keyVariable"], json!("RELAY_API_KEY"));
     assert_eq!(written["keySet"], json!(true));
+    // The CLI's entry lists the model, which is activated for the agent.
+    assert_eq!(written["models"], json!(["deepseek-r1"]));
+    assert_eq!(after["activeGlobalModels"], json!(["my-relay/deepseek-r1"]));
 
     // Incompatible wire protocol is refused cleanly without touching CLI config.
     assert_eq!(
@@ -545,89 +550,270 @@ fn agent_specific_settings_are_checked_and_edited_through_set_setting() {
     );
 }
 
-#[test]
-fn show_models_persists_per_agent_global_model_visibility_and_hide_builtin() {
-    let test = ProvidersTest::new("global visibility", PROVIDER_GRANTS, ALL_OPERATIONS);
+/// A plugin that keeps models per provider, with presets for two wires.
+fn activation_test(name: &str, operations: &[&str]) -> ProvidersTest {
+    let test = ProvidersTest::new(name, PROVIDER_GRANTS, operations);
     test.write_config(sample_config());
+    let edit = test.edit.clone();
     test.harness
         .link
-        .set_answer(|function, params| match function {
+        .set_answer(move |function, params| match function {
             "providers.read" => providers_read(params).map(|mut answer| {
                 answer["models"] = json!([
                     { "id": "builtin-a", "name": "Built-in A" },
                     { "id": "builtin-b", "name": "Built-in B" }
                 ]);
+                answer["presets"] = json!([
+                    {
+                        "id": "custom-chat",
+                        "name": "Chat Completions",
+                        "protocol": "openai-completions",
+                        "wire": "chatCompletions",
+                        "keyVariable": "RELAY_API_KEY"
+                    },
+                    {
+                        "id": "custom-responses",
+                        "name": "Responses",
+                        "protocol": "openai-responses",
+                        "wire": "responses",
+                        "keyVariable": "RELAY_API_KEY"
+                    }
+                ]);
                 answer
             }),
-            "providers.edit" => providers_edit(params, Edit::Apply),
+            "providers.edit" => providers_edit(params, *edit.lock().unwrap()),
             other => sample_backend(other, params),
         });
+    test.harness.run(
+        "aiProviders.save",
+        json!({
+            "provider": {
+                "id": "relay",
+                "name": "Relay",
+                "baseUrl": "https://chat.relay.example.com/v1",
+                "protocol": "chatCompletions",
+                "endpoints": [
+                    { "protocol": "responses", "baseUrl": "https://responses.relay.example.com/v1" }
+                ],
+                "models": [
+                    { "id": "model-a", "name": "Model A", "contextWindow": 128000 },
+                    { "id": "model-b" },
+                    { "id": "model-c", "protocol": "responses" }
+                ]
+            }
+        }),
+    );
+    test.harness.run(
+        "aiProviders.save",
+        json!({
+            "provider": {
+                "id": "paused",
+                "name": "Paused",
+                "baseUrl": "https://paused.example.com/v1",
+                "protocol": "chatCompletions",
+                "enabled": false,
+                "models": [{ "id": "model-p" }]
+            }
+        }),
+    );
+    test
+}
+
+fn activate(test: &ProvidersTest, payload: Value) -> Value {
+    let mut request = json!({ "agent": AGENT_KEY, "providerId": "relay" });
+    for (key, value) in payload.as_object().unwrap() {
+        request[key.as_str()] = value.clone();
+    }
+    test.harness
+        .run("agentProviders.activateGlobalModels", request)
+}
+
+fn relay_entry(read: &Value) -> Option<Value> {
+    read["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["id"] == "relay")
+        .cloned()
+}
+
+#[test]
+fn activate_global_models_saves_per_agent_and_writes_the_cli_entry() {
+    let mut operations = ALL_OPERATIONS.to_vec();
+    operations.push("setProviderModels");
+    let test = activation_test("activate global models", &operations);
 
     let initial = test.read();
-    assert!(initial.get("hiddenGlobalModels").is_none());
-    assert!(initial.get("hideBuiltinModels").is_none());
+    assert_eq!(initial["activeGlobalModels"], json!([]));
+    assert!(relay_entry(&initial).is_none());
 
-    // Hide global models (including one whose model ID itself contains '/') and hide built-in models.
-    let hidden = test.harness.run(
-        "agentProviders.showModels",
-        json!({
-            "agent": AGENT_KEY,
-            "hideGlobal": ["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"],
-            "hideBuiltin": true
-        }),
+    // Activating adds the CLI's entry over the first wire with a preset and
+    // lists the models in it.
+    let activated = activate(
+        &test,
+        json!({ "activate": ["model-a", "model-b"], "key": "sk-synthetic-test-key" }),
     );
-    assert_eq!(hidden["changed"], json!(true));
-
-    let after_hide = test.read();
+    assert_eq!(activated, json!({ "changed": true }));
+    let after = test.read();
     assert_eq!(
-        after_hide["hiddenGlobalModels"],
-        json!(["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"])
+        after["activeGlobalModels"],
+        json!(["relay/model-a", "relay/model-b"])
     );
-    assert_eq!(after_hide["hideBuiltinModels"], json!(true));
+    let entry = relay_entry(&after).expect("relay written to the CLI's configuration");
+    assert_eq!(entry["baseUrl"], json!("https://chat.relay.example.com/v1"));
+    assert_eq!(entry["protocol"], json!("openai-completions"));
+    assert_eq!(entry["keySet"], json!(true));
+    assert_eq!(entry["models"], json!(["model-a", "model-b"]));
+    // The CLI keeps using its own provider and model.
+    assert_eq!(after["provider"]["id"], json!("alpha"));
+    assert_eq!(after["model"]["id"], json!("alpha-large"));
 
-    // Hiding a built-in model preserves hiddenGlobalModels and hideBuiltinModels.
-    let builtin_hide = test.harness.run(
-        "agentProviders.showModels",
-        json!({
-            "agent": AGENT_KEY,
-            "hide": ["builtin-b"]
-        }),
-    );
-    assert_eq!(builtin_hide["changed"], json!(true));
-    let after_builtin = test.read();
+    // A model pinned to another wire is activated in Lithe only.
     assert_eq!(
-        after_builtin["hiddenGlobalModels"],
-        json!(["relay-one/gpt-5", "openrouter/anthropic/claude-opus-4"])
+        activate(&test, json!({ "activate": ["model-c"] }))["changed"],
+        json!(true)
     );
-    assert_eq!(after_builtin["hideBuiltinModels"], json!(true));
-    assert_eq!(after_builtin["models"][1]["shown"], json!(false));
-
-    // Showing one global model and re-enabling built-in updates cleanly.
-    let partial = test.harness.run(
-        "agentProviders.showModels",
-        json!({
-            "agent": AGENT_KEY,
-            "showGlobal": ["relay-one/gpt-5"],
-            "hideBuiltin": false
-        }),
-    );
-    assert_eq!(partial["changed"], json!(true));
-    let after_partial = test.read();
+    let after = test.read();
     assert_eq!(
-        after_partial["hiddenGlobalModels"],
-        json!(["openrouter/anthropic/claude-opus-4"])
+        after["activeGlobalModels"],
+        json!(["relay/model-a", "relay/model-b", "relay/model-c"])
     );
-    assert!(after_partial.get("hideBuiltinModels").is_none());
+    assert_eq!(
+        relay_entry(&after).unwrap()["models"],
+        json!(["model-a", "model-b"])
+    );
 
-    // Invalid global model keys and conflicting show/hide are refused cleanly.
-    for payload in [
-        json!({ "agent": AGENT_KEY, "hideGlobal": ["missing-slash"] }),
-        json!({ "agent": AGENT_KEY, "hideGlobal": ["bad id/model"] }),
-        json!({ "agent": AGENT_KEY, "showGlobal": ["relay-one/m"], "hideGlobal": ["relay-one/m"] }),
+    // Activating again changes nothing.
+    assert_eq!(
+        activate(&test, json!({ "activate": ["model-a"] }))["changed"],
+        json!(false)
+    );
+
+    // A change the plugin does not make puts the activation back.
+    *test.edit.lock().unwrap() = Edit::Ignore;
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.activateGlobalModels",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "deactivate": ["model-a"] })
+        ),
+        "agentProviders.editNotApplied"
+    );
+    *test.edit.lock().unwrap() = Edit::Apply;
+    let after = test.read();
+    assert_eq!(
+        after["activeGlobalModels"],
+        json!(["relay/model-a", "relay/model-b", "relay/model-c"])
+    );
+
+    // Deactivating every model empties the entry's list and keeps the entry.
+    assert_eq!(
+        activate(
+            &test,
+            json!({ "deactivate": ["model-a", "model-b", "model-c"] })
+        )["changed"],
+        json!(true)
+    );
+    let after = test.read();
+    assert_eq!(after["activeGlobalModels"], json!([]));
+    assert_eq!(relay_entry(&after).unwrap()["models"], json!([]));
+
+    // Only Core lists models under a provider.
+    assert_eq!(
+        test.refused(json!({ "op": "setProviderModels", "id": "relay", "models": [] })),
+        "agentProviders.invalidChange"
+    );
+
+    // Bad requests are refused without a change.
+    for (payload, code) in [
+        (
+            json!({ "activate": ["missing"] }),
+            "agentProviders.unknownModel",
+        ),
+        (json!({}), "agentProviders.invalidChange"),
+        (
+            json!({ "activate": ["model-a"], "deactivate": ["model-a"] }),
+            "agentProviders.invalidChange",
+        ),
+        (
+            json!({ "activate": ["bad id"] }),
+            "agentProviders.invalidChange",
+        ),
+        (
+            json!({ "providerId": "paused", "activate": ["model-p"] }),
+            "agentProviders.invalidChange",
+        ),
     ] {
+        let mut request = json!({ "agent": AGENT_KEY, "providerId": "relay" });
+        for (key, value) in payload.as_object().unwrap() {
+            request[key.as_str()] = value.clone();
+        }
         assert_eq!(
-            test.harness.refused("agentProviders.showModels", payload),
-            "agentProviders.invalidChange"
+            test.harness
+                .refused("agentProviders.activateGlobalModels", request),
+            code,
+            "{payload}"
         );
     }
+    assert_eq!(test.read()["activeGlobalModels"], json!([]));
+
+    // Background requests are refused.
+    let previous = trace::replace(trace::Context {
+        op: None,
+        source: Source::Background,
+    });
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.activateGlobalModels",
+            json!({ "agent": AGENT_KEY, "providerId": "relay", "activate": ["model-a"] })
+        ),
+        "agentLibrary.userActionRequired"
+    );
+    trace::replace(previous);
+}
+
+#[test]
+fn activate_global_models_without_provider_models_keeps_the_cli_configuration() {
+    let test = activation_test("activate in Lithe only", ALL_OPERATIONS);
+    let config_before = fs::read(test.config_file()).unwrap();
+
+    let activated = activate(&test, json!({ "activate": ["model-b", "model-a"] }));
+    assert_eq!(activated, json!({ "changed": true }));
+    let after = test.read();
+    assert_eq!(
+        after["activeGlobalModels"],
+        json!(["relay/model-b", "relay/model-a"])
+    );
+    assert!(relay_entry(&after).is_none());
+    assert_eq!(fs::read(test.config_file()).unwrap(), config_before);
+
+    // Hiding the agent's own models as a whole keeps the activation.
+    let hidden = test.harness.run(
+        "agentProviders.showModels",
+        json!({ "agent": AGENT_KEY, "hideBuiltin": true }),
+    );
+    assert_eq!(hidden["changed"], json!(true));
+    let after = test.read();
+    assert_eq!(after["hideBuiltinModels"], json!(true));
+    assert_eq!(
+        after["activeGlobalModels"],
+        json!(["relay/model-b", "relay/model-a"])
+    );
+
+    // A provider the list no longer has can still be deactivated.
+    test.harness
+        .run("aiProviders.remove", json!({ "id": "relay" }));
+    assert_eq!(
+        activate(&test, json!({ "deactivate": ["model-a", "model-b"] }))["changed"],
+        json!(true)
+    );
+    assert_eq!(test.read()["activeGlobalModels"], json!([]));
+
+    // The global switches the pickers used to keep are gone.
+    assert_eq!(
+        test.harness.refused(
+            "agentProviders.showModels",
+            json!({ "agent": AGENT_KEY, "hideGlobal": ["relay/model-a"] })
+        ),
+        "agents.invalidPayload"
+    );
 }

@@ -118,7 +118,7 @@ pub const MAX_CONFIGURATION_FILES: usize = 8;
 
 /// The changes a providers `edit` function can make, in the order the
 /// contract lists them. An agent declares the ones its CLI supports.
-pub const PROVIDER_OPERATIONS: [&str; 11] = [
+pub const PROVIDER_OPERATIONS: [&str; 12] = [
     "addProvider",
     "updateProvider",
     "removeProvider",
@@ -127,6 +127,7 @@ pub const PROVIDER_OPERATIONS: [&str; 11] = [
     "setEffort",
     "setSpeed",
     "setModelMenu",
+    "setProviderModels",
     "setProvider",
     "setProfile",
     "setSetting",
@@ -1455,6 +1456,21 @@ fn check_providers(
             return Err(invalid(
                 format!("{field}.editsHeaders"),
                 "Headers are saved by addProvider or updateProvider where the CLI keeps the list of providers.",
+            ));
+        }
+    }
+    if providers
+        .operations
+        .iter()
+        .any(|op| op == "setProviderModels")
+    {
+        // Core adds the CLI's entry of a global provider before it writes
+        // the entry's models, and only a CLI keeps models per provider.
+        let adds_providers = providers.operations.iter().any(|op| op == "addProvider");
+        if !adds_providers || providers.list_kept_by == ListKeptBy::Lithe {
+            return Err(invalid(
+                format!("{field}.operations"),
+                "setProviderModels comes with addProvider where the CLI keeps the list of providers.",
             ));
         }
     }

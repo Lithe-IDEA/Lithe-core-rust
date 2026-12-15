@@ -158,6 +158,12 @@ impl ListedProvider {
                 return vec![proto];
             }
         }
+        self.wires()
+    }
+
+    /// The wire protocols the provider serves: its primary protocol first,
+    /// then those of its additional endpoints.
+    pub(super) fn wires(&self) -> Vec<&str> {
         let mut wires = vec![self.protocol.as_str()];
         for ep in &self.endpoints {
             if !wires.contains(&ep.protocol.as_str()) {
@@ -165,6 +171,22 @@ impl ListedProvider {
             }
         }
         wires
+    }
+
+    /// Whether the provider lists a model with this ID.
+    pub(super) fn has_model(&self, model_id: &str) -> bool {
+        self.models.iter().any(|model| model.id == model_id)
+    }
+
+    /// The model with this ID as a `setProviderModels` lists it; only its
+    /// ID when the provider no longer lists it.
+    pub(super) fn provider_model(&self, model_id: &str) -> super::ProviderModel {
+        let found = self.models.iter().find(|model| model.id == model_id);
+        super::ProviderModel {
+            id: model_id.to_string(),
+            name: found.and_then(|model| model.name.clone()),
+            context_window: found.and_then(|model| model.context_window),
+        }
     }
 }
 
