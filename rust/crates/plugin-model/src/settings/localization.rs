@@ -83,7 +83,9 @@ struct ActionText {
 
 /// A written key always carries a value: `null` is rejected rather than
 /// read as "not translated", so a broken export cannot pass silently. Other
-/// surfaces that read a translation file use it for their keys too.
+/// surfaces with optional written values, such as download labels in a plugin
+/// manifest, use it for their keys too, so `null` cannot pass as an omitted
+/// field there either.
 pub fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {

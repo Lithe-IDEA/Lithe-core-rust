@@ -17,7 +17,7 @@ use lithe_plugin_model::process::{
     RuntimeTools, ServerProcess, ServerRole,
 };
 use lithe_plugin_model::settings::{
-    DeclaredSettings, ResolvedSetting, SettingAction, SettingDeclaration, SettingLayers,
+    present, DeclaredSettings, ResolvedSetting, SettingAction, SettingDeclaration, SettingLayers,
     SettingRegion, SettingsSurface, MAX_SETTINGS, MAX_SETTING_ACTIONS,
 };
 use lithe_plugin_model::{

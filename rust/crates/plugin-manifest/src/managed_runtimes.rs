@@ -51,10 +51,21 @@ struct RuntimeDependency {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
     /// Distributor shown when choosing a tool download; downloads only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `present` keeps an omitted field as `None` and makes a written `null` a
+    /// manifest error, matching the schema, instead of a silent default.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     vendor: Option<String>,
-    /// Release line a tool download is listed under; downloads only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Release line a tool download is listed under; downloads only. Read like
+    /// `vendor`, so `null` is refused rather than defaulted to the version.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     release: Option<String>,
     artifacts: Vec<RuntimeArtifact>,
 }

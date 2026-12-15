@@ -157,6 +157,32 @@ fn refuses_labels_outside_tool_downloads_and_unbounded_labels() {
     }
 }
 
+/// A label the plugin leaves out is simply absent, so the offer keeps the ID
+/// and version defaults. A written `null` is a manifest error, as in the
+/// schema: reading it as an absent label would let a label pass on a required
+/// dependency and let a download fall back to the version silently.
+#[test]
+fn omitted_labels_default_while_written_nulls_are_refused() {
+    let offered = plan(downloads());
+    assert_eq!(offered["status"], "ok", "{offered}");
+    for offer in offered["plan"]["toolDownloads"].as_array().unwrap() {
+        let (id, version) = (&offer["id"], &offer["version"]);
+        assert_eq!((&offer["vendor"], &offer["release"]), (id, version));
+    }
+    for group in ["dependencies", "toolDownloads"] {
+        for field in ["vendor", "release"] {
+            let mut manifest = downloads();
+            manifest["managedRuntimes"][group][0][field] = json!(null);
+            let refused = plan(manifest);
+            assert_eq!(refused["status"], "rejected", "{group}.{field}: {refused}");
+            assert_eq!(
+                refused["error"]["code"], "plugin.manifest.invalid",
+                "{group}.{field}: {refused}"
+            );
+        }
+    }
+}
+
 #[test]
 fn release_lines_compare_in_natural_order() {
     use std::cmp::Ordering::*;
