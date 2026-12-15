@@ -8126,9 +8126,12 @@ engine for every process and table of one host and times of one name add up.
 holds responsible, which macOS reports for XPC services. `startTime` is in
 microseconds since 1970; a reported parent that started after its child is a
 reused process ID and is not followed. `roles` are
-`{ processId, kind: "languageServer" | "pluginService", name }` for the processes
+`{ processId, kind: "languageServer" | "pluginService", name, groupId?, groupName? }` for the processes
 the host started for that role; a role naming the host is ignored, and the first
-role listed for a process ID is used. `entryLimit` defaults to 20 and is capped
+role listed for a process ID is used. When `groupId` is non-empty, roles sharing
+the same `groupId` (even a single role) are folded under one parent entry named
+by the first non-empty `groupName` (ordered by `processId`, falling back to
+`groupId`) with each role in `children`. `entryLimit` defaults to 20 and is capped
 at 200.
 
 Every process counts at most once:
@@ -8151,10 +8154,14 @@ gpuPercent?, categories, entries, omitted, baseline? }`. `categories` lists
 `host`, `languageServer`, `pluginService`, `systemHelper` and `childProcess` in
 that order, each `{ kind, bytes, processCount }` with the same optional figures,
 empty ones included. `entries` are the groups other than the host, `{ kind, name,
-processId, bytes, processCount }` with the same optional figures, largest first by
-`bytes`, with ties ordered by part, name and process ID. `name` is the role name,
-else the process name, shortened to 80 characters. `omitted` is `{ count, bytes }`
-of the groups past the limit.
+processId, bytes, processCount, groupId?, children? }` with the same optional figures, largest first by
+`bytes`, with ties ordered by part, name and process ID. For a grouped entry,
+`groupId` is the group identifier, `name` is the group's display name, `kind`
+and `processId` come from its largest child, `bytes`, `processCount` and the
+optional figures sum all processes in the group, and `children` lists each role
+entry in the same order. For an ungrouped entry, `name` is the role name, else
+the process name, shortened to 80 characters. `omitted` is `{ count, bytes }`
+of the top-level entries past the limit.
 
 Each optional figure is on the summary, every category and every entry, or on
 none of them. `compressedBytes` and `gpuMemoryBytes` are there when a process of

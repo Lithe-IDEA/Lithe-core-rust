@@ -119,6 +119,14 @@ pub struct MemoryRole {
     /// Name shown for the role; empty shows the process name.
     #[serde(default)]
     pub name: String,
+    /// Identifier of a group this role belongs to, such as a plugin ID. Roles
+    /// with the same non-empty group ID are folded under one parent entry
+    /// whose `children` list each role.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// Display name of the group; falls back to `group_id` when empty.
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 /// Request of `processMemory.summarize`.
@@ -269,20 +277,31 @@ pub struct MemoryCategory {
     pub usage: UsageFigures,
 }
 
-/// One process of the instance together with the processes counted under it.
+/// One process of the instance together with the processes counted under it,
+/// or a group folding one or more role entries under one label.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryEntry {
-    /// Part the entry counts in; never `host`.
+    /// Part the entry counts in; never `host`. For a grouped entry, this is
+    /// the part of its largest child.
     pub kind: MemoryKind,
-    /// Role name, else the process name, shortened to one row.
+    /// Group name for a grouped entry, else role name or process name,
+    /// shortened to one row.
     pub name: String,
-    /// Process ID of the entry's top process.
+    /// Process ID of the entry's top process, or of its largest child when
+    /// grouped.
     pub process_id: i64,
     /// Bytes in memory of the top process and the processes below it.
     pub bytes: u64,
     /// Number of processes in the entry, the top one included.
     pub process_count: usize,
+    /// Group identifier when this entry folds one or more roles under one
+    /// label, such as a plugin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Role entries folded under this group, largest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<MemoryEntry>,
     /// The entry's other figures.
     #[serde(flatten)]
     pub usage: UsageFigures,
@@ -450,24 +469,58 @@ pub fn summarize(request: &MemoryRequest) -> Result<MemorySummary, MemoryError> 
         interval: window.measured_from.map_or(0, |(span, _)| span),
         logical_processors: request.logical_processors,
     };
-    let mut entries: Vec<MemoryEntry> = groups
-        .into_iter()
-        .map(|(root, (kind, tally))| MemoryEntry {
+    let mut entries: Vec<MemoryEntry> = Vec::new();
+    let mut grouped: BTreeMap<&str, GroupedEntry<'_>> = BTreeMap::new();
+    for (root, (kind, tally)) in groups {
+        let role = roles.get(&processes[root].process_id).copied();
+        let entry = MemoryEntry {
             kind,
-            name: entry_name(&processes[root], roles.get(&processes[root].process_id)),
+            name: entry_name(&processes[root], role),
             process_id: processes[root].process_id,
             bytes: tally.bytes,
             process_count: tally.process_count,
+            group_id: None,
+            children: Vec::new(),
             usage: shown.figures(&tally, &rates),
-        })
-        .collect();
-    entries.sort_by(|a, b| {
-        b.bytes
-            .cmp(&a.bytes)
-            .then(a.kind.cmp(&b.kind))
-            .then_with(|| a.name.cmp(&b.name))
-            .then(a.process_id.cmp(&b.process_id))
-    });
+        };
+        if let Some(group_id) = role
+            .and_then(|role| role.group_id.as_deref())
+            .filter(|id| !id.is_empty())
+        {
+            let group = grouped.entry(group_id).or_default();
+            group.tally.merge(&tally);
+            if let Some(name) = role
+                .and_then(|role| role.group_name.as_deref())
+                .filter(|name| !name.is_empty())
+            {
+                group.names.push((entry.process_id, name));
+            }
+            group.children.push(entry);
+        } else {
+            entries.push(entry);
+        }
+    }
+    for (group_id, mut group) in grouped {
+        group.children.sort_by(compare_entries);
+        group.names.sort_by_key(|&(pid, _)| pid);
+        let group_name = group
+            .names
+            .first()
+            .map(|&(_, name)| name)
+            .unwrap_or(group_id);
+        let primary = &group.children[0];
+        entries.push(MemoryEntry {
+            kind: primary.kind,
+            name: shorten_name(group_name),
+            process_id: primary.process_id,
+            bytes: group.tally.bytes,
+            process_count: group.tally.process_count,
+            group_id: Some(group_id.to_string()),
+            children: group.children,
+            usage: shown.figures(&group.tally, &rates),
+        });
+    }
+    entries.sort_by(compare_entries);
     let limit = request
         .entry_limit
         .unwrap_or(DEFAULT_ENTRY_LIMIT)
@@ -713,20 +766,55 @@ impl Tally {
             *busy = busy.saturating_add(time);
         }
     }
+    /// Merges another group's raw sums into this one.
+    fn merge(&mut self, other: &Self) {
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.process_count += other.process_count;
+        self.compressed_bytes = self.compressed_bytes.saturating_add(other.compressed_bytes);
+        self.gpu_memory_bytes = self.gpu_memory_bytes.saturating_add(other.gpu_memory_bytes);
+        self.cpu_time = self.cpu_time.saturating_add(other.cpu_time);
+        for (engine, &time) in &other.gpu_engines {
+            let busy = self.gpu_engines.entry(engine.clone()).or_default();
+            *busy = busy.saturating_add(time);
+        }
+    }
 }
 
-/// The role name, else the process name, short enough for one row.
-fn entry_name(process: &MemoryProcess, role: Option<&&MemoryRole>) -> String {
-    let name = role
-        .map(|role| role.name.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(&process.name);
+/// Accumulator for role entries that share one `group_id`.
+#[derive(Default)]
+struct GroupedEntry<'a> {
+    tally: Tally,
+    children: Vec<MemoryEntry>,
+    names: Vec<(i64, &'a str)>,
+}
+
+/// Deterministic order for summary entries and group children: largest first,
+/// then part, name and process ID.
+fn compare_entries(a: &MemoryEntry, b: &MemoryEntry) -> std::cmp::Ordering {
+    b.bytes
+        .cmp(&a.bytes)
+        .then(a.kind.cmp(&b.kind))
+        .then_with(|| a.name.cmp(&b.name))
+        .then(a.process_id.cmp(&b.process_id))
+}
+
+/// Shortens a label to [`NAME_CHARACTERS`] characters with an ellipsis.
+fn shorten_name(name: &str) -> String {
     if name.chars().count() > NAME_CHARACTERS {
         let shortened: String = name.chars().take(NAME_CHARACTERS - 1).collect();
         format!("{shortened}…")
     } else {
         name.to_string()
     }
+}
+
+/// The role name, else the process name, short enough for one row.
+fn entry_name(process: &MemoryProcess, role: Option<&MemoryRole>) -> String {
+    let name = role
+        .map(|role| role.name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&process.name);
+    shorten_name(name)
 }
 
 /// The table and the facts that decide where each process counts.
