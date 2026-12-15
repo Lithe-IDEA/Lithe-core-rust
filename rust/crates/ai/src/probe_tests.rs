@@ -102,14 +102,14 @@ fn detection_hands_the_chat_limit_field_to_the_probe() {
         "model": "example-model"
     });
     let default = body_for(base.clone());
-    assert_eq!(default["max_completion_tokens"], 16);
-    assert!(default.get("max_tokens").is_none());
+    assert_eq!(default["max_tokens"], 16);
+    assert!(default.get("max_completion_tokens").is_none());
 
-    let mut legacy = base.clone();
-    legacy["chatTokenLimitField"] = json!("max_tokens");
-    let legacy_body = body_for(legacy);
-    assert_eq!(legacy_body["max_tokens"], 16);
-    assert!(legacy_body.get("max_completion_tokens").is_none());
+    let mut modern = base.clone();
+    modern["chatTokenLimitField"] = json!("max_completion_tokens");
+    let modern_body = body_for(modern);
+    assert_eq!(modern_body["max_completion_tokens"], 16);
+    assert!(modern_body.get("max_tokens").is_none());
 
     let mut refused = base;
     refused["chatTokenLimitField"] = json!("max_output_tokens");

@@ -41,7 +41,7 @@ Request:
   `pageToken` is refused for `responses` and `chatCompletions`.
 - `testModel`: `POST` with 20 s timeout and 64 KiB response cap, sending the
   smallest completion request (`16` output tokens) for `model`.
-- `chatTokenLimitField` is `max_completion_tokens` (default) or `max_tokens`:
+- `chatTokenLimitField` is `max_tokens` (default) or `max_completion_tokens`:
   the output-limit field the host's Chat Completions server reads, encoded as in
   [AI generation requests](ai-generation-requests.md). It only affects the body
   of a `chatCompletions` `testModel`; the other protocols carry their own limit.
@@ -83,7 +83,7 @@ Request: `{ protocol, probe, failure?, status?, body?, durationMs? }`.
   `listModels`, `output[]` / `choices[]` / `content[]` / `candidates[]` for
   `testModel`); otherwise the category is `invalidResponse`. An Anthropic list
   also needs Anthropic's own evidence, the boolean `has_more` beside `data[]`
-  and entries typed `"model"`: a compatible gateway answers the same request
+  and, for nonempty pages, at least one entry with `type: "model"` (other entries are skipped): a compatible gateway answers the same request
   with an OpenAI list, which carries neither, and a shared list shape alone is
   not a protocol detection.
 - Result: `{ result: { category, status?, code?, durationMs }, models?, nextPageToken? }`.
@@ -148,7 +148,7 @@ Validation rules:
   userinfo, query, fragment, whitespace or control characters (≤ 2048 bytes),
   spelling out the URL syntax `ai.providerProbe.plan` parses, so an address the
   probe refuses as invalid (`https://relay.example.com:844x/v1`) cannot be
-  saved. Whether plain HTTP may carry a request stays the probe request's
+  saved. Version 0 files retain the original address checks on read so users can correct or remove legacy addresses. Whether plain HTTP may carry a request stays the probe request's
   decision (`allowsInsecureHttp`).
 - `protocol`, `endpoints[].protocol`, `accounts[].protocol`, `models[].protocol`:
   one of the four wire protocols. `endpoints` holds at most 3 additional
@@ -175,7 +175,7 @@ Validation rules:
 Icon files are named `<readable ID prefix>-<digest of the ID>.<extension>` in
 `ai-provider-icons/`, all lowercase ASCII. The digest keeps two IDs that differ
 only in case apart, so a case-insensitive volume never folds them into one
-file; listing, saving, removing and setting a provider all derive the same path.
+file. Existing file records fall back to a regular `<id>.<extension>` image when the digest path is missing. Replacing or renaming writes the digest path.
 
 ### Commands
 
@@ -196,8 +196,7 @@ file; listing, saving, removing and setting a provider all derive the same path.
   omitting `data` removes the icon (`invalid_request`,
   `aiProviders.invalidIcon`).
 
-Every icon change commits the list before it removes anything: the new image is
-written first, staged next to its target, and the file the list named stays
-until the new list is written. A write that fails therefore leaves the list and
-the icon it names paired, and removes a file the failed call had already put in
-place under a name no list names.
+Same-format replacements atomically publish the new image without rewriting
+unchanged list metadata. For renames and format changes, Core publishes the new
+image first, retains the original until the list commits, and removes the new
+copy if the list write fails. Clearing an icon commits the list before deletion.

@@ -14,11 +14,11 @@
 //! the network is the host's: `ai.providerProbe.*` plans each request.
 
 use super::super::{
-    check_name, ensure_private_directory, leftover_kept, read_bounded, remove_leftover,
-    require_user, unreadable_file, write_failed, write_owner_only, Check, Config, Leftover,
-    Library, MAX_LIBRARY_FILE_BYTES,
+    check_name, ensure_private_directory, read_bounded, remove_leftover, require_user,
+    unreadable_file, write_failed, write_owner_only, Check, Config, Leftover, Library,
+    MAX_LIBRARY_FILE_BYTES,
 };
-use super::{is_probe_endpoint, is_provider_id, refusal, MAX_CONTEXT_WINDOW};
+use super::{is_endpoint, is_probe_endpoint, is_provider_id, refusal, MAX_CONTEXT_WINDOW};
 use crate::log;
 use base64::Engine as _;
 use lithe_protocol::{CoreError, ErrorCode};
@@ -31,8 +31,6 @@ use std::path::PathBuf;
 
 const LIST_FILE: &str = "ai-providers.json";
 const ICON_DIRECTORY: &str = "ai-provider-icons";
-/// The image formats a stored icon may have, by their canonical name.
-const ICON_FORMATS: [&str; 5] = ["png", "jpeg", "ico", "webp", "gif"];
 /// Most characters of a provider ID an icon file name keeps for readability.
 const MAX_ICON_NAME_PREFIX: usize = 32;
 const MAX_LIST_PROVIDERS: usize = 256;
@@ -212,9 +210,10 @@ pub(super) fn check_model_id(id: &str, field: &str) -> Check {
 }
 
 impl ListedProvider {
-    /// Version zero also admitted up to 256 bytes before the CLI name limit.
-    /// Keep those records editable, without accepting them in a new save.
-    fn check(&self, stored: bool) -> Check {
+    /// The first field that breaks a rule, as `save` refuses it. `stored`
+    /// admits the version zero records that predate the CLI name limit;
+    /// `valid_endpoint` is the endpoint rule to hold the provider to.
+    fn check(&self, stored: bool, valid_endpoint: fn(&str) -> bool) -> Check {
         let check_id = |id: &str, field: &str| {
             if stored
                 && !id.is_empty()
@@ -229,7 +228,7 @@ impl ListedProvider {
             return Err("id".into());
         }
         check_name(&self.name, "name")?;
-        if !is_probe_endpoint(&self.base_url) {
+        if !valid_endpoint(&self.base_url) {
             return Err("baseUrl".into());
         }
         if !is_protocol(&self.protocol) {
@@ -246,7 +245,7 @@ impl ListedProvider {
             {
                 return Err(format!("endpoints[{index}].protocol"));
             }
-            if !is_probe_endpoint(&endpoint.base_url) {
+            if !valid_endpoint(&endpoint.base_url) {
                 return Err(format!("endpoints[{index}].baseUrl"));
             }
         }
@@ -388,26 +387,118 @@ fn icon_path(config: &Config, id: &str, format: &str) -> Option<PathBuf> {
     )
 }
 
-/// Removes the icon file of `id` at `format`, when there is one.
-fn remove_format_icon(config: &Config, id: &str, format: &str) {
-    if let Some(path) = icon_path(config, id, format) {
-        remove_leftover(&path, Leftover::ProviderIcon);
+/// Resolve pre-digest icons only for an existing file record, never from host input.
+fn stored_icon(config: &Config, id: &str, format: &str) -> Option<PathBuf> {
+    let path = icon_path(config, id, format)?;
+    if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        || lithe_platform::names::is_reserved_device_name(id)
+    {
+        return Some(path);
     }
+    let legacy = path.with_file_name(format!("{id}.{}", image_extension(format)?));
+    if fs::symlink_metadata(&legacy).is_ok_and(|m| m.is_file()) {
+        return Some(legacy);
+    }
+    Some(path)
 }
 
-/// Removes every icon file of `id`, whatever its format.
-fn remove_icons(config: &Config, id: &str) {
-    for format in ICON_FORMATS {
-        remove_format_icon(config, id, format);
+/// Publish the new bytes before changing the list. A legacy ID can itself
+/// look like a digest filename; never overwrite another row's legacy file.
+fn publish_icon(
+    config: &Config,
+    file: &ListFile,
+    id: &str,
+    format: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, CoreError> {
+    let path = icon_path(config, id, format).ok_or_else(write_failed)?;
+    if file.providers.iter().any(|p| {
+        p.id != id
+            && matches!(&p.icon, Some(Icon::File { format: other }) if other == format)
+            && path
+                .file_stem()
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(std::ffi::OsStr::new(&p.id)))
+            && stored_icon(config, &p.id, format)
+                .is_some_and(|other| other.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+    }) {
+        return Err(write_failed());
     }
+    write_owner_only(&path, bytes).map_err(|_| write_failed())?;
+    Ok(path)
 }
 
-/// Removes every icon file of `id` but the one at `format`, which the list names.
-fn remove_other_icons(config: &Config, id: &str, format: &str) {
-    for other in ICON_FORMATS {
-        if other != format {
-            remove_format_icon(config, id, other);
+fn copy_icon(
+    config: &Config,
+    file: &ListFile,
+    from: &std::path::Path,
+    id: &str,
+    format: &str,
+) -> Result<PathBuf, CoreError> {
+    if !fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
+        return Err(write_failed());
+    }
+    let bytes = read_bounded(from, MAX_ICON_BYTES as u64)
+        .map_err(|_| write_failed())?
+        .filter(|bytes| image_format(bytes) == Some(format))
+        .ok_or_else(write_failed)?;
+    publish_icon(config, file, id, format, &bytes)
+}
+
+#[test]
+fn interrupted_icon_rename_keeps_the_persisted_list_readable() {
+    let dir = crate::tests::TempDir::new("interrupted rename");
+    let config = Config {
+        directory: dir.path().to_owned(),
+        user_home: String::new(),
+        environment: Default::default(),
+    };
+    let file: ListFile = serde_json::from_value(json!({"providers":[{
+        "id":"alpha", "name":"Alpha", "protocol":"responses", "baseUrl":"https://alpha.example.com",
+        "icon":{"kind":"file", "format":"png"}
+    }]}))
+    .unwrap();
+    ensure_private_directory(&config.directory.join(ICON_DIRECTORY)).unwrap();
+    let png = b"\x89PNG\r\n\x1a\n";
+    let source = publish_icon(&config, &file, "alpha", "png", png).unwrap();
+    write_list(&config, &file).unwrap();
+    let target = copy_icon(&config, &file, &source, "beta", "png").unwrap();
+    // Stop before committing the rename and reopen the persisted state.
+    let list = view(&config, &read_list(&config).unwrap());
+    assert_eq!(list["providers"][0]["id"], "alpha");
+    assert_eq!(
+        fs::read(list["providers"][0]["iconPath"].as_str().unwrap()).unwrap(),
+        png
+    );
+    assert_eq!(fs::read(target).unwrap(), png);
+}
+
+/// Roll back only newly published bytes, never the file the old list names.
+fn commit_icons(
+    config: &Config,
+    file: &ListFile,
+    staged: Option<PathBuf>,
+    old: Option<PathBuf>,
+) -> Result<(), CoreError> {
+    if let Err(error) = write_list(config, file) {
+        if let Some(path) = staged {
+            remove_leftover(&path, Leftover::ProviderIcon);
         }
+        return Err(error);
+    }
+    if let Some(path) = old {
+        retire_icon(config, file, &path);
+    }
+    Ok(())
+}
+
+/// Keep a shared legacy path while another case variant still uses it.
+fn retire_icon(config: &Config, file: &ListFile, path: &std::path::Path) {
+    if !file.providers.iter().any(|p| match &p.icon {
+        Some(Icon::File { format }) => stored_icon(config, &p.id, format)
+            .is_some_and(|other| other.as_os_str().eq_ignore_ascii_case(path.as_os_str())),
+        _ => false,
+    }) {
+        remove_leftover(path, Leftover::ProviderIcon);
     }
 }
 
@@ -437,7 +528,12 @@ fn read_list(config: &Config) -> Result<ListFile, CoreError> {
         return Ok(ListFile::default());
     };
     let file: ListFile = serde_json::from_slice(&bytes).map_err(|_| invalid_list())?;
-    if file.version != 0 || file.providers.iter().any(|p| p.check(true).is_err()) {
+    if file.version != 0
+        || file
+            .providers
+            .iter()
+            .any(|p| p.check(true, is_endpoint).is_err())
+    {
         return Err(invalid_list());
     }
     Ok(file)
@@ -465,7 +561,7 @@ fn view(config: &Config, file: &ListFile) -> Value {
         .map(|provider| {
             let mut row = json!(provider);
             if let Some(Icon::File { format }) = &provider.icon {
-                if let Some(path) = icon_path(config, &provider.id, format) {
+                if let Some(path) = stored_icon(config, &provider.id, format) {
                     row["iconPath"] = json!(path.to_string_lossy());
                 }
             }
@@ -564,7 +660,7 @@ impl Library {
         let request: SaveRequest = decode(save_payload(payload))?;
         let mut provider = request.provider;
         provider
-            .check(false)
+            .check(false, is_probe_endpoint)
             .map_err(|field| invalid_provider(&field))?;
         let config = self.config()?;
         let _rename = request
@@ -608,6 +704,21 @@ impl Library {
             provider.icon = kept_file.clone();
         }
         let renamed = previous != provider.id;
+        let keeps = matches!(provider.icon, Some(Icon::File { .. }));
+        let old = match &kept_file {
+            Some(Icon::File { format }) if renamed || !keeps => {
+                stored_icon(&config, &previous, format)
+            }
+            _ => None,
+        };
+        // Publish a copy first. Even if the process stops before the list commit,
+        // the old list still points at the original bytes.
+        let staged = match (&old, &provider.icon) {
+            (Some(from), Some(Icon::File { format })) => {
+                Some(copy_icon(&config, &file, from, &provider.id, format)?)
+            }
+            _ => None,
+        };
         match at {
             Some(index) => file.providers[index] = provider.clone(),
             None if file.providers.len() >= MAX_LIST_PROVIDERS => {
@@ -615,54 +726,12 @@ impl Library {
             }
             None => file.providers.push(provider.clone()),
         }
-        let keeps = matches!(provider.icon, Some(Icon::File { .. }));
-        // The icon file follows a kept icon to the new ID before the list names it, and
-        // goes back when the list cannot be written, so the list never names a file an
-        // interrupted save left behind.
-        let moved = match &kept_file {
-            Some(Icon::File { format }) if renamed && keeps => {
-                let from = icon_path(&config, &previous, format);
-                let to = icon_path(&config, &provider.id, format);
-                match (from, to) {
-                    (Some(from), Some(to)) if from.is_file() => {
-                        // A file under the target name is one no provider names any more.
-                        remove_icons(&config, &provider.id);
-                        match fs::rename(&from, &to) {
-                            Ok(()) => Some((from, to)),
-                            Err(error) => {
-                                leftover_kept(Leftover::ProviderIcon, &error);
-                                None
-                            }
-                        }
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let committed = if renamed {
+        if renamed {
             super::models::rename_provider(&config, &previous, &provider.id, || {
-                write_list(&config, &file)
-            })
+                commit_icons(&config, &file, staged, old)
+            })?;
         } else {
-            write_list(&config, &file)
-        };
-        if let Err(error) = committed {
-            if let Some((from, to)) = moved {
-                if let Err(error) = fs::rename(&to, &from) {
-                    leftover_kept(Leftover::ProviderIcon, &error);
-                }
-            }
-            return Err(error);
-        }
-        // Only a list that went in is what the host reads: an icon it no longer names
-        // is removed now.
-        if let Some(Icon::File { format }) = &kept_file {
-            if !keeps {
-                remove_icons(&config, &previous);
-            } else if renamed {
-                remove_other_icons(&config, &previous, format);
-            }
+            commit_icons(&config, &file, staged, old)?;
         }
         log(
             "agent.providers.list_updated",
@@ -683,13 +752,18 @@ impl Library {
         let config = self.config()?;
         let _writing = self.lock_writing();
         let mut file = read_list(&config)?;
-        let before = file.providers.len();
-        file.providers.retain(|provider| provider.id != request.id);
-        if file.providers.len() == before {
-            return Err(unknown_provider());
-        }
+        let index = file
+            .providers
+            .iter()
+            .position(|p| p.id == request.id)
+            .ok_or_else(unknown_provider)?;
+        let removed = file.providers.remove(index);
         write_list(&config, &file)?;
-        remove_icons(&config, &request.id);
+        if let Some(Icon::File { format }) = removed.icon {
+            if let Some(path) = stored_icon(&config, &request.id, &format) {
+                retire_icon(&config, &file, &path);
+            }
+        }
         Ok(view(&config, &file))
     }
 
@@ -752,42 +826,30 @@ impl Library {
             .iter()
             .position(|provider| provider.id == request.id)
             .ok_or_else(unknown_provider)?;
-        let previous = match &file.providers[position].icon {
-            Some(Icon::File { format }) => Some(format.clone()),
+        let old = match &file.providers[position].icon {
+            Some(Icon::File { format }) => stored_icon(&config, &request.id, format),
             _ => None,
         };
-        // The new image is written before the list names it, staged next to its target
-        // by `write_owner_only`, and the icon the list names stays until the list goes
-        // in: a write that fails loses neither the list nor the icon it points at.
-        let icon = match image {
-            None => None,
-            Some((bytes, format)) => {
-                let directory = config.directory.join(ICON_DIRECTORY);
-                ensure_private_directory(&directory)?;
-                let path = icon_path(&config, &request.id, format).ok_or_else(write_failed)?;
-                write_owner_only(&path, &bytes).map_err(|_| write_failed())?;
-                Some(Icon::File {
-                    format: format.to_string(),
-                })
-            }
-        };
-        file.providers[position].icon = icon.clone();
-        if let Err(error) = write_list(&config, &file) {
-            // The unchanged list names no new file; the one this call wrote is not a
-            // replacement of the icon it names, so it is not left behind.
-            if let Some(Icon::File { format }) = &icon {
-                if previous.as_deref() != Some(format.as_str()) {
-                    remove_format_icon(&config, &request.id, format);
+        let staged = if let Some((bytes, format)) = image {
+            ensure_private_directory(&config.directory.join(ICON_DIRECTORY))?;
+            let path = publish_icon(&config, &file, &request.id, format, &bytes)?;
+            // An unchanged format needs only the atomic image replacement.
+            if matches!(&file.providers[position].icon, Some(Icon::File { format: current }) if current == format)
+            {
+                if let Some(old) = old.filter(|old| old != &path) {
+                    retire_icon(&config, &file, &old);
                 }
+                return Ok(view(&config, &file));
             }
-            return Err(error);
-        }
-        // The list is what the host reads, so only now are the files it no longer
-        // names removed.
-        match &icon {
-            Some(Icon::File { format }) => remove_other_icons(&config, &request.id, format),
-            _ => remove_icons(&config, &request.id),
-        }
+            file.providers[position].icon = Some(Icon::File {
+                format: format.to_owned(),
+            });
+            Some(path)
+        } else {
+            file.providers[position].icon = None;
+            None
+        };
+        commit_icons(&config, &file, staged, old)?;
         Ok(view(&config, &file))
     }
 }

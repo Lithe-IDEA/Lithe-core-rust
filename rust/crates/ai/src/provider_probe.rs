@@ -79,11 +79,9 @@ enum Probe {
 // ---------------------------------------------------------------------------
 // Planning.
 
-/// The Chat Completions output-limit field a probe sends when the host names none: the
-/// modern field, which newer OpenAI models require. A gateway that only reads the
-/// legacy field is named by the host as `max_tokens`.
+/// Keep the original probe body for hosts that do not select a limit field.
 fn default_chat_token_field() -> ChatTokenField {
-    ChatTokenField::MaxCompletionTokens
+    ChatTokenField::MaxTokens
 }
 
 #[derive(Deserialize)]
@@ -508,6 +506,7 @@ fn listed_models(
     };
     let mut seen = BTreeSet::new();
     let mut models = Vec::new();
+    let mut has_type_evidence = items.is_empty() || protocol != WireProtocol::AnthropicMessages;
     for item in items {
         if protocol == WireProtocol::AnthropicMessages
             && item.get("type").and_then(Value::as_str) != Some("model")
@@ -515,6 +514,7 @@ fn listed_models(
             // An answer that does not type its entries is not Anthropic's model list.
             continue;
         }
+        has_type_evidence = true;
         let model = match protocol {
             WireProtocol::GeminiGenerateContent => {
                 let generates = item
@@ -558,7 +558,7 @@ fn listed_models(
             break;
         }
     }
-    Some((models, next))
+    has_type_evidence.then_some((models, next))
 }
 
 /// Whether a `2xx` test answer is what the protocol answers: a completion, even one cut

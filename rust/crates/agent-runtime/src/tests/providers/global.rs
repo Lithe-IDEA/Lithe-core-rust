@@ -449,6 +449,65 @@ fn global_providers_save_the_row_the_list_returned() {
     assert!(spoofed_row.get("iconPath").is_none());
 }
 
+#[test]
+fn legacy_addresses_can_be_repaired_or_removed() {
+    let h = global_harness("legacy endpoints");
+    let valid = fixture()["validProviders"][0].clone();
+    h.run("aiProviders.save", json!({"provider": valid}));
+    let path = h.dir.path().join("library/ai-providers.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for field in ["/providers/0/baseUrl", "/providers/0/endpoints/0/baseUrl"] {
+        *file.pointer_mut(field).unwrap() = json!("https://relay.example.com:844x/v1");
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let listed = h.run("aiProviders.list", json!({}));
+        assert_eq!(listed.pointer(field), file.pointer(field));
+        assert_eq!(
+            h.refused(
+                "aiProviders.save",
+                json!({"provider": listed["providers"][0]})
+            ),
+            "aiProviders.invalidProvider"
+        );
+        h.run("aiProviders.save", json!({"provider": valid}));
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        h.run("aiProviders.remove", json!({"id":"my-relay"}));
+        *file.pointer_mut(field).unwrap() = json!("https://relay.example.com/v1");
+    }
+}
+
+#[test]
+fn legacy_icon_survives_failed_rename_and_follows_successful_rename() {
+    let h = global_harness("legacy icon");
+    h.run(
+        "aiProviders.save",
+        json!({"provider":fixture()["validProviders"][0]}),
+    );
+    let list = h.run("aiProviders.setIcon", json!({"id":"my-relay", "data":base64::engine::general_purpose::STANDARD.encode(PNG_HEADER)}));
+    let mut row = list["providers"][0].clone();
+    let path = PathBuf::from(row["iconPath"].as_str().unwrap());
+    let legacy = path.with_file_name("my-relay.png");
+    fs::rename(&path, &legacy).unwrap();
+    let listed = h.run("aiProviders.list", json!({}));
+    assert_eq!(
+        fs::read(listed["providers"][0]["iconPath"].as_str().unwrap()).unwrap(),
+        PNG_HEADER
+    );
+    row["id"] = json!("beta");
+    let request = json!({"previousId":"my-relay", "provider":row});
+    let target = path.with_file_name(icon_file_name_for_test("beta", "png").unwrap());
+    fs::create_dir(&target).unwrap();
+    assert_eq!(
+        h.refused("aiProviders.save", request.clone()),
+        "agentLibrary.writeFailed"
+    );
+    assert_eq!(h.run("aiProviders.list", json!({})), listed);
+    assert_eq!(fs::read(&legacy).unwrap(), PNG_HEADER);
+    fs::remove_dir(&target).unwrap();
+    h.run("aiProviders.save", request);
+    assert_eq!(fs::read(target).unwrap(), PNG_HEADER);
+    assert!(!legacy.exists());
+}
+
 /// An icon that cannot be written leaves the icon the list names in place.
 #[test]
 fn an_icon_that_cannot_be_written_keeps_the_one_the_list_names() {
@@ -541,7 +600,20 @@ fn an_icon_the_list_could_not_name_is_removed_again() {
         }),
     );
     let cleared = harness.refused("aiProviders.setIcon", json!({ "id": "alpha" }));
+    let mut renamed = with_png["providers"][0].clone();
+    renamed["id"] = json!("beta");
+    let failed = harness.refused(
+        "aiProviders.save",
+        json!({"provider":renamed,"previousId":"alpha"}),
+    );
+    let target = icon.with_file_name(icon_file_name_for_test("beta", "png").unwrap());
+    assert_eq!(fs::read(&icon).unwrap(), PNG_HEADER);
+    let mut replacement = PNG_HEADER.to_vec();
+    replacement.push(1);
+    harness.run("aiProviders.setIcon", json!({"id":"alpha", "data":base64::engine::general_purpose::STANDARD.encode(&replacement)}));
     fs::set_permissions(&library, original).unwrap();
+    assert_eq!(failed, "agentLibrary.writeFailed");
+    assert!(!target.exists());
 
     assert_eq!(replaced, "agentLibrary.writeFailed");
     assert_eq!(cleared, "agentLibrary.writeFailed");
@@ -558,7 +630,7 @@ fn an_icon_the_list_could_not_name_is_removed_again() {
         PathBuf::from(listed["providers"][0]["iconPath"].as_str().unwrap()),
         icon
     );
-    assert_eq!(fs::read(&icon).unwrap(), PNG_HEADER);
+    assert_eq!(fs::read(&icon).unwrap(), replacement);
 }
 
 #[test]
