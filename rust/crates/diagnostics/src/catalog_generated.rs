@@ -2063,6 +2063,18 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "plugins.marketplace.load.finished",
+        channel: "plugins",
+        level: LogLevel::Info,
+        message: "Plugin marketplace catalogue load finished",
+        fields: &[
+
+        ],
+        span: None,
+        rate: 60,
+        owner: "Lithe",
+    },
+    EventMetadata {
         id: "plugins.operation.failed",
         channel: "plugins/{plugin}/host",
         level: LogLevel::Error,
