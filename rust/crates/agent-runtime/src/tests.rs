@@ -3752,9 +3752,33 @@ fn records_list_and_stats_support_batch_session_ids_title_cache_and_paging() {
     // Write three sessions with distinct token totals, timestamps and cwds so
     // ordering, paging and batch sessionIDs filtering are all distinguishable.
     for (name, id, cwd, input, cache_read, at_ms, title) in [
-        ("s1.jsonl", "s1", "/work/a", 100, 900, now - 30_000, "first session"),
-        ("s2.jsonl", "s2", "/work/b", 500, 0, now - 10_000, "second session"),
-        ("s3.jsonl", "s3", "/work/c", 200, 100, now - 20_000, "third session"),
+        (
+            "s1.jsonl",
+            "s1",
+            "/work/a",
+            100,
+            900,
+            now - 30_000,
+            "first session",
+        ),
+        (
+            "s2.jsonl",
+            "s2",
+            "/work/b",
+            500,
+            0,
+            now - 10_000,
+            "second session",
+        ),
+        (
+            "s3.jsonl",
+            "s3",
+            "/work/c",
+            200,
+            100,
+            now - 20_000,
+            "third session",
+        ),
     ] {
         let lines = format!(
             "{}\n{}\n{}\n",
@@ -3860,10 +3884,7 @@ fn records_list_and_stats_support_batch_session_ids_title_cache_and_paging() {
         "agentSessions.invalidPage"
     );
     assert_eq!(
-        harness.refused(
-            "agentSessions.list",
-            json!({ "sessionIDs": [""] }),
-        ),
+        harness.refused("agentSessions.list", json!({ "sessionIDs": [""] }),),
         "agents.invalidPayload"
     );
 }

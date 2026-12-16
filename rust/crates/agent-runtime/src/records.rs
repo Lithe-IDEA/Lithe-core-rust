@@ -216,9 +216,9 @@ impl TitleCache {
 
 fn validate_session_ids(session_ids: &[String]) -> Result<(), CoreError> {
     if session_ids.len() > MAX_SESSIONS_PAGE
-        || session_ids.iter().any(|id| {
-            id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control)
-        })
+        || session_ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control))
     {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
