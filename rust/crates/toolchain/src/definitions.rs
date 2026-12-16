@@ -778,10 +778,17 @@ pub fn registry(input: &Value, validate_manifest: ManifestValidator) -> Validati
     let mut providers = Vec::new();
     let mut definition_count = 0usize;
     let mut plugin_ids = BTreeSet::new();
+    let mut identities = Vec::with_capacity(plugins.len());
     for entry in plugins {
         object(entry, &["manifest"], &["manifest"], "plugins")?;
         let manifest = validate_manifest(entry["manifest"].clone())?;
         let plugin_id = text(&manifest["id"], 128, "id")?;
+        identities.push(json!({
+            "id": plugin_id,
+            "displayName": manifest["displayName"],
+            "version": manifest["version"],
+            "hasManagedRuntimes": !manifest["managedRuntimes"].is_null(),
+        }));
         if !plugin_ids.insert(plugin_id.to_owned()) {
             return Err(invalid(
                 "plugins",
@@ -848,5 +855,7 @@ pub fn registry(input: &Value, validate_manifest: ManifestValidator) -> Validati
             entry["provider"]["id"].as_str().unwrap_or("").to_owned(),
         )
     });
-    Ok(json!({"definitions":definitions,"providers":providers,"conflicts":conflicts}))
+    Ok(
+        json!({"definitions":definitions,"providers":providers,"conflicts":conflicts,"identities":identities}),
+    )
 }

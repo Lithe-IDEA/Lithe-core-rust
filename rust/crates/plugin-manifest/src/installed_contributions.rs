@@ -120,6 +120,7 @@ impl Catalog {
         let name = manifest.map_or(plugin_id, |manifest| manifest.display_name.as_str());
         let mut summary = json!({ "pluginIndex": index, "pluginID": plugin_id });
         if let Some(manifest) = manifest {
+            describe_runtime(&mut plugin, manifest);
             put(&mut plugin, "languages", languages(manifest));
             put(&mut plugin, "searchLanguages", search_languages(manifest));
             put(
@@ -399,6 +400,48 @@ fn agent_plugin(
         entry["icons"] = Value::Object(icons);
     }
     Some(entry)
+}
+
+/// Only validated declarations may participate in activation, discovery or
+/// launch. Keep the package key separate from the manifest's own identity.
+fn describe_runtime(plugin: &mut Value, manifest: &DeclarativePluginManifest) {
+    plugin["identity"] = json!({
+        "id": manifest.id, "displayName": manifest.display_name, "version": manifest.version,
+    });
+    if manifest.backend.is_some() {
+        plugin["hasBackend"] = json!(true);
+    }
+    if manifest.managed_runtimes.is_some() {
+        plugin["hasManagedRuntimes"] = json!(true);
+    }
+    if !manifest.activation_events.is_empty() {
+        plugin["activationEvents"] = json!(manifest.activation_events);
+    }
+    if !manifest.requires_tools.is_empty() {
+        plugin["requiresTools"] = json!(manifest.requires_tools);
+    }
+    put(
+        plugin,
+        "toolchainProviderIDs",
+        manifest
+            .toolchain_providers
+            .iter()
+            .map(|provider| provider["id"].clone())
+            .collect(),
+    );
+    put(plugin, "languageServers", manifest.language_servers.iter().map(|server| json!({
+        "languageID": server.language_id,
+        "backendLaunch": matches!(server.process.launch, LanguageServerLaunch::Backend { .. }),
+    })).collect());
+    if !manifest.agents.is_empty() {
+        plugin["agentTools"] = Value::Object(
+            manifest
+                .agents
+                .iter()
+                .map(|agent| (agent.id.clone(), json!(agent.tool)))
+                .collect(),
+        );
+    }
 }
 
 /// Fills the Installed tab summary: names, permissions, the settings count
