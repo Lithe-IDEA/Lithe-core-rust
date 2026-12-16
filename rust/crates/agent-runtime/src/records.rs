@@ -189,8 +189,8 @@ impl TitleCache {
     }
 
     fn insert(&mut self, key: TitleCacheKey, title: Option<String>) {
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key, title);
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = title;
             return;
         }
         while self.entries.len() >= MAX_TITLE_CACHE_ENTRIES {
