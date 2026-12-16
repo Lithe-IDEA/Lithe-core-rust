@@ -90,8 +90,24 @@ Supported operations are `deviceCode`, `deviceToken`, `currentUser`,
 `listPullRequestFiles`, `listPullRequestComments`,
 `createPullRequestComment`, `createPullRequestReview`, `mergePullRequest`,
 `updatePullRequestMetadata`, `listReviewComments`, `listCheckRuns`,
-`getCombinedStatus`, `latestCommit`, `listReleases`, `listRepositoryInbox`, and
-`pullRequestReviewHistory`.
+`getCombinedStatus`, `latestCommit`, `listReleases`, `listRepositoryInbox`,
+`pullRequestReviewHistory`, `getIssue`, `listIssueComments`, and `createIssueComment`.
+
+Issue operations use authenticated REST on `api`, with `repository` and a
+positive `pullNumber` (the issue number). The base path is
+`/repos/{owner}/{name}/issues/{number}`.
+
+- `getIssue` uses GET on the base path. A `pull_request` key identifies a PR
+  and rejects the response. Output is `{number,title,state,body,url,author:
+  {login},createdAt,updatedAt,commentsCount}`; a null body becomes `""`.
+- `listIssueComments` uses GET on `/comments` relative to that path. Optional
+  `page` (positive, default 1) and `perPage` (1–100, default 30) map to
+  `page` and `per_page`. Each page has the same array shape and ascending ID
+  order as `listPullRequestComments`.
+- `createIssueComment` posts a required nonblank `body` as JSON `{body}` to
+  the same comments path and returns the same object as `createPullRequestComment`.
+
+See `rust/fixtures/github/issue-v1.json` for offline examples.
 
 `listRepositoryInbox` and `pullRequestReviewHistory` plan authenticated `POST /graphql`
 on `api` with a fixed query and validated `owner` and `name` variables from
@@ -101,7 +117,12 @@ as `number`. GraphQL errors reject even HTTP 200 partial results.
 - `listRepositoryInbox` returns a flat array (empty: `[]`) of the most recently
   updated open PRs and issues (up to 100 each), newest first. Common fields are
   `{kind: "pullRequest" | "issue", number, title, url, author, updatedAt}`;
-  author is a user object or null. Issues add `assignedToViewer`; PRs add
+  author is a user object or null. Each entry also carries `viewer` (signed-in
+  login), `assignees` (first 10 logins), `labels` (first 20 names), and
+  `requestedReviewers` (individual user logins among the first 100 PR review
+  requests, excluding teams; `[]` for issues). Lists are string arrays, empty
+  when unmatched. Truncating labels or assignees sets `partial` on that item
+  without changing review status. Issues add `assignedToViewer`; PRs add
   `isDraft`, `headRef`, `baseRef` and the review summary below.
 - `pullRequestReviewHistory` returns the review summary plus `viewer` (login)
   and `reviews: [{id, state, submittedAt, commitSha, body, url}]`, oldest first,

@@ -9,6 +9,89 @@ fn execute(command: &str, payload: Value) -> Value {
 }
 
 #[test]
+fn issue_plans_validate_number_pagination_and_body() {
+    let plan = |operation: &str, number: u64, page: u64, size: u64, body: &str| {
+        execute(
+            "github.requestPlan",
+            json!({"operation":operation,"repository":{"owner":"octo","name":"fixture"},
+                "pullNumber":number,"page":page,"perPage":size,"body":body}),
+        )
+    };
+    for (operation, method, suffix) in [
+        ("getIssue", "GET", ""),
+        ("listIssueComments", "GET", "/comments"),
+        ("createIssueComment", "POST", "/comments"),
+    ] {
+        let result = plan(operation, 7, 2, 100, "Confirmed");
+        let data = &result["data"];
+        assert_eq!(data["host"], "api", "{result}");
+        assert_eq!(data["requiresAuthentication"], true);
+        assert_eq!(data["method"], method);
+        assert_eq!(
+            data["path"],
+            format!("/repos/octo/fixture/issues/7{suffix}")
+        );
+        if operation == "listIssueComments" {
+            assert_eq!(data["query"], json!({"page":"2","per_page":"100"}));
+        } else {
+            assert_eq!(data["query"], json!({}));
+        }
+        if method == "POST" {
+            let body: Value = serde_json::from_str(data["body"].as_str().unwrap()).unwrap();
+            assert_eq!(body, json!({"body":"Confirmed"}));
+        } else {
+            assert!(data["body"].is_null());
+        }
+        assert_eq!(plan(operation, 0, 1, 30, "ok")["ok"], false);
+    }
+    let defaults = execute(
+        "github.requestPlan",
+        json!({"operation":"listIssueComments","pullNumber":7,
+            "repository":{"owner":"octo","name":"fixture"}}),
+    );
+    assert_eq!(
+        defaults["data"]["query"],
+        json!({"page":"1","per_page":"30"})
+    );
+    for (page, size) in [(0, 30), (1, 0), (1, 101)] {
+        assert_eq!(plan("listIssueComments", 7, page, size, "")["ok"], false);
+    }
+    assert_eq!(plan("createIssueComment", 7, 1, 30, "  ")["ok"], false);
+}
+
+#[test]
+fn issue_detail_rejects_pulls_and_comments_match_pr_responses() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../fixtures/github/issue-v1.json")).unwrap();
+    let normalize = |operation: &str, status: u16, body: &Value| {
+        execute(
+            "github.normalizeResponse",
+            json!({"operation":operation,"status":status,"body":body.to_string()}),
+        )
+    };
+    let mut issue = fixture["issue"].clone();
+    assert_eq!(
+        normalize("getIssue", 200, &issue)["data"],
+        fixture["expected"]
+    );
+    issue["body"] = Value::Null;
+    assert_eq!(normalize("getIssue", 200, &issue)["data"]["body"], "");
+    issue["pull_request"] = json!({"url":"pulls/7"});
+    assert_eq!(normalize("getIssue", 200, &issue)["ok"], false);
+
+    let comments = &fixture["comments"];
+    let list = normalize("listIssueComments", 200, comments);
+    assert_eq!(list["data"][0]["id"], 8);
+    assert_eq!(list, normalize("listPullRequestComments", 200, comments));
+    let created = normalize("createIssueComment", 201, &comments[0]);
+    assert_eq!(created["data"]["id"], 9);
+    assert_eq!(
+        created,
+        normalize("createPullRequestComment", 201, &comments[0])
+    );
+}
+
+#[test]
 fn inbox_plans_use_only_fixed_authenticated_queries() {
     for operation in ["listRepositoryInbox", "pullRequestReviewHistory"] {
         let request = json!({"operation": operation, "repository": {"owner":"octo", "name":"fixture"},
@@ -28,6 +111,15 @@ fn inbox_plans_use_only_fixed_authenticated_queries() {
                 && !query.contains("ignored")
                 && !query.contains("not a query")
         );
+        if operation == "listRepositoryInbox" {
+            for field in [
+                "assignees(first: 10) { pageInfo { hasNextPage } nodes { login } }",
+                "labels(first: 20) { pageInfo { hasNextPage } nodes { name } }",
+            ] {
+                assert_eq!(query.matches(field).count(), 2);
+            }
+            assert!(query.contains("requestedReviewer { ... on User { login } }"));
+        }
         let mut variables = json!({"owner":"octo", "name":"fixture"});
         if operation == "pullRequestReviewHistory" {
             variables["number"] = json!(7);
@@ -96,6 +188,39 @@ fn inbox_and_history_use_only_the_viewers_submitted_reviews() {
         );
         if reviewed {
             assert_eq!(data["reviews"][0]["body"], "mine");
+        }
+    }
+}
+
+#[test]
+fn inbox_filters_preserve_names_and_scope_partial_to_truncated_entries() {
+    let pr = json!({"number":1,"title":"PR","url":"p","updatedAt":"2026-01-02",
+        "assignees":{"nodes":[{"login":"alice"}]},"labels":{"nodes":[{"name":"needs work"}]},
+        "headRefOid":"abc","reviews":{"nodes":[]},"reviewRequests":{"nodes":[
+            {"requestedReviewer":{"login":"Bob"}},{"requestedReviewer":{}},
+            {"requestedReviewer":null},{"requestedReviewer":{"login":"ME"}}]}});
+    let issue = json!({"number":2,"title":"Issue","url":"i","updatedAt":"2026-01-01",
+        "assignees":{"nodes":[{"login":"me"}]},"labels":{"nodes":[{"name":"bug"}]}});
+    for (index, key) in ["pullRequests", "issues"].iter().enumerate() {
+        for field in ["labels", "assignees"] {
+            let mut body = json!({"data":{"viewer":{"login":"me"},"repository":{
+                "pullRequests":{"nodes":[pr]},"issues":{"nodes":[issue]}}}});
+            body["data"]["repository"][*key]["nodes"][0][field]["pageInfo"] =
+                json!({"hasNextPage":true});
+            let result = normalize_inbox("listRepositoryInbox", body);
+            let items = &result["data"];
+            assert_eq!(items[index]["partial"], true, "{result}");
+            assert_ne!(items[1 - index]["partial"], true);
+            assert_eq!(items[0]["viewer"], "me");
+            assert_eq!(items[1]["viewer"], "me");
+            assert_eq!(items[0]["labels"], json!(["needs work"]));
+            assert_eq!(items[1]["labels"], json!(["bug"]));
+            assert_eq!(items[0]["assignees"], json!(["alice"]));
+            assert_eq!(items[1]["assignees"], json!(["me"]));
+            assert_eq!(items[0]["requestedReviewers"], json!(["Bob", "ME"]));
+            assert_eq!(items[1]["requestedReviewers"], json!([]));
+            assert_eq!(items[0]["reviewStatus"], "reviewRequested");
+            assert_eq!(items[1]["assignedToViewer"], true);
         }
     }
 }

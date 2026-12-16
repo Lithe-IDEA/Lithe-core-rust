@@ -205,9 +205,13 @@ pub struct RequestPlanRequest {
     /// Repository required by repository-scoped operations.
     #[serde(default)]
     pub repository: Option<GitHubRepository>,
-    /// Pull request number required by pull-request-scoped operations.
+    /// Pull request or issue number.
     #[serde(default)]
     pub pull_number: Option<u64>,
+    /// One-based conversation comment page.
+    pub page: Option<u64>,
+    /// Conversation comments per page (1 through 100).
+    pub per_page: Option<u64>,
     /// Full commit SHA required by commit-status operations.
     #[serde(default)]
     pub commit: Option<String>,
@@ -759,7 +763,30 @@ pub fn request_plan(request: RequestPlanRequest) -> Result<GitHubRequestPlan, Co
                 false,
             )
         }
-        "listPullRequestComments" => {
+        "getIssue" => {
+            let repository = repository_path(&request)?;
+            let number = pull_number(&request)?;
+            (
+                GitHubHost::Api,
+                "GET",
+                format!("/repos/{repository}/issues/{number}"),
+                None,
+                true,
+            )
+        }
+        "listPullRequestComments" | "listIssueComments" => {
+            if request.operation == "listIssueComments" {
+                let page = request.page.unwrap_or(1);
+                let per_page = request.per_page.unwrap_or(30);
+                if page == 0 {
+                    return Err(invalid_field("page"));
+                }
+                if !(1..=100).contains(&per_page) {
+                    return Err(invalid_field("perPage"));
+                }
+                query.insert("page".to_string(), page.to_string());
+                query.insert("per_page".to_string(), per_page.to_string());
+            }
             let repository = repository_path(&request)?;
             let number = pull_number(&request)?;
             (
@@ -770,7 +797,7 @@ pub fn request_plan(request: RequestPlanRequest) -> Result<GitHubRequestPlan, Co
                 true,
             )
         }
-        "createPullRequestComment" => {
+        "createPullRequestComment" | "createIssueComment" => {
             let repository = repository_path(&request)?;
             let number = pull_number(&request)?;
             let body = required_text(request.body.as_deref(), "body")?;
@@ -868,7 +895,8 @@ pub fn normalize_response(request: NormalizeResponseRequest) -> Result<Value, Co
         )
         .expect("pull request encodes")),
         "listPullRequestFiles" => normalize_file_list(value),
-        "listPullRequestComments" => normalize_comment_list(value),
+        "getIssue" => normalize_issue(&value),
+        "listPullRequestComments" | "listIssueComments" => normalize_comment_list(value),
         "listReviewComments" => normalize_review_comment_list(value),
         "listCheckRuns" => normalize_check_run_list(value),
         "getCombinedStatus" => normalize_combined_status(value),
@@ -876,7 +904,7 @@ pub fn normalize_response(request: NormalizeResponseRequest) -> Result<Value, Co
         "listReleases" => {
             normalize_release_list(value, release_tag_prefix(request.tag_prefix.as_deref())?)
         }
-        "createPullRequestComment" => {
+        "createPullRequestComment" | "createIssueComment" => {
             Ok(serde_json::to_value(normalize_comment(&value)?).expect("comment encodes"))
         }
         "createPullRequestReview" | "updatePullRequestMetadata" => Ok(value),
@@ -1142,6 +1170,26 @@ fn normalize_user(value: &Value) -> Result<GitHubUser, CoreError> {
             .and_then(Value::as_str)
             .map(str::to_string),
     })
+}
+
+fn normalize_issue(value: &Value) -> Result<Value, CoreError> {
+    let issue = object(value)?;
+    // GitHub's issues endpoint also returns pull requests.
+    if issue.contains_key("pull_request") {
+        return Err(parse_shape_error());
+    }
+    let author = normalize_user(issue.get("user").ok_or_else(parse_shape_error)?)?;
+    Ok(json!({
+        "number": integer(issue, "number")?,
+        "title": text(issue, "title")?,
+        "state": text(issue, "state")?,
+        "body": issue.get("body").and_then(Value::as_str).unwrap_or(""),
+        "url": text(issue, "html_url")?,
+        "author": {"login": author.login},
+        "createdAt": text(issue, "created_at")?,
+        "updatedAt": text(issue, "updated_at")?,
+        "commentsCount": integer(issue, "comments")?,
+    }))
 }
 
 fn normalize_comment_list(value: Value) -> Result<Value, CoreError> {

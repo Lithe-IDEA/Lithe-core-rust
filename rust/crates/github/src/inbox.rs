@@ -11,13 +11,19 @@ query ListRepositoryInbox($owner: String!, $name: String!) {
       nodes {
         number title url updatedAt isDraft headRefOid headRefName baseRefName
         author { login url avatarUrl }
+        assignees(first: 10) { pageInfo { hasNextPage } nodes { login } }
+        labels(first: 20) { pageInfo { hasNextPage } nodes { name } }
         reviewRequests(first: 100) { pageInfo { hasNextPage } nodes { requestedReviewer { ... on User { login } } } }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login url avatarUrl } state submittedAt commit { oid } } }
       }
     }
     issues(first: 100, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title url updatedAt author { login url avatarUrl } assignees(first: 100) { nodes { login } } }
+      nodes {
+        number title url updatedAt author { login url avatarUrl }
+        assignees(first: 10) { pageInfo { hasNextPage } nodes { login } }
+        labels(first: 20) { pageInfo { hasNextPage } nodes { name } }
+      }
     }
   }
 }
@@ -77,7 +83,8 @@ fn is_viewer(user: &Value, viewer: &str) -> bool {
 
 fn review_summary(pr: &Value, viewer: &str, history: bool) -> Result<Value, CoreError> {
     let head = text(object(pr)?, "headRefOid")?;
-    let requested = nodes(pr, "reviewRequests")?
+    let requests = nodes(pr, "reviewRequests")?;
+    let requested = requests
         .iter()
         .any(|r| is_viewer(&r["requestedReviewer"], viewer));
     let mut reviews: Vec<_> = nodes(pr, "reviews")?
@@ -150,17 +157,43 @@ fn review_summary(pr: &Value, viewer: &str, history: bool) -> Result<Value, Core
                 })
                 .collect(),
         );
+    } else {
+        result["requestedReviewers"] = json!(requests
+            .iter()
+            .filter_map(|r| r["requestedReviewer"]["login"].as_str())
+            .filter(|login| !login.is_empty())
+            .collect::<Vec<_>>());
     }
     Ok(result)
 }
 
-fn item(node: &Value, kind: &str) -> Result<Value, CoreError> {
+fn item(node: &Value, kind: &str, viewer: &str) -> Result<Value, CoreError> {
     let fields = object(node)?;
-    Ok(json!({
+    let assignees = if kind == "pullRequest" && node["assignees"].is_null() {
+        &[][..]
+    } else {
+        nodes(node, "assignees")?
+    };
+    let labels = node["labels"]["nodes"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut entry = json!({
         "number": integer(fields, "number")?, "title": text(fields, "title")?,
         "url": text(fields, "url")?, "updatedAt": text(fields, "updatedAt")?,
-        "kind": kind, "author": node["author"]
-    }))
+        "kind": kind, "author": node["author"], "viewer": viewer,
+        "assignees": assignees.iter().filter_map(|u| u["login"].as_str()).collect::<Vec<_>>(),
+        "labels": labels.iter().filter_map(|l| l["name"].as_str()).collect::<Vec<_>>()
+    });
+    if node["assignees"]["pageInfo"]["hasNextPage"] == true
+        || node["labels"]["pageInfo"]["hasNextPage"] == true
+    {
+        entry["partial"] = json!(true);
+    }
+    if kind == "issue" {
+        entry["requestedReviewers"] = json!([]);
+        entry["assignedToViewer"] = json!(assignees.iter().any(|u| is_viewer(u, viewer)));
+    }
+    Ok(entry)
 }
 
 pub(super) fn normalize(operation: &str, value: &Value) -> Result<Value, CoreError> {
@@ -186,7 +219,7 @@ pub(super) fn normalize(operation: &str, value: &Value) -> Result<Value, CoreErr
     let mut items = Vec::new();
     for pr in nodes(repo, "pullRequests")? {
         let mut entry = review_summary(pr, viewer, false)?;
-        if let Value::Object(fields) = item(pr, "pullRequest")? {
+        if let Value::Object(fields) = item(pr, "pullRequest", viewer)? {
             entry
                 .as_object_mut()
                 .ok_or_else(parse_shape_error)?
@@ -198,11 +231,7 @@ pub(super) fn normalize(operation: &str, value: &Value) -> Result<Value, CoreErr
         items.push(entry);
     }
     for issue in nodes(repo, "issues")? {
-        let mut entry = item(issue, "issue")?;
-        entry["assignedToViewer"] = json!(nodes(issue, "assignees")?
-            .iter()
-            .any(|u| is_viewer(u, viewer)));
-        items.push(entry);
+        items.push(item(issue, "issue", viewer)?);
     }
     if repo["pullRequests"]["pageInfo"]["hasNextPage"] == true
         || repo["issues"]["pageInfo"]["hasNextPage"] == true
