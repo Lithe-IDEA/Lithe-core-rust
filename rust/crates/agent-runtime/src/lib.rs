@@ -155,6 +155,7 @@ impl Runtime {
             "agentUsage.setPrice" => self.records.usage_set_price(self, payload),
             "agentUsage.setAlert" => self.records.usage_set_alert(self, payload),
             "agentUsage.setCurrency" => self.records.usage_set_currency(payload),
+            "agentUsage.setGateway" => self.records.usage_set_gateway(payload),
             "agentUsage.refreshRateLimits" => self.records.usage_refresh_rate_limits(self, payload),
             "agentUsage.refreshExchangeRates" => {
                 self.records.usage_refresh_exchange_rates(self, payload)

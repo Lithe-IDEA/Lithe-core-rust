@@ -5140,10 +5140,11 @@ business.
 
 | Command | Payload | Result |
 | --- | --- | --- |
-| `agentUsage.read` | `{}` | `{currency?, exchangeRates, agents}` |
+| `agentUsage.read` | `{}` | `{currency?, exchangeRates, gateways, agents}` |
 | `agentUsage.setPrice` | `{pluginID, agentID, model, price}` | `{}` |
 | `agentUsage.setAlert` | `{pluginID, agentID, window, thresholds}` | `{}` |
 | `agentUsage.setCurrency` | `{currency}` | `{}` |
+| `agentUsage.setGateway` | `{provider, gateway}` | `{}` |
 | `agentUsage.refreshRateLimits` | `{pluginID, agentID}` | `{rateLimits}` |
 | `agentUsage.refreshExchangeRates` | `{pluginID, agentID, currencies}` | `{exchangeRates}` |
 | `agentUsage.rateLimitHistory` | `{pluginID, agentID, window?, sinceMs?, untilMs?}` | `{windows}` |
@@ -5154,8 +5155,8 @@ business.
   `dataDirectory` of `agentSessions.configure`
   (`agentUsage.notConfigured`), except `refreshRateLimits`, whose snapshot
   goes where any other does.
-- `setPrice`, `setAlert`, `setCurrency`, `refreshRateLimits` and
-  `refreshExchangeRates` run only for a request whose origin is the user
+- `setPrice`, `setAlert`, `setCurrency`, `setGateway`, `refreshRateLimits`
+  and `refreshExchangeRates` run only for a request whose origin is the user
   (`agentUsage.userActionRequired`).
 - **Prices** (`customPrices`). `price` is `{input, output, cacheRead?,
   cacheWrite?, reasoning?}` in US dollars per million tokens, each 0 to
@@ -5187,6 +5188,20 @@ business.
   atMs, pluginID, agentID}`. `setCurrency {currency}` chooses the currency
   costs are shown in: a code with a kept rate (`agentUsage.noExchangeRate`
   without one), or `null` or `USD` for US dollars.
+- **Gateways.** Some agents send every request through a gateway, a
+  provider that forwards it to another and names that provider as the
+  prefix of the model ID (`upstream/model`). `setGateway {provider,
+  gateway}` marks or unmarks a provider, as calls record it, as a gateway:
+  1–256 bytes without `/`, at most 64 (`agentUsage.invalidGateway`). It
+  needs no `usage` declaration; plugins keep reporting the provider and
+  model as the session file records them. Every read of the records then
+  counts a call whose provider is a gateway and whose model ID has a
+  non-empty prefix before its first `/` under that prefix as its provider
+  and the rest as its model; the requested model loses the same prefix.
+  The gateway's own name is not kept; a call whose model has no prefix keeps
+  it as its provider. Statistics, the overview's cached days, call rows and
+  their filters follow at once. `read` gives the marked providers as
+  `gateways`, in order.
 - **Rate-limit history.** Every snapshot Core keeps, from a session event,
   a session file or `refreshRateLimits`, adds a point `{atMs, usedPercent,
   resetsAtMs?}` per window. Within one cycle points are at least five

@@ -367,7 +367,20 @@ impl Records {
         *self.table.write().unwrap_or_else(PoisonError::into_inner) = table;
         let overrides = self.lock_usage().overrides();
         self.apply_overrides(overrides);
+        self.apply_gateways();
         Ok(answer)
+    }
+
+    /// Gives both stores the gateways the user marked. The stores are locked
+    /// first, so no read runs between the two and a later change is never
+    /// overwritten by an earlier one.
+    fn apply_gateways(&self) {
+        let mut writer = self.lock_writer();
+        let mut reader = self.lock_reader();
+        let gateways = self.lock_usage().gateways();
+        for store in [writer.as_mut(), reader.as_mut()].into_iter().flatten() {
+            store.set_gateways(gateways.clone());
+        }
     }
 
     /// Makes the prices every cost uses: the host's table with the prices
