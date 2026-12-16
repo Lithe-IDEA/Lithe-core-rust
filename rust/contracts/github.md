@@ -90,7 +90,38 @@ Supported operations are `deviceCode`, `deviceToken`, `currentUser`,
 `listPullRequestFiles`, `listPullRequestComments`,
 `createPullRequestComment`, `createPullRequestReview`, `mergePullRequest`,
 `updatePullRequestMetadata`, `listReviewComments`, `listCheckRuns`,
-`getCombinedStatus`, `latestCommit`, and `listReleases`.
+`getCombinedStatus`, `latestCommit`, `listReleases`, `listRepositoryInbox`, and
+`pullRequestReviewHistory`.
+
+`listRepositoryInbox` and `pullRequestReviewHistory` plan authenticated `POST /graphql`
+on `api` with a fixed query and validated `owner` and `name` variables from
+`repository`. History additionally requires `pullNumber` (1 through 2147483647)
+as `number`. GraphQL errors reject even HTTP 200 partial results.
+
+- `listRepositoryInbox` returns a flat array (empty: `[]`) of the most recently
+  updated open PRs and issues (up to 100 each), newest first. Common fields are
+  `{kind: "pullRequest" | "issue", number, title, url, author, updatedAt}`;
+  author is a user object or null. Issues add `assignedToViewer`; PRs add
+  `isDraft`, `headRef`, `baseRef` and the review summary below.
+- `pullRequestReviewHistory` returns the review summary plus `viewer` (login)
+  and `reviews: [{id, state, submittedAt, commitSha, body, url}]`, oldest first,
+  limited to the viewer's submitted reviews among the last 100 PR reviews.
+  `baseSha` and `threads` include the base revision and up to 60 review threads
+  (`id`, `path`, `line`, `isResolved`, `isOutdated`, `comments.nodes` with up to
+  15 records containing `author.login`, `body`, `url`). `partial` flags bounded
+  results for history and affected inbox entries; an incomplete repository page
+  marks all returned entries as partial.
+- Summary: `{headSha, reviewStatus, reviewRequested, lastReviewSha, lastReviewState,
+  lastReviewedAt, updatedSinceReview}`. Match viewer logins case-insensitively;
+  ignore pending reviews, other users and team requests. A direct request among
+  the first 100 requests yields `reviewRequested` without prior review or
+  `reReviewRequested` with one, even on the same SHA. Drafts report `draft`.
+  Without a request, changed commits report `updatedSinceReview`, an outstanding
+  change request on the same commit reports `waitingForAuthor`, and other
+  reviews report `reviewed` (not approval or merge eligibility). A subsequent
+  comment does not withdraw a decision. Missing or incomplete evidence can
+  report `unknown`; `none` means no personal review or request was found.
+  Missing last-review fields are null. The change flag is independent of requests.
 
 `latestCommit` and `listReleases` read public data, so their plans set
 `requiresAuthentication: false` and work without a signed-in account.
