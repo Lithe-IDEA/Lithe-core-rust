@@ -514,10 +514,11 @@ or removing a command fails until the table changes in the same commit.
 | `agentSessions.resume` | Build the arguments, directory and copyable command line that continue a recorded session in the agent's terminal form, from the plugin's `terminal.resumeArguments`; needs `agents.run` |
 | `agentSessions.export` | Export a recorded session as Markdown of at most `maxBytes`: messages, replies, one line per tool call and their times, keeping the start or the end, in words the host passes in `labels` |
 | `agentSessions.subagents` | List a recorded session's subagents, as the plugin's scan reports them, with their calls and each one's usage; empty when the plugin reports none |
-| `agentUsage.read` | Read the user's usage settings: the chosen currency, the kept exchange rates and each installed agent's prices and alerts |
+| `agentUsage.read` | Read the user's usage settings: the chosen currency, the kept exchange rates, the providers marked as gateways and each installed agent's prices and alerts |
 | `agentUsage.setPrice` | Set or remove the price of one model of an agent whose plugin declares `usage.customPrices` (user requests only); its calls use it before the price table |
 | `agentUsage.setAlert` | Set or remove alert thresholds on a rate-limit window of an agent whose plugin declares `usage.rateLimitAlerts` (user requests only) |
 | `agentUsage.setCurrency` | Choose the currency costs are shown in, one with an exchange rate a plugin reported, or US dollars (user requests only) |
+| `agentUsage.setGateway` | Mark a provider as a gateway or unmark it; calls through a gateway count under the provider the model ID names before its first `/` (user requests only) |
 | `agentUsage.refreshRateLimits` | Ask the plugin's `usage.rateLimits` function for the agent's current rate limits and keep them as its latest snapshot (user requests only) |
 | `agentUsage.refreshExchangeRates` | Ask the plugin's `usage.exchangeRates` function for rates of currencies per US dollar and keep them (user requests only) |
 | `agentUsage.rateLimitHistory` | Read the kept readings of an agent's rate-limit windows in a range |
@@ -10404,8 +10405,18 @@ unsupported. Core makes no network request for any of them.
   last value), a new cycle always starting one; points older than 35 days
   and beyond 4000 per window are dropped, and `agentSessions.forget` removes
   the agent's history.
-- `read {}` answers `{currency?, exchangeRates, agents: [{pluginID, agentID,
-  prices, alerts}]}`.
+- `setGateway {provider, gateway}` marks a provider, as calls record it, as
+  a gateway or unmarks it: 1–256 bytes without `/`, at most 64 gateways
+  (`agentUsage.invalidGateway`). It needs no plugin declaration. Every read
+  of the records (statistics, the overview, call rows, subagents) then
+  counts a call whose provider is a gateway and whose model ID has a
+  non-empty prefix before its first `/` under that prefix as its provider
+  and the rest as its model; the requested model loses the same prefix.
+  The gateway's own name is not kept. A call whose model has no prefix keeps
+  the gateway as its provider. Cached overview days built under other marks
+  are rebuilt when next read.
+- `read {}` answers `{currency?, exchangeRates, gateways, agents: [{pluginID,
+  agentID, prices, alerts}]}`, `gateways` the marked providers in order.
 
 The settings (`usage-settings.json`) and history (`rate-limit-history.json`)
 live owner-only in the `dataDirectory` of `agentSessions.configure`, which is

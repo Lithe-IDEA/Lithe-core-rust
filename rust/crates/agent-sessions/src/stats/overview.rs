@@ -435,7 +435,15 @@ impl Period<'_> {
     // Only the rates used by this day's models matter. Updating an unrelated
     // model in the price catalog, or a price the user set for another agent
     // or model, keeps every statistic of this day reusable.
-    fn day_prices(&self, cells: &[Cell]) -> Result<Vec<u8>, CoreError> {
+    //
+    // Gateway marks change which provider and model a call is read as, so a
+    // day built under other marks is rebuilt. Without marks the saved key is
+    // the bare price list.
+    fn day_prices(
+        &self,
+        gateways: &std::collections::BTreeSet<String>,
+        cells: &[Cell],
+    ) -> Result<Vec<u8>, CoreError> {
         let used = self.prices.map(|table| {
             cells
                 .iter()
@@ -458,10 +466,32 @@ impl Period<'_> {
                 })
                 .collect::<Vec<_>>()
         });
-        serde_json::to_vec(&used).map_err(|_| cache_error())
+        if gateways.is_empty() {
+            serde_json::to_vec(&used)
+        } else {
+            serde_json::to_vec(&serde_json::json!({ "gateways": gateways, "prices": used }))
+        }
+        .map_err(|_| cache_error())
     }
 
-    fn prices_match(&self, saved: &[u8]) -> bool {
+    fn prices_match(&self, gateways: &std::collections::BTreeSet<String>, saved: &[u8]) -> bool {
+        if gateways.is_empty() {
+            return self.bare_prices_match(saved);
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keyed {
+            gateways: std::collections::BTreeSet<String>,
+            prices: serde_json::Value,
+        }
+        serde_json::from_slice::<Keyed>(saved).is_ok_and(|keyed| {
+            &keyed.gateways == gateways
+                && serde_json::to_vec(&keyed.prices)
+                    .is_ok_and(|prices| self.bare_prices_match(&prices))
+        })
+    }
+
+    fn bare_prices_match(&self, saved: &[u8]) -> bool {
         let Some(table) = self.prices else {
             return saved == b"null";
         };
@@ -564,7 +594,7 @@ impl Period<'_> {
             )
             .optional()
             .map_err(db_error)?;
-        if !repair && saved.is_some_and(|saved| self.prices_match(&saved)) {
+        if !repair && saved.is_some_and(|saved| self.prices_match(&store.gateways, &saved)) {
             return Ok(None);
         }
         let filter = CallFilter {
@@ -592,7 +622,7 @@ impl Period<'_> {
 
         // Build under a read snapshot. If a sync has taken the writer or changed
         // that snapshot, skip publishing. The final read still has its exact path.
-        let prices = self.day_prices(&cells)?;
+        let prices = self.day_prices(&store.gateways, &cells)?;
         let publish = || -> rusqlite::Result<()> {
             tx.execute(
                 "DELETE FROM usage_days WHERE agent=?1 AND start_ms < ?3 AND end_ms > ?2",
@@ -717,7 +747,7 @@ impl Period<'_> {
         let Some((id, bytes, rates, length)) = cached else {
             return Ok(None);
         };
-        if !self.prices_match(&rates) {
+        if !self.prices_match(&store.gateways, &rates) {
             return Ok(None);
         }
         let cells: Vec<Cell> =

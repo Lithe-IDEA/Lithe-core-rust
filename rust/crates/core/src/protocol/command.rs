@@ -316,6 +316,8 @@ pub enum AgentsCommand {
     UsageSetAlert,
     /// Chooses the currency costs are shown in (`agentUsage.setCurrency`).
     UsageSetCurrency,
+    /// Marks a provider as a gateway or unmarks it (`agentUsage.setGateway`).
+    UsageSetGateway,
     /// Asks an agent's plugin for its current rate limits
     /// (`agentUsage.refreshRateLimits`).
     UsageRefreshRateLimits,
@@ -453,6 +455,7 @@ impl AgentsCommand {
             Self::UsageSetPrice => "agentUsage.setPrice",
             Self::UsageSetAlert => "agentUsage.setAlert",
             Self::UsageSetCurrency => "agentUsage.setCurrency",
+            Self::UsageSetGateway => "agentUsage.setGateway",
             Self::UsageRefreshRateLimits => "agentUsage.refreshRateLimits",
             Self::UsageRefreshExchangeRates => "agentUsage.refreshExchangeRates",
             Self::UsageRateLimitHistory => "agentUsage.rateLimitHistory",
@@ -1565,6 +1568,7 @@ impl CoreCommand {
             "agentUsage.setPrice" => Some(Self::Agents(AgentsCommand::UsageSetPrice)),
             "agentUsage.setAlert" => Some(Self::Agents(AgentsCommand::UsageSetAlert)),
             "agentUsage.setCurrency" => Some(Self::Agents(AgentsCommand::UsageSetCurrency)),
+            "agentUsage.setGateway" => Some(Self::Agents(AgentsCommand::UsageSetGateway)),
             "agentUsage.refreshRateLimits" => {
                 Some(Self::Agents(AgentsCommand::UsageRefreshRateLimits))
             }

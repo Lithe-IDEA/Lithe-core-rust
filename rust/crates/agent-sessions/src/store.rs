@@ -12,6 +12,7 @@
 //! is contentless and stores no positions. Identifiers and labels must be
 //! ASCII without spaces, so a sentence cannot be stored in them.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -278,6 +279,8 @@ CREATE VIRTUAL TABLE span_terms USING fts5 (
 pub struct SessionStore {
     pub(crate) connection: Connection,
     pub(crate) limits: ChunkLimits,
+    /// Providers the user marked as gateways; see [`Self::set_gateways`].
+    pub(crate) gateways: BTreeSet<String>,
 }
 
 /// What one [`SessionStore::sync_agent`] did.
@@ -358,6 +361,41 @@ pub struct CallEntry {
     pub cwd: Option<String>,
     /// The call.
     pub call: CallRecord,
+}
+
+/// Reads a call served through a marked gateway as a call to the upstream
+/// provider the model ID names before its first `/`.
+fn route_through_gateway(call: &mut CallRecord, gateways: &BTreeSet<String>) {
+    if !call
+        .provider
+        .as_deref()
+        .is_some_and(|provider| gateways.contains(provider))
+    {
+        return;
+    }
+    let Some((upstream, rest)) = call
+        .model
+        .as_deref()
+        .or(call.requested_model.as_deref())
+        .and_then(|model| model.split_once('/'))
+    else {
+        return;
+    };
+    if upstream.is_empty() || rest.is_empty() {
+        return;
+    }
+    let upstream = upstream.to_owned();
+    for name in [&mut call.model, &mut call.requested_model] {
+        let stripped = name
+            .as_deref()
+            .and_then(|model| model.strip_prefix(upstream.as_str())?.strip_prefix('/'))
+            .filter(|rest| !rest.is_empty())
+            .map(str::to_owned);
+        if let Some(rest) = stripped {
+            *name = Some(rest);
+        }
+    }
+    call.provider = Some(upstream);
 }
 
 /// Which sessions [`SessionStore::sessions`] lists.
@@ -720,7 +758,24 @@ impl SessionStore {
         Ok(Self {
             connection,
             limits: ChunkLimits::default(),
+            gateways: BTreeSet::new(),
         })
+    }
+
+    /// Sets the providers the user marked as gateways. A gateway forwards
+    /// requests to other providers and names the upstream provider as the
+    /// prefix of the model ID, as `upstream/model`. Calls whose provider is
+    /// a gateway are read with that prefix as their provider and the rest as
+    /// their model; the gateway's own name is not kept. Calls whose model has
+    /// no such prefix keep the gateway as their provider. Cached overview
+    /// days built under other marks are rebuilt when next read.
+    pub fn set_gateways(&mut self, gateways: BTreeSet<String>) {
+        self.gateways = gateways;
+    }
+
+    /// The providers marked as gateways.
+    pub fn gateways(&self) -> &BTreeSet<String> {
+        &self.gateways
     }
 
     /// Brings the records of `agent` up to date with `files`, its session
@@ -844,8 +899,9 @@ impl SessionStore {
             .map_err(|error| sql_error("Could not query agent calls", error))?
         {
             cancellation::check()?;
-            let entry =
+            let mut entry =
                 call_entry(row).map_err(|error| sql_error("Could not query agent calls", error))?;
+            route_through_gateway(&mut entry.call, &self.gateways);
             visit(entry)?;
             visited += 1;
         }
@@ -2195,8 +2251,12 @@ fn session_ids_json(session_ids: &[String]) -> Result<String, CoreError> {
             "Too many session IDs in one filter",
         ));
     }
-    serde_json::to_string(session_ids)
-        .map_err(|_| CoreError::new(ErrorCode::InvalidRequest, "The session ID filter is not valid"))
+    serde_json::to_string(session_ids).map_err(|_| {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The session ID filter is not valid",
+        )
+    })
 }
 
 /// The directories of [`SessionFilter::cwd_under`] as a JSON array, without

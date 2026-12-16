@@ -31,7 +31,7 @@ use lithe_agent_sessions::MAX_LABEL_BYTES;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,8 @@ pub(crate) const MAX_ALERT_THRESHOLDS: usize = 4;
 pub(crate) const MAX_CURRENCIES: usize = 32;
 /// Highest units of a currency per US dollar accepted.
 const MAX_UNITS_PER_USD: f64 = 10_000_000.0;
+/// Most providers the user may mark as gateways.
+pub(crate) const MAX_GATEWAYS: usize = 64;
 
 /// How long a plugin's usage function may take.
 const FUNCTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -135,6 +137,11 @@ struct Settings {
     /// window ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     alerts: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// Providers, as calls record them, that the user marked as gateways:
+    /// their calls count under the provider the model ID names before its
+    /// first `/`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    gateways: BTreeSet<String>,
 }
 
 impl Settings {
@@ -160,6 +167,10 @@ impl Settings {
                 .retain(|window, thresholds| window_valid(window) && thresholds_valid(thresholds));
             key_valid(key) && !windows.is_empty() && windows.len() <= MAX_RATE_WINDOWS
         });
+        self.gateways.retain(|provider| gateway_valid(provider));
+        while self.gateways.len() > MAX_GATEWAYS {
+            self.gateways.pop_last();
+        }
     }
 }
 
@@ -190,6 +201,12 @@ pub(super) struct UsageState {
 
 fn model_valid(model: &str) -> bool {
     !model.is_empty() && model.len() <= MAX_LABEL_BYTES
+}
+
+/// A provider name as calls record it, which has no `/`: a gateway's own
+/// name never carries an upstream prefix.
+fn gateway_valid(provider: &str) -> bool {
+    !provider.is_empty() && provider.len() <= MAX_LABEL_BYTES && !provider.contains('/')
 }
 
 fn window_valid(window: &str) -> bool {
@@ -389,6 +406,11 @@ impl UsageState {
         }
     }
 
+    /// The providers the user marked as gateways.
+    pub fn gateways(&self) -> BTreeSet<String> {
+        self.settings.gateways.clone()
+    }
+
     /// The prices the user set, as the price table takes them.
     pub fn overrides(&self) -> HashMap<String, HashMap<String, Price>> {
         self.settings
@@ -532,6 +554,7 @@ impl Records {
         let mut answer = json!({
             "exchangeRates": exchange_rate_entries(settings),
             "agents": agents,
+            "gateways": settings.gateways,
         });
         if let Some(currency) = &settings.currency {
             answer["currency"] = json!(currency);
@@ -719,6 +742,59 @@ impl Records {
             usage.settings.currency = before;
             return Err(error);
         }
+        Ok(json!({}))
+    }
+
+    /// `agentUsage.setGateway`: marks a provider as a gateway, or unmarks it.
+    /// Calls through a gateway count under the provider the model ID names
+    /// before its first `/`, with the rest as the model.
+    pub fn usage_set_gateway(&self, payload: Value) -> Result<Value, CoreError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct GatewayRequest {
+            provider: String,
+            gateway: bool,
+        }
+        require_user(user_action_required)?;
+        let request: GatewayRequest = crate::decode(payload)?;
+        let invalid = || {
+            refusal(
+                ErrorCode::InvalidRequest,
+                "agentUsage.invalidGateway",
+                "Name a provider without a slash, for at most 64 gateways.",
+            )
+        };
+        if !gateway_valid(&request.provider) {
+            return Err(invalid());
+        }
+        {
+            let mut usage = self.lock_usage();
+            if usage.directory.is_none() {
+                return Err(not_configured());
+            }
+            let before = usage.settings.gateways.clone();
+            let changed = if request.gateway {
+                usage.settings.gateways.insert(request.provider.clone())
+            } else {
+                usage.settings.gateways.remove(&request.provider)
+            };
+            if !changed {
+                return Ok(json!({}));
+            }
+            if usage.settings.gateways.len() > MAX_GATEWAYS {
+                usage.settings.gateways = before;
+                return Err(invalid());
+            }
+            if let Err(error) = usage.save_settings() {
+                usage.settings.gateways = before;
+                return Err(error);
+            }
+        }
+        self.apply_gateways();
+        log(
+            "agent.usage.gateway_changed",
+            [("gateway", json!(request.gateway))],
+        );
         Ok(json!({}))
     }
 

@@ -98,7 +98,9 @@ pub struct CallRecord {
     pub effort: Option<String>,
     /// The provider that served the request, as a models.dev provider ID.
     /// Only set when the session file identifies it; never inferred from the
-    /// model name.
+    /// model name. Reads of a store whose provider is marked as a gateway
+    /// replace it with the upstream provider the model ID names; see
+    /// [`SessionStore::set_gateways`](crate::SessionStore::set_gateways).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// Token counts of the request.
