@@ -189,8 +189,8 @@ impl TitleCache {
     }
 
     fn insert(&mut self, key: TitleCacheKey, title: Option<String>) {
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key, title);
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = title;
             return;
         }
         while self.entries.len() >= MAX_TITLE_CACHE_ENTRIES {
@@ -216,9 +216,9 @@ impl TitleCache {
 
 fn validate_session_ids(session_ids: &[String]) -> Result<(), CoreError> {
     if session_ids.len() > MAX_SESSIONS_PAGE
-        || session_ids.iter().any(|id| {
-            id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control)
-        })
+        || session_ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control))
     {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
