@@ -9,6 +9,118 @@ fn execute(command: &str, payload: Value) -> Value {
 }
 
 #[test]
+fn inbox_plans_use_only_fixed_authenticated_queries() {
+    for operation in ["listRepositoryInbox", "pullRequestReviewHistory"] {
+        let request = json!({"operation": operation, "repository": {"owner":"octo", "name":"fixture"},
+            "pullNumber":7, "body":"not a query", "query":"ignored"});
+        let result = execute("github.requestPlan", request.clone());
+        let plan = &result["data"];
+        assert_eq!(plan["host"], "api", "{result}");
+        assert_eq!(plan["method"], "POST");
+        assert_eq!(plan["path"], "/graphql");
+        assert_eq!(plan["requiresAuthentication"], true);
+        assert_eq!(plan["query"], json!({}));
+        let body: Value = serde_json::from_str(plan["body"].as_str().unwrap()).unwrap();
+        let query = body["query"].as_str().unwrap();
+        assert!(query.contains("viewer") && query.contains("headRefOid"));
+        assert!(
+            !query.contains("fixture")
+                && !query.contains("ignored")
+                && !query.contains("not a query")
+        );
+        let mut variables = json!({"owner":"octo", "name":"fixture"});
+        if operation == "pullRequestReviewHistory" {
+            variables["number"] = json!(7);
+            for number in [0, 2147483648_u64] {
+                let mut invalid = request.clone();
+                invalid["pullNumber"] = json!(number);
+                assert_eq!(execute("github.requestPlan", invalid)["ok"], false);
+            }
+        }
+        assert_eq!(body["variables"], variables);
+        assert_eq!(
+            execute("github.requestPlan", json!({"operation":operation}))["ok"],
+            false
+        );
+    }
+}
+
+fn normalize_inbox(operation: &str, body: Value) -> Value {
+    execute(
+        "github.normalizeResponse",
+        json!({"operation":operation,"status":200,"body":body.to_string()}),
+    )
+}
+
+#[test]
+fn inbox_and_history_use_only_the_viewers_submitted_reviews() {
+    let mine = json!({"author":{"login":"ME"},"submittedAt":"2026-01-02T00:00:00Z",
+        "state":"COMMENTED","commit":{"oid":"abc"},"body":"mine"});
+    for (reviewed, requested, head, status) in [
+        (false, false, "abc", "none"),
+        (false, true, "abc", "reviewRequested"),
+        (true, false, "abc", "reviewed"),
+        (true, false, "def", "updatedSinceReview"),
+        (true, true, "abc", "reReviewRequested"),
+        (true, true, "def", "reReviewRequested"),
+    ] {
+        let mut reviews = vec![
+            json!({"author":{"login":"other"},"state":"APPROVED",
+            "submittedAt":"2026-01-03T00:00:00Z","commit":{"oid":"def"}}),
+            json!({"author":{"login":"me"},"state":"PENDING","submittedAt":null}),
+        ];
+        if reviewed {
+            reviews.push(mine.clone());
+        }
+        let login = if requested { "Me" } else { "other" };
+        let pr = json!({"number":1,"title":"PR","url":"pr","updatedAt":"2026-01-01T00:00:00Z",
+            "author":{"login":"other"},"headRefOid":head,"reviews":{"nodes":reviews},
+            "reviewRequests":{"nodes":[{"requestedReviewer":{"login":login}},{"requestedReviewer":{}}]}});
+        let body = json!({"data":{"viewer":{"login":"me"},"repository":{
+            "pullRequest":pr,"pullRequests":{"nodes":[pr]},"issues":{"nodes":[{
+                "number":2,"title":"issue","url":"i","updatedAt":"2026-01-02T00:00:00Z",
+                "assignees":{"nodes":[{"login":"ME"}]}}]}}}});
+        let inbox = normalize_inbox("listRepositoryInbox", body.clone());
+        let items = &inbox["data"];
+        assert_eq!(items[0]["kind"], "issue", "{inbox}");
+        assert_eq!(items[0]["assignedToViewer"], true);
+        assert_eq!(items[1]["kind"], "pullRequest");
+        assert_eq!(items[1]["author"]["login"], "other");
+        assert_eq!(items[1]["reviewStatus"], status);
+        let history = normalize_inbox("pullRequestReviewHistory", body);
+        let data = &history["data"];
+        assert_eq!(data["reviewStatus"], status, "{history}");
+        assert_eq!(
+            data["reviews"].as_array().unwrap().len(),
+            usize::from(reviewed)
+        );
+        if reviewed {
+            assert_eq!(data["reviews"][0]["body"], "mine");
+        }
+    }
+}
+
+#[test]
+fn inbox_distinguishes_empty_results_from_partial_graphql_errors() {
+    let mut body = json!({"data":{"viewer":{"login":"me"},"repository":{
+        "pullRequests":{"nodes":[]},"issues":{"nodes":[]},
+        "pullRequest":{"headRefOid":"abc","reviews":{"nodes":[]},"reviewRequests":{"nodes":[]}}
+    }}});
+    assert_eq!(
+        normalize_inbox("listRepositoryInbox", body.clone())["data"],
+        json!([])
+    );
+    body["errors"] = json!([{"message":"partial"}]);
+    for operation in ["listRepositoryInbox", "pullRequestReviewHistory"] {
+        assert_eq!(normalize_inbox(operation, body.clone())["ok"], false);
+        assert_eq!(
+            normalize_inbox(operation, json!({"data":null}))["ok"],
+            false
+        );
+    }
+}
+
+#[test]
 fn parses_https_and_ssh_github_remotes() {
     for (remote, owner, name) in [
         ("https://github.com/openai/codex.git", "openai", "codex"),

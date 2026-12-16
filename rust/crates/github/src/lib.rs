@@ -6,6 +6,8 @@
 //!
 //! Device polling: .agents/notes/implemented/bug-fix/2026-11-04-github-device-authorization-deadline.md
 
+mod inbox;
+
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -634,6 +636,13 @@ pub fn request_plan(request: RequestPlanRequest) -> Result<GitHubRequestPlan, Co
                 true,
             )
         }
+        "listRepositoryInbox" | "pullRequestReviewHistory" => (
+            GitHubHost::Api,
+            "POST",
+            "/graphql".to_string(),
+            Some(inbox::body(&request)?),
+            true,
+        ),
         "listPullRequests" => {
             let repository = repository_path(&request)?;
             let state = request.state.as_deref().unwrap_or("open");
@@ -850,6 +859,9 @@ pub fn normalize_response(request: NormalizeResponseRequest) -> Result<Value, Co
         "currentUser" => Ok(serde_json::to_value(normalize_user(&value)?).expect("user encodes")),
         "listBranches" => normalize_branch_list(value),
         "compareBranches" => normalize_comparison(value),
+        "listRepositoryInbox" | "pullRequestReviewHistory" => {
+            inbox::normalize(&request.operation, &value)
+        }
         "listPullRequests" => normalize_pull_request_list(value),
         "getPullRequest" | "createPullRequest" | "updatePullRequest" => Ok(serde_json::to_value(
             normalize_pull_request(&value)?,
