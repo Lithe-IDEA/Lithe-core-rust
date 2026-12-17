@@ -876,6 +876,49 @@ opaque; keep CLI request mappings until successful delivery. See the
   `{sinceMs, untilMs, summaries, speeds, rateLimits}`: numbers and model names only,
   never conversation text, titles, session IDs or directories.
 
+### Session source conversion
+
+Register the optional [`sessionSources[].convert`](../../contract/v1/README.md#session-records)
+as an ordinary function. No SDK upgrade or new host method is needed. Core calls
+it on every authorized sync with all matching absolute file paths, even when
+mtimes are unchanged. No matches skip the call and clear the snapshot.
+
+For [`paged: true`](../../contract/v1/README.md#paged-conversion), register the
+same function. Keep `agentID`, `sourceID` and `paths` on every call. Branch on
+presence of `known` (even `{}`) for the first page or `cursor` for continuations.
+Use [these request and result shapes](../../contract/v1/fixtures/agents/record-convert.json):
+return `unchanged: true` only for a matching known digest, `more: true` only
+for consecutive LF-terminated fragments needing continuation, and `nextCursor`
+only before the final page. Enumerate one consistent, complete snapshot.
+
+The example below uses the single-call default (`paged` omitted or false).
+
+```rust
+#[derive(serde::Deserialize)]
+struct Convert {
+    #[serde(rename = "agentID")]
+    agent_id: String,
+    #[serde(rename = "sourceID")]
+    source_id: String,
+    paths: Vec<String>,
+}
+
+backend.function("example.sessions.convert", |params, context| {
+    context.suppress_success_diagnostics();
+    let input: Convert = serde_json::from_value(params)
+        .map_err(|_| PluginError::new("example.invalidParams", "Invalid source."))?;
+    let files = snapshot_read_only(input, context)?;
+    Ok(serde_json::json!({"files": files}))
+})?;
+```
+
+Your `snapshot_read_only` reads only the supplied inputs, honors cancellation and
+returns the complete bounded list of [files](../../contract/v1/fixtures/agents/record-convert.json):
+unique safe single-component `.jsonl` names and UTF-8 content ending in LF.
+Return an empty list only for an empty snapshot. Propagate failures without
+logging paths or contents. Core owns the isolated cache for `scan` and `read`;
+never modify or delete the originals.
+
 ### Agent configuration functions
 
 An agent that declares

@@ -1,0 +1,40 @@
+{
+  "functionID": "example.sessions.convert",
+  "params": {
+    "agentID": "example",
+    "sourceID": "history",
+    "paths": ["/home/test/.example/history/a.db", "/home/test/.example/history/b.db"]
+  },
+  "result": {
+    "files": [
+      {"name": "a.jsonl", "content": "{\"session\":\"a\",\"text\":\"你好\"}\n"},
+      {"name": "b.jsonl", "content": "{\"session\":\"b\"}\n{\"session\":\"b\",\"text\":\"done\"}\n"}
+    ]
+  },
+  "emptyResult": {"files": []},
+  "pages": [
+    {
+      "params": {"agentID":"example","sourceID":"history","paths":["/home/test/.example/history/a.db","/home/test/.example/history/b.db"],"known":{"a.jsonl":"6fe4e86e38ab78cdfd908edc398080270017d24e8e7f2059c8b2e2e05b2853db"}},
+      "result": {"files":[{"name":"a.jsonl","unchanged":true},{"name":"c.jsonl","content":"{\"session\":\"c\"}\n","more":true}],"nextCursor":"snapshot:2"}
+    },
+    {
+      "params": {"agentID":"example","sourceID":"history","paths":["/home/test/.example/history/a.db","/home/test/.example/history/b.db"],"cursor":"snapshot:2"},
+      "result": {"files":[{"name":"c.jsonl","content":"{\"text\":\"完成\"}\n"}]}
+    }
+  ],
+  "invalidContinuations": [
+    {"reason": "unfinished file on final page", "result": {"files": []}},
+    {"reason": "interleaved fragments", "result": {"files": [{"name": "d.jsonl", "content": "{}\n"}, {"name": "c.jsonl", "content": "{}\n"}]}},
+    {"reason": "missing LF", "result": {"files": [{"name": "c.jsonl", "content": "{}"}]}},
+    {"reason": "unknown reuse even though previously committed", "result": {"files": [{"name": "c.jsonl", "content": "{}\n"}, {"name": "b.jsonl", "unchanged": true}]}},
+    {"reason": "explicit false instead of omitted more", "result": {"files": [{"name": "c.jsonl", "content": "{}\n", "more": false}]}},
+    {"reason": "empty cursor", "result": {"files": [{"name": "c.jsonl", "content": "{}\n"}], "nextCursor": ""}},
+    {"reason": "non-ASCII cursor", "result": {"files": [{"name": "c.jsonl", "content": "{}\n"}], "nextCursor": "下一页"}}
+  ],
+  "invalidResults": [
+    {"files": [{"name": "../a.jsonl", "content": "{}\n"}]},
+    {"files": [{"name": "dir\\a.jsonl", "content": "{}\n"}]},
+    {"files": [{"name": "a.db", "content": "{}\n"}]},
+    {"files": [{"name": "a.jsonl", "content": "{}"}]}
+  ]
+}

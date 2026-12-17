@@ -10244,6 +10244,63 @@ changed-file index entries. Each tool row retains whole locations within a
 prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
 gap, row eviction and dropped upstream output keep their respective meanings.
 
+#### Converted session sources
+
+`agentSessions.sync` uses the existing per-agent read grant. For a source with
+`convert`, `roots` and `include` select raw regular files, never JSON Lines
+outputs. With `paged` omitted or `false`, Core invokes the declared function
+once per authorized nonempty listing, independent of modification times (including databases with sidecar
+journals), with `{agentID, sourceID, paths}`. Paths are sorted absolute UTF-8
+strings. No matches or an unresolved root is an empty snapshot without a call.
+The result is exactly `{files: [{name, content}]}`. Each unique (case-insensitive)
+name is a portable non-hidden single `.jsonl` component. Each content string
+contains one JSON value per line and ends in LF. `{files: []}` clears the source.
+
+`sessionSources[].paged` is an optional boolean allowed only with `convert`.
+With `true`, each call for a nonempty listing has the same `agentID`, `sourceID`
+and `paths` and exactly one additional field:
+
+- The first request adds `known`, a map from exact file names to lowercase hex
+  SHA-256 of the original UTF-8 `content` bytes including line endings. Only
+  verified managed files from the last committed index for this plugin, agent
+  and source qualify. It may be reduced to fit the parameter budget and is `{}`
+  if nothing is reusable. The private generation digest is not this hash.
+- Subsequent requests add only `cursor`, copied from the previous `nextCursor`.
+  Cursors are opaque, nonempty ASCII strings of at most 128 bytes and must not repeat.
+
+Each result is `{files: [...], nextCursor?: string}`. Omission of `nextCursor`
+ends the sequence. An entry is exactly `{name, content, more?: true}` or
+`{name, unchanged: true}`. Each fragment contains whole LF-terminated JSON
+Lines. `more: true` requires the next entry to continue the exact same name,
+even across pages. Concatenate verbatim and omit `more` on the final fragment.
+Do not reopen completed names. Reuse requires an exact name sent in `known`
+and a still valid copy matching its advertised hash. All pages together list
+the entire replacement; omitted files are deleted only on successful commit.
+See the [paged conversion fixture](../fixtures/agents/record-convert-paged-v1.json).
+
+Per source: at most 1,024 inputs, 1 MiB serialized parameters per call, a shared
+60-second conversion timeout, 4,096 outputs, 128 UTF-8 bytes per name, 8 MiB per
+file and 16 MiB of unescaped content, including reused files. Only one-shot
+converters have a 32 MiB serialized result budget. Paged conversion allows at
+most 256 pages of 1 MiB serialized UTF-8 JSON each. Core rechecks authorization
+on every page. Cancellation, timeout, revocation, a cursor cycle, an unfinished
+file or any other failure preserves the previous commit. Never log cursors,
+digests or content. Discovery refuses partial listings (100,000 entries, depth 16).
+`agentSessions.discoveryFailed`, `agentSessions.convertFailed`,
+`agentSessions.invalidConversion`, `agentSessions.conversionLimit`,
+`agentSessions.conversionTimeout`, `agentSessions.conversionCacheFailed` and
+`agentSessions.conversionBusy` are
+stable failure details. A failed conversion or derived scan never publishes a
+partial or empty replacement. The existing sync log records counts or a stable
+failure category, not paths or contents.
+
+The private cache holds immutable, content-addressed copies isolated by
+plugin, agent and source. Unlike the SQLite index these files may contain
+message text. `scan`, `read`, pages and exports use only indexed copies.
+`agentSessions.files` returns `{files: [], trashable: false}` for a converted
+session without visiting the raw root. Forget drops this agent's index and
+copies, never its inputs. A revoked grant prevents sync and reads.
+
 #### Recorded session pages
 
 `agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a

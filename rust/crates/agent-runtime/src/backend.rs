@@ -37,6 +37,18 @@ pub(crate) trait BackendLink: Send + Sync {
         timeout: Duration,
     ) -> Result<Value, AgentCallFailure>;
 
+    /// Requests a complete snapshot through the internal conversion channel.
+    fn convert(
+        &self,
+        session_id: &str,
+        plugin_id: &str,
+        function_id: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, AgentCallFailure> {
+        self.call(session_id, plugin_id, function_id, params, timeout)
+    }
+
     /// Sends an agent-session notification to a backend.
     fn notify(&self, session_id: &str, method: &str, params: Value) -> Result<(), CoreError>;
 
@@ -110,6 +122,17 @@ impl BackendLink for EngineLink {
         timeout: Duration,
     ) -> Result<Value, AgentCallFailure> {
         agent_host::call_agent_function(session_id, plugin_id, function_id, params, None, timeout)
+    }
+
+    fn convert(
+        &self,
+        session_id: &str,
+        plugin_id: &str,
+        function_id: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, AgentCallFailure> {
+        agent_host::convert_sessions(session_id, plugin_id, function_id, params, timeout)
     }
 
     fn notify(&self, session_id: &str, method: &str, params: Value) -> Result<(), CoreError> {

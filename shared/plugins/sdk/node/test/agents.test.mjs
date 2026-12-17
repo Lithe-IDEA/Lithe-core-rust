@@ -2,10 +2,67 @@
 // the test host and contract/v1/fixtures/agents/native-session.json.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createBackend, HostError } from '../src/index.mjs';
 import { gate, TestHost, withTimeout } from './harness.mjs';
+
+test('session conversion carries absolute paths and complete UTF-8 snapshots over ordinary functions', async (t) => {
+  const load = (name) => JSON.parse(readFileSync(new URL(`../../../contract/v1/fixtures/agents/${name}`, import.meta.url), 'utf8'));
+  const { functionID, params, result, emptyResult } = load('record-convert.json');
+  const [agent] = load('converted-sessions.plugin.json').agents;
+  const [source] = agent.sessionSources;
+  assert.equal(source.convert, functionID);
+  assert.equal(params.agentID, agent.id);
+  assert.equal(params.sourceID, source.id);
+  const calls = [];
+  const backend = createBackend().function(source.convert, (input) => {
+    calls.push(input);
+    return calls.length === 1 ? result : emptyResult;
+  });
+  const host = new TestHost(backend);
+  t.after(() => host.close());
+  await host.initialize();
+  for (const [operationID, expected] of [['first', result], ['second', emptyResult]]) {
+    const response = await host.request('lithe/function/invoke', { functionID, operationID, params });
+    assert.deepEqual(response.result, expected);
+  }
+  assert.deepEqual(calls, [params, params]);
+});
+
+test('paged conversion sends known only once and continues an LF-delimited file', async (t) => {
+  const load = (name) => JSON.parse(readFileSync(new URL(`../../../contract/v1/fixtures/agents/${name}`, import.meta.url), 'utf8'));
+  const { functionID, params, result, pages } = load('record-convert.json');
+  const [source] = load('paged-sessions.plugin.json').agents[0].sessionSources;
+  assert.equal(source.paged, true);
+  assert.equal(source.convert, functionID);
+  const [old] = result.files;
+  const known = { [old.name]: createHash('sha256').update(old.content, 'utf8').digest('hex') };
+  const calls = [];
+  const host = new TestHost(createBackend().function(functionID, (input) => {
+    calls.push(input);
+    return pages[calls.length - 1].result;
+  }));
+  t.after(() => host.close());
+  await host.initialize();
+  const invoke = async (operationID, extra) => (await host.request('lithe/function/invoke', {
+    functionID, operationID, params: { ...params, ...extra },
+  })).result;
+  const first = await invoke('first', { known });
+  assert.deepEqual(first, pages[0].result);
+  assert.deepEqual(first.files[0], { name: old.name, unchanged: true });
+  assert.match(first.nextCursor, /^[\x00-\x7f]{1,128}$/);
+  const last = await invoke('last', { cursor: first.nextCursor });
+  assert.deepEqual(last, pages[1].result);
+  assert.deepEqual(calls, pages.map((page) => page.params));
+  assert.equal('nextCursor' in last, false);
+  const part = first.files[1];
+  assert.equal(part.more, true);
+  assert.equal(last.files[0].name, part.name);
+  assert.equal('more' in last.files[0], false);
+  assert.equal(part.content + last.files[0].content, '{"session":"c"}\n{"text":"完成"}\n');
+});
 
 const fixture = JSON.parse(
   readFileSync(new URL('../../../contract/v1/fixtures/agents/native-session.json', import.meta.url), 'utf8'),

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.convert",
+  "displayName": "Converted sessions",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": {"agents": 0, "backend": 0},
+  "requiresTools": ["example-agent"],
+  "vendor": {"id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage"},
+  "permissions": ["agents.run", "agents.sessions.read", "backend.launch"],
+  "activationEvents": ["onAgent:example"],
+  "languages": [],
+  "agents": [{
+    "id": "example",
+    "displayName": "Example Agent",
+    "tool": "example-agent",
+    "terminal": {"arguments": []},
+    "sessionSources": [{
+      "id": "history",
+      "roots": ["${userHome}/.example/history"],
+      "include": ["*.db"],
+      "format": "jsonLines",
+      "convert": "example.sessions.convert",
+      "scan": "example.sessions.scan",
+      "read": "example.sessions.read"
+    }]
+  }],
+  "backend": {"launch": {"kind": "packaged", "path": "bin/backend"}, "arguments": ["--stdio"]}
+}

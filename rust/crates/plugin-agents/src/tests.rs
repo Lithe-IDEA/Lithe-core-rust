@@ -46,6 +46,58 @@ fn rejected_field(value: Value, has_backend: bool) -> String {
 }
 
 #[test]
+fn conversion_is_optional_strict_and_visible_before_installation() {
+    let mut value = sample();
+    let review = |value| {
+        programs(&agent(value))
+            .into_iter()
+            .find(|p| p["kind"] == "agentSessions")
+            .unwrap()
+    };
+    assert!(review(value.clone()).get("convert").is_none());
+    for invalid in [json!(null), json!(true), json!({})] {
+        value["sessionSources"][0]["convert"] = invalid;
+        assert!(serde_json::from_value::<AgentDeclaration>(value.clone()).is_err());
+    }
+    value["sessionSources"][0]["convert"] = json!("bad..name");
+    assert_eq!(
+        rejected_field(value.clone(), true),
+        "agents[0].sessionSources[0].convert"
+    );
+    value["sessionSources"][0]["convert"] = json!("sessions.convert");
+    check(&mut [agent(value.clone())], true).unwrap();
+    assert_eq!(review(value)["convert"], "sessions.convert");
+}
+
+#[test]
+fn paging_requires_a_converter_and_an_explicit_boolean() {
+    let mut value = sample();
+    for flag in [false, true] {
+        value["sessionSources"][0]["paged"] = json!(flag);
+        assert_eq!(
+            rejected_field(value.clone(), true),
+            "agents[0].sessionSources[0].paged"
+        );
+    }
+    value["sessionSources"][0]["convert"] = json!("sessions.convert");
+    for flag in [json!(null), json!(1), json!("true")] {
+        value["sessionSources"][0]["paged"] = flag;
+        assert!(serde_json::from_value::<AgentDeclaration>(value.clone()).is_err());
+    }
+    for flag in [false, true] {
+        value["sessionSources"][0]["paged"] = json!(flag);
+        let mut declaration = agent(value.clone());
+        check(std::slice::from_mut(&mut declaration), true).unwrap();
+        assert_eq!(declaration.session_sources[0].paged, Some(flag));
+        let review = programs(&declaration)
+            .into_iter()
+            .find(|p| p["kind"] == "agentSessions")
+            .unwrap();
+        assert_eq!(review.get("paged"), flag.then_some(&Value::Bool(true)));
+    }
+}
+
+#[test]
 fn accepts_a_complete_agent_and_sorts_by_id() {
     let mut second = sample();
     second["id"] = json!("another");

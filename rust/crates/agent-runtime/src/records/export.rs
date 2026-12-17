@@ -174,7 +174,7 @@ impl Records {
         let source = &sources[source].source;
         let title = title_bytes.and_then(|bytes| {
             let item = json!({ "path": session.path, "lines": text_lines(&bytes) });
-            call_read(&*runtime.link, &agent, source, "titles", vec![item], false)
+            call_read(runtime, &agent, source, "titles", vec![item], false)
                 .ok()?
                 .first()
                 .and_then(decode_title)
@@ -182,7 +182,7 @@ impl Records {
 
         let read_batch = |bytes: &[u8]| -> Result<Vec<ReadMessage>, CoreError> {
             let item = json!({ "path": session.path, "lines": text_lines(bytes) });
-            let answer = call_read(&*runtime.link, &agent, source, "messages", vec![item], true)?;
+            let answer = call_read(runtime, &agent, source, "messages", vec![item], true)?;
             decode_messages(answer.into_iter().next().unwrap_or_else(|| json!({})), true)
         };
         let Some((messages, unread)) =

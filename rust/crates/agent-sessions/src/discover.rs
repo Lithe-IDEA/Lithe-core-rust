@@ -43,15 +43,25 @@ pub struct Discovery {
 /// Lists the files of `source`. A root that does not exist lists nothing: the
 /// agent has not written a session yet.
 pub fn discover(source: &SessionSource) -> Result<Discovery, CoreError> {
+    discover_outside(source, None)
+}
+
+/// Lists direct sources without walking a private cache nested under a broad root.
+pub fn discover_outside(
+    source: &SessionSource,
+    cache: Option<&Path>,
+) -> Result<Discovery, CoreError> {
     let patterns = glob_set(&source.include)?;
     let mut discovery = Discovery::default();
-    if !source.root.is_dir() {
+    if cache.is_some_and(|cache| source.root.starts_with(cache)) || !source.root.is_dir() {
         return Ok(discovery);
     }
     let walker = WalkDir::new(&source.root)
         .follow_links(false)
         .max_depth(MAX_DISCOVERY_DEPTH)
-        .sort_by_file_name();
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| !cache.is_some_and(|cache| entry.path().starts_with(cache)));
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,
@@ -78,6 +88,137 @@ pub fn discover(source: &SessionSource) -> Result<Discovery, CoreError> {
     }
     discovery.files.sort();
     Ok(discovery)
+}
+
+impl SessionSource {
+    /// Compiles a root-relative matcher for excluding raw files from other
+    /// sources without walking the raw directory during preflight or reads.
+    pub fn matcher(&self) -> Result<SourceMatcher, CoreError> {
+        Ok(SourceMatcher {
+            root: self.root.clone(),
+            patterns: glob_set(&self.include)?,
+        })
+    }
+}
+
+/// A declared selection of files, independent of their current existence.
+pub struct SourceMatcher {
+    root: PathBuf,
+    patterns: GlobSet,
+}
+
+impl SourceMatcher {
+    /// Whether a path is selected by the source's root and include patterns.
+    pub fn matches(&self, path: &Path) -> bool {
+        relative_glob_path(&self.root, path)
+            .is_some_and(|relative| self.patterns.is_match(relative))
+    }
+}
+
+/// Private cache subtree reserved for converted files, never a raw source.
+pub const SNAPSHOT_DIRECTORY: &str = "session-snapshots";
+
+/// Lists a complete set of raw inputs. Unlike incremental discovery, a partial
+/// listing must never look like a successful replacement of the previous set.
+pub fn discover_inputs(
+    source: &SessionSource,
+    cache: &Path,
+    max_files: usize,
+) -> Result<Vec<PathBuf>, CoreError> {
+    use lithe_platform::scoped_read::{Directory, Kind};
+    use std::io;
+    let failed = || {
+        CoreError::new(
+            ErrorCode::PermissionDenied,
+            "Could not safely list session inputs.",
+        )
+        .with_details("agentSessions.discoveryFailed")
+    };
+    let limit = || {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Too many session inputs or directory levels.",
+        )
+        .with_details("agentSessions.conversionLimit")
+    };
+    let patterns = glob_set(&source.include).map_err(|_| failed())?;
+    if !source.root.is_absolute()
+        || source.root.starts_with(cache)
+        || source
+            .root
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(failed());
+    }
+    let root = match Directory::open_strict(&source.root) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(_) => return Err(failed()),
+    };
+    let mut files = vec![];
+    let mut pending = vec![(source.root.clone(), 0)];
+    let mut visited = 0;
+    while let Some((current, depth)) = pending.pop() {
+        lithe_protocol::cancellation::check()?;
+        let mut child = None;
+        for segment in current
+            .strip_prefix(&source.root)
+            .map_err(|_| failed())?
+            .iter()
+        {
+            child = Some(
+                child
+                    .as_ref()
+                    .unwrap_or(&root)
+                    .directory(segment)
+                    .map_err(|_| failed())?,
+            );
+        }
+        let directory = child.as_ref().unwrap_or(&root);
+        directory
+            .visit(|name, meta| {
+                visited += 1;
+                if visited > MAX_FILES_PER_SOURCE {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
+                let path = current.join(name);
+                if path.starts_with(cache) {
+                    return Ok(());
+                }
+                let relative =
+                    relative_glob_path(&source.root, &path).ok_or(io::ErrorKind::InvalidData)?;
+                match meta.kind {
+                    Kind::Directory if depth + 1 >= MAX_DISCOVERY_DEPTH => {
+                        return Err(io::ErrorKind::FileTooLarge.into())
+                    }
+                    Kind::Directory => pending.push((path, depth + 1)),
+                    Kind::File if patterns.is_match(&relative) => {
+                        if files.len() >= max_files {
+                            return Err(io::ErrorKind::FileTooLarge.into());
+                        }
+                        if !lithe_platform::entries::same_named_entry(&path, &path)? {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        files.push(path);
+                    }
+                    Kind::Symlink if patterns.is_match(&relative) => {
+                        return Err(io::ErrorKind::PermissionDenied.into())
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::FileTooLarge {
+                    limit()
+                } else {
+                    failed()
+                }
+            })?;
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn glob_set(patterns: &[String]) -> Result<GlobSet, CoreError> {

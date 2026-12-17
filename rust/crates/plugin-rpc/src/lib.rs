@@ -1403,6 +1403,26 @@ mod tests {
     }
 
     #[test]
+    fn only_internal_conversion_accepts_large_snapshots() {
+        let response =
+            json!({"result": {"files":[{"name":"x.jsonl", "content":"0\n".repeat(1 << 19)}]}});
+        assert_eq!(
+            invocation_outcome(&response).unwrap_err().code,
+            codes::INVALID_RESULT
+        );
+        assert_eq!(
+            conversion_outcome(&response).unwrap()["value"],
+            response["result"]
+        );
+        // The serialized string includes two quotes and one escape per newline.
+        let oversized = json!({"result": "\n".repeat(16 << 20)});
+        assert_eq!(
+            conversion_outcome(&oversized).unwrap_err().code,
+            codes::INVALID_RESULT
+        );
+    }
+
+    #[test]
     fn oversized_results_are_invalid() {
         let result = "x".repeat(MAX_RESULT_BYTES);
         let failure = invocation_outcome(&json!({ "result": result }))

@@ -42,7 +42,10 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-pub use discover::{discover, Discovery, SessionSource, MAX_DISCOVERY_DEPTH, MAX_FILES_PER_SOURCE};
+pub use discover::{
+    discover, discover_inputs, discover_outside, Discovery, SessionSource, SourceMatcher,
+    MAX_DISCOVERY_DEPTH, MAX_FILES_PER_SOURCE, SNAPSHOT_DIRECTORY,
+};
 pub use folders::{folder_category, FolderCategory};
 pub use ingest::{MAX_CHUNK_BYTES, MAX_LINE_BYTES};
 pub use model::{
@@ -50,10 +53,10 @@ pub use model::{
     ThreadMeta, Tokens,
 };
 pub use store::{
-    archived_key, database_file_name, ArchiveView, CallEntry, CallFilter, FileFailure, SearchHit,
-    SearchQuery, SessionCounts, SessionEntry, SessionFile, SessionFilter, SessionGroup,
-    SessionOrder, SessionStore, SyncReport, ThreadEntry, MAX_FILTER_DIRECTORIES, MAX_ID_BYTES,
-    MAX_INDEXED_SPAN_BYTES, MAX_LABEL_BYTES, MAX_READ_BYTES, MAX_RECORDS_PER_CHUNK,
+    archived_key, database_file_name, snapshot_digest, ArchiveView, CallEntry, CallFilter,
+    FileFailure, SearchHit, SearchQuery, SessionCounts, SessionEntry, SessionFile, SessionFilter,
+    SessionGroup, SessionOrder, SessionStore, SyncReport, ThreadEntry, MAX_FILTER_DIRECTORIES,
+    MAX_ID_BYTES, MAX_INDEXED_SPAN_BYTES, MAX_LABEL_BYTES, MAX_READ_BYTES, MAX_RECORDS_PER_CHUNK,
     MAX_SEARCH_HITS, MAX_SESSIONS_PAGE, MAX_SESSION_FILES, MAX_SESSION_GROUPS, MAX_STATE_BYTES,
     MAX_TOOL_USES, SCHEMA_VERSION,
 };

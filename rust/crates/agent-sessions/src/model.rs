@@ -297,6 +297,12 @@ pub trait SessionParser {
         0
     }
 
+    /// Revalidate a managed generation after all backend calls and before the
+    /// index transaction. Direct sources have no private generations to check.
+    fn verify_snapshot(&self, _path: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     /// Derives the records of one chunk. An error stops reading the file
     /// without moving its cursor, so the same chunk is offered again by the
     /// next sync.

@@ -2,8 +2,9 @@
 //! the agents keep, and the lists, searches, reads and statistics the host and
 //! plugins ask for.
 //!
-//! Core reads the files; the agent's plugin only interprets lines Core hands
-//! it, through the `scan` and `read` functions its session sources declare.
+//! For ordinary sources Core hands lines to the plugin's scan/read functions.
+//! For converted sources it supplies only approved input paths to convert,
+//! then reads lines from immutable private copies of the resulting snapshot.
 //! The cache lives in the directory the host names, which is in the platform's
 //! Caches directory and never in the application bundle; deleting it loses
 //! nothing the agents' own files do not hold, except the last rate-limit
@@ -33,9 +34,10 @@ use lithe_agent_sessions::stats::{
     SpeedRanker, Summarizer, Summary, SummaryOrder,
 };
 use lithe_agent_sessions::{
-    discover, ArchiveView, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery,
-    SessionEntry, SessionFilter, SessionOrder, SessionParser, SessionSource, SessionStore,
-    MAX_FILTER_DIRECTORIES, MAX_ID_BYTES, MAX_READ_BYTES, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
+    discover_outside, ArchiveView, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput,
+    SearchQuery, SessionEntry, SessionFilter, SessionOrder, SessionParser, SessionSource,
+    SessionStore, MAX_FILTER_DIRECTORIES, MAX_ID_BYTES, MAX_READ_BYTES, MAX_SEARCH_HITS,
+    MAX_SESSIONS_PAGE,
 };
 use lithe_lsp_engine::agent_host::AgentHostFailure;
 use lithe_plugin_agents::SessionSourceDeclaration;
@@ -113,6 +115,7 @@ impl Records {
         }
     }
 }
+mod conversion;
 mod excerpts;
 mod export;
 mod files;
@@ -323,6 +326,7 @@ impl Records {
 
         // Everything that can fail is opened before anything is replaced, so
         // a refused configure leaves the previous one in place.
+        let mut writer_guard = self.lock_writer();
         let same_data = self.lock_usage().directory() == data_directory.as_deref();
         let usage = match (&data_directory, same_data) {
             (_, true) => None,
@@ -335,7 +339,7 @@ impl Records {
         if !same_directory {
             let writer = SessionStore::open(&cache_directory)?;
             let reader = SessionStore::open(&cache_directory)?;
-            *self.lock_writer() = Some(writer);
+            *writer_guard = Some(writer);
             *self.lock_reader() = Some(reader);
             *self.lock_rates() = load_rate_file(&cache_directory);
             self.title_cache
@@ -351,6 +355,7 @@ impl Records {
             user_home: request.user_home,
             environment: request.environment,
         });
+        drop(writer_guard);
 
         let mut answer = json!({});
         let table = match request.prices_file.as_deref().map(load_prices) {
@@ -440,12 +445,48 @@ impl Records {
     }
 
     fn sync_checked(&self, runtime: &Runtime, request: &AgentRequest) -> Result<Value, CoreError> {
+        let mut writer = self.lock_writer();
+        let store = writer.as_mut().ok_or_else(not_configured)?;
         let config = self.config().ok_or_else(not_configured)?;
         let agent = readable_agent(runtime, &request.plugin_id, &request.agent_id)?;
+        let key = agent.record_key();
+        let converted = agent
+            .agent
+            .session_sources
+            .iter()
+            .any(|source| source.convert.is_some());
+        let cache = conversion::Cache::open(&config, &key, converted)?;
+        let result = self.sync_sources(runtime, store, &config, &agent, cache.is_some());
+        if let Some(cache) = cache {
+            // Only committed paths survive. This also reclaims interrupted writes.
+            cache.prune(&store.snapshot_paths(&key)?)?;
+        }
+        result
+    }
+
+    fn sync_sources(
+        &self,
+        runtime: &Runtime,
+        store: &mut SessionStore,
+        config: &Config,
+        agent: &CatalogAgent,
+        snapshot: bool,
+    ) -> Result<Value, CoreError> {
         let mut routes = Vec::new();
         let mut files = Vec::new();
         let mut truncated = Vec::new();
         let mut unreadable_entries = 0u64;
+        let sources = rooted_sources(agent, config);
+        let committed = if agent
+            .agent
+            .session_sources
+            .iter()
+            .any(|source| source.paged == Some(true))
+        {
+            store.snapshot_paths(&agent.record_key())?
+        } else {
+            Default::default()
+        };
         for source in &agent.agent.session_sources {
             let Some(root) = lithe_plugin_agents::resolve_root(
                 &source.roots,
@@ -454,20 +495,48 @@ impl Records {
             ) else {
                 continue;
             };
-            let discovery = discover(&SessionSource {
+            let input = SessionSource {
                 root: root.clone(),
                 include: source.include.clone(),
-            })
-            .map_err(|error| {
-                let code = error.code;
-                CoreError::new(code, "Could not list the agent's session files.")
-                    .with_details("agentSessions.discoveryFailed")
-            })?;
-            if discovery.truncated {
-                truncated.push(source.id.clone());
-            }
-            unreadable_entries += discovery.unreadable_entries;
-            files.extend(discovery.files);
+            };
+            let root = if source.convert.is_some() {
+                let root = conversion::source_root(config, agent, source);
+                let output = conversion::convert(
+                    runtime,
+                    agent,
+                    source,
+                    input,
+                    &root,
+                    &config.cache_directory,
+                    &committed,
+                )?;
+                if output.is_empty() {
+                    continue;
+                }
+                files.extend(output);
+                root
+            } else {
+                if root.starts_with(&config.cache_directory) {
+                    continue;
+                }
+                let discovery =
+                    discover_outside(&input, Some(&config.cache_directory)).map_err(|error| {
+                        CoreError::new(error.code, "Could not list the agent's session files.")
+                            .with_details("agentSessions.discoveryFailed")
+                    })?;
+                if discovery.truncated {
+                    truncated.push(source.id.clone());
+                }
+                unreadable_entries += discovery.unreadable_entries;
+                // Raw inputs take precedence even if a sibling source uses **/*.
+                files.extend(
+                    discovery
+                        .files
+                        .into_iter()
+                        .filter(|path| !raw_input(&sources, path)),
+                );
+                root
+            };
             let backend = backend_for(&*runtime.link, &agent.plugin_id, &source.scan)?;
             routes.push(Route {
                 root,
@@ -484,9 +553,9 @@ impl Records {
             routes: &routes,
             rate_limits: None,
         };
-        let report = {
-            let mut writer = self.lock_writer();
-            let store = writer.as_mut().ok_or_else(not_configured)?;
+        let report = if snapshot {
+            store.sync_snapshot(&key, &files, &mut parser, || check_access(runtime, agent))?
+        } else {
             store.sync_agent(&key, &files, &mut parser)?
         };
         if let Some(snapshot) = parser.rate_limits.take() {
@@ -506,7 +575,13 @@ impl Records {
         let files = {
             let mut writer = self.lock_writer();
             let store = writer.as_mut().ok_or_else(not_configured)?;
-            store.remove_agent(&key)?
+            let config = self.config().ok_or_else(not_configured)?;
+            let cache = conversion::Cache::open(&config, &key, false)?;
+            let count = store.remove_agent(&key)?;
+            if let Some(cache) = cache {
+                cache.prune(&Default::default())?;
+            }
+            count
         };
         let removed_limits = self.lock_rates().remove(&key).is_some();
         if removed_limits {
@@ -676,7 +751,7 @@ impl Records {
                     }
                     let entry = &entries[index];
                     let rooted = routes.entry(entry.agent.clone()).or_insert_with(|| {
-                        let agent = runtime.catalog.find_key(&entry.agent)?;
+                        let agent = readable_key(runtime, &entry.agent).ok()?;
                         let sources = rooted_sources(&agent, &config);
                         Some((agent, sources))
                     });
@@ -703,7 +778,7 @@ impl Records {
                         })
                         .collect();
                     let Ok(answers) = call_read(
-                        &*runtime.link,
+                        runtime,
                         agent,
                         &sources[source].source,
                         "titles",
@@ -887,7 +962,7 @@ impl Records {
         }
         let items = vec![json!({ "path": request.path, "lines": text_lines(&bytes) })];
         let answers = call_read(
-            &*runtime.link,
+            runtime,
             &agent,
             &sources[source].source,
             "messages",
@@ -1100,7 +1175,7 @@ impl Records {
                     continue;
                 }
                 let answer = call_read(
-                    &*runtime.link,
+                    runtime,
                     &agent,
                     &sources[source].source,
                     "messages",
@@ -1909,6 +1984,17 @@ fn unknown_agent() -> CoreError {
     )
 }
 
+// Backend calls can outlive the grant or even the installed declaration.
+fn check_access(runtime: &Runtime, agent: &CatalogAgent) -> Result<(), CoreError> {
+    let current = readable_agent(runtime, &agent.plugin_id, &agent.agent.id)?;
+    if current.plugin_version != agent.plugin_version
+        || current.agent.session_sources != agent.agent.session_sources
+    {
+        return Err(unknown_agent());
+    }
+    Ok(())
+}
+
 /// The agent a record key `<pluginID>/<agentID>` names, when the user lets
 /// Lithe read its sessions.
 fn readable_key(runtime: &Runtime, key: &str) -> Result<CatalogAgent, CoreError> {
@@ -2155,6 +2241,17 @@ fn call_selector(selector: CallSelector, search: Option<&str>) -> Result<CallSel
 struct RootedSource {
     root: PathBuf,
     source: SessionSourceDeclaration,
+    raw: Option<lithe_agent_sessions::SourceMatcher>,
+    cache: PathBuf,
+}
+
+fn raw_input(sources: &[RootedSource], path: &Path) -> bool {
+    sources.iter().any(|source| {
+        source
+            .raw
+            .as_ref()
+            .is_some_and(|matcher| matcher.matches(path))
+    })
 }
 
 fn rooted_sources(agent: &CatalogAgent, config: &Config) -> Vec<RootedSource> {
@@ -2168,8 +2265,22 @@ fn rooted_sources(agent: &CatalogAgent, config: &Config) -> Vec<RootedSource> {
                 &config.user_home,
                 &config.environment,
             )?;
+            let (root, raw) = if source.convert.is_some() {
+                let input = SessionSource {
+                    root,
+                    include: source.include.clone(),
+                };
+                (
+                    conversion::source_root(config, agent, source),
+                    Some(input.matcher().ok()?),
+                )
+            } else {
+                (root, None)
+            };
             Some(RootedSource {
                 root,
+                raw,
+                cache: config.cache_directory.clone(),
                 source: source.clone(),
             })
         })
@@ -2178,13 +2289,24 @@ fn rooted_sources(agent: &CatalogAgent, config: &Config) -> Vec<RootedSource> {
 
 /// The source whose root holds `path`, the deepest one when roots nest.
 fn source_index(sources: &[RootedSource], path: &Path) -> Option<usize> {
-    if !path.is_absolute() {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return None;
     }
     sources
         .iter()
         .enumerate()
-        .filter(|(_, source)| path.starts_with(&source.root))
+        .filter(|(_, source)| {
+            path.starts_with(&source.root)
+                && if source.raw.is_some() {
+                    path.starts_with(&source.cache)
+                } else {
+                    !path.starts_with(&source.cache) && !raw_input(sources, path)
+                }
+        })
         .max_by_key(|(_, source)| source.root.components().count())
         .map(|(index, _)| index)
 }
@@ -2283,13 +2405,14 @@ fn text_lines(bytes: &[u8]) -> Vec<String> {
 /// Calls a source's `read` function with `items` and returns one answer
 /// item per request item.
 fn call_read(
-    link: &dyn BackendLink,
+    runtime: &Runtime,
     agent: &CatalogAgent,
     source: &SessionSourceDeclaration,
     mode: &str,
     items: Vec<Value>,
     message_ids: bool,
 ) -> Result<Vec<Value>, CoreError> {
+    let link = &*runtime.link;
     let backend = backend_for(link, &agent.plugin_id, &source.read)?;
     let count = items.len();
     let mut params = json!({
@@ -2307,6 +2430,7 @@ fn call_read(
         params["toolCalls"] = true.into();
         params["toolCommands"] = true.into();
     }
+    check_access(runtime, agent)?;
     let answer = link
         .call(
             &backend,
@@ -2322,6 +2446,7 @@ fn call_read(
                 "The agent plugin could not read the session.",
             )
         })?;
+    check_access(runtime, agent)?;
     let invalid = || {
         refusal(
             ErrorCode::ParseFailed,
@@ -2593,6 +2718,16 @@ fn chunk_lines(offset: u64, bytes: &[u8]) -> Vec<Value> {
 }
 
 impl SessionParser for PluginParser<'_> {
+    fn verify_snapshot(&self, path: &Path) -> Result<(), CoreError> {
+        if self
+            .route(path)
+            .is_some_and(|route| route.source.paged == Some(true))
+        {
+            conversion::verify_snapshot(path)?;
+        }
+        Ok(())
+    }
+
     fn parser_version(&self, path: &Path) -> u32 {
         self.route(path)
             .and_then(|route| route.source.parser_version)
