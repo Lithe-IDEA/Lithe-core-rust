@@ -156,6 +156,16 @@ impl SessionStore {
                 Err(SyncFailure::Abort(error)) => return Err(error),
             }
         }
+        // Even a generation skipped above may have changed during another
+        // file's scan. Verify outside the transaction, after the last callback.
+        authorize()?;
+        for &text in &listed {
+            let path = Path::new(text);
+            if path.starts_with(&self.snapshot_root) {
+                cancellation::check()?;
+                parser.verify_snapshot(path)?;
+            }
+        }
         let known = self.known_files(agent)?;
         let tx = self.transaction()?;
         for (id, path) in known {

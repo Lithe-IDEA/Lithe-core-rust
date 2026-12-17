@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -16,6 +17,39 @@ import (
 
 	"github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go/lithe"
 )
+
+func TestPagedSessionConversion(t *testing.T) {
+	data, err := os.ReadFile("../../../contract/v1/fixtures/agents/record-convert.json")
+	must(t, err)
+	var fixture struct {
+		FunctionID string
+		Pages      []struct{ Params, Result any }
+	}
+	must(t, json.Unmarshal(data, &fixture))
+	backend := lithe.NewBackend("agents-test")
+	must(t, backend.Function(fixture.FunctionID, func(params json.RawMessage, _ *lithe.Context) (any, error) {
+		var input any
+		if err := json.Unmarshal(params, &input); err != nil {
+			return nil, err
+		}
+		for _, page := range fixture.Pages {
+			if reflect.DeepEqual(input, page.Params) {
+				return page.Result, nil
+			}
+		}
+		return nil, errors.New("unexpected conversion request")
+	}))
+	host := startHost(t, backend)
+	defer host.close()
+	host.initialize([]any{0})
+	for i, page := range fixture.Pages {
+		host.invoke(i+1, fixture.FunctionID, page.Params)
+		answer, _ := host.answer(i + 1)
+		if !reflect.DeepEqual(answer["result"], page.Result) {
+			t.Fatalf("unexpected page %d: %v", i+1, answer)
+		}
+	}
+}
 
 func agentsFixture(t *testing.T) map[string]any {
 	t.Helper()

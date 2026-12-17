@@ -34,6 +34,34 @@ import org.junit.jupiter.api.Timeout;
 class AgentsTest {
     private static final Map<String, Object> FIXTURE = loadFixture();
 
+    @Test
+    void pagedConversionUsesOrdinaryFunctions() throws IOException {
+        Map<String, Object> fixture = object(Json.parse(new String(Files.readAllBytes(
+                Paths.get("../../../contract/v1/fixtures/agents/record-convert.json")), StandardCharsets.UTF_8)));
+        String function = (String) fixture.get("functionID");
+        List<Object> pages = list(fixture.get("pages"));
+        Backend backend = Backend.create("agents-test", null);
+        backend.function(function, (params, context) -> {
+            for (Object page : pages) {
+                if (params.equals(object(page).get("params"))) {
+                    return object(page).get("result");
+                }
+            }
+            throw new IllegalArgumentException("unexpected conversion request");
+        });
+        TestHost host = new TestHost(backend);
+        host.initialize();
+        try {
+            for (int i = 0; i < pages.size(); i++) {
+                Map<String, Object> page = object(pages.get(i));
+                assertEquals(page.get("result"), host.request("lithe/function/invoke",
+                        map("functionID", function, "operationID", "page-" + i, "params", page.get("params"))).get("result"));
+            }
+        } finally {
+            host.close();
+        }
+    }
+
     private static Map<String, Object> loadFixture() {
         try {
             return object(Json.parse(new String(Files.readAllBytes(

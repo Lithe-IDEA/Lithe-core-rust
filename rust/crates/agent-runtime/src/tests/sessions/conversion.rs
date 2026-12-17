@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod paged;
+
 fn converted() -> Value {
     let mut manifest = manifest();
     let source = &mut manifest["agents"][0]["sessionSources"][0];

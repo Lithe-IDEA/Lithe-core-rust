@@ -3851,7 +3851,7 @@ declares them; one `kind: "agentLatestVersion"` entry per agent that
 declares `latestVersion`, with `agentID`, `tool` and `function`, since the
 function reaches the network; and one
 `kind: "agentSessions"` entry per source with `agentID`, `tool`, `source`,
-`roots`, `include` and, only when declared, `convert`; and one
+`roots`, `include`, `convert` when declared and `paged` only when true; and one
 `kind: "agentConfiguration"` entry per agent
 that declares `configuration`, with `agentID`, `tool`, `instructions?`,
 `skills?` (their roots), `files` (`{id, roots}`) and `editable` (whether it
@@ -4563,6 +4563,7 @@ Lithe list, search and sum them without the CLI running:
 | `include` | 1–16 root-relative glob patterns without `..`. Only matching regular files are read; symbolic links are not followed. |
 | `format` | `jsonLines`: one JSON value per line, after conversion if present. |
 | `convert` | Optional [plugin function](#plugin-functions) ID (dot-separated lowerCamelCase segments). Converts raw inputs to a full snapshot before `scan`. |
+| `paged` | Optional boolean, permitted only with `convert` (even `false` requires it). Omitted or `false` keeps the single-call protocol. `true` enables [paged conversion](#paged-conversion). |
 | `scan` | Backend function that turns new lines of one file into records. |
 | `read` | Backend function that turns recorded ranges into titles or messages. |
 
@@ -4572,13 +4573,13 @@ Lithe list, search and sum them without the CLI running:
   JSON Lines directly and passes the lines to the backend as before.
 - With `convert`, `roots` and `include` select the **raw inputs**, not the
   output files. On every authorized `agentSessions.sync`, even with unchanged
-  modification times, Core calls the function once per such source with
+  modification times, Core calls the function once per source by default with
   `{agentID: string, sourceID: string, paths: string[]}`. These are absolute
   paths of all matching regular files, not directories or symbolic links.
   No matches means an empty snapshot without a call. Open databases read-only;
   never change, move or delete the inputs, including during cleanup or trash
   preflight. Do not log paths, database contents or converted text.
-- Return `{files: [{name: string, content: string}]}` as a complete, bounded
+- By default return `{files: [{name: string, content: string}]}` as a complete, bounded
   replacement, not a delta. Give each file a unique, stable, safe single
   filename ending in `.jsonl` (no directory components, `/`, `\` or traversal).
   `content` is UTF-8 JSON Lines text ending in LF, not a path or base64.
@@ -4975,6 +4976,42 @@ and cancelled calls stay out of the first-token average. Rate limits are
 in `rate-limits.json` in the cache directory. A window with alert
 thresholds the user set also gives `alert: {thresholds, reached?}`,
 `reached` being the highest threshold its `usedPercent` reaches.
+
+#### Paged conversion
+
+With [`paged: true`](fixtures/agents/paged-sessions.plugin.json), use the same
+`convert` function for every [page](fixtures/agents/record-convert.json).
+Keep one consistent snapshot across calls, even if the raw inputs change.
+Every request has the same `agentID`, `sourceID` and `paths`, plus exactly one field:
+
+- First call: `known: { [name: string]: string }`. Each value is the 64-digit
+  lowercase hex SHA-256 of the original UTF-8 bytes of the complete `content`
+  (including LF, without JSON string encoding or normalization) last committed
+  for that plugin, agent and source. Core may send a subset or `{}`.
+- Subsequent calls: `cursor: string` copied verbatim from the previous
+  `nextCursor`. Never repeat `known`. Cursors are opaque, 1–128 ASCII characters.
+
+Return `{files: [...], nextCursor?: string}`. Omit `nextCursor` only on the
+final page. Each entry uses the same safe `.jsonl` naming rules as above and
+has exactly one of these forms:
+
+- `{name, content, more?: true}`: each fragment is LF-terminated UTF-8 JSON
+  Lines. `more: true` requires the next entry, even across pages, to continue
+  the same name. Concatenate without separators. Omit `more` on the last or
+  only fragment. Never interleave files or reopen a completed name.
+- `{name, unchanged: true}`: reuse a complete file only if the first request
+  listed its name in `known` and the current content matches that digest.
+  Otherwise send content. Never combine reuse with fragments.
+
+At most 256 pages, each at most 1 MiB of serialized UTF-8 JSON result.
+Count assembled and reused files alike: at most 4096 files, 8 MiB of UTF-8
+content per file and 16 MiB total. Together the pages enumerate **all** current
+files, not changes. Only after the final page and the entire snapshot validate
+does Core atomically replace the previous snapshot, deleting omitted files.
+Any failure, cancellation, inconsistent snapshot, unfinished file or limit
+violation discards the staged pages and preserves the previous commit. Report
+errors through the existing function channel; never log cursors or digests.
+Older hosts reject `paged` (`plugin.manifest.invalid`); ship host support first.
 
 #### Search snippets
 

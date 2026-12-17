@@ -669,8 +669,18 @@ in the [contract](../../contract/v1/README.md#native-sessions).
 
 Register the optional [`sessionSources[].convert`](../../contract/v1/README.md#session-records)
 as an ordinary function. No SDK upgrade or new host method is needed. Core calls
-it once per authorized sync with all matching absolute file paths, even when
+it on every authorized sync with all matching absolute file paths, even when
 mtimes are unchanged. No matches skip the call and clear the snapshot.
+
+For [`paged: true`](../../contract/v1/README.md#paged-conversion), register the
+same function. Keep `agentID`, `sourceID` and `paths` on every call. Branch on
+presence of `known` (even `{}`) for the first page or `cursor` for continuations.
+Use [these request and result shapes](../../contract/v1/fixtures/agents/record-convert.json):
+return `unchanged: true` only for a matching known digest, `more: true` only
+for consecutive LF-terminated fragments needing continuation, and `nextCursor`
+only before the final page. Enumerate one consistent, complete snapshot.
+
+The example below uses the single-call default (`paged` omitted or false).
 
 ```java
 backend.function("example.sessions.convert", (params, context) -> {

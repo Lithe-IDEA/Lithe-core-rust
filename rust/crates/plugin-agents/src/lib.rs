@@ -774,20 +774,27 @@ pub struct SessionSourceDeclaration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_converter"
+        deserialize_with = "deserialize_present"
     )]
     pub convert: Option<String>,
+    /// Only converters may opt into paged snapshots. Absence selects one-shot conversion.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub paged: Option<bool>,
     /// Backend function that parses new lines of one file.
     pub scan: String,
     /// Backend function that turns a byte range of one file into messages.
     pub read: String,
 }
 
-// Explicit null is not an omitted function ID.
-fn deserialize_converter<'de, D: serde::Deserializer<'de>>(
+// Explicit null is not an omitted conversion field.
+fn deserialize_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 // A missing revision is allowed, but an explicit value must be a positive integer.
@@ -1087,6 +1094,12 @@ fn check_session_sources(
                     "An include pattern is a root-relative glob without `..`.",
                 ));
             }
+        }
+        if source.paged.is_some() && source.convert.is_none() {
+            return Err(invalid(
+                format!("{field}.paged"),
+                "Only a session source with a converter can declare paging.",
+            ));
         }
         for (name, function) in [("scan", &source.scan), ("read", &source.read)]
             .into_iter()
@@ -1802,6 +1815,9 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         });
         if let Some(convert) = &source.convert {
             program["convert"] = json!(convert);
+            if source.paged == Some(true) {
+                program["paged"] = json!(true);
+            }
         }
         programs.push(program);
     }

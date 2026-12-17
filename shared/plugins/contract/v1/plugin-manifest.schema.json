@@ -923,6 +923,11 @@
           "description": "Optional backend function. On each authorized sync, convert the regular input files matched by roots and include into a complete JSON Lines snapshot. No matches means an empty snapshot without a call.",
           "$ref": "#/$defs/pluginFunctionID"
         },
+        "paged": {
+          "description": "Only with convert. Request a consistent snapshot in pages, starting with known and continuing with cursor.",
+          "type": "boolean",
+          "default": false
+        },
         "scan": {
           "description": "Backend function that turns new lines of one file into records.",
           "$ref": "#/$defs/pluginFunctionID"
@@ -931,7 +936,8 @@
           "description": "Backend function that turns recorded ranges into titles or messages.",
           "$ref": "#/$defs/pluginFunctionID"
         }
-      }
+      },
+      "dependentRequired": {"paged": ["convert"]}
     },
     "pluginView": {
       "description": "A plugin view: the host calls function, one of the plugin's own plugin functions, with each view event and draws the view or patches it returns (plugin-ui.schema.json). Needs a backend.",

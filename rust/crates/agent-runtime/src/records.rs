@@ -477,6 +477,16 @@ impl Records {
         let mut truncated = Vec::new();
         let mut unreadable_entries = 0u64;
         let sources = rooted_sources(agent, config);
+        let committed = if agent
+            .agent
+            .session_sources
+            .iter()
+            .any(|source| source.paged == Some(true))
+        {
+            store.snapshot_paths(&agent.record_key())?
+        } else {
+            Default::default()
+        };
         for source in &agent.agent.session_sources {
             let Some(root) = lithe_plugin_agents::resolve_root(
                 &source.roots,
@@ -489,16 +499,16 @@ impl Records {
                 root: root.clone(),
                 include: source.include.clone(),
             };
-            let root = if let Some(function) = &source.convert {
+            let root = if source.convert.is_some() {
                 let root = conversion::source_root(config, agent, source);
                 let output = conversion::convert(
                     runtime,
                     agent,
                     source,
-                    function,
                     input,
                     &root,
                     &config.cache_directory,
+                    &committed,
                 )?;
                 if output.is_empty() {
                     continue;
@@ -2708,6 +2718,16 @@ fn chunk_lines(offset: u64, bytes: &[u8]) -> Vec<Value> {
 }
 
 impl SessionParser for PluginParser<'_> {
+    fn verify_snapshot(&self, path: &Path) -> Result<(), CoreError> {
+        if self
+            .route(path)
+            .is_some_and(|route| route.source.paged == Some(true))
+        {
+            conversion::verify_snapshot(path)?;
+        }
+        Ok(())
+    }
+
     fn parser_version(&self, path: &Path) -> u32 {
         self.route(path)
             .and_then(|route| route.source.parser_version)

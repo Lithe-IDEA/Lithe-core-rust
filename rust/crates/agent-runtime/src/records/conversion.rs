@@ -19,14 +19,19 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
+
+mod paged;
+
+pub(super) use paged::verify_snapshot;
 
 const MAX_INPUTS: usize = 1024;
 const MAX_FILES: usize = 4096;
 const MAX_FILE_BYTES: usize = 8 << 20;
 const MAX_BYTES: usize = 16 << 20;
 const MAX_NAME: usize = 128;
-const CONVERT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const CONVERT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PARAMS: usize = 1 << 20;
 
 #[derive(Deserialize)]
@@ -85,6 +90,20 @@ pub(super) fn source_root(
     agent_root(config, &agent.record_key()).join(digest(source.id.as_bytes()))
 }
 
+fn valid_name(name: &str) -> bool {
+    name.ends_with(".jsonl")
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && is_portable_windows_component(name)
+}
+
+fn valid_lines(content: &str) -> bool {
+    content.ends_with('\n')
+        && content
+            .lines()
+            .all(|line| serde_json::from_str::<serde::de::IgnoredAny>(line).is_ok())
+}
+
 fn decode(answer: Value) -> Result<Vec<Output>, CoreError> {
     let Snapshot { mut files } = serde_json::from_value(answer).map_err(|_| invalid())?;
     if files.len() > MAX_FILES {
@@ -98,16 +117,7 @@ fn decode(answer: Value) -> Result<Vec<Output>, CoreError> {
         if name.len() > MAX_NAME || content.len() > MAX_FILE_BYTES || total > MAX_BYTES {
             return Err(limit());
         }
-        if !name.ends_with(".jsonl")
-            || name.starts_with('.')
-            || name.contains(['/', '\\'])
-            || !is_portable_windows_component(name)
-            || !seen.insert(name.to_lowercase())
-            || !content.ends_with('\n')
-            || content
-                .lines()
-                .any(|line| serde_json::from_str::<serde::de::IgnoredAny>(line).is_err())
-        {
+        if !valid_name(name) || !seen.insert(name.to_lowercase()) || !valid_lines(content) {
             return Err(invalid());
         }
     }
@@ -220,14 +230,22 @@ impl Cache {
     }
 }
 
+fn timeout() -> CoreError {
+    refusal(
+        ErrorCode::ProcessFailed,
+        "agentSessions.conversionTimeout",
+        "The agent session converter timed out.",
+    )
+}
+
 pub(super) fn convert(
     runtime: &Runtime,
     agent: &CatalogAgent,
     source: &SessionSourceDeclaration,
-    function: &str,
     input: SessionSource,
     root: &Path,
     cache: &Path,
+    committed: &BTreeSet<PathBuf>,
 ) -> Result<Vec<PathBuf>, CoreError> {
     let paths = discover_inputs(&input, cache, MAX_INPUTS)?;
     if paths.is_empty() {
@@ -237,42 +255,52 @@ pub(super) fn convert(
     if params.to_string().len() > MAX_PARAMS {
         return Err(limit());
     }
+    let function = source.convert.as_deref().ok_or_else(invalid)?;
     let backend = backend_for(&*runtime.link, &agent.plugin_id, function)?;
-    check_access(runtime, agent)?;
-    cancellation::check()?;
-    let answer = runtime
-        .link
-        .convert(
-            &backend,
-            &agent.plugin_id,
-            function,
-            params,
-            CONVERT_TIMEOUT,
-        )
-        .map_err(|failure| {
-            if failure.code == lithe_plugin_rpc::codes::INVALID_RESULT {
-                return limit();
-            }
-            if matches!(
-                failure.code.as_str(),
-                "plugin.function.timeout" | "requestTimeout"
-            ) {
-                return refusal(
-                    ErrorCode::ProcessFailed,
-                    "agentSessions.conversionTimeout",
-                    "The agent session converter timed out.",
-                );
-            }
-            refusal(
+    let deadline = (source.paged == Some(true)).then(|| Instant::now() + CONVERT_TIMEOUT);
+    let call = |params: Value| {
+        check_access(runtime, agent)?;
+        cancellation::check()?;
+        // Paged calls use the ordinary 1 MiB RPC channel. Only legacy converters
+        // need the private channel's larger one-shot response allowance.
+        let result = if let Some(end) = deadline {
+            let remaining = end
+                .checked_duration_since(Instant::now())
+                .ok_or_else(timeout)?;
+            runtime
+                .link
+                .call(&backend, &agent.plugin_id, function, params, remaining)
+        } else {
+            runtime.link.convert(
+                &backend,
+                &agent.plugin_id,
+                function,
+                params,
+                CONVERT_TIMEOUT,
+            )
+        };
+        cancellation::check()?;
+        check_access(runtime, agent)?;
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(timeout());
+        }
+        result.map_err(|failure| match failure.code.as_str() {
+            lithe_plugin_rpc::codes::INVALID_RESULT => limit(),
+            "plugin.function.timeout" | "requestTimeout" => timeout(),
+            _ => refusal(
                 ErrorCode::ProcessFailed,
                 "agentSessions.convertFailed",
                 "The agent plugin could not convert its session files.",
-            )
-        })?;
-    check_access(runtime, agent)?;
-    let files = decode(answer)?;
+            ),
+        })
+    };
+    let (files, mut output) = if deadline.is_some() {
+        check_access(runtime, agent)?;
+        paged::collect(params, root, committed, call)?
+    } else {
+        (decode(call(params)?)?, Vec::new())
+    };
     private_directory(root)?;
-    let mut output = Vec::new();
     for file in files {
         cancellation::check()?;
         let generation = root.join(lithe_agent_sessions::snapshot_digest(
@@ -287,25 +315,9 @@ pub(super) fn convert(
                 .and_then(|()| handle.sync_all())
                 .map_err(|_| cache_error())?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if !link_free(&path)
-                    || !same_named_entry(&path, &path).unwrap_or(false)
-                    || !fs::metadata(&path).is_ok_and(|meta| {
-                        meta.len() == file.content.len() as u64
-                            && unix_mode(&meta).is_none_or(|mode| mode & 0o077 == 0)
-                    })
+                if cached_bytes(&path, &directory, &file.name).as_deref()
+                    != Some(file.content.as_bytes())
                 {
-                    return Err(cache_error());
-                }
-                let mut existing = vec![];
-                directory
-                    .file(file.name.as_ref())
-                    .and_then(|handle| {
-                        handle
-                            .take(MAX_FILE_BYTES as u64 + 1)
-                            .read_to_end(&mut existing)
-                    })
-                    .map_err(|_| cache_error())?;
-                if existing != file.content.as_bytes() {
                     return Err(cache_error());
                 }
             }
@@ -313,5 +325,29 @@ pub(super) fn convert(
         }
         output.push(path);
     }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(timeout());
+    }
     Ok(output)
+}
+
+/// A missing or unsafe copy is never a cache hit. A caller expecting that exact
+/// generation must refuse the sync rather than replace it or follow an alias.
+fn cached_bytes(path: &Path, directory: &Directory, name: &str) -> Option<Vec<u8>> {
+    if !link_free(path) || !same_named_entry(path, path).unwrap_or(false) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.len() > MAX_FILE_BYTES as u64 || unix_mode(&meta).is_some_and(|mode| mode & 0o077 != 0)
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    directory
+        .file(name.as_ref())
+        .ok()?
+        .take(meta.len() + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 == meta.len()).then_some(bytes)
 }
