@@ -155,6 +155,8 @@ pub enum CoreCommand {
     HtmlPreviewResolveRequest,
     /// Editor reducers: workbench state, text edits, find, navigation and preferences (`editor.*`).
     Editor(EditorCommand),
+    /// Resolves stored limits and choices (`workbench.preferences.resolve`).
+    WorkbenchPreferencesResolve,
     /// Applies one transition to the rearrangeable workbench chrome: stripe, title bar and status bar
     /// button placement, hidden stripe buttons and open tool panels (`workbench.chromeLayout.reduce`),
     /// from `lithe-core-rules`.
@@ -1981,6 +1983,7 @@ impl CoreCommand {
             "workspace.configureVisibility" => {
                 Some(Self::Workspace(WorkspaceCommand::ConfigureVisibility))
             }
+            "workbench.preferences.resolve" => Some(Self::WorkbenchPreferencesResolve),
             "workbench.chromeLayout.reduce" => Some(Self::WorkbenchChromeLayoutReduce),
             "workbench.notifications.reduceReadState" => {
                 Some(Self::WorkbenchNotificationsReduceReadState)
