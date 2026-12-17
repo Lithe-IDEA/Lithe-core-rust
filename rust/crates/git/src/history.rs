@@ -301,13 +301,19 @@ pub fn references(request: GitReferencesRequest) -> Result<GitReferencesResponse
             );
         }
         let mut tracking_arguments = Vec::new();
-        for remote in remotes.output.lines().filter(|remote| !remote.is_empty()) {
+        for remote in remotes.output.lines() {
+            // `git remote` can list URL-shaped promisor config names. Check a
+            // concrete tracking ref before adding a mapping to the shared read.
+            let namespace = format!("refs/remotes/{remote}");
+            if super::references::is_invalid_ref_name(&format!("{namespace}/x")) {
+                continue;
+            }
             // A narrow fetch refspec can leave %(upstream) empty even when
             // branch.remote/merge and the tracking ref exist. Let Git resolve
             // that configuration with a conventional mapping for this read only.
             tracking_arguments.extend([
                 "-c".to_string(),
-                format!("remote.{remote}.fetch=+refs/heads/*:refs/remotes/{remote}/*"),
+                format!("remote.{remote}.fetch=+refs/heads/*:{namespace}/*"),
             ]);
         }
         if !tracking_arguments.is_empty() {
@@ -1923,6 +1929,69 @@ mod tests {
         }));
         assert_eq!(changed["data"]["historyChanged"], true, "{changed}");
         assert_eq!(changed["data"]["commits"], json!([]));
+    }
+
+    #[test]
+    fn references_skip_url_promisor_but_recover_narrow_tracking() {
+        struct Repository(std::path::PathBuf);
+        impl Drop for Repository {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("lithe-git-refs-{}", rand::random::<u64>()));
+        std::fs::create_dir(&path).expect("create repository fixture");
+        let repo = Repository(path);
+        let root = repo.0.to_string_lossy().into_owned();
+        let git = |args: &[&str]| {
+            let _deadline = super::cancellation::Scope::begin(None, Some(3_000));
+            let result = crate::execute_git_with_environment(
+                &root,
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                None,
+                true,
+                &[],
+            )
+            .expect("bounded Git fixture command");
+            assert_eq!(result.exit_code, 0, "{args:?}: {}", result.output);
+            result.output
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Lithe Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["commit", "--allow-empty", "--no-gpg-sign", "-qm", "first"]);
+        git(&["branch", "untracked"]);
+        git(&["remote", "add", "-t", "other", "team/origin", "."]);
+        git(&["update-ref", "refs/remotes/team/origin/main", "HEAD"]);
+        git(&["config", "branch.main.remote", "team/origin"]);
+        git(&["config", "branch.main.merge", "refs/heads/main"]);
+        git(&[
+            "config",
+            "remote.https://example.invalid/repo.git.promisor",
+            "true",
+        ]);
+        assert!(git(&["remote"])
+            .lines()
+            .any(|name| name == "https://example.invalid/repo.git"));
+        assert!(
+            git(&["for-each-ref", "--format=%(upstream)", "refs/heads/main"])
+                .trim()
+                .is_empty()
+        );
+
+        let _deadline = super::cancellation::Scope::begin(None, Some(3_000));
+        let response = super::references(super::GitReferencesRequest { root }).expect("read refs");
+        let upstream = |name: &str| {
+            response
+                .references
+                .iter()
+                .find(|reference| reference.full_name == name)
+                .expect("local branch")
+                .upstream_short_name
+                .as_deref()
+        };
+        assert_eq!(upstream("refs/heads/untracked"), None);
+        assert_eq!(upstream("refs/heads/main"), Some("team/origin/main"));
     }
 
     #[test]
