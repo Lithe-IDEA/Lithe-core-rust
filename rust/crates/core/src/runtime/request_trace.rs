@@ -77,19 +77,21 @@ impl Request {
 
     /// Records the terminal event for the response the host will receive.
     pub(crate) fn finish(&self, response: &CoreResponse) {
+        self.finish_outcome(response.error.as_ref());
+    }
+
+    /// A pre-encoded success has no structured response to borrow, only its outcome.
+    pub(super) fn finish_outcome(&self, error: Option<&crate::protocol::CoreError>) {
         // Composer reads run per keystroke: only refusals need a terminal trace.
         let composer_failure = matches!(
             self.method.as_str(),
             "agents.composerAnalyze" | "agents.composerSuggest" | "agents.composerReconcile"
-        ) && response.error.is_some();
+        ) && error.is_some();
         if (self.hot && !composer_failure) || token(&self.method).is_none() {
             return;
         }
-        let cancelled = response
-            .error
-            .as_ref()
-            .is_some_and(|error| matches!(error.code, ErrorCode::Cancelled));
-        let (event, level) = match (&response.error, cancelled) {
+        let cancelled = error.is_some_and(|error| matches!(error.code, ErrorCode::Cancelled));
+        let (event, level) = match (error, cancelled) {
             (Some(_), false) => ("app.core.request.failed", LogLevel::Warn),
             _ if self.source == Source::User => ("app.core.request.finished", LogLevel::Info),
             _ => ("app.core.request.traced", LogLevel::Debug),
@@ -117,7 +119,7 @@ impl Request {
         if self.remote {
             fields.insert("remote".into(), json!(true));
         }
-        match &response.error {
+        match error {
             Some(error) if !cancelled => {
                 // Only closed composer reason codes may replace the broad category;
                 // never copy arbitrary details containing draft or reference data.

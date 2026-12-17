@@ -247,14 +247,22 @@ pub struct GraphProjection {
     pub current_branch_hashes: Vec<String>,
 }
 
-/// Handles `git.graphProjection`.
+/// Returns the graph as a JSON value for callers that inspect the payload.
+pub fn command(payload: Value) -> Result<Value, CoreError> {
+    serde_json::to_value(typed_command(payload)?).map_err(|error| {
+        CoreError::new(ErrorCode::ParseFailed, "Could not encode the Git graph")
+            .with_details(error.to_string())
+    })
+}
+
+/// Handles `git.graphProjection` without materializing a JSON value tree.
 ///
 /// Projects one loaded history window in a single call. The request carries the
 /// scoped `commits`, optional `repositoryCommits` that fix the permanent layout,
 /// optional `visibleHashes` for a filtered graph, `remoteNames`, `displayMode`
 /// (`compact` or `expanded`), and either an optional `currentBranch` or
 /// `checkedOutHeads`.
-pub fn command(payload: Value) -> Result<Value, CoreError> {
+pub fn typed_command(payload: Value) -> Result<GraphProjection, CoreError> {
     let request: Request = serde_json::from_value(payload).map_err(|error| {
         CoreError::new(ErrorCode::InvalidRequest, "Invalid Git graph request")
             .with_details(error.to_string())
@@ -279,10 +287,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             "currentBranch and checkedOutHeads cannot be combined",
         ));
     }
-    serde_json::to_value(project(&request, request.display_mode.options())).map_err(|error| {
-        CoreError::new(ErrorCode::ParseFailed, "Could not encode the Git graph")
-            .with_details(error.to_string())
-    })
+    Ok(project(&request, request.display_mode.options()))
 }
 
 // MARK: - labels and head ordering

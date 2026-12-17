@@ -7,6 +7,24 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
+#[test]
+fn typed_projection_preserves_json_field_order_and_omissions() {
+    let payload = json!({
+        "commits": [
+            {"hash":"a", "parentHashes":["b"], "decorations":"HEAD -> main, tag: v1"},
+            {"hash":"b", "parentHashes":["c"]},
+            {"hash":"c", "parentHashes":["missing"]}
+        ],
+        "currentBranch":"main"
+    });
+    let value = command(payload.clone()).unwrap();
+    let graph = typed_command(payload).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&graph).unwrap(),
+        serde_json::to_vec(&value).unwrap()
+    );
+}
+
 const COMPACT: DisplayOptions = DisplayOptions {
     long_edge_size: 30,
     visible_part_size: 1,

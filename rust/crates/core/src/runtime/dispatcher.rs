@@ -55,9 +55,32 @@ impl<'a> Document<'a> {
     }
 }
 
+/// Only successful commands can supply a complete JSON envelope. Failures always
+/// retain their structured error for the shared cancellation and trace boundary.
+enum DispatchResponse {
+    Standard(CoreResponse),
+    EncodedSuccess(String),
+}
+
+impl DispatchResponse {
+    fn failure(id: Option<String>, error: CoreError) -> Self {
+        Self::Standard(CoreResponse::failure(id, error))
+    }
+
+    fn is_success(&self) -> bool {
+        match self {
+            Self::Standard(response) => response.is_success(),
+            Self::EncodedSuccess(_) => true,
+        }
+    }
+}
+
 pub(crate) fn execute_source_json(request: &str, document: Option<Document<'_>>) -> String {
     crate::runtime::helper_failures::install();
-    let response = execute(request, document);
+    let response = match execute(request, document) {
+        DispatchResponse::Standard(response) => response,
+        DispatchResponse::EncodedSuccess(json) => return json,
+    };
     serde_json::to_string(&response).unwrap_or_else(|_| {
         serde_json::to_string(&CoreResponse::failure(
             None,
@@ -112,11 +135,11 @@ fn reducer_response<T: serde::de::DeserializeOwned, R: serde::Serialize>(
     }
 }
 
-fn execute(request: &str, document: Option<Document<'_>>) -> CoreResponse {
+fn execute(request: &str, document: Option<Document<'_>>) -> DispatchResponse {
     let parsed: CoreRequest = match serde_json::from_str(request) {
         Ok(request) => request,
         Err(error) => {
-            return CoreResponse::failure(
+            return DispatchResponse::failure(
                 None,
                 CoreError::new(ErrorCode::InvalidRequest, "Invalid JSON request")
                     .with_details(error.to_string()),
@@ -132,19 +155,21 @@ fn execute(request: &str, document: Option<Document<'_>>) -> CoreResponse {
     let response =
         crate::runtime::panic_facts::request_boundary(&method, || execute_parsed(parsed, document))
             .unwrap_or_else(|| {
-                CoreResponse::failure(
+                DispatchResponse::failure(
                     id,
                     CoreError::new(ErrorCode::Unknown, "Core request failed unexpectedly")
                         .with_details("request_panicked"),
                 )
             });
-    trace.finish(&response);
+    match &response {
+        DispatchResponse::Standard(response) => trace.finish(response),
+        DispatchResponse::EncodedSuccess(_) => trace.finish_outcome(None),
+    }
     response
 }
 
-fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> CoreResponse {
+fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> DispatchResponse {
     let id = parsed.id.clone();
-    let response_id = id.clone();
     let operation_id = parsed.operation_id.clone().or_else(|| id.clone());
     let _cancellation_scope = crate::protocol::cancellation::Scope::begin(
         operation_id.clone(),
@@ -152,10 +177,10 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
     );
     lithe_request_context::events::request_started(operation_id.as_deref());
     if let Err(error) = crate::protocol::cancellation::check() {
-        return CoreResponse::failure(id, error);
+        return DispatchResponse::failure(id, error);
     }
     if parsed.remote_workspace.is_some() && !has_remote_workspace_adapter(&parsed.command) {
-        return CoreResponse::failure(
+        return DispatchResponse::failure(
             id,
             CoreError::new(
                 ErrorCode::NotSupported,
@@ -163,20 +188,21 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
             ),
         );
     }
-    let _workspace = match lithe_workspace::Scope::begin(parsed.remote_workspace) {
+    let _workspace = match lithe_workspace::Scope::begin(parsed.remote_workspace.take()) {
         Ok(scope) => scope,
-        Err(error) => return CoreResponse::failure(id, error),
+        Err(error) => return DispatchResponse::failure(id, error),
     };
     let _git_policy = match lithe_git::execution_policy::Scope::begin(
         parsed
             .git_execution
+            .take()
             .map(|options| options.for_command(&parsed.command)),
     ) {
         Ok(scope) => scope,
-        Err(error) => return CoreResponse::failure(id, error),
+        Err(error) => return DispatchResponse::failure(id, error),
     };
     let Some(command) = CoreCommand::parse(&parsed.command) else {
-        return CoreResponse::failure(
+        return DispatchResponse::failure(
             id,
             CoreError::new(ErrorCode::NotSupported, "Unsupported core command")
                 .with_details(parsed.command),
@@ -189,7 +215,7 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
             CoreCommand::Editor(crate::protocol::EditorCommand::Find)
         )
     {
-        return CoreResponse::failure(
+        return DispatchResponse::failure(
             id,
             CoreError::new(
                 ErrorCode::NotSupported,
@@ -202,11 +228,28 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
     if let Err(error) =
         lithe_document_uri::resolve_request_paths(&parsed.command, &mut parsed.payload)
     {
-        return CoreResponse::failure(id, error);
+        return DispatchResponse::failure(id, error);
     }
 
     let preserve_workspace_outcome =
         matches!(command, CoreCommand::Git(GitCommand::WorkspaceCommitStep));
+    let response = dispatch(command, parsed, document);
+    // Workspace steps already reconcile cancelled writes under a bounded cleanup
+    // deadline. Preserve that continuation so a retry cannot duplicate a commit.
+    if response.is_success() && !preserve_workspace_outcome {
+        if let Err(error) = crate::protocol::cancellation::check() {
+            return DispatchResponse::failure(id, error);
+        }
+    }
+    response
+}
+
+fn dispatch(
+    command: CoreCommand,
+    parsed: CoreRequest,
+    document: Option<Document<'_>>,
+) -> DispatchResponse {
+    let id = parsed.id;
     let response = match command {
         CoreCommand::ApplicationFileAssociations => {
             rules_response(id, &parsed.command, parsed.payload)
@@ -694,7 +737,7 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
             }
         }
         CoreCommand::RunConfig(command) => run_config::dispatch(command, id, parsed.payload),
-        CoreCommand::Git(command) => git::dispatch(command, id, parsed.payload),
+        CoreCommand::Git(command) => return git::dispatch(command, id, parsed.payload),
         CoreCommand::Remote(command) => remote::dispatch(command, id, parsed.payload),
         CoreCommand::GitHubParseRemote => {
             match serde_json::from_value::<ParseRemoteRequest>(parsed.payload)
@@ -780,16 +823,7 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Co
         }
         CoreCommand::Diagnostics(command) => diagnostics::dispatch(command, id, parsed.payload),
     };
-    // Workspace steps already reconcile cancelled writes under a bounded cleanup
-    // deadline. Preserve that continuation so a retry cannot duplicate a commit.
-    if response.is_success() && !preserve_workspace_outcome {
-        match crate::protocol::cancellation::check() {
-            Ok(()) => response,
-            Err(error) => CoreResponse::failure(response_id, error),
-        }
-    } else {
-        response
-    }
+    DispatchResponse::Standard(response)
 }
 
 /// Commands whose engines read and run through the request's workspace host;

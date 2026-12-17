@@ -112,7 +112,7 @@ pub use github_checkout::{
     checkout as checkout_pull_request, preview as checkout_pull_request_preview,
     PullRequestCheckoutPreviewRequest, PullRequestCheckoutRequest,
 };
-pub use graph::command as graph_projection_command;
+pub use graph::{command as graph_projection_command, typed_command as graph_projection};
 pub use history::{
     close_history_cursor, history, history_locate, history_page, references,
     GitHistoryCursorCloseRequest, GitHistoryLocateRequest, GitHistoryPageRequest,
