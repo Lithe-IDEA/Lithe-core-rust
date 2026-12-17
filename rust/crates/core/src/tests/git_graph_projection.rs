@@ -17,6 +17,32 @@ fn shared_fixture() -> Value {
 }
 
 #[test]
+fn graph_projection_matches_value_envelope_byte_for_byte() {
+    let fixture = shared_fixture();
+    for group in ["cases", "invalid"] {
+        for case in fixture[group].as_array().unwrap() {
+            let payload = &case["request"];
+            for id in [None, Some("graph-\"λ\"\n".to_owned())] {
+                let mut request = json!({"command":"git.graphProjection", "payload":payload});
+                if let Some(id) = &id {
+                    request["id"] = json!(id);
+                }
+                let expected = match lithe_git::graph_projection_command(payload.clone()) {
+                    Ok(data) => crate::CoreResponse::success(id, data),
+                    Err(error) => crate::CoreResponse::failure(id, error),
+                };
+                assert_eq!(
+                    crate::execute_json(&request.to_string()),
+                    serde_json::to_string(&expected).unwrap(),
+                    "{}",
+                    case["name"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn shared_fixture_projects_the_exact_response() {
     let fixture = shared_fixture();
     let cases = fixture["cases"].as_array().unwrap();

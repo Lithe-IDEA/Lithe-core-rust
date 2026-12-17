@@ -1,7 +1,7 @@
 //! `git.*` commands: status, writes, history, rebase, patches, diffs, references and
 //! pull requests.
 
-use super::plugin_response;
+use super::{plugin_response, DispatchResponse};
 use crate::protocol::{CoreError, CoreResponse, ErrorCode, GitCommand};
 use lithe_git::{
     self as git, GitApplyRequest, GitBlameRequest, GitBranchNamePreviewRequest,
@@ -18,9 +18,39 @@ use lithe_git::{
 };
 use serde_json::{json, Value};
 
+/// Encode the success envelope in wire order without allocating a `Value` per graph element.
+fn graph_response(id: Option<String>, payload: Value) -> DispatchResponse {
+    #[derive(serde::Serialize)]
+    struct Success<'a, T> {
+        id: Option<&'a str>,
+        ok: bool,
+        data: T,
+    }
+
+    let result = git::graph_projection(payload).and_then(|data| {
+        serde_json::to_string(&Success {
+            id: id.as_deref(),
+            ok: true,
+            data,
+        })
+        .map_err(|error| {
+            CoreError::new(ErrorCode::ParseFailed, "Could not encode the Git graph")
+                .with_details(error.to_string())
+        })
+    });
+    match result {
+        Ok(json) => DispatchResponse::EncodedSuccess(json),
+        Err(error) => DispatchResponse::failure(id, error),
+    }
+}
+
 /// Runs one `git.*` command.
-pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) -> CoreResponse {
-    match command {
+pub(super) fn dispatch(
+    command: GitCommand,
+    id: Option<String>,
+    payload: Value,
+) -> DispatchResponse {
+    let response = match command {
         GitCommand::WorkspaceCommitPrepare => {
             let result = serde_json::from_value::<git::workspace_commit::PrepareRequest>(payload)
                 .map_err(|error| {
@@ -475,9 +505,7 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
         GitCommand::HistoryWindow => {
             plugin_response(id, payload, lithe_git::history_window_command)
         }
-        GitCommand::GraphProjection => {
-            plugin_response(id, payload, lithe_git::graph_projection_command)
-        }
+        GitCommand::GraphProjection => return graph_response(id, payload),
         GitCommand::NormalizeChangeTargets => {
             plugin_response(id, payload, lithe_git::normalize_change_targets_command)
         }
@@ -981,5 +1009,6 @@ pub(super) fn dispatch(command: GitCommand, id: Option<String>, payload: Value) 
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
-    }
+    };
+    DispatchResponse::Standard(response)
 }
