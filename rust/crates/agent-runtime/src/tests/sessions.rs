@@ -421,6 +421,34 @@ fn conversation() -> Vec<Value> {
 }
 
 #[test]
+fn compressed_history_uses_the_existing_scan_read_and_page_protocol() {
+    let harness = Harness::new("compressed-history", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let path = write_records(&harness, "s1.jsonl.zst", &conversation());
+    let decoded = fs::read(&path).unwrap();
+    fs::write(&path, zstd::encode_all(decoded.as_slice(), 1).unwrap()).unwrap();
+    assert_eq!(sync(&harness)["filesRead"], 1);
+    let row = session_row(&harness, "s1");
+    assert_eq!(row["path"], path_text(&path));
+    assert_eq!(row["readBytes"], decoded.len());
+    let page = harness.run(
+        "agentSessions.page",
+        json!({
+            "agent": AGENT_KEY, "path": row["path"], "size": row["readBytes"],
+            "generation": row["generation"], "cursor": row["readBytes"], "direction": "before"
+        }),
+    );
+    assert_eq!(page["changed"], false);
+    assert_eq!(page["messages"][0]["text"], "First question");
+    let answer = harness.run("agentSessions.export", export_request(json!({})));
+    assert!(answer["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("Second answer"));
+    assert_eq!(sync(&harness)["filesUnchanged"], 1);
+}
+
+#[test]
 fn export_keeps_the_order_summarizes_tools_and_leaves_out_thoughts() {
     let harness = Harness::new("export", ALL_GRANTS);
     harness.link.set_answer(session_backend);

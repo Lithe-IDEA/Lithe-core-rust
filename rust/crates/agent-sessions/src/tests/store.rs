@@ -55,6 +55,51 @@ impl Fixture {
     }
 }
 
+#[test]
+fn compressed_sessions_use_decoded_offsets_and_restart_on_replacement() {
+    let mut fixture = Fixture::new("compressed");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file("history.jsonl.zst");
+    let files = std::slice::from_ref(&path);
+    let title = session_line("s1", "/work/app", 1_000);
+    let text = text_line(1_050, &"needle ".repeat(100));
+    let log = title.clone() + &text + &call_line("c1", 1_100, "m", 2, 3);
+    let encode = |log: &str| zstd::encode_all(log.as_bytes(), 1).unwrap();
+    fs::write(&path, encode(&log)).unwrap();
+    let report = fixture.sync(files);
+    assert_eq!(
+        (report.files_failed, report.bytes_read),
+        (0, log.len() as u64)
+    );
+    assert_eq!(keys(&fixture.calls()), ["c1"]);
+    let hit = &fixture.search("needle")[0];
+    assert_eq!(hit.read_bytes, log.len() as u64);
+    assert_eq!(hit.range.start, title.len() as u64);
+    assert_eq!(
+        fixture
+            .store
+            .read_range(AGENT, &hit.path, hit.range)
+            .unwrap()
+            .unwrap(),
+        text.as_bytes()
+    );
+    assert_eq!(fixture.sync(files).files_unchanged, 1);
+    fs::write(&path, b"corrupt stream").unwrap();
+    assert!(fixture
+        .store
+        .read_range(AGENT, &hit.path, hit.range)
+        .unwrap()
+        .is_none());
+    assert_eq!(fixture.sync(files).files_failed, 1);
+    fs::write(&path, encode(&session_line("s2", "/w", 2_000))).unwrap();
+    assert_eq!(fixture.sync(files).files_restarted, 1);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(
+        session_ids(&sessions(&fixture.store, every_session())),
+        ["s2"]
+    );
+}
+
 fn sync_as(store: &mut SessionStore, agent: &str, files: &[PathBuf]) -> SyncReport {
     store
         .sync_agent(agent, files, &mut LinesParser::default())
@@ -1484,6 +1529,127 @@ fn session_counts_ignore_the_page_and_group_by_directory() {
         json!({ "total": 2, "groups": [{ "cwd": "/w", "count": 2, "updatedAtMs": 2_000 }],
                 "groupsTruncated": false })
     );
+}
+
+#[test]
+fn gateway_history_yields_to_native_sessions_across_queries_and_cached_days() {
+    use crate::stats::{CallSelector, GroupBy, OverviewQuery};
+    let mut f = Fixture::new("gateway-history");
+    let gateway = "dev.lithe.test.bridge/history";
+    let native = "dev.lithe.test.client/client";
+    let path = f.file("bridge.jsonl");
+    let duplicate = "gateway:client:abc:123";
+    let other = "gateway:other:abc:123";
+    append(
+        &path,
+        &(session_line(duplicate, "/bridge", 400)
+            + &text_line(401, "collision")
+            + &call_line("bridge", 402, "m", 90, 40)
+            + &session_line(other, "/bridge", 300)
+            + &text_line(301, "unique")
+            + &call_line("other", 302, "m", 2, 3)),
+    );
+    let local = f.file("local.jsonl");
+    append(
+        &local,
+        &(session_line("abc:123", "/native", 100)
+            + &text_line(101, "collision")
+            + &call_line("native", 102, "m", 5, 6)),
+    );
+    let totals = |store: &SessionStore| {
+        let overview = store
+            .usage_overview(
+                &CallFilter::default(),
+                &CallSelector::default(),
+                None,
+                GroupBy::Day {
+                    utc_offset_seconds: 0,
+                },
+                GroupBy::Agent,
+                &OverviewQuery {
+                    today_ms: 86_400_000,
+                    initial_offset: 0,
+                    offsets: vec![],
+                    speeds: false,
+                },
+            )
+            .unwrap();
+        let total = &overview.summaries[0];
+        (total.calls, total.tokens.input, total.tokens.output)
+    };
+    sync_as(&mut f.store, gateway, std::slice::from_ref(&path));
+    assert_eq!(totals(&f.store), (2, 92, 43));
+    sync_as(&mut f.store, native, std::slice::from_ref(&local));
+    assert_eq!(totals(&f.store), (2, 7, 9));
+    assert_eq!(
+        session_ids(&sessions(&f.store, every_session())),
+        [other, "abc:123"]
+    );
+    assert_eq!(f.store.session_counts(&every_session()).unwrap().total, 2);
+    assert_eq!(
+        session_ids(&sessions(
+            &f.store,
+            SessionFilter {
+                limit: 1,
+                ..every_session()
+            }
+        )),
+        [other]
+    );
+    assert_eq!(keys(&f.calls()), ["native", "other"]);
+    assert_eq!(
+        f.store
+            .for_each_message_time(&CallFilter::default(), |_| {})
+            .unwrap(),
+        2
+    );
+    let hits = f.search("collision");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].agent, native);
+    assert_eq!(f.search("unique")[0].agent, gateway);
+    // A source outside the grant/filter cannot suppress a readable fallback.
+    assert_eq!(search(&f.store, "collision", &[gateway])[0].agent, gateway);
+    assert_eq!(
+        search(&f.store, "collision", &[gateway, native])[0].agent,
+        native
+    );
+    assert_eq!(
+        keys(&calls(
+            &f.store,
+            &CallFilter {
+                agents: vec![gateway.into(), native.into()],
+                ..CallFilter::default()
+            }
+        )),
+        ["native", "other"]
+    );
+    f.store.remove_agent(native).unwrap();
+    assert_eq!(totals(&f.store), (2, 92, 43));
+    assert_eq!(f.search("collision")[0].agent, gateway);
+    f.store.remove_agent(gateway).unwrap();
+    sync_as(&mut f.store, native, &[local]);
+    sync_as(&mut f.store, gateway, &[path]);
+    assert_eq!(totals(&f.store), (2, 7, 9));
+}
+
+#[test]
+fn multiple_gateways_select_one_readable_source_and_preserve_unrelated_ids() {
+    let mut f = Fixture::new("gateway-peers");
+    let path = f.file("bridge.jsonl");
+    append(
+        &path,
+        &(session_line("gateway:client:x:y", "/w", 50)
+            + &call_line("one", 51, "m", 1, 1)
+            + &session_line("gateway:client:", "/w", 10)),
+    );
+    for agent in ["b/history", "a/history"] {
+        sync_as(&mut f.store, agent, std::slice::from_ref(&path));
+    }
+    assert_eq!(f.store.session_counts(&every_session()).unwrap().total, 3);
+    assert_eq!(f.calls().len(), 1);
+    assert_eq!(f.calls()[0].agent, "a/history");
+    f.store.remove_agent("a/history").unwrap();
+    assert_eq!(f.calls()[0].agent, "b/history");
 }
 
 #[test]

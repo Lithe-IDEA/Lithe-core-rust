@@ -533,7 +533,23 @@ impl Period<'_> {
         } else {
             &self.filter.agents
         };
+        // Gateway history depends on other agents' presence and grants. Its
+        // totals cannot be reused from an agent-only cache. Probe the session
+        // ID index once per snapshot, keeping native days on the fast path.
+        let mut sources = store
+            .connection
+            .prepare_cached(
+                "SELECT DISTINCT f.agent FROM sessions s JOIN files f ON f.id = s.file_id
+             WHERE s.session_id GLOB 'gateway:?*:?*'",
+            )
+            .map_err(db_error)?;
+        let history = sources
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
+            .map_err(db_error)?;
         for agent in agents.iter().collect::<std::collections::BTreeSet<_>>() {
+            let cacheable = !history.contains(agent);
             let mut from = self.filter.since_ms.unwrap_or(i64::MIN);
             let last = match self.filter.until_ms {
                 Some(ms) => match ms.checked_sub(1) {
@@ -556,7 +572,7 @@ impl Period<'_> {
                     && end <= self.filter.until_ms.unwrap_or(i64::MAX)
                     && end <= self.calendar.today_ms
                     && end > at;
-                visit(agent, start, end, date, complete)?;
+                visit(agent, start, end, date, complete && cacheable)?;
                 if end <= at || end == i64::MAX {
                     break;
                 }
@@ -816,7 +832,7 @@ impl Period<'_> {
                 part.until_ms = Some(end.min(filter.until_ms.unwrap_or(i64::MAX)));
             }
             let mut buckets = BTreeMap::<GroupKey, BTreeMap<CellKey, Accumulator>>::new();
-            store.for_each_call(&part, |entry| {
+            store.for_each_call_in_scope(&part, &filter.agents, |entry| {
                 if selector.keeps(&entry) {
                     let time = match series {
                         GroupBy::Hour { .. } => group_key(series, &entry),

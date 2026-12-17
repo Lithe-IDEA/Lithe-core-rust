@@ -10244,6 +10244,24 @@ changed-file index entries. Each tool row retains whole locations within a
 prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
 gap, row eviction and dropped upstream output keep their respective meanings.
 
+#### Compressed session history and gateway fallback
+
+For direct JSON Lines sources, a glob selecting `a.jsonl` also selects
+`a.jsonl.zst`. When both are selected in one source, the plain file wins.
+Raw `convert` inputs still match literally against the declared globs. Core
+keeps the actual archive path and uses decoded byte offsets for scans, ranges,
+`readBytes`, paging and exports. Archives are scanned from the beginning on
+change, with a 64 MiB decoder window and a 1 GiB decoded file limit. Invalid
+archives count as failed files. Compressed files are not eligible for trash.
+
+Gateway history uses the existing `sessionID`: `gateway:<agentID>:<originalID>`.
+The original ID may contain colons. Within the requested, readable agents,
+a native record with that agent ID (not the plugin ID) and exact original ID
+wins. Otherwise the lexicographically first gateway record key wins and keeps
+its own source and ID for reads. This choice precedes pagination, search and
+usage aggregation. Removing the winning source reveals the next copy without
+resyncing it. This is independent of provider gateway marks for pricing.
+
 #### Converted session sources
 
 `agentSessions.sync` uses the existing per-agent read grant. For a source with
