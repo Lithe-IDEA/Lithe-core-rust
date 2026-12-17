@@ -5,6 +5,8 @@
 
 use super::*;
 
+mod conversion;
+
 /// The synthetic agent declaring how its terminal continues a session.
 fn resumable_manifest() -> Value {
     let mut manifest = manifest();

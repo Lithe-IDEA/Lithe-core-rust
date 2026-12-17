@@ -916,7 +916,12 @@
           }
         },
         "format": {
+          "description": "Format consumed by scan and read, after conversion if present.",
           "const": "jsonLines"
+        },
+        "convert": {
+          "description": "Optional backend function. On each authorized sync, convert the regular input files matched by roots and include into a complete JSON Lines snapshot. No matches means an empty snapshot without a call.",
+          "$ref": "#/$defs/pluginFunctionID"
         },
         "scan": {
           "description": "Backend function that turns new lines of one file into records.",

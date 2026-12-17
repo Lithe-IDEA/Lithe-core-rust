@@ -752,7 +752,7 @@ pub enum SessionFormat {
 }
 
 /// One directory of an agent's session files.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionSourceDeclaration {
     /// The source's ID, unique within the agent.
@@ -768,12 +768,26 @@ pub struct SessionSourceDeclaration {
     pub roots: Vec<String>,
     /// Root-relative glob patterns of the files to read.
     pub include: Vec<String>,
-    /// The format of the files.
+    /// Format consumed by scan and read, after any conversion.
     pub format: SessionFormat,
+    /// Backend function returning a full snapshot of the matched raw inputs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_converter"
+    )]
+    pub convert: Option<String>,
     /// Backend function that parses new lines of one file.
     pub scan: String,
     /// Backend function that turns a byte range of one file into messages.
     pub read: String,
+}
+
+// Explicit null is not an omitted function ID.
+fn deserialize_converter<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 // A missing revision is allowed, but an explicit value must be a positive integer.
@@ -794,7 +808,7 @@ pub struct DeclarationContext<'a> {
     /// The plugin's `requiresTools`.
     pub required_tools: &'a BTreeSet<String>,
     /// Whether the plugin declares a backend, the only process that serves
-    /// launch, scan and read functions.
+    /// launch, conversion, scan and read functions.
     pub has_backend: bool,
 }
 
@@ -1074,7 +1088,15 @@ fn check_session_sources(
                 ));
             }
         }
-        for (name, function) in [("scan", &source.scan), ("read", &source.read)] {
+        for (name, function) in [("scan", &source.scan), ("read", &source.read)]
+            .into_iter()
+            .chain(
+                source
+                    .convert
+                    .as_ref()
+                    .map(|function| ("convert", function)),
+            )
+        {
             if !is_function_id(function) {
                 return Err(invalid(
                     format!("{field}.{name}"),
@@ -1770,14 +1792,18 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         }));
     }
     for source in &agent.session_sources {
-        programs.push(json!({
+        let mut program = json!({
             "kind": "agentSessions",
             "agentID": agent.id,
             "tool": agent.tool,
             "source": source.id,
             "roots": source.roots,
             "include": source.include,
-        }));
+        });
+        if let Some(convert) = &source.convert {
+            program["convert"] = json!(convert);
+        }
+        programs.push(program);
     }
     if let Some(configuration) = &agent.configuration {
         let mut program = json!({

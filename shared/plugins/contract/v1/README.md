@@ -34,7 +34,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/run/` | Run sessions and console links: `tool-reference-launch` names its runtimes by tool-definition ID and declares output link matchers; `run-start.json` holds what `run.decodeStart` returns for each case, including the rejections, and `output-link-matchers.json` the golden matches and resolutions |
 | `fixtures/vcs/` | A version control provider |
 | `fixtures/keymap-import/` | Two independent shortcut import providers sharing one packaged backend |
-| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `provider-models.json` gives separate catalog and Lithe-kept edit sequences; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
+| `fixtures/agents/` | `converted-sessions.plugin.json` and `record-convert.json`: a raw source and its conversion requests and results; `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `provider-models.json` gives separate catalog and Lithe-kept edit sequences; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
 | `fixtures/project-generators/` | Project generators: template files (`templates/`), a scaffolding command, and an archive download; `project-generator-tool-field.plugin.json` with `templates/tool-field/` picks tool installations with `tool` fields; `project-plans.json` holds golden `project.*` form evaluations, generation plans, and name checks, and a case's optional `manifest` names the fixture it runs against (`project-generator.plugin.json` by default) |
 | `fixtures/toolchains/` | Production-shape fixtures for tool definitions and a packaged toolchain provider; they require `toolDefinitions` and `toolchainProviders`, which a host advertises only when it implements them |
 | `fixtures/package-trust/` | `publisher-bundled.plugin.json` and `signature-vectors.json`: public cross-platform vectors for the package publisher signature: the RFC 8032 test key, a fixed package with non-ASCII file names, its canonical payload, RFC 8032 deterministic signature, and content digest. Both platforms must build the same canonical payload and digest and accept the recorded signature; signers that add randomness, such as CryptoKit, check the signature by verification instead of byte comparison |
@@ -1914,7 +1914,7 @@ Older hosts that do not advertise this capability reject
 | `documents.contentProvider` | the backend registers a [content provider](#content-providers); requires `backend`. Grants `documents/registerContentProvider` only, not reading or editing documents |
 | `agents.run` | `agents` is not empty (and only then); permits Core to run each agent's tool in its declared forms after the user starts a session or confirms an update. See [Agent permissions and activation](#agent-permissions-and-activation) |
 | `agents.native` | an agent declares `native` (and only then); grants `lithe/host/agents/write`, `lithe/host/agents/report` and the `lithe/host/agents/did*` notifications for the plugin's own sessions |
-| `agents.sessions.read` | an agent declares `sessionSources` (and only then); after the user consents, Core reads the declared session files and hands their lines to the backend |
+| `agents.sessions.read` | an agent declares `sessionSources` (and only then); after the user consents, Core hands the backend lines or, for `convert`, matched raw input paths |
 | `agents.usage.read` | the backend reads [usage totals](#native-sessions) with `lithe/host/agents/usage`; requires `backend`. Grants numbers and model names only, no conversation text, titles, session IDs or directories |
 | `agents.configuration` | an agent declares `configuration` (and only then); after the user consents, Core reads and changes the declared instruction file and skills directory, and the backend reads the declared configuration files and edits staged copies of them. See [Agent configuration](#agent-configuration) |
 
@@ -3851,7 +3851,8 @@ declares them; one `kind: "agentLatestVersion"` entry per agent that
 declares `latestVersion`, with `agentID`, `tool` and `function`, since the
 function reaches the network; and one
 `kind: "agentSessions"` entry per source with `agentID`, `tool`, `source`,
-`roots` and `include`; and one `kind: "agentConfiguration"` entry per agent
+`roots`, `include` and, only when declared, `convert`; and one
+`kind: "agentConfiguration"` entry per agent
 that declares `configuration`, with `agentID`, `tool`, `instructions?`,
 `skills?` (their roots), `files` (`{id, roots}`) and `editable` (whether it
 declares `edit`). The user sees every directory and file the plugin asks to
@@ -3863,7 +3864,7 @@ read or change before installing it.
 | --- | --- | --- |
 | `agents.run` | `agents` is not empty | Core may run each agent's tool in the declared forms, after the user starts a session or confirms an update |
 | `agents.native` | an agent declares `native` | `lithe/host/agents/write`, `lithe/host/agents/report` and the `lithe/host/agents/did*` notifications, only for the plugin's own sessions |
-| `agents.sessions.read` | an agent declares `sessionSources` | after the user consents, Core reads the declared session files and the backend parses them |
+| `agents.sessions.read` | an agent declares `sessionSources` | after the user consents, the backend parses session lines and may receive raw paths for `convert` |
 | `agents.usage.read` | the backend sums agent usage; needs `backend` | `lithe/host/agents/usage`: numbers and model names of the agents the user enabled, no conversation text, titles, session IDs or directories |
 | `agents.configuration` | an agent declares `configuration` | after the user consents, Core reads and changes the declared instruction file and skills directory, the backend reads the declared files and edits staged copies; every change is one the user chose |
 
@@ -4560,14 +4561,39 @@ Lithe list, search and sum them without the CLI running:
 | `parserVersion` | Optional integer from 1 to 4294967295. Increment it when the shape or meaning of scan results changes. Keep it for performance-only changes. Omission uses legacy revision 0. |
 | `roots` | 1–4 candidates. Each starts with `${userHome}` or `${env:NAME}` (`NAME` is 1–64 uppercase ASCII letters, digits and `_`, not starting with a digit) and continues with relative segments without `.`, `..`, `$`, `\` or NUL. The first candidate whose variable resolves to a nonempty value is the root. |
 | `include` | 1–16 root-relative glob patterns without `..`. Only matching regular files are read; symbolic links are not followed. |
-| `format` | `jsonLines`: one JSON value per line. |
+| `format` | `jsonLines`: one JSON value per line, after conversion if present. |
+| `convert` | Optional [plugin function](#plugin-functions) ID (dot-separated lowerCamelCase segments). Converts raw inputs to a full snapshot before `scan`. |
 | `scan` | Backend function that turns new lines of one file into records. |
 | `read` | Backend function that turns recorded ranges into titles or messages. |
 
 - Nothing is read before the user consents. The host grants
   `agents.sessions.read` only after the user enables the plugin's records,
-  and syncs only the agents the user enabled. Core reads the files; the
-  backend sees only the lines Core hands it.
+  and syncs only the agents the user enabled. Without `convert`, Core reads
+  JSON Lines directly and passes the lines to the backend as before.
+- With `convert`, `roots` and `include` select the **raw inputs**, not the
+  output files. On every authorized `agentSessions.sync`, even with unchanged
+  modification times, Core calls the function once per such source with
+  `{agentID: string, sourceID: string, paths: string[]}`. These are absolute
+  paths of all matching regular files, not directories or symbolic links.
+  No matches means an empty snapshot without a call. Open databases read-only;
+  never change, move or delete the inputs, including during cleanup or trash
+  preflight. Do not log paths, database contents or converted text.
+- Return `{files: [{name: string, content: string}]}` as a complete, bounded
+  replacement, not a delta. Give each file a unique, stable, safe single
+  filename ending in `.jsonl` (no directory components, `/`, `\` or traversal).
+  `content` is UTF-8 JSON Lines text ending in LF, not a path or base64.
+  `{files: []}` clears the snapshot. Respect Core's file-count and byte limits;
+  report conversion failures through the normal function error channel rather
+  than returning a partial or falsely empty snapshot. Use SDK cancellation
+  and diagnostics; suppress routine sync success logging.
+- Core manages a separate snapshot cache for each plugin, agent and source.
+  Unlike the record index it can contain message text. `scan` and `read` use
+  those cached files and byte ranges, never the raw databases. Missing outputs
+  are not carried forward. Only cached copies may be discarded.
+  See the [manifest](fixtures/agents/converted-sessions.plugin.json) and
+  [function examples](fixtures/agents/record-convert.json). This is an
+  extension within `agents` 0 and `backend` 0. Older Core versions reject
+  `convert` (`plugin.manifest.invalid`); ship a supporting host first.
 - The host opens the cache with `agentSessions.configure {cacheDirectory,
   userHome, environment?, pricesFile?, dataDirectory?}`. `cacheDirectory` is
   a writable platform cache directory, never in the package or the
@@ -4582,7 +4608,7 @@ Lithe list, search and sum them without the CLI running:
   A host that predates parser revisions re-scans a versioned file with its legacy parser.
   A subsequent version-aware host recognizes that legacy write and refreshes the file.
   Older hosts reject manifests containing `parserVersion`. Release a supporting host first.
-- `agentSessions.sync {pluginID, agentID}` reads files whose contents or parser revision
+- `agentSessions.sync {pluginID, agentID}` runs any conversion first, then reads JSON Lines files whose contents or parser revision
   changed since the last sync and answers the counts, `truncatedSources` and
   `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
   longer than 16 MiB is skipped. `agentSessions.forget {pluginID, agentID}`
@@ -5232,7 +5258,7 @@ business.
 `agentSessions.unknownAgent` (always `entry_not_found`, for an `agent` key
 that is malformed as for one no installed plugin declares),
 `agentSessions.outsideSources` (a read path not
-under the agent's roots), `agentSessions.discoveryFailed`,
+under the agent's direct sources or isolated converted snapshots), `agentSessions.discoveryFailed`,
 `agentSessions.backendUnavailable`, `agentSessions.scanFailed`,
 `agentSessions.invalidScan`, `agentSessions.readFailed`,
 `agentSessions.invalidRead`, `agentSessions.invalidGroup`, `agentSessions.invalidSplit`,

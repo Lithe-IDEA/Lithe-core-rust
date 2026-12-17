@@ -5765,6 +5765,7 @@
                     },
                     {
                       "id": "projects-again",
+                      "convert": "example.sessions.convert",
                       "parserVersion": 1,
                       "roots": [
                         "${userHome}/.example/sessions",

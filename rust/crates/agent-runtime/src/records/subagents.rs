@@ -192,7 +192,7 @@ fn read_titles(
     for (source, items) in by_source {
         let (threads, items): (Vec<String>, Vec<Value>) = items.into_iter().unzip();
         let Ok(answers) = call_read(
-            &*runtime.link,
+            runtime,
             agent,
             &sources[source].source,
             "titles",

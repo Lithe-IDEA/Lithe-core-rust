@@ -10244,6 +10244,38 @@ changed-file index entries. Each tool row retains whole locations within a
 prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
 gap, row eviction and dropped upstream output keep their respective meanings.
 
+#### Converted session sources
+
+`agentSessions.sync` uses the existing per-agent read grant. For a source with
+`convert`, `roots` and `include` select raw regular files, never JSON Lines
+outputs. Core invokes the declared function once per authorized nonempty
+listing, independent of modification times (including databases with sidecar
+journals), with `{agentID, sourceID, paths}`. Paths are sorted absolute UTF-8
+strings. No matches or an unresolved root is an empty snapshot without a call.
+The result is exactly `{files: [{name, content}]}`. Each unique (case-insensitive)
+name is a portable non-hidden single `.jsonl` component. Each content string
+contains one JSON value per line and ends in LF. `{files: []}` clears the source.
+
+Per source: at most 1,024 inputs, 1 MiB serialized parameters, a 60 second
+conversion timeout, 4,096 outputs, 128 UTF-8 bytes per name, 8 MiB per file,
+16 MiB of unescaped content and 32 MiB serialized result. Only Core's internal
+converter calls have the larger result budget; ordinary function results stay
+at 1 MiB. Discovery refuses partial listings (100,000 entries, depth 16).
+`agentSessions.discoveryFailed`, `agentSessions.convertFailed`,
+`agentSessions.invalidConversion`, `agentSessions.conversionLimit`,
+`agentSessions.conversionTimeout`, `agentSessions.conversionCacheFailed` and
+`agentSessions.conversionBusy` are
+stable failure details. A failed conversion or derived scan never publishes a
+partial or empty replacement. The existing sync log records counts or a stable
+failure category, not paths or contents.
+
+The private cache holds immutable, content-addressed copies isolated by
+plugin, agent and source. Unlike the SQLite index these files may contain
+message text. `scan`, `read`, pages and exports use only indexed copies.
+`agentSessions.files` returns `{files: [], trashable: false}` for a converted
+session without visiting the raw root. Forget drops this agent's index and
+copies, never its inputs. A revoked grant prevents sync and reads.
+
 #### Recorded session pages
 
 `agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a

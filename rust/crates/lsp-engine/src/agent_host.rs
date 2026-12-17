@@ -263,10 +263,50 @@ pub fn call_agent_function(
     context: Option<Value>,
     timeout: Duration,
 ) -> Result<Value, AgentCallFailure> {
-    let operation_id = format!(
-        "{AGENT_OPERATION_PREFIX}{}",
-        NEXT_CALL.fetch_add(1, Ordering::Relaxed)
-    );
+    invoke(
+        session_id,
+        plugin_id,
+        function_id,
+        params,
+        context,
+        timeout,
+        AGENT_OPERATION_PREFIX,
+    )
+}
+
+// Only the engine chooses this reserved operation prefix, never a function ID,
+// plugin-supplied parameter or host request.
+pub(crate) const CONVERSION_PREFIX: &str = "agent-call:convert:";
+
+/// Invokes one authorized converter. Its snapshot stays inside Core.
+pub fn convert_sessions(
+    session_id: &str,
+    plugin_id: &str,
+    function_id: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, AgentCallFailure> {
+    invoke(
+        session_id,
+        plugin_id,
+        function_id,
+        params,
+        None,
+        timeout,
+        CONVERSION_PREFIX,
+    )
+}
+
+fn invoke(
+    session_id: &str,
+    plugin_id: &str,
+    function_id: &str,
+    params: Value,
+    context: Option<Value>,
+    timeout: Duration,
+    prefix: &str,
+) -> Result<Value, AgentCallFailure> {
+    let operation_id = format!("{prefix}{}", NEXT_CALL.fetch_add(1, Ordering::Relaxed));
     let (sender, receiver) = mpsc::channel();
     lock_waiters().insert(operation_id.clone(), sender);
     let request = PluginFunctionRequest {
@@ -333,7 +373,7 @@ pub(crate) fn finish_call(
             plugin_error_code: error.plugin_error_code,
         }),
         None => Ok(result
-            .and_then(|wrapped| wrapped.get("value").cloned())
+            .and_then(|mut wrapped| wrapped.get_mut("value").map(Value::take))
             .unwrap_or(Value::Null)),
     };
     if let Some(waiter) = lock_waiters().remove(operation_id) {

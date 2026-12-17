@@ -39,6 +39,8 @@ use crate::text;
 pub const SCHEMA_VERSION: u32 = 7;
 
 mod preflight;
+mod snapshots;
+pub use snapshots::snapshot_digest;
 
 /// Longest identifier, in bytes: agent, session, call, thread and request IDs.
 pub const MAX_ID_BYTES: usize = 256;
@@ -278,6 +280,7 @@ CREATE VIRTUAL TABLE span_terms USING fts5 (
 /// The local cache of session records.
 pub struct SessionStore {
     pub(crate) connection: Connection,
+    snapshot_root: PathBuf,
     pub(crate) limits: ChunkLimits,
     /// Providers the user marked as gateways; see [`Self::set_gateways`].
     pub(crate) gateways: BTreeSet<String>,
@@ -757,6 +760,7 @@ impl SessionStore {
         };
         Ok(Self {
             connection,
+            snapshot_root: cache_dir.join(crate::SNAPSHOT_DIRECTORY),
             limits: ChunkLimits::default(),
             gateways: BTreeSet::new(),
         })
@@ -1223,6 +1227,15 @@ impl SessionStore {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "The byte range is outside what the cache has read of the file",
+            ));
+        }
+        if Path::new(path).starts_with(&self.snapshot_root) {
+            let bytes = snapshots::contents(Path::new(path))?;
+            if bytes.len() as u64 != known.cursor.offset {
+                return Ok(None);
+            }
+            return Ok(Some(
+                bytes[range.start as usize..range.end as usize].to_vec(),
             ));
         }
         let mut file = match File::open(path) {

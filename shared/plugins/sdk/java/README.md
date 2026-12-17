@@ -665,6 +665,31 @@ in the [contract](../../contract/v1/README.md#native-sessions).
   `{sinceMs, untilMs, summaries, speeds, rateLimits}`: numbers and model names only,
   never conversation text, titles, session IDs or directories.
 
+### Session source conversion
+
+Register the optional [`sessionSources[].convert`](../../contract/v1/README.md#session-records)
+as an ordinary function. No SDK upgrade or new host method is needed. Core calls
+it once per authorized sync with all matching absolute file paths, even when
+mtimes are unchanged. No matches skip the call and clear the snapshot.
+
+```java
+backend.function("example.sessions.convert", (params, context) -> {
+    context.suppressSuccessDiagnostics();
+    String agent = Json.string(params, "agentID");
+    String source = Json.string(params, "sourceID");
+    List<?> paths = (List<?>) params.get("paths");
+    List<Map<String, String>> files = snapshotReadOnly(agent, source, paths, context);
+    return Collections.singletonMap("files", files);
+});
+```
+
+Your `snapshotReadOnly` reads only the supplied inputs, honors cancellation and
+returns the complete bounded list of [files](../../contract/v1/fixtures/agents/record-convert.json):
+unique safe single-component `.jsonl` names and UTF-8 content ending in LF.
+Return an empty list only for an empty snapshot. Propagate failures without
+logging paths or contents. Core owns the isolated cache for `scan` and `read`;
+never modify or delete the originals.
+
 ### Agent configuration functions
 
 An agent that declares

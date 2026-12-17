@@ -161,7 +161,12 @@ impl RuntimeSession {
                         .as_ref()
                         .and_then(|pending| pending.operation_id.as_ref())
                     {
-                        let (result, error) = match lithe_plugin_rpc::invocation_outcome(&value) {
+                        let outcome = if operation_id.starts_with(agent_host::CONVERSION_PREFIX) {
+                            lithe_plugin_rpc::conversion_outcome(&value)
+                        } else {
+                            lithe_plugin_rpc::invocation_outcome(&value)
+                        };
+                        let (result, error) = match outcome {
                             Ok(result) => (Some(result), None),
                             Err(failure) => (None, Some(function_runtime_error(self, failure))),
                         };

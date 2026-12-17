@@ -63,6 +63,28 @@ fn patterns_match_paths_below_the_root() {
 }
 
 #[test]
+fn raw_discovery_never_returns_a_truncated_snapshot_or_private_cache() {
+    let dir = tree();
+    let root = dir.path().canonicalize().unwrap();
+    let input = source(&root, &["**/*.jsonl"]);
+    let cache = root.join("sub/deep");
+    let paths = crate::discover_inputs(&input, &cache, 2).unwrap();
+    assert_eq!(paths, [root.join("a.jsonl"), root.join("sub/c.jsonl")]);
+    let err = crate::discover_inputs(&input, &cache, 1).unwrap_err();
+    assert_eq!(
+        err.details.as_deref(),
+        Some("agentSessions.conversionLimit")
+    );
+    let link = root.join("linked.jsonl");
+    fs::hard_link(&paths[0], &link).unwrap();
+    let err = crate::discover_inputs(&input, &cache, 3).unwrap_err();
+    assert_eq!(
+        err.details.as_deref(),
+        Some("agentSessions.discoveryFailed")
+    );
+}
+
+#[test]
 fn a_missing_root_lists_nothing() {
     let dir = TempDir::new("discover-missing");
     let discovery =

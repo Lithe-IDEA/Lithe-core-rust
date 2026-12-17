@@ -1,0 +1,21 @@
+{
+  "functionID": "example.sessions.convert",
+  "params": {
+    "agentID": "example",
+    "sourceID": "history",
+    "paths": ["/home/test/.example/history/a.db", "/home/test/.example/history/b.db"]
+  },
+  "result": {
+    "files": [
+      {"name": "a.jsonl", "content": "{\"session\":\"a\",\"text\":\"你好\"}\n"},
+      {"name": "b.jsonl", "content": "{\"session\":\"b\"}\n{\"session\":\"b\",\"text\":\"done\"}\n"}
+    ]
+  },
+  "emptyResult": {"files": []},
+  "invalidResults": [
+    {"files": [{"name": "../a.jsonl", "content": "{}\n"}]},
+    {"files": [{"name": "dir\\a.jsonl", "content": "{}\n"}]},
+    {"files": [{"name": "a.db", "content": "{}\n"}]},
+    {"files": [{"name": "a.jsonl", "content": "{}"}]}
+  ]
+}

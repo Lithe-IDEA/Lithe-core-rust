@@ -7,6 +7,29 @@ import test from 'node:test';
 import { createBackend, HostError } from '../src/index.mjs';
 import { gate, TestHost, withTimeout } from './harness.mjs';
 
+test('session conversion carries absolute paths and complete UTF-8 snapshots over ordinary functions', async (t) => {
+  const load = (name) => JSON.parse(readFileSync(new URL(`../../../contract/v1/fixtures/agents/${name}`, import.meta.url), 'utf8'));
+  const { functionID, params, result, emptyResult } = load('record-convert.json');
+  const [agent] = load('converted-sessions.plugin.json').agents;
+  const [source] = agent.sessionSources;
+  assert.equal(source.convert, functionID);
+  assert.equal(params.agentID, agent.id);
+  assert.equal(params.sourceID, source.id);
+  const calls = [];
+  const backend = createBackend().function(source.convert, (input) => {
+    calls.push(input);
+    return calls.length === 1 ? result : emptyResult;
+  });
+  const host = new TestHost(backend);
+  t.after(() => host.close());
+  await host.initialize();
+  for (const [operationID, expected] of [['first', result], ['second', emptyResult]]) {
+    const response = await host.request('lithe/function/invoke', { functionID, operationID, params });
+    assert.deepEqual(response.result, expected);
+  }
+  assert.deepEqual(calls, [params, params]);
+});
+
 const fixture = JSON.parse(
   readFileSync(new URL('../../../contract/v1/fixtures/agents/native-session.json', import.meta.url), 'utf8'),
 );
