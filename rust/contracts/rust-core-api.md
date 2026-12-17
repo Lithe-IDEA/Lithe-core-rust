@@ -613,7 +613,7 @@ or removing a command fails until the table changes in the same commit.
 | `keymap.planImportSources` | Plan the selected provider's declared shortcut source inputs |
 | `keymap.planImportBindings` | Plan conflicts and default-key displacement for a shortcut import |
 | `debug.startOrContinue` | Decide whether a combined debug shortcut starts, continues or does nothing |
-| `toolchains.registry` | Revalidate complete enabled plugin manifests, `{plugins:[{manifest}]}`, into a deterministic tool-definition/provider registry; the host supplies no origin evidence. A short tool ID defined by several enabled plugins belongs to none of them: none of those definitions is registered, the rest register as usual, and `conflicts: [{tool, pluginIDs}]` (sorted by tool, `pluginIDs` sorted) reports each contested tool. A repeated plugin ID rejects the batch. No native host capability claim |
+| `toolchains.registry` | Revalidate complete enabled plugin manifests, `{plugins:[{manifest}]}`, into a deterministic tool-definition/provider registry; the host supplies no origin evidence. A short tool ID defined by several enabled plugins belongs to none of them: none of those definitions is registered, the rest register as usual, and `conflicts: [{tool, pluginIDs}]` (sorted by tool, `pluginIDs` sorted) reports each contested tool. The registry also returns `identities`, in request order, with `{ id, displayName, version, hasManagedRuntimes }` from these same validated manifests. A repeated plugin ID rejects the batch. No native host capability claim |
 | `toolchains.decodeReply` | Validate an inert toolchain query/reply pair against bound provider identity, generation, declared tools and host-native filesystem evidence; no transport or native I/O |
 | `toolchains.failureReply` | Build the JSON-RPC error reply for a query that missed its deadline or found no backend, so the host passes it to `toolchains.decodeReply` like a provider's own error; cancellation has none |
 | `toolchains.resolvePins` | Validate a captured local document and find the nearest ancestor directory pin, retaining dormant and legacy entries without probing or writing |
@@ -6126,7 +6126,17 @@ affects the other plugins. Empty lists and absent optional values are left out.
 
 `plugins[i]` answers request entry `i` in request order:
 `{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
-vcsProviders?, outputLinkMatchers?, functions? }`.
+vcsProviders?, outputLinkMatchers?, functions?, identity?, hasBackend?,
+activationEvents?, languageServers?, requiresTools?, toolchainProviderIDs?,
+hasManagedRuntimes?, agentTools? }`.
+
+- Only validated manifests have `identity: { id, displayName, version }`. The
+  installed `pluginID` is still the host's key, even for rejected entries.
+  `hasBackend` and `hasManagedRuntimes` are true only for present, non-null
+  declarations. `activationEvents`, `requiresTools` and `toolchainProviderIDs`
+  list the validated events, tool names and provider IDs. `languageServers[]`
+  is `{ languageID, backendLaunch }` in server order; only a backend launch
+  needs host resolution. `agentTools` maps each declared agent ID to its tool.
 
 - `languages[]` is `{ id, fileExtensions?, fileNames?, configuration?, grammar:
   { path, maxBytes, required }, requiresFirstLineMatch? }`. `grammar` is the
@@ -6140,7 +6150,12 @@ vcsProviders?, outputLinkMatchers?, functions? }`.
   language server and the language it serves, in server order, with project
   file names appended to `fileNames`: the `languageSources` of `workspace.search`.
 - `buildSystems[]` is `{ id, displayName, outermost?, provider?, tasks?, runs?,
-  entrypointRuns?, test?, dependencies? }`. A task is `{ id, displayName,
+  entrypointRuns?, test?, dependencies?, markers, options?, packagedProvider? }`.
+  `markers` lists the validated detection markers; `packagedProvider` is true
+  only for a provider with its own packaged launch. `options[]` is
+  `{ id, displayName, description?, kind, choices?, toolbarIcon? }` in declaration
+  order. Choices are `{ value, title }` (title defaults to value); only a boolean
+  toolbar option with a package icon receives `toolbarIcon`. A task is `{ id, displayName,
   description?, group, category?, scopes?, targetTags?, requiresUserArguments?,
   fromModel?, source? }`, with `source` left out for a command task. Only provider
   runs are listed: an `entrypoints` run is in `entrypointRuns` with `execution:

@@ -42,3 +42,47 @@ fn more_plugins_than_the_limit_are_refused() {
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"]["code"], "invalid_request");
 }
+
+#[test]
+fn runtime_dispatch_and_registry_identities_use_only_validated_manifests() {
+    let load = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let server = load(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../../shared/plugins/contract/v1/fixtures/languages/language-server-backend-launch.plugin.json")));
+    let provider = load(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../shared/plugins/contract/v1/fixtures/toolchains/toolchain-provider.plugin.json"
+    )));
+    let managed = load(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../shared/plugins/contract/v1/fixtures/toolchains/tool-downloads.plugin.json"
+    )));
+    let mut rejected = server.clone();
+    rejected["unexpected"] = json!(true);
+    let plugins: Vec<_> = [&server, &provider, &managed, &rejected]
+        .iter()
+        .map(|manifest| json!({"pluginID": manifest["id"], "manifest": manifest}))
+        .collect();
+    let answer = contributions(&json!({"plugins":plugins}));
+    let catalog = &answer["data"]["plugins"];
+    assert_eq!(catalog[0]["hasBackend"], true, "{answer}");
+    assert_eq!(catalog[0]["activationEvents"], json!(["onLanguage:scala"]));
+    assert_eq!(
+        catalog[0]["languageServers"],
+        json!([{"languageID":"scala","backendLaunch":true}])
+    );
+    assert_eq!(catalog[1]["toolchainProviderIDs"], json!(["mise"]));
+    assert_eq!(catalog[2]["hasManagedRuntimes"], true);
+    assert_eq!(catalog[2]["requiresTools"], managed["requiresTools"]);
+    assert_eq!(catalog[3], json!({"pluginID":server["id"]}));
+    assert_eq!(answer["data"]["rejected"][0]["index"], 3);
+
+    let request = json!({"command":"toolchains.registry","payload":{"plugins":[{"manifest":managed},{"manifest":provider}]}});
+    let result = load(&crate::execute_json(&request.to_string()));
+    let identities = &result["data"]["registry"]["identities"];
+    assert_eq!(identities[0]["id"], managed["id"], "{result}");
+    assert_eq!(identities[0]["hasManagedRuntimes"], true);
+    assert_eq!(identities[1]["id"], provider["id"]);
+    assert_eq!(identities[1]["displayName"], provider["displayName"]);
+    assert_eq!(identities[1]["version"], provider["version"]);
+    assert_eq!(identities[1]["hasManagedRuntimes"], false);
+}

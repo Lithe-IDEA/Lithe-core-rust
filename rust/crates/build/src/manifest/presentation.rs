@@ -24,6 +24,11 @@ struct SystemView<'a> {
     provider: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tasks: Vec<TaskView<'a>>,
+    markers: &'a [String],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    packaged_provider: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    options: Vec<Value>,
     /// Provider runs derived from targets, offered per matching target.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     runs: Vec<RunView<'a>>,
@@ -107,6 +112,40 @@ struct DependenciesView<'a> {
     source: &'static str,
 }
 
+/// The option editor needs labels and static choices, not command templates.
+/// Only a package icon can be read by the toolbar's asset loader.
+fn option_view(option: &OptionDeclaration) -> Value {
+    let mut view = json!({
+        "id": option.id, "displayName": option.display_name, "kind": option.kind,
+    });
+    if let Some(description) = &option.description {
+        view["description"] = json!(description);
+    }
+    if !option.choices.is_empty() {
+        view["choices"] = Value::Array(
+            option
+                .choices
+                .iter()
+                .map(|choice| {
+                    json!({
+                        "value": choice.value,
+                        "title": choice.title.as_ref().unwrap_or(&choice.value),
+                    })
+                })
+                .collect(),
+        );
+    }
+    if let (Some(OptionPresentation::Toolbar), OptionKind::Boolean, Some(icon)) =
+        (option.presentation, option.kind, &option.icon)
+    {
+        let icon = json!(icon);
+        if icon.get("path").is_some() {
+            view["toolbarIcon"] = icon;
+        }
+    }
+    view
+}
+
 impl BuildSystemDeclaration {
     /// Name shown for the build system.
     pub fn display_name(&self) -> &str {
@@ -177,6 +216,10 @@ impl BuildSystemDeclaration {
             display_name: &self.display_name,
             outermost: self.detection.nesting == Nesting::Outermost,
             provider: self.provider.is_some(),
+            packaged_provider: matches!(&self.provider, Some(ProviderDeclaration::Process(own))
+                if matches!(own.process.launch, lithe_plugin_model::process::LanguageServerLaunch::Packaged { .. })),
+            markers: &self.detection.markers,
+            options: self.options.iter().map(option_view).collect(),
             tasks: self
                 .tasks
                 .iter()
