@@ -63,6 +63,25 @@ fn patterns_match_paths_below_the_root() {
 }
 
 #[test]
+fn direct_jsonl_globs_also_find_compressed_logs_but_not_raw_conversion_inputs() {
+    let dir = tree();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["sub/log.jsonl.zst", "sub/log.txt.zst", "sub/c.jsonl.zst"] {
+        fs::write(root.join(name), b"data").unwrap();
+    }
+    assert_eq!(
+        listed(&dir, &["sub/*.jsonl"]),
+        ["sub/c.jsonl", "sub/log.jsonl.zst"]
+    );
+    assert_eq!(listed(&dir, &["sub/log.jsonl.zst"]), ["sub/log.jsonl.zst"]);
+    let input = source(&root, &["sub/*.jsonl"]);
+    assert_eq!(
+        crate::discover_inputs(&input, &root.join("cache"), 10).unwrap(),
+        [root.join("sub/c.jsonl")]
+    );
+}
+
+#[test]
 fn raw_discovery_never_returns_a_truncated_snapshot_or_private_cache() {
     let dir = tree();
     let root = dir.path().canonicalize().unwrap();

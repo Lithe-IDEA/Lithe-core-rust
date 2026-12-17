@@ -38,6 +38,7 @@ use crate::text;
 /// their source file for user-requested trash checks.
 pub const SCHEMA_VERSION: u32 = 7;
 
+mod compressed;
 mod preflight;
 mod snapshots;
 pub use snapshots::snapshot_digest;
@@ -616,6 +617,28 @@ pub struct SessionFile {
     exclusive_and_complete: bool,
 }
 
+/// Keep gateway fallback rows in the index so they reappear when a native
+/// source disappears. Match only within the permitted agent set, before any
+/// pagination, text, directory, session or time filter. The suffix after the
+/// second colon is opaque, including any additional colons. Both probes use
+/// sessions_by_id. A second gateway with the same key loses by record key.
+macro_rules! visible_history {
+    ($id:literal, $agents:literal) => {
+        concat!(
+            "( ", $id, " NOT GLOB 'gateway:?*:?*' OR NOT EXISTS (
+                SELECT 1 FROM sessions n JOIN files origin ON origin.id = n.file_id
+                WHERE n.session_id = substr(", $id, ", 9 + instr(substr(", $id, ", 9), ':'))
+                  AND ", $id, " = 'gateway:' || substr(origin.agent, instr(origin.agent, '/') + 1) || ':' || n.session_id
+                  AND (json_array_length(", $agents, ") = 0 OR origin.agent IN (SELECT value FROM json_each(", $agents, ")))
+            ) AND NOT EXISTS (
+                SELECT 1 FROM sessions peer JOIN files other ON other.id = peer.file_id
+                WHERE peer.session_id = ", $id, " AND other.agent < f.agent
+                  AND (json_array_length(", $agents, ") = 0 OR other.agent IN (SELECT value FROM json_each(", $agents, ")))
+            ))"
+        )
+    };
+}
+
 /// The sessions a [`SessionFilter`] selects, before its order and page, one
 /// row per session: the copy the other fields come from. Parameters: `?1`
 /// agents, `?2` cwd, `?3` active since, `?4` session ID, `?5` the
@@ -623,7 +646,8 @@ pub struct SessionFile {
 /// `?8` session IDs.
 macro_rules! selected_sessions {
     () => {
-        "WITH ranked AS (
+        concat!(
+            "WITH ranked AS (
             SELECT f.agent, f.path, f.cursor_offset, f.generation, s.*,
                    ROW_NUMBER() OVER (
                        PARTITION BY f.agent, s.session_id
@@ -635,6 +659,9 @@ macro_rules! selected_sessions {
             FROM sessions s JOIN files f ON f.id = s.file_id
             WHERE (json_array_length(?1) = 0
                    OR f.agent IN (SELECT value FROM json_each(?1)))
+              AND ",
+            visible_history!("s.session_id", "?1"),
+            "
               AND (?4 IS NULL OR s.session_id = ?4)
               AND (json_array_length(?8) = 0
                    OR s.session_id IN (SELECT value FROM json_each(?8)))
@@ -654,6 +681,7 @@ macro_rules! selected_sessions {
                    OR (agent || char(31) || session_id IN (SELECT value FROM json_each(?6)))
                       = (?7 = 2))
         )"
+        )
     };
 }
 
@@ -857,9 +885,20 @@ impl SessionStore {
     pub fn for_each_call(
         &self,
         filter: &CallFilter,
+        visit: impl FnMut(CallEntry) -> Result<(), CoreError>,
+    ) -> Result<u64, CoreError> {
+        self.for_each_call_in_scope(filter, &filter.agents, visit)
+    }
+
+    /// Daily overviews read one agent at a time but resolve duplicates across
+    /// the full set of sources selected by the original request.
+    pub(crate) fn for_each_call_in_scope(
+        &self,
+        filter: &CallFilter,
+        scope: &[String],
         mut visit: impl FnMut(CallEntry) -> Result<(), CoreError>,
     ) -> Result<u64, CoreError> {
-        const SQL: &str = "
+        const SQL: &str = concat!("
             SELECT w.agent, f.path, f.cursor_offset, f.generation,
                    COALESCE(
                        (SELECT s.cwd FROM sessions s
@@ -883,7 +922,8 @@ impl SessionStore {
               AND (json_array_length(?5) = 0 OR r.session_id IN (SELECT value FROM json_each(?5)))
               AND w.started_at_ms >= COALESCE(?3, -9223372036854775808)
               AND w.started_at_ms <= COALESCE(?4, 9223372036854775807) AND (?4 IS NULL OR w.started_at_ms < ?4)
-            ORDER BY w.started_at_ms, w.agent, w.call_key";
+              AND ", visible_history!("r.session_id", "?6"), "
+            ORDER BY w.started_at_ms, w.agent, w.call_key");
         let mut statement = self
             .connection
             .prepare_cached(SQL)
@@ -894,7 +934,8 @@ impl SessionStore {
                 filter.session_id,
                 filter.since_ms,
                 filter.until_ms,
-                session_ids_json(&filter.session_ids)?
+                session_ids_json(&filter.session_ids)?,
+                agents_json(scope)?
             ])
             .map_err(|error| sql_error("Could not query agent calls", error))?;
         let mut visited = 0;
@@ -923,7 +964,8 @@ impl SessionStore {
         filter: &CallFilter,
         mut visit: impl FnMut(i64),
     ) -> Result<u64, CoreError> {
-        const SQL: &str = "
+        const SQL: &str = concat!(
+            "
             WITH chosen AS (
                 SELECT s.file_id, s.session_id,
                        ROW_NUMBER() OVER (
@@ -933,6 +975,9 @@ impl SessionStore {
                 FROM sessions s JOIN files f ON f.id = s.file_id
                 WHERE (json_array_length(?1) = 0
                        OR f.agent IN (SELECT value FROM json_each(?1)))
+                  AND ",
+            visible_history!("s.session_id", "?1"),
+            "
                   AND (?2 IS NULL OR s.session_id = ?2)
                   AND (json_array_length(?5) = 0
                        OR s.session_id IN (SELECT value FROM json_each(?5)))
@@ -943,7 +988,8 @@ impl SessionStore {
             WHERE c.copy_rank = 1
               AND sp.at_ms IS NOT NULL
               AND sp.at_ms >= COALESCE(?3, -9223372036854775808)
-              AND (?4 IS NULL OR sp.at_ms < ?4)";
+              AND (?4 IS NULL OR sp.at_ms < ?4)"
+        );
         let failed = |error| sql_error("Could not count agent messages", error);
         let mut statement = self.connection.prepare_cached(SQL).map_err(failed)?;
         let mut rows = statement
@@ -1152,7 +1198,8 @@ impl SessionStore {
     /// Finds the spans that contain every term of `query.text`, newest first.
     /// A query without letters or digits finds nothing.
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, CoreError> {
-        const SQL: &str = "
+        const SQL: &str = concat!(
+            "
             SELECT f.agent, f.path, s.session_id, s.at_ms, s.range_start, s.range_end,
                    f.cursor_offset, f.generation
             FROM span_terms
@@ -1164,8 +1211,12 @@ impl SessionStore {
               AND (?3 IS NULL OR s.session_id = ?3)
               AND (?6 = 0 OR (f.agent || char(31) || s.session_id IN
                    (SELECT value FROM json_each(?5))) = (?6 = 2))
+              AND ",
+            visible_history!("s.session_id", "?2"),
+            "
             ORDER BY s.at_ms DESC NULLS LAST, f.path, s.range_start
-            LIMIT ?4";
+            LIMIT ?4"
+        );
         let Some(expression) = text::match_expression(&query.text) else {
             return Ok(Vec::new());
         };
@@ -1243,6 +1294,9 @@ impl SessionStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error("Could not open an agent session file", error)),
         };
+        if crate::discover::is_compressed(Path::new(path)) {
+            return compressed::read_range(file, &known.cursor, range);
+        }
         let size = file.metadata().map_err(ingest::read_failed)?.len();
         if size < known.cursor.offset
             || ingest::fingerprint(&mut file, known.cursor.offset).map_err(ingest::read_failed)?
@@ -1305,7 +1359,20 @@ impl SessionStore {
             .as_ref()
             .filter(|known| known.parser_version == parser_version)
             .map(|known| &known.cursor);
-        let plan = ingest::plan(&mut file, stamp, cursor).map_err(ingest::read_failed)?;
+        let compressed = crate::discover::is_compressed(path);
+        let mut logical_size = stamp.size;
+        let plan = if compressed {
+            if cursor.is_some_and(|cursor| cursor.stamp == Some(stamp))
+                && stamp.modified_ms != ingest::UNKNOWN_MODIFIED_MS
+            {
+                Plan::Unchanged
+            } else {
+                logical_size = compressed::decoded_size(&mut file)?;
+                Plan::FromStart
+            }
+        } else {
+            ingest::plan(&mut file, stamp, cursor).map_err(ingest::read_failed)?
+        };
         let (file_id, generation, start, mut state, mut committed_stamp) = match (plan, known) {
             (Plan::Unchanged, _) => {
                 report.files_unchanged += 1;
@@ -1331,17 +1398,30 @@ impl SessionStore {
         };
         report.files_read += 1;
 
-        let mut reader = File::open(path).map_err(ingest::read_failed)?;
-        let identity = preflight::identity(&reader);
-        reader
-            .seek(SeekFrom::Start(start))
-            .map_err(ingest::read_failed)?;
+        // A compressed archive never authorizes trash: physical bytes cannot
+        // be proven equal to the chunks handed to the plugin.
+        let (reader, identity, physical_fingerprint): (Box<dyn Read>, _, _) = if compressed {
+            let fingerprint =
+                ingest::fingerprint(&mut file, stamp.size).map_err(ingest::read_failed)?;
+            file.rewind().map_err(ingest::read_failed)?;
+            let reader = compressed::decoder(file.try_clone().map_err(ingest::read_failed)?)?;
+            (Box::new(reader), None, Some(fingerprint))
+        } else {
+            let mut reader = File::open(path).map_err(ingest::read_failed)?;
+            let identity = preflight::identity(&reader);
+            reader
+                .seek(SeekFrom::Start(start))
+                .map_err(ingest::read_failed)?;
+            (Box::new(reader), identity, None)
+        };
         let mut reader = BufReader::with_capacity(READ_BUFFER_BYTES, reader);
-        // Read up to the size the stamp records, so a file that grows during
-        // the pass is read on from there next time.
-        let limit = stamp.size - start;
+        let limit = logical_size - start;
         let limits = self.limits;
         let connection = &mut self.connection;
+        let mut fingerprint_at = |end| match &physical_fingerprint {
+            Some(digest) => Ok(digest.clone()),
+            None => ingest::fingerprint(&mut file, end).map_err(ingest::read_failed),
+        };
         let mut committed_offset = start;
         let progress = ingest::read_lines(&mut reader, start, limit, limits, |offset, bytes| {
             cancellation::check().map_err(SyncFailure::Abort)?;
@@ -1353,7 +1433,7 @@ impl SessionStore {
             })?;
             let end = offset + bytes.len() as u64;
             let output = validate(output, offset, end)?;
-            let fingerprint = ingest::fingerprint(&mut file, end).map_err(ingest::read_failed)?;
+            let fingerprint = fingerprint_at(end)?;
             let digest =
                 identity.map(|id| preflight::digest(id, agent, path_text, generation, bytes));
             let state_json = state_json(output.state.as_ref())?;
@@ -1395,8 +1475,7 @@ impl SessionStore {
         // The stamp is stored only when the pass reached the size it records;
         // otherwise the file shrank meanwhile and the next sync checks it.
         let finished = (progress.bytes_read == limit).then_some(stamp);
-        let fingerprint =
-            ingest::fingerprint(&mut file, progress.end).map_err(ingest::read_failed)?;
+        let fingerprint = fingerprint_at(progress.end)?;
         let state_json = state_json(state.as_ref())?;
         let transaction = self.transaction().map_err(SyncFailure::Abort)?;
         check_checkpoint(

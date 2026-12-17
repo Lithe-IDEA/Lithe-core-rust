@@ -77,7 +77,13 @@ pub fn discover_outside(
             discovery.unreadable_entries += 1;
             continue;
         };
-        if !patterns.is_match(&relative) {
+        // Only direct JSON Lines sources get transparent decompression. Raw
+        // converter inputs must still match exactly what the plugin declared.
+        let matches_plain = is_compressed(entry.path())
+            && relative
+                .strip_suffix(".zst")
+                .is_some_and(|plain| patterns.is_match(plain));
+        if !matches_plain && !patterns.is_match(&relative) {
             continue;
         }
         if discovery.files.len() == MAX_FILES_PER_SOURCE {
@@ -87,7 +93,21 @@ pub fn discover_outside(
         discovery.files.push(entry.into_path());
     }
     discovery.files.sort();
+    // During compression both names may coexist. Prefer the live file only
+    // if it was actually selected, never by following a sibling symlink.
+    let mut files = Vec::with_capacity(discovery.files.len());
+    for path in discovery.files {
+        if !is_compressed(&path) || files.binary_search(&path.with_extension("")).is_err() {
+            files.push(path);
+        }
+    }
+    discovery.files = files;
     Ok(discovery)
+}
+
+pub(crate) fn is_compressed(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|name| name.ends_with(".jsonl.zst"))
 }
 
 impl SessionSource {
