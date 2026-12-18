@@ -86,7 +86,10 @@ fn extract_with_checkpoint(
         let mut entry = zip
             .by_index(index)
             .map_err(|error| rejected(format!("Entry {index} cannot be read: {error}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|error| rejected(format!("Entry {index} cannot be read: {error}")))?
+            .into_owned();
         let relative = relative_entry(&entry)?;
         let mode = entry.unix_mode();
         if mode.is_some_and(|mode| mode & FILE_TYPE_MASK == SYMLINK_TYPE) {
@@ -139,11 +142,20 @@ fn extract_with_checkpoint(
     Ok(files)
 }
 
-fn relative_entry(entry: &zip::read::ZipFile<'_>) -> Validation<PathBuf> {
-    let name = entry.name();
+fn relative_entry<R: Read + ?Sized>(entry: &zip::read::ZipFile<'_, R>) -> Validation<PathBuf> {
+    let name = entry
+        .name()
+        .map_err(|error| {
+            PluginRejection::at(
+                ARCHIVE_INVALID,
+                "archive",
+                format!("The archive entry name cannot be read: {error}"),
+            )
+        })?
+        .into_owned();
     // Reject traversal before ZipArchive normalizes it. Backslashes are path
     // separators on Windows, so they cannot be literal names on another host.
-    let path = name.strip_suffix('/').unwrap_or(name);
+    let path = name.strip_suffix('/').unwrap_or(&name);
     if name.contains('\\') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
         return Err(PluginRejection::at(
             ARCHIVE_INVALID,
@@ -183,6 +195,13 @@ fn validate_entries(
                 format!("Entry {index}: {error}"),
             )
         })?;
+        let name = entry.name().map_err(|error| {
+            PluginRejection::at(
+                ARCHIVE_INVALID,
+                "archive",
+                format!("Entry {index}: {error}"),
+            )
+        })?;
         let relative = relative_entry(&entry)?;
         if entry
             .unix_mode()
@@ -191,7 +210,7 @@ fn validate_entries(
             return Err(PluginRejection::at(
                 ARCHIVE_INVALID,
                 "archive",
-                format!("{} is a symbolic link.", entry.name()),
+                format!("{name} is a symbolic link."),
             )
             .into());
         }

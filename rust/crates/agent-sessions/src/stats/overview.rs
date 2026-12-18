@@ -222,13 +222,7 @@ impl Samples {
             Self::Stored(id) => {
                 let blob = store
                     .connection
-                    .blob_open(
-                        rusqlite::DatabaseName::Main,
-                        "usage_days",
-                        "samples",
-                        *id,
-                        true,
-                    )
+                    .blob_open(rusqlite::MAIN_DB, "usage_days", "samples", *id, true)
                     .map_err(db_error)?;
                 let mut bytes = vec![0; size];
                 blob.read_at_exact(&mut bytes, block.offset)

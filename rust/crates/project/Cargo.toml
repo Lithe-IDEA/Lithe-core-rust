@@ -11,7 +11,7 @@ description = "Project services for Lithe: workspace files, indexing policy, sea
 test-support = []
 
 [dependencies]
-ammonia = "4.1.4"
+ammonia = "4.2.6"
 base64 = "0.22"
 caseless = "0.2.2"
 comrak = { version = "0.54.0", default-features = false, features = ["shortcodes"] }

@@ -12,7 +12,7 @@ lithe-platform = { path = "../platform" }
 lithe-protocol = { path = "../protocol" }
 # SQLite is bundled because Windows has no system library, and the cache needs
 # FTS5 with contentless deletes (SQLite 3.43 or later).
-rusqlite = { version = "0.32", features = ["bundled", "blob"] }
+rusqlite = { version = "0.44", features = ["bundled", "blob", "fallible_uint"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10"

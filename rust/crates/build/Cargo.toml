@@ -14,7 +14,7 @@ lithe-protocol = { path = "../protocol" }
 lithe-remote = { path = "../remote", default-features = false, features = ["client"] }
 lithe-terminal = { path = "../terminal" }
 lithe-workspace = { path = "../workspace" }
-quick-xml = "0.37"
+quick-xml = "0.42"
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
