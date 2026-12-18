@@ -271,6 +271,26 @@ impl Backend {
         })
     }
 
+    /// Registers a tool-window view whose backend may be stopped after the last
+    /// view closes. Use only when nothing needs to outlive the visible views.
+    /// The host may keep the backend running. The close handler still runs and
+    /// must finish cleanup before returning success.
+    pub fn scoped_view<F>(&mut self, id: &str, handler: F) -> Result<&mut Self, SdkError>
+    where
+        F: Fn(ViewEvent, &Context) -> Result<ViewResult, FunctionError> + Send + Sync + 'static,
+    {
+        self.function(id, move |params, context| {
+            let event = ViewEvent::parse(&params)?;
+            let closing = event.kind == crate::view::ViewEventKind::Close
+                && matches!(&event.surface, crate::view::ViewSurface::ToolWindow(_));
+            let result = handler(event, context)?;
+            if closing {
+                return Ok(json!({"releaseBackend": true}));
+            }
+            Ok(result.into())
+        })
+    }
+
     /// Declares an independent typed shortcut import provider. Its handler
     /// receives an opaque snapshot, never a filesystem path; it can use the
     /// call-scoped host to list and read the explicitly selected inputs.

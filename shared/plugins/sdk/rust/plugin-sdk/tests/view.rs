@@ -18,6 +18,25 @@ fn params(event: &str) -> serde_json::Value {
 }
 
 #[test]
+fn a_scoped_view_offers_release_only_on_successful_tool_window_close() {
+    let mut backend = Backend::new("test-backend");
+    backend
+        .scoped_view("explorer.draw", |_, _| Ok(ViewResult::Unchanged))
+        .unwrap();
+    let mut host = Host::start(backend);
+    host.initialize(json!([0]));
+    host.invoke(1, "explorer.draw", params("refresh"));
+    assert_eq!(host.answer(1).0["result"], json!({}));
+    host.invoke(2, "explorer.draw", params("close"));
+    assert_eq!(host.answer(2).0["result"], json!({"releaseBackend":true}));
+    let mut region = params("close");
+    region["surface"] = json!({"settingRegionID":"editor"});
+    host.invoke(3, "explorer.draw", region);
+    assert_eq!(host.answer(3).0["result"], json!({}));
+    assert_eq!(host.close(), 1);
+}
+
+#[test]
 fn a_view_function_answers_views_patches_and_nothing() {
     let mut backend = Backend::new("test-backend");
     backend
