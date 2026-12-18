@@ -1,14 +1,18 @@
-//! Named shortcut schemes with independent overrides and an undeletable default.
+//! Named shortcut schemes with independent overrides and protected built-ins.
 
 use super::bindings::{parse_binding, BindingPlatform};
+use super::{
+    presets::{defaults, PRESETS},
+    workbench::Platform,
+};
 use crate::{RuleError, RuleErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Bindings = BTreeMap<String, Vec<String>>;
+pub(super) type Bindings = BTreeMap<String, Vec<String>>;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Scheme {
     id: String,
@@ -31,6 +35,7 @@ struct State {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
+    platform: Option<Platform>,
     #[serde(default)]
     state: State,
     /// Existing single-scheme overrides migrate only when no schemes have been stored.
@@ -52,6 +57,19 @@ fn rejected(reason: &str) -> RuleError {
         "Shortcut scheme operation was rejected",
     )
     .with_details(reason)
+}
+
+fn fixed(id: &str) -> bool {
+    id == "default" || PRESETS.iter().any(|(key, _)| id == *key)
+}
+
+fn effective(scheme: &Scheme, platform: Option<&Platform>) -> (Bindings, Bindings) {
+    let mut keys = platform
+        .map(|p| defaults(&scheme.id, p))
+        .unwrap_or_default();
+    let preset = keys.clone();
+    keys.extend(scheme.bindings.clone());
+    (preset, keys)
 }
 
 fn valid_id(value: &str) -> bool {
@@ -103,12 +121,35 @@ pub fn reduce_schemes_json(payload: Value) -> Result<Value, RuleError> {
         });
         state.active = "default".into();
     }
-    if state.schemes.len() > 16 {
+    // The colon is outside the legacy user ID grammar. Never take ownership of
+    // a user scheme named IDEA or VS Code, even when all 16 old slots are full.
+    let platform = request.platform.as_ref();
+    if platform.is_some() {
+        for (index, (id, name)) in PRESETS.iter().enumerate() {
+            if let Some(scheme) = state.schemes.iter_mut().find(|s| s.id == *id) {
+                scheme.name = (*name).into();
+            } else {
+                state.schemes.insert(
+                    (index + 1).min(state.schemes.len()),
+                    Scheme {
+                        id: (*id).into(),
+                        name: (*name).into(),
+                        bindings: Bindings::new(),
+                    },
+                );
+            }
+        }
+    }
+    let custom_count = state.schemes.iter().filter(|s| !fixed(&s.id)).count();
+    if custom_count > 15 {
         return Err(rejected("too_many_schemes"));
     }
     let mut ids = BTreeSet::new();
     for scheme in &state.schemes {
-        if !valid_id(&scheme.id) || !ids.insert(scheme.id.clone()) || scheme.name.len() > 256 {
+        if !(valid_id(&scheme.id) || (platform.is_some() && fixed(&scheme.id)))
+            || !ids.insert(scheme.id.clone())
+            || scheme.name.len() > 256
+        {
             return Err(rejected("invalid_scheme"));
         }
         validate_bindings(&scheme.bindings)?;
@@ -150,25 +191,26 @@ pub fn reduce_schemes_json(payload: Value) -> Result<Value, RuleError> {
             state.active = request.id;
         }
         "saveAs" => {
-            if state.schemes.len() == 16 {
+            if custom_count == 15 {
                 return Err(rejected("too_many_schemes"));
             }
             if !valid_id(&request.id) || ids.contains(&request.id) {
                 return Err(rejected("invalid_id"));
             }
-            let mut saved = state
+            let active = state
                 .schemes
                 .iter()
                 .find(|s| s.id == state.active)
-                .expect("active scheme was validated")
-                .clone();
-            saved.id = request.id.clone();
-            saved.name = name.to_string();
-            state.schemes.push(saved);
+                .expect("active scheme was validated");
+            state.schemes.push(Scheme {
+                id: request.id.clone(),
+                name: name.into(),
+                bindings: effective(active, platform).1,
+            });
             state.active = request.id;
         }
         "rename" => {
-            if request.id == "default" {
+            if fixed(&request.id) {
                 return Err(rejected("default_is_fixed"));
             }
             state
@@ -179,7 +221,7 @@ pub fn reduce_schemes_json(payload: Value) -> Result<Value, RuleError> {
                 .name = name.to_string();
         }
         "delete" => {
-            if request.id == "default" {
+            if fixed(&request.id) {
                 return Err(rejected("default_is_fixed"));
             }
             if !ids.contains(&request.id) {
@@ -192,13 +234,18 @@ pub fn reduce_schemes_json(payload: Value) -> Result<Value, RuleError> {
         }
         _ => return Err(rejected("unknown_operation")),
     }
-    let effective = &state
+    let active = state
         .schemes
         .iter()
         .find(|s| s.id == state.active)
-        .expect("active scheme still exists")
-        .bindings;
-    Ok(json!({"state":state,"bindings":effective}))
+        .expect("active scheme still exists");
+    let (preset, bindings) = effective(active, platform);
+    let mut result = json!({"state":state,"bindings":bindings});
+    if platform.is_some() {
+        result["fixed"] = json!(fixed(&active.id));
+        result["defaults"] = json!(preset);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -237,5 +284,74 @@ mod tests {
                 .as_deref(),
             Some("duplicate_name")
         );
+    }
+
+    #[test]
+    fn builtins_are_protected_and_copies_snapshot_the_effective_keys() {
+        for (platform, quick_open, back) in [
+            ("macos", "meta+p", "ctrl+-"),
+            ("windows", "ctrl+p", "alt+left"),
+            ("linux", "ctrl+p", "ctrl+alt+-"),
+        ] {
+            for (id, _) in PRESETS {
+                for op in ["rename", "delete"] {
+                    let error = reduce_schemes_json(
+                        json!({"platform":platform, "operation":op,"id":id,"name":"Other"}),
+                    )
+                    .unwrap_err();
+                    assert_eq!(error.details.as_deref(), Some("default_is_fixed"));
+                }
+            }
+            let vs = reduce_schemes_json(
+                json!({"platform":platform,"operation":"select","id":"builtin:vscode"}),
+            )
+            .unwrap();
+            assert_eq!(vs["bindings"]["search.everywhere"][0], quick_open);
+            assert_eq!(vs["bindings"]["navigate.back"][0], back);
+            assert_eq!(vs["fixed"], true);
+            let edit = reduce_schemes_json(json!({
+                "platform": platform, "state": vs["state"],
+                "operation": "update", "bindings": {"editor.rename": []}
+            }))
+            .unwrap();
+            let copy = reduce_schemes_json(json!({
+                "platform": platform, "state": edit["state"],
+                "operation": "saveAs", "id": "my", "name": "Mine"
+            }))
+            .unwrap();
+            assert_eq!(copy["bindings"], edit["bindings"]);
+            assert_eq!(copy["bindings"]["editor.rename"], json!([]));
+            assert_eq!(copy["fixed"], false);
+            let idea = reduce_schemes_json(json!({
+                "platform": platform, "state": copy["state"],
+                "operation": "select", "id": "builtin:idea"
+            }))
+            .unwrap();
+            assert_eq!(idea["bindings"]["editor.rename"][0], "shift+f6");
+            assert_eq!(idea["state"]["schemes"].as_array().unwrap().len(), 4);
+        }
+    }
+
+    #[test]
+    fn migration_retains_full_legacy_state_and_same_named_user_schemes() {
+        let mut schemes = vec![
+            json!({"id":"default"}),
+            json!({"id":"idea","name":"IDEA","bindings":{"editor.rename":["f4"]}}),
+        ];
+        schemes
+            .extend((1..15).map(|i| json!({"id":format!("user{i}"),"name":format!("User {i}")})));
+        let migrated = reduce_schemes_json(
+            json!({"platform":"windows","state":{"active":"idea","schemes":schemes}}),
+        )
+        .unwrap();
+        assert_eq!(migrated["state"]["schemes"].as_array().unwrap().len(), 18);
+        assert_eq!(migrated["bindings"]["editor.rename"][0], "f4");
+        assert_eq!(migrated["fixed"], false);
+        let error = reduce_schemes_json(json!({
+            "platform": "windows", "state": migrated["state"],
+            "operation": "saveAs", "id": "extra", "name": "Extra"
+        }))
+        .unwrap_err();
+        assert_eq!(error.details.as_deref(), Some("too_many_schemes"));
     }
 }

@@ -205,6 +205,24 @@
       }
     },
     {
+      "name": "platform-keymap-presets",
+      "command": "keymap.schemes.reduce",
+      "payload": {"platform": "linux"},
+      "expected": {
+        "state": {
+          "active": "default",
+          "schemes": [
+            {"id": "default", "name": "", "bindings": {}},
+            {"id": "builtin:idea", "name": "IDEA", "bindings": {}},
+            {"id": "builtin:vscode", "name": "VS Code", "bindings": {}}
+          ]
+        },
+        "bindings": {},
+        "defaults": {},
+        "fixed": true
+      }
+    },
+    {
       "name": "migrate-empty-keymap",
       "command": "keymap.schemes.reduce",
       "payload": {
