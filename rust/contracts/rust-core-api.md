@@ -9820,10 +9820,16 @@ accounting, write serialization, and explicit save/discard cleanup. Recovery is 
 of auto-save. A save/remove queued after a checkpoint must win over that checkpoint.
 
 `keymap.schemes.reduce` accepts `{state:{active,schemes:[{id,name,bindings}]},current?,
-operation?,id?,name?,bindings?}` and returns `{state,bindings}` for the active scheme.
+operation?,id?,name?,bindings?,platform?}` and returns `{state,bindings}` for the active scheme.
+Supplying `platform` (macos, windows or linux) adds protected `builtin:idea` and
+`builtin:vscode` entries alongside default and returns `fixed` (rename/delete protection)
+and `defaults` (preset differences from the native catalog). Stored and update bindings
+are user overrides only. Result bindings overlay those overrides on the preset, with
+empty arrays unbinding actions. A copy snapshots the merged bindings. Existing custom
+names and IDs survive migration. Omit platform for legacy single-default state only.
 Empty state migrates current overrides into default. Operations: empty (resolve), update,
 select, saveAs (clone active), rename and delete. Default cannot be renamed/deleted;
-deleting the active custom scheme selects default. Up to 16 schemes; names trim to 1–64
+deleting the active custom scheme selects default. Up to 15 custom schemes; names trim to 1–64
 characters without controls and are case-insensitively unique; IDs are ASCII alphanumeric,
 hyphen or underscore, up to 64 bytes. Bindings use existing explicit-modifier key syntax.
 Failures use `invalid_request` plus stable details such as `invalid_name`, `duplicate_name`,

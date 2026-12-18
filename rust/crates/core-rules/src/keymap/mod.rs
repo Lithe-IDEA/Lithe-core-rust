@@ -4,6 +4,7 @@
 mod bindings;
 mod context;
 mod modifier_gesture;
+mod presets;
 mod schemes;
 mod workbench;
 
