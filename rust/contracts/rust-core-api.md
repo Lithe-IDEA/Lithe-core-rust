@@ -773,6 +773,7 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.classifyVisibility` | Classify a batch of workspace-relative paths as hidden or visible. The rule lives in `lithe-core-rules` so the Windows frontend can run it synchronously |
 | `workspace.visibilityDefaults` | Return the default hidden-path lists, Core's own and the folders enabled plugins declare (from `lithe-core-rules`) |
 | `workspace.configureVisibility` | Replace the folder names enabled plugins declare as hidden (build systems' `layout.hiddenDirectoryNames`, VCS providers' directory markers) and return them with the rejected manifests |
+| `workbench.preferences.resolve` | Resolve Git Log, terminal and Agent settings, defaults and bounds (from `lithe-core-rules`) |
 | `workbench.chromeLayout.reduce` | Apply one transition to the rearrangeable workbench chrome: stripe, title bar and status bar button placement, hidden stripe buttons and open tool panels (from `lithe-core-rules`) |
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
 | `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
@@ -9847,6 +9848,30 @@ a paused one can continue or step. A resumed selected thread cannot step. Hosts 
 the static catalog and only refresh availability when the observed debug state changes.
 
 Executable vectors: `rust/fixtures/keymap/workbench-actions-v1.json`.
+
+## Workbench preferences
+
+`workbench.preferences.resolve` is a pure projection of a stored settings object.
+All fields are optional; missing or null fields select the defaults. Each output field
+has the same name and contains `{ value, default }`, plus inclusive `min` and `max`
+for limits. A signed 64-bit integer of zero selects the default; other integers
+clamp to the range. Unknown strings select the default. Other types and extra keys
+give `invalid_request`.
+
+| Field | Default | Range or other choices |
+| --- | --- | --- |
+| `gitLogLimit` | 5000 | 100–100000 |
+| `gitLogMergedLimit` | 20000 | 100–100000 |
+| `terminalScrollback` | 2000 | 100–50000 |
+| `terminalCursorShape` | `""` (block) | `bar`, `underline` |
+| `terminalCursorThickness` | `""` (normal) | `thin`, `thick` |
+| `agentAlertsMode` | `indicators` | `panel`, `toast` |
+
+Both Git limits share the ceiling of `git.historyPage`; its omitted `maxCommits`
+also shares the single-repository default. Hosts may cache the projection until
+a stored value changes. Opening a settings page does not rewrite stored values.
+
+Executable vectors: `rust/fixtures/workbench/preferences-v1.json`.
 
 ## Notification read state
 

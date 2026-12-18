@@ -9,6 +9,7 @@ use crate::contracts::{
     GitCommitResponse, GitHistoryCursorCloseResponse, GitHistoryPageResponse, GitHistoryResponse,
     GitReferenceResponse, GitReferencesResponse,
 };
+pub(crate) use lithe_core_rules::workbench::{DEFAULT_MAX_HISTORY_COMMITS, MAX_LOG_COMMITS};
 use lithe_protocol::{cancellation, CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,11 +24,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HISTORY_LIMIT: usize = 300;
-/// Commits one history stream reads when its first page names no `maxCommits`.
-const DEFAULT_MAX_HISTORY_COMMITS: usize = 5_000;
-/// Largest Git Log a view may read: the most `maxCommits` one stream accepts, and the most
-/// commits `git.graphProjection` and `git.workspaceHistoryMerge` take in one request.
-pub(crate) const MAX_LOG_COMMITS: usize = 100_000;
 const RECENT_BRANCH_LIMIT: usize = 5;
 const RECENT_BRANCH_REFLOG_LIMIT: &str = "100";
 const DEFAULT_BRANCH_FALLBACKS: [&str; 2] = ["main", "master"];

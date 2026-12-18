@@ -569,6 +569,9 @@ fn dispatch(
             }
         }
         CoreCommand::Editor(command) => editor::dispatch(command, id, parsed.payload, document),
+        CoreCommand::WorkbenchPreferencesResolve => {
+            rules_response(id, &parsed.command, parsed.payload)
+        }
         CoreCommand::WorkbenchChromeLayoutReduce => {
             rules_response(id, "workbench.chromeLayout.reduce", parsed.payload)
         }
