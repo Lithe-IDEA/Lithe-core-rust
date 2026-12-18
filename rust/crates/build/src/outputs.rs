@@ -18,7 +18,7 @@ use super::plans::{self, invalid_selection, unavailable};
 use super::select::{self, Node};
 use lithe_plugin_model::Validation;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -603,12 +603,12 @@ fn canonical_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<
     )
 }
 
-fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+fn attribute(element: &BytesStart<'_>, name: &str) -> Option<String> {
     element
         .attributes()
         .flatten()
         .find(|attribute| attribute.key.local_name().as_ref() == name)
-        .and_then(|attribute| attribute.unescape_value().ok())
+        .and_then(|attribute| attribute.normalized_value(XmlVersion::Implicit1_0).ok())
         .map(|value| value.into_owned())
 }
 
@@ -617,12 +617,12 @@ fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
 /// format of pytest, Jest, Go test reporters, and most other runners.
 fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<TestCaseResult>> {
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
     let mut suites: Vec<String> = Vec::new();
     let mut cases = Vec::new();
     let mut current: Option<TestCaseResult> = None;
     let mut depth_in_case = 0usize;
     let mut capture_message = false;
+    let mut pending_message = String::new();
     loop {
         let event = reader.read_event().ok()?;
         match event {
@@ -631,11 +631,12 @@ fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<Test
                 if current.is_some() {
                     depth_in_case += 1;
                     if depth_in_case == 1 {
+                        pending_message.clear();
                         capture_message = apply_outcome(current.as_mut()?, &element);
                     }
-                } else if name.as_ref() == b"testsuite" {
-                    suites.push(attribute(&element, b"name").unwrap_or_default());
-                } else if name.as_ref() == b"testcase" {
+                } else if name.as_ref() == "testsuite" {
+                    suites.push(attribute(&element, "name").unwrap_or_default());
+                } else if name.as_ref() == "testcase" {
                     current = Some(junit_case(&element, &suites, workspace, base));
                     depth_in_case = 0;
                 }
@@ -646,34 +647,45 @@ fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<Test
                     if depth_in_case == 0 {
                         apply_outcome(case, &element);
                     }
-                } else if name.as_ref() == b"testcase" {
+                } else if name.as_ref() == "testcase" {
                     cases.push(junit_case(&element, &suites, workspace, base));
                 }
             }
             Event::Text(text) => {
-                if capture_message {
-                    if let Some(case) = current.as_mut().filter(|case| case.message.is_none()) {
-                        case.message = text.unescape().ok().as_deref().and_then(message_text);
-                    }
+                if capture_message && current.as_ref().is_some_and(|case| case.message.is_none()) {
+                    pending_message.push_str(&text.xml_content(XmlVersion::Implicit1_0));
+                }
+            }
+            Event::GeneralRef(entity) => {
+                if capture_message && current.as_ref().is_some_and(|case| case.message.is_none()) {
+                    pending_message.push('&');
+                    pending_message.push_str(&entity);
+                    pending_message.push(';');
                 }
             }
             Event::CData(text) => {
                 if capture_message {
                     if let Some(case) = current.as_mut().filter(|case| case.message.is_none()) {
-                        case.message = message_text(&String::from_utf8_lossy(&text));
+                        flush_pending_message(case, &mut pending_message);
+                        if case.message.is_none() {
+                            case.message = message_text(&text);
+                        }
                     }
                 }
             }
             Event::End(element) => {
                 let name = element.local_name();
                 if current.is_some() {
-                    if depth_in_case == 0 && name.as_ref() == b"testcase" {
+                    if depth_in_case == 0 && name.as_ref() == "testcase" {
                         cases.push(current.take()?);
                     } else {
+                        if let Some(case) = current.as_mut() {
+                            flush_pending_message(case, &mut pending_message);
+                        }
                         depth_in_case = depth_in_case.saturating_sub(1);
                         capture_message = false;
                     }
-                } else if name.as_ref() == b"testsuite" {
+                } else if name.as_ref() == "testsuite" {
                     suites.pop();
                 }
             }
@@ -687,30 +699,43 @@ fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<Test
     Some(cases)
 }
 
+fn flush_pending_message(case: &mut TestCaseResult, pending: &mut String) {
+    if pending.is_empty() {
+        return;
+    }
+    if case.message.is_none() {
+        case.message = quick_xml::escape::unescape(pending)
+            .ok()
+            .as_deref()
+            .and_then(message_text);
+    }
+    pending.clear();
+}
+
 fn junit_case(
     element: &BytesStart<'_>,
     suites: &[String],
     workspace: &Workspace,
     base: &str,
 ) -> TestCaseResult {
-    let suite = attribute(element, b"classname")
+    let suite = attribute(element, "classname")
         .filter(|name| !name.is_empty())
         .or_else(|| suites.iter().rev().find(|name| !name.is_empty()).cloned())
         .unwrap_or_default();
-    let duration_millis = attribute(element, b"time")
+    let duration_millis = attribute(element, "time")
         .and_then(|time| time.trim().replace(',', "").parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .map(|seconds| (seconds * 1000.0).round() as u64);
     TestCaseResult {
         project: None,
         suite,
-        case: attribute(element, b"name").unwrap_or_default(),
+        case: attribute(element, "name").unwrap_or_default(),
         status: TestStatus::Passed,
         message: None,
         duration_millis,
-        path: attribute(element, b"file")
+        path: attribute(element, "file")
             .and_then(|file| workspace.relativize_reported(&file, base)),
-        line: attribute(element, b"line").and_then(|line| line.parse().ok()),
+        line: attribute(element, "line").and_then(|line| line.parse().ok()),
         invocations: 1,
     }
 }
@@ -719,15 +744,15 @@ fn junit_case(
 /// its text may carry the message.
 fn apply_outcome(case: &mut TestCaseResult, element: &BytesStart<'_>) -> bool {
     let status = match element.local_name().as_ref() {
-        b"failure" => TestStatus::Failed,
-        b"error" => TestStatus::Error,
-        b"skipped" => TestStatus::Skipped,
+        "failure" => TestStatus::Failed,
+        "error" => TestStatus::Error,
+        "skipped" => TestStatus::Skipped,
         _ => return false,
     };
     // A skipped marker never hides a failure in the same case.
     if case.status == TestStatus::Passed || status > case.status {
         case.status = status;
-        case.message = attribute(element, b"message")
+        case.message = attribute(element, "message")
             .as_deref()
             .and_then(message_text);
     }
@@ -1150,5 +1175,27 @@ mod inline_runner_tests {
         assert_eq!(results["summary"]["failed"], 1);
         report["tests"][0]["path"] = json!("../outside");
         assert!(inline_test_results(&report, ".").is_err());
+    }
+}
+
+#[cfg(test)]
+mod junit_tests {
+    use super::*;
+
+    #[test]
+    fn junit_report_decodes_entities_in_attributes_and_text() {
+        let workspace = Workspace::new("/").unwrap();
+        let xml = concat!(
+            r#"<testsuite name="suite">"#,
+            r#"<testcase name="attr"><failure message="A &amp; B"/></testcase>"#,
+            r#"<testcase name="text"><failure>less &lt; more &amp; &#33;</failure></testcase>"#,
+            r#"</testsuite>"#,
+        );
+        let cases = junit_cases(xml, &workspace, "/").unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].status, TestStatus::Failed);
+        assert_eq!(cases[0].message.as_deref(), Some("A & B"));
+        assert_eq!(cases[1].status, TestStatus::Failed);
+        assert_eq!(cases[1].message.as_deref(), Some("less < more & !"));
     }
 }
