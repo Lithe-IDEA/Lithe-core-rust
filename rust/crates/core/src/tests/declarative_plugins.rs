@@ -41,6 +41,10 @@ const SETTINGS_FIXTURE: &str = contract_file!("fixtures/settings/settings.plugin
 const BACKEND_FIXTURE: &str = contract_file!("fixtures/backend/backend.plugin.json");
 const WORKSPACE_BACKEND_FIXTURE: &str =
     contract_file!("fixtures/backend/backend-workspace.plugin.json");
+const COMMAND_BACKEND_FIXTURE: &str =
+    contract_file!("fixtures/backend/command-backend.plugin.json");
+const EDITOR_VIEW_AI_FIXTURE: &str =
+    contract_file!("fixtures/backend/editor-view-ai-generate.plugin.json");
 const RECENT_PROJECTS_IMPORT_FIXTURE: &str =
     contract_file!("fixtures/backend/recent-projects-import.plugin.json");
 const FUNCTION_EXPORTER_FIXTURE: &str =
@@ -110,6 +114,8 @@ fn fixture(name: &str) -> Value {
         "settings.plugin.json" => SETTINGS_FIXTURE,
         "backend.plugin.json" => BACKEND_FIXTURE,
         "backend-workspace.plugin.json" => WORKSPACE_BACKEND_FIXTURE,
+        "command-backend.plugin.json" => COMMAND_BACKEND_FIXTURE,
+        "editor-view-ai-generate.plugin.json" => EDITOR_VIEW_AI_FIXTURE,
         "recent-projects-import.plugin.json" => RECENT_PROJECTS_IMPORT_FIXTURE,
         "plugin-functions-exporter.plugin.json" => FUNCTION_EXPORTER_FIXTURE,
         "plugin-functions-caller.plugin.json" => FUNCTION_CALLER_FIXTURE,
@@ -153,6 +159,8 @@ fn contract_fixtures_and_official_plugins_validate() {
         PUBLISHER_BUNDLED_FIXTURE,
         BACKEND_FIXTURE,
         WORKSPACE_BACKEND_FIXTURE,
+        COMMAND_BACKEND_FIXTURE,
+        EDITOR_VIEW_AI_FIXTURE,
         RECENT_PROJECTS_IMPORT_FIXTURE,
         FUNCTION_EXPORTER_FIXTURE,
         FUNCTION_CALLER_FIXTURE,

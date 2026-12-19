@@ -460,6 +460,13 @@ export interface Host {
   };
   readonly editor: {
     showDiff: Scoped<{original:string;modified:string;title?:string;originalTitle?:string;modifiedTitle?:string},{opened:true}>;
+    /**
+     * Permission `editor.open`. Opens one of this plugin's declared
+     * `ui.toolWindows` views in an editor tab of the window that owns the
+     * context; an undeclared or foreign `viewID` is refused before the host
+     * sees it.
+     */
+    openView: Scoped<{viewID:string;title?:string},{opened:true}>;
 
     getActive: ScopedOptional<JsonObject, DocumentSummary | null>;
     getSelections: Scoped<{ documentID: string }, { documentID: string; version: number; selections: TextSelection[]; primaryIndex: number }>;
@@ -523,6 +530,15 @@ export interface Host {
    * `sdk.functions.invalidCall`, or `sdk.host.invalidContext` for the
    * context, before anything is sent.
    */
+  /**
+   * One-shot text generation with the AI provider the user configured (plan
+   * API-34). `generate` needs `ai.generate`: the prompt is at most 32000 UTF-8
+   * bytes and `system` 16000, and the host keeps the provider and credential.
+   */
+  readonly ai: {
+    /** `{ text }` for `{ prompt, system? }`: the answer, trimmed, one wrapping fence removed. */
+    generate: Scoped<{prompt:string;system?:string},{text:string}>;
+  };
   /**
    * Native agent sessions and usage totals (plan API-45). Core answers it;
    * `write` and `report` need `agents.native`, `usage` `agents.usage.read`.

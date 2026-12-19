@@ -844,6 +844,39 @@ func TestSaveAndFileChangeMethodsCarryTheirParamsWithTheContext(t *testing.T) {
 	s.close()
 }
 
+func TestOpenViewAndAIGenerateCarryTheirParamsWithTheContext(t *testing.T) {
+	backend := lithe.NewBackend("editor-view-ai-test")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	for _, call := range []struct {
+		method string
+		params map[string]any
+		answer map[string]any
+		run    func(map[string]any) (json.RawMessage, error)
+	}{
+		{"editor/openView", map[string]any{"viewID": "dev.example.notes.panel", "title": "Notes"},
+			map[string]any{"opened": true},
+			func(p map[string]any) (json.RawMessage, error) { return host.Editor().OpenView(testContext(), p) }},
+		{"ai/generate", map[string]any{"prompt": "Summarize the selection.", "system": "Be brief."},
+			map[string]any{"text": "The selection sorts the list."},
+			func(p map[string]any) (json.RawMessage, error) { return host.AI().Generate(testContext(), p) }},
+	} {
+		operation := background(func() (json.RawMessage, error) { return call.run(call.params) })
+		request := s.take("lithe/host/" + call.method)
+		eq(t, at(request, "params", "context"), `{"contextID": "w1", "generation": 2}`)
+		for key, value := range call.params {
+			want, _ := json.Marshal(value)
+			eq(t, at(request, "params", key), string(want))
+		}
+		s.reply(request, call.answer)
+		result := done(t, operation)
+		must(t, result.err)
+		want, _ := json.Marshal(call.answer)
+		eq(t, result.value, string(want))
+	}
+	s.close()
+}
+
 func TestHostPathRootIDsCoreRefusesFailLocallyAndTheAnswerHoldsHostPaths(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	workspace := backend.Handle().Host().Workspace()

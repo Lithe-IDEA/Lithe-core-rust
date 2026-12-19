@@ -72,6 +72,8 @@ const (
 	methodWindowShowInputBox              = "lithe/host/window/showInputBox"
 	methodPreviewOpenMarkdown             = "lithe/host/preview/openMarkdown"
 	methodEditorShowDiff                  = "lithe/host/editor/showDiff"
+	methodEditorOpenView                  = "lithe/host/editor/openView"
+	methodAIGenerate                      = "lithe/host/ai/generate"
 	methodViewsRefresh                    = "lithe/host/views/refresh"
 	methodOutputCreate                    = "lithe/host/output/create"
 	methodOutputAppend                    = "lithe/host/output/append"

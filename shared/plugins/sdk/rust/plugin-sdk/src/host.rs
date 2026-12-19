@@ -545,6 +545,12 @@ impl Host {
         Window { host: self.clone() }
     }
 
+    /// The `ai` service of one-shot text generation (plan API-34); the provider
+    /// and credential stay with the host.
+    pub fn ai(&self) -> Ai {
+        Ai { host: self.clone() }
+    }
+
     /// The `agents` service of native agent sessions and usage totals
     /// (plan API-45); Core answers it, and each method needs its own grant.
     pub fn agents(&self) -> Agents {
@@ -1514,6 +1520,23 @@ impl Documents {
     }
 }
 
+/// The host's `ai` service: one-shot text generation with the AI provider the
+/// user configured (plan API-34). `generate` needs `ai.generate`; the provider,
+/// model, endpoint and credential stay with the host.
+pub struct Ai {
+    pub(crate) host: Host,
+}
+
+impl Ai {
+    /// `{ prompt, system? }` answers `{ text }`: the generated text, trimmed,
+    /// with one Markdown fence wrapping the whole answer removed. `prompt` is at
+    /// most 32000 UTF-8 bytes and must not be blank; `system` is optional and at
+    /// most 16000 UTF-8 bytes.
+    pub fn generate(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::AI_GENERATE, context, params)
+    }
+}
+
 /// The text editor.
 pub struct Editor {
     host: Host,
@@ -1523,6 +1546,13 @@ impl Editor {
     /// Compare two read-only inline texts. Permission `editor.open`.
     pub fn show_diff(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::EDITOR_SHOW_DIFF, context, params)
+    }
+
+    /// Opens one of this plugin's declared tool window views in an editor tab,
+    /// answering `{ opened: true }`. Permission `editor.open`; `viewID` must be
+    /// a `ui.toolWindows` entry of this plugin's manifest.
+    pub fn open_view(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::EDITOR_OPEN_VIEW, context, params)
     }
 
     /// The foreground text tab's document summary, or `Value::Null`.

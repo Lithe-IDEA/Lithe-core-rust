@@ -13,6 +13,8 @@ pub(super) fn dispatch(command: AiCommand, id: Option<String>, payload: Value) -
         AiCommand::ConfigurationParse => ai_response(id, "ai.configuration.parse", payload),
         AiCommand::PullRequestPlan => ai_response(id, "ai.pullRequest.plan", payload),
         AiCommand::PullRequestDecode => ai_response(id, "ai.pullRequest.decode", payload),
+        AiCommand::CompletionPlan => ai_response(id, "ai.completion.plan", payload),
+        AiCommand::CompletionDecode => ai_response(id, "ai.completion.decode", payload),
         AiCommand::InlineEditPlan => ai_response(id, "ai.inlineEdit.plan", payload),
         AiCommand::InlineEditDecode => ai_response(id, "ai.inlineEdit.decode", payload),
         AiCommand::ProviderProbePlan => ai_response(id, "ai.providerProbe.plan", payload),

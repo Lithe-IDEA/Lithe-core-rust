@@ -16,6 +16,7 @@
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["providers"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["usage"], "properties": {"usage": {"anyOf": [{"required": ["rateLimits"]}, {"required": ["exchangeRates"]}]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "agents.usage.read"}}}}, "then": {"required": ["backend"]}},
+    {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "ai.generate"}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["outputLinkMatchers"]}, "then": {"properties": {"requires": {"required": ["outputLinkMatchers"]}}}},
     {"if": {"required": ["toolDefinitions"]}, "then": {"properties": {"requires": {"required": ["toolDefinitions"]}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["runConfigurationTypes"]}}}}, "then": {"properties": {"requires": {"required": ["runConfigurationTypes"]}}}},
@@ -137,7 +138,7 @@
           "languageServer.request",
           "documents.contentProvider",
           "documents.save",
-          "workspace.files.write", "window.input", "views.refresh", "output.write", "window.progress", "statusBar.write", "clipboard.read", "clipboard.write", "workspace.reveal", "workspace.directoryMarks", "workspace.recentProjects.read", "workspace.recentProjects.write", "network.request", "agents.run", "agents.native", "agents.sessions.read", "agents.usage.read", "agents.configuration"] }
+          "workspace.files.write", "window.input", "views.refresh", "output.write", "window.progress", "statusBar.write", "clipboard.read", "clipboard.write", "workspace.reveal", "workspace.directoryMarks", "workspace.recentProjects.read", "workspace.recentProjects.write", "network.request", "agents.run", "agents.native", "agents.sessions.read", "agents.usage.read", "agents.configuration", "ai.generate"] }
     },
     "activationEvents": {
       "type": "array",

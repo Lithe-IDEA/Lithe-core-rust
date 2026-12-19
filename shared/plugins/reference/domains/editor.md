@@ -11,7 +11,7 @@
 | 清单字段 | 没有专用字段；用 `backend` 加下面的权限 |
 | 能力 | `requires.backend: 0`，见[能力与协议版本](../capabilities-and-versions.md) |
 | 协议 | `litheFunctions`，版本 `0` |
-| API 编号 | API-09、10、11、12、15、16、25、27，见 [API 总表](../api-catalog.md) |
+| API 编号 | API-09、10、11、12、15、16、25、27、28，见 [API 总表](../api-catalog.md) |
 | 权限 | `documents.read`、`editor.edit`、`documents.save`、`editor.open`、`preview.open`、`browser.open`、`editor.actions`（同时需要 `documents.read`）、`editor.providers`（同时需要 `documents.read`）、`documents.contentProvider`（只授予 `documents/registerContentProvider`，不授予读写文档） |
 | 激活事件 | 与后端相同：`onWorkspaceOpen`、`onCommand:<id>` 或网页调用 |
 | Lithe 桌面端 | 已声明 `backend`；各方法是否可用由后端用 `getCapabilities` 在运行时发现，见[宿主现状](#宿主现状) |
@@ -28,6 +28,7 @@
 | `browser/openExternal` | `browser.open` | API-16 | HTTP(S) 地址或已保存的 HTML |
 | `editor/registerActions` | `editor.actions` + `documents.read` | API-27 | 先用 `getCapabilities` 发现，再按工作区上下文注册；动作绑定普通函数和文件范围，不依赖 LSP、构建或运行。动作可以带多个图标、最多 4 个 `alternatives` 和点击结果 `reveal`，可用图标由宿主在 `services.editor.options.actionIcons` 中声明 |
 | `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | 先用 `getCapabilities` 发现方法和 `services.editor.options.providerTypes`，再按工作区上下文注册；把 `definition`、`hover`、`completion`、`codeLens`、`foldingRange`、`semanticTokens`、`colorDecorations`、`documentLink` 这 8 种类型绑定到普通函数；颜色范围通过单独的 `colorLegend` 定义明暗色并可与语义标记叠加；不在 `providerTypes` 中的类型返回 `unsupportedOption`；语言服务器的语言功能结果优先，插件结果只补充；预算由宿主决定 |
+| `editor/openView` | `editor.open` | API-28 | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则在宿主看到请求前就以 `plugin.host.invalidParams` 拒绝；不需要新的清单字段，见[契约](../../contract/v1/README.md#editor-views-of-a-plugin-window) |
 
 所有方法都要带 `context: {contextID, generation}`；除 `documents/registerContentProvider` 外，远程工作区上下文返回 `plugin.host.authorityUnsupported`。`documents/registerContentProvider` 见下一节。
 
@@ -72,6 +73,7 @@
 | [Independent editor actions](../../contract/v1/README.md#independent-editor-actions) | `editor/registerActions` 的注册、范围、调用和撤回，以及图标、`alternatives` 和点击结果 |
 | [Editor language-feature providers](../../contract/v1/README.md#editor-language-feature-providers) | `editor/registerProviders` 的注册、选择器、结果形状、预算和合并规则，包括 [color decorations schema](../../contract/v1/editor-color-decorations.schema.json) |
 | [Content providers](../../contract/v1/README.md#content-providers) | `documents/registerContentProvider` 的 scheme 规则、调用、只读文档和撤回 |
+| [Editor views of a plugin window](../../contract/v1/README.md#editor-views-of-a-plugin-window) | `editor/openView` 的视图声明校验、标题和标签行为 |
 | [Workspace contexts and capability discovery](../../contract/v1/README.md#workspace-contexts-and-capability-discovery) | `contextID`/`generation` 与 `getCapabilities` |
 | [Outcomes and error codes](../../contract/v1/README.md#outcomes-and-error-codes) | 结果与错误码 |
 
@@ -84,6 +86,7 @@
 | [`editor/editor-providers.plugin.json`](../../contract/v1/fixtures/editor/editor-providers.plugin.json) | `backend` 加 `editor.providers`、`documents.read`：`onWorkspaceOpen` 启动后注册编辑器语言功能 Provider |
 | [`editor/editor-providers.json`](../../contract/v1/fixtures/editor/editor-providers.json) | Core 注册、结果与合并用例：8 个注册用例、14 个结果用例，以及颜色来源排序、裁切和重复来源 ID 校验 |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | 无工具窗口的 `ui` 命令读取文档并编辑 |
+| [`backend/editor-view-ai-generate.plugin.json`](../../contract/v1/fixtures/backend/editor-view-ai-generate.plugin.json) | 声明 `editor.open`、`ai.generate` 和一个工具窗口视图的后端插件 |
 | [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | `editor/applyEdits`、`editor/registerActions` 的标准请求与回复，以及 `versionConflict`、`readOnly` 等宿主失败码；还有 `documents/registerContentProvider` 的用例：需要 `documents.contentProvider` 授权、聚合名 `documents` 不够、保留 scheme、大写或数字开头的 scheme、非法函数名、缺少 `context` |
 
 ### 相关指南
@@ -101,7 +104,7 @@ Through the plugin-function protocol, a plugin backend reads open documents and 
 | Manifest field | None of its own; use `backend` with the permissions below |
 | Capability | `requires.backend: 0`; see [capabilities and protocol versions](../capabilities-and-versions.md) |
 | Protocol | `litheFunctions`, version `0` |
-| API IDs | API-09, 10, 11, 12, 15, 16, 25, 27; see the [API catalog](../api-catalog.md) |
+| API IDs | API-09, 10, 11, 12, 15, 16, 25, 27, 28; see the [API catalog](../api-catalog.md) |
 | Permissions | `documents.read`, `editor.edit`, `documents.save`, `editor.open`, `preview.open`, `browser.open`, `editor.actions` (also needs `documents.read`), `editor.providers` (also needs `documents.read`), `documents.contentProvider` (grants only `documents/registerContentProvider`, not reading or editing documents) |
 | Activation | As for the backend: `onWorkspaceOpen`, `onCommand:<id>`, or a page call |
 | Lithe desktop | Declares `backend`; a backend finds which methods are usable with `getCapabilities` at runtime. See [Host status](#host-status) |
@@ -118,6 +121,7 @@ Through the plugin-function protocol, a plugin backend reads open documents and 
 | `browser/openExternal` | `browser.open` | API-16 | An HTTP(S) URL or saved HTML |
 | `editor/registerActions` | `editor.actions` + `documents.read` | API-27 | Discover it with `getCapabilities`, then register per workspace context; actions bind ordinary functions and file scopes, independent of LSP, build, or run. An action can carry multiple icons, up to 4 `alternatives`, and a click result `reveal`; the host declares the usable icons in `services.editor.options.actionIcons` |
 | `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | Discover the method and `services.editor.options.providerTypes` with `getCapabilities`, then register per workspace context; binds the 8 types `definition`, `hover`, `completion`, `codeLens`, `foldingRange`, `semanticTokens`, `colorDecorations`, and `documentLink` to ordinary functions; color ranges use a separate `colorLegend` for light and dark appearances and can layer over semantic tokens; a type outside `providerTypes` returns `unsupportedOption`; language-server language-feature results come first and plugin results only add to them; the host sets the budgets |
+| `editor/openView` | `editor.open` | API-28 | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise Core refuses it with `plugin.host.invalidParams` before the host sees the request; it needs no new manifest field, see the [contract](../../contract/v1/README.md#editor-views-of-a-plugin-window) |
 
 Every method takes `context: {contextID, generation}`; except for `documents/registerContentProvider`, a remote workspace context returns `plugin.host.authorityUnsupported`. `documents/registerContentProvider` is described in the next section.
 
@@ -162,6 +166,7 @@ A language server may hand out documents that have no file (such as the decompil
 | [Independent editor actions](../../contract/v1/README.md#independent-editor-actions) | Registering, scoping, invoking, and withdrawing `editor/registerActions`, plus icons, `alternatives`, and click results |
 | [Editor language-feature providers](../../contract/v1/README.md#editor-language-feature-providers) | Registering `editor/registerProviders`, selectors, result shapes, budgets, and merge rules, including the [color decorations schema](../../contract/v1/editor-color-decorations.schema.json) |
 | [Content providers](../../contract/v1/README.md#content-providers) | Scheme rules, invoking, read-only documents, and withdrawing for `documents/registerContentProvider` |
+| [Editor views of a plugin window](../../contract/v1/README.md#editor-views-of-a-plugin-window) | How `editor/openView` checks the declared view, and the tab title |
 | [Workspace contexts and capability discovery](../../contract/v1/README.md#workspace-contexts-and-capability-discovery) | `contextID`/`generation` and `getCapabilities` |
 | [Outcomes and error codes](../../contract/v1/README.md#outcomes-and-error-codes) | Outcomes and error codes |
 
@@ -174,6 +179,7 @@ A language server may hand out documents that have no file (such as the decompil
 | [`editor/editor-providers.plugin.json`](../../contract/v1/fixtures/editor/editor-providers.plugin.json) | `backend` with `editor.providers` and `documents.read`: registers editor language-feature providers after `onWorkspaceOpen` |
 | [`editor/editor-providers.json`](../../contract/v1/fixtures/editor/editor-providers.json) | Core cases for registrations, results, and merges, including color legend and range validation and stable source priority |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | A `ui` command without a tool window that reads and edits documents |
+| [`backend/editor-view-ai-generate.plugin.json`](../../contract/v1/fixtures/backend/editor-view-ai-generate.plugin.json) | A backend plugin declaring `editor.open`, `ai.generate` and one tool window view |
 | [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | Canonical requests and replies for `editor/applyEdits` and `editor/registerActions`, plus host failure codes such as `versionConflict` and `readOnly`; also the `documents/registerContentProvider` cases: it needs the `documents.contentProvider` grant, the aggregate `documents` name is not enough, reserved schemes, an uppercase or digit-first scheme, a malformed function name, and a missing `context` |
 
 ### Related guides

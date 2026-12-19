@@ -170,6 +170,37 @@ class HostTest {
     }
 
     @Test
+    void openViewAndAiGenerateCarryTheirParamsWithTheContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            Host.Editor editor = backend.host().editor();
+            Host.Ai ai = backend.host().ai();
+            Map<String, Object> calls = new LinkedHashMap<>();
+            calls.put(Protocol.HOST_EDITOR_OPEN_VIEW, map("viewID", "dev.example.notes.panel", "title", "Notes"));
+            calls.put(Protocol.HOST_AI_GENERATE, map("prompt", "Summarize the selection.", "system", "Be brief."));
+            Map<String, BiFunction<Map<String, ?>, Map<String, ?>, CompletableFuture<Map<String, Object>>>> wrappers =
+                    new LinkedHashMap<>();
+            wrappers.put(Protocol.HOST_EDITOR_OPEN_VIEW, editor::openView);
+            wrappers.put(Protocol.HOST_AI_GENERATE, ai::generate);
+            Map<String, Object> answers = new LinkedHashMap<>();
+            answers.put(Protocol.HOST_EDITOR_OPEN_VIEW, map("opened", true));
+            answers.put(Protocol.HOST_AI_GENERATE, map("text", "The selection sorts the list."));
+            for (Map.Entry<String, Object> call : calls.entrySet()) {
+                String method = call.getKey();
+                Map<String, Object> params = object(call.getValue());
+                CompletableFuture<Map<String, Object>> answer = wrappers.get(method).apply(CONTEXT, params);
+                Map<String, Object> request = nextRequest(host, method);
+                Map<String, Object> expected = new LinkedHashMap<>(params);
+                expected.put("context", CONTEXT);
+                assertEquals(expected, object(request.get("params")), method);
+                host.send(map("id", request.get("id"), "result", answers.get(method)));
+                assertEquals(answers.get(method), value(answer), method);
+            }
+        } finally { host.close(); }
+    }
+
+    @Test
     void theSdkAnswersPluginFunctionsOnlyWhenTheHostOffersVersionZero() {
         Object[][] cases = {{Arrays.asList(0L), true}, {Arrays.asList(2L, 99L, 0L), true}, {Arrays.asList(1L), false},
                 {Arrays.asList(99L), false}, {Collections.emptyList(), false}};

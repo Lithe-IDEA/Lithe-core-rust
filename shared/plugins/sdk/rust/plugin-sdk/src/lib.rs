@@ -70,7 +70,7 @@ pub use error::{
     sdk_codes, Cancelled, FunctionError, PluginError, SdkError, HOST_ERROR_CODES, RELAY_ERROR_CODES,
 };
 pub use host::{
-    Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
+    Ai, Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
     HostPath, Network, Output, Preview, ProcessRoot, Progress, RecentProject, RecentProjectEntry,
     RecentProjectsCapacity, RecentProjectsChange, RecentProjectsList, RecentProjectsOperation,
     StatusBar, Subscription, Subscriptions, Terminal, Tests, Views, Window, Workspace,

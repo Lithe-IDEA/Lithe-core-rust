@@ -396,9 +396,9 @@ configuration parsing, and response decoding. macOS uses `ai.commitInputBudget`,
 `ai.planCommit`, and `ai.decodeCommitMessage` over the existing JSON C ABI; Windows
 uses the typed API. The [AI commit contract](ai-commit.md) defines the bounded diff
 prefixes, payloads, errors and platform-owned I/O.
-`ai.pullRequest.plan` / `ai.pullRequest.decode` and `ai.inlineEdit.plan` /
-`ai.inlineEdit.decode` share that provider request model; see
-[AI generation requests](ai-generation-requests.md).
+`ai.pullRequest.plan` / `ai.pullRequest.decode`, `ai.completion.plan` /
+`ai.completion.decode` and `ai.inlineEdit.plan` / `ai.inlineEdit.decode` share
+that provider request model; see [AI generation requests](ai-generation-requests.md).
 
 Every request has this shape:
 
@@ -476,6 +476,8 @@ or removing a command fails until the table changes in the same commit.
 | `ai.configuration.parse` | Parse AI CLI configuration into credential-free metadata |
 | `ai.pullRequest.plan` | Plan a credential-free pull request description request |
 | `ai.pullRequest.decode` | Decode a strict pull request title and description |
+| `ai.completion.plan` | Plan a credential-free one-shot completion request |
+| `ai.completion.decode` | Extract the generated text of a completion response |
 | `ai.inlineEdit.plan` | Plan a credential-free inline edit request |
 | `ai.inlineEdit.decode` | Decode the replacement text of an inline edit response |
 | `ai.providerProbe.plan` | Plan one credential-free request to list models or test a model for one of the four wire protocols |

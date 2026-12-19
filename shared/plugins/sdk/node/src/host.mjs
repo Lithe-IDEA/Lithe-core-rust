@@ -355,6 +355,15 @@ export function createHost(channel, callSignal, parentOperationId) {
       trash: scoped(HOST_METHODS.workspaceTrash),
     }),
     /**
+     * One-shot text generation with the AI provider the user configured (plan
+     * API-34). `generate` needs `ai.generate`; the provider, model, endpoint
+     * and credential stay with the host.
+     */
+    ai: Object.freeze({
+      /** `{ text }` for `{ prompt, system? }`: the answer, trimmed, one wrapping fence removed. */
+      generate: scoped(HOST_METHODS.aiGenerate),
+    }),
+    /**
      * Native agent sessions and usage totals (plan API-45). Core answers it;
      * `write` and `report` need `agents.native`, `usage` `agents.usage.read`.
      */
@@ -393,6 +402,8 @@ export function createHost(channel, callSignal, parentOperationId) {
     }),
     editor: Object.freeze({
       showDiff: scoped(HOST_METHODS.editorShowDiff),
+      /** Opens one of this plugin's declared tool window views in an editor tab; permission `editor.open`. */
+      openView: scoped(HOST_METHODS.editorOpenView),
 
       getActive: scoped(HOST_METHODS.editorGetActive),
       getSelections: scoped(HOST_METHODS.editorGetSelections),
