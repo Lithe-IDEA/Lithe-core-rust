@@ -41,6 +41,15 @@
     {"if": {"required": ["pluginFunctions"]}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["pluginFunctions", "backend"]}}}},
     {"if": {"required": ["keymapImportProviders"]}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["keymapImportProviders", "backend"]}, "permissions": {"allOf": [{"contains": {"const": "keymaps.provide"}}, {"contains": {"const": "keymaps.readSelectedSources"}}, {"contains": {"const": "backend.launch"}}]}}}},
     {"if": {"required": ["languageServers"], "properties": {"languageServers": {"contains": {"required": ["launch"], "properties": {"launch": {"required": ["kind"], "properties": {"kind": {"const": "backend"}}}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {
+      "if": {"anyOf": [
+        {"required":["ui"],"properties":{"ui":{"required":["toolWindows"],"properties":{"toolWindows":{"contains":{"required":["nativeView"]}}}}}},
+        {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}
+      ]},
+      "then": {"required": ["permissions"], "properties": {"requires": {"required": ["ui", "nativeUI"]}, "permissions": {"contains": {"const": "ui.contribute"}}}},
+      "else": {"properties": {"requires": {"not": {"required": ["nativeUI"]}}}}
+    },
+    {"if": {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}, "then": {"properties": {"requires": {"required": ["settings"]}}}},
     {"if": {"required": ["settingRegions"], "properties": {"settingRegions": {"contains": {"required": ["view"]}}}}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["backend", "ui"]}, "permissions": {"contains": {"const": "ui.contribute"}}}}}
   ],
   "properties": {
@@ -67,6 +76,7 @@
         "languageServers": { "description": "Required exactly when languageServers is non-empty. Covers languageServers[].workspaceConfiguration and the session fields requestMethods, commands, serializedCommands, forwardNotifications, state, and remote. Version 1 adds languageServers[].executesProjectCode.", "enum": [0, 1] },
         "languages": { "description": "Required exactly when languages is non-empty. Covers languages[].grammar, a TextMate grammar, and languages[].configuration.", "enum": [0] },
         "managedRuntimes": { "description": "Required exactly when managedRuntimes is present: approved pinned runtime archives, plugin-owned qualification and host-owned installation outside versioned packages. Version 1 adds optional artifact mirror URLs.", "enum": [0, 1] },
+        "nativeUI": { "description": "Required exactly when a tool window or settings region declares nativeView. Does not authorize loading code.", "enum": [0] },
         "outputLinkMatchers": { "description": "Required exactly when outputLinkMatchers is non-empty.", "enum": [0] },
         "packageTrust": { "description": "Required exactly when vendor.bundledSignatureRequirement is present.", "enum": [0] },
         "projectGenerators": { "description": "Entries of the New Project window: fields, requirements, and steps, with tool fields that pick tool installations.", "enum": [0] },
@@ -77,7 +87,7 @@
         "toolchainProviders": { "description": "Version 1 uses distinct permission and authority error numbers (-32082/-32083); version 0 keeps -32070/-32071.", "enum": [0, 1] },
         "keymapImportProviders": { "enum": [0] },
         "pluginFunctions": { "description": "Required exactly when pluginFunctions is present: functions this plugin's backend exports to other plugins, and exported functions it calls. Needs backend.", "enum": [0] },
-        "ui": { "description": "Required exactly when ui is present or a settings region declares a view. Covers tool windows with text, web content, or a plugin view, settings-region views, and backend-only commands.", "enum": [0] },
+        "ui": { "description": "Required exactly when ui is present or a settings region declares a view. Covers tool windows with text, web content, a plugin view or a native library, settings-region views, and backend-only commands.", "enum": [0] },
         "vcsProviders": { "description": "Required exactly when vcsProviders is non-empty. The provider protocol itself is negotiated in initialize (https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/vcs-provider-v1.md).", "enum": [0] }
       }
     },
@@ -231,7 +241,8 @@
             "oneOf": [
               { "required": ["text"] },
               { "required": ["web"] },
-              { "required": ["view"] }
+              { "required": ["view"] },
+              { "required": ["nativeView"] }
             ],
             "properties": {
               "id": {
@@ -258,6 +269,7 @@
                 "maxLength": 65536
               },
               "view": { "$ref": "#/$defs/pluginView" },
+              "nativeView": { "$ref": "#/$defs/nativeView" },
               "web": {
                 "description": "The plugin's own page, served from the package into a sandboxed host web view. Needs the ui.web permission.",
                 "type": "object",
@@ -338,7 +350,7 @@
       "items": { "$ref": "#/$defs/settingAction" }
     },
     "settingRegions": {
-      "description": "requires.settings: plugin-owned parts of settings pages, at most one per page, with unique IDs. A region adds search keywords for its page and may draw a plugin view there.",
+      "description": "requires.settings: plugin-owned parts of settings pages, at most one per page, with unique IDs. A region declares search keywords, a backend view or a native library view. Keywords may accompany either view.",
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/settingRegion" }
@@ -939,6 +951,21 @@
       },
       "dependentRequired": {"paged": ["convert"]}
     },
+    "nativeView": {
+      "description": "A pinned package library. Requires nativeUI 0 and ui 0. Hosts must check consent, package containment, absence of links and the digest before loading.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["library", "sha256"],
+      "properties": {
+        "maxPending": { "type": "integer", "minimum": 1, "maximum": 256, "default": 64 },
+        "library": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*[A-Za-z0-9._-]+\\.(?:dylib|so|dll)(?![\\s\\S])"
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])" }
+      }
+    },
     "pluginView": {
       "description": "A plugin view: the host calls function, one of the plugin's own plugin functions, with each view event and draws the view or patches it returns (plugin-ui.schema.json). Needs a backend.",
       "type": "object",
@@ -949,11 +976,12 @@
       }
     },
     "settingRegion": {
-      "description": "A plugin-owned part of one settings page: the plugin's own Settings tab when page is absent. It needs keywords, a view, or both. Keywords make the page findable by words that appear only inside the view; canvas text is never indexed. A view needs requires.ui, a backend and the ui.contribute permission.",
+      "description": "A plugin-owned part of one settings page: the plugin's own Settings tab when page is absent. It needs keywords or one of view and nativeView, or both keywords and one body. Keywords make the page findable by words that appear only inside the view; canvas text is never indexed. Both views need requires.ui and ui.contribute. Only view needs a backend. nativeView also needs requires.nativeUI.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id"],
-      "anyOf": [{ "required": ["keywords"] }, { "required": ["view"] }],
+      "anyOf": [{ "required": ["keywords"] }, { "required": ["view"] }, { "required": ["nativeView"] }],
+      "not": { "required": ["view", "nativeView"] },
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*(?![\\s\\S])", "maxLength": 120 },
         "page": { "$ref": "#/$defs/settingPage" },
@@ -964,7 +992,8 @@
           "maxItems": 32,
           "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?(?![\\s\\S])" }
         },
-        "view": { "$ref": "#/$defs/pluginView" }
+        "view": { "$ref": "#/$defs/pluginView" },
+        "nativeView": { "$ref": "#/$defs/nativeView" }
       }
     },
     "pluginFunctionID": {

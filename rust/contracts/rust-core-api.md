@@ -5984,11 +5984,12 @@ Success returns `{ status: "ok", state }`. The state contains:
   changes only the shown `title`. References are zero-based indices
   into `rows` and `actions`; declaration order is retained within each section.
 - `region`: present when the plugin placed a settings region on its own
-  Settings tab: `{ id, keywords, view? }`. `keywords` are the manifest
+  Settings tab: `{ id, keywords, view?, nativeView? }`. `keywords` are the manifest
   keywords followed by the translated ones that differ, so both languages
   find the page. `view` is `{ function }`; the host calls it and draws each
   result through `plugins.ui.applyResult`. Each entry of `pages` carries the
-  region placed on that page in the same shape.
+  region placed on that page in the same shape. Instead of `view`, a region
+  can carry `nativeView: { library, sha256, maxPending? }` unchanged. It is not a patch target.
 - `editors`: `{ global, project }`, each an array in exactly `rows` order.
   Every entry contains `value`, `resetValue`, `source`, `editable`, `overridden`
   and `invalidStored`, plus `input`/`resetInput` native-control projections.
@@ -6177,10 +6178,11 @@ hasManagedRuntimes?, agentTools? }`.
   always present.
 
 `toolWindows[]` is `{ pluginIndex, pluginID, pluginName, id, title, placement,
-order, text?, web?, view?, icon? }` and `toolCommands[]` is `{ pluginIndex,
+order, text?, web?, view?, nativeView?, icon? }` and `toolCommands[]` is `{ pluginIndex,
 pluginID, id, title, order, placements, toolWindowID? }`; both are ordered by
 plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
-function and `icon` the declared icon. `agentPlugins[]` lists, ordered by plugin
+function and `icon` the declared icon. `nativeView` retains the manifest
+object `{ library, sha256, maxPending? }`; these four bodies are mutually exclusive. `agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
 `{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
 icons? }`: agent IDs in declaration order, session roots as written and listed
@@ -6346,7 +6348,13 @@ where `revision` names the GitHub repository and ref a host may look the newest 
 `indexURL` remains the source identity;
 `installReview` accepts `{ manifest, expectedID?, expectedVersion?,
 approvedPrograms?, hostCapabilities? }` and returns `{ status: "ok", review: { id, version,
-permissions, programs, newPrograms } }`;
+permissions, programs, newPrograms } }`. Native bodies contribute distinct
+`{ kind: "nativeView", library, sha256 }` entries from windows and settings.
+`maxPending` is an optional integer (1–256) preserved in both projections.
+Omission stays omitted and means 64 at the host. V1 still permits only one
+request in flight. The limit is not part of the approval record.
+Review is not permission to load. See [native library views](../../shared/plugins/contract/v1/README.md#native-library-views)
+for host capability, consent, no-link and file verification requirements.
 `recommendForWorkspace` accepts `{ platform, workspaceFiles, catalogs: [{ index, sourceKind, indexURL?, recommendations }], hostCapabilities?, installedPluginIDs?, dismissedPluginIDs? }`
 and returns `{ status: "ok", recommendation: { plugins: [{ plugin, matchedMarkers, matchedExtensions, marketplaceIndexURL? }], rejected } }`
 after validating each catalog, filtering to available/uninstalled/undismissed
@@ -9202,6 +9210,7 @@ a code has one meaning across every contribution with that lifecycle:
 | `lithe/build/model` | `buildSystems[].model` command source | command run |
 | `lithe/build/dependencies` | `buildSystems[].dependencies` command source | command run |
 | `lithe/build/discoverTests` | `buildSystems[].test.discoveryCommand` | command run |
+| `nativeView/open` | `nativeView` on either surface, after explicit consent | native open (below) |
 | `commandInstaller/install` | `commandInstallers[]` installation the user confirmed; `decode` when a provided command is missing after a successful exit | command run |
 
 | `stage` | Process start | Command run |
@@ -9213,6 +9222,12 @@ a code has one meaning across every contribution with that lifecycle:
 | `timeout` | `host.timedOut` | `host.timedOut` |
 | `exit` | `host.exitedEarly` | `host.commandFailed` |
 | `decode` | rejected | `host.outputInvalid` |
+
+For `nativeView/open` the desktop host reports once per consented attempt,
+not per frame. Only `resolve` (owner, file, links or digest), `launch` (load)
+and `initialize` (ABI, binding or open) are valid failure stages, using the
+process-start codes above. Cancellation is not a failure. No path, digest,
+library data or error text belongs in the record.
 
 An unknown operation, a stage the lifecycle cannot reach, an unknown key, an
 explicit `null` for an optional key, an invalid operation ID or an out-of-range
@@ -9547,7 +9562,7 @@ contributors create pages; action-only and region-only pages are valid.
 Names come from enabled language/build declarations, with opaque ID fallback.
 `settingsState.pages` supplies the same per-plugin placement projections.
 `region` is the settings region the contributor placed on the page
-(`{ id, keywords, view? }`, as in settingsState); hosts add its keywords to
+(`{ id, keywords, view?, nativeView? }`, as in settingsState); hosts add its keywords to
 the page's search terms. With `language`, each record's `localizations`
 follows the settingsState rules: section titles are translated, translated
 region keywords are appended, and `localization` is that plugin's report.

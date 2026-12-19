@@ -18,6 +18,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| 本 PR（待合入） | 待确认 | API-13、API-19 | **`nativeUI` 0** | 工具窗口和设置区域可选 [`nativeView: {library, sha256, maxPending?}`](../contract/v1/README.md#native-library-views)，与旧视图互斥，后端可选。`maxPending` 为 1–256 的整数，省略时投影不补字段，宿主默认 64，v1 仍单条。安装审批只记录库路径和摘要；宿主每次加载独立征得同意并复核文件，统一日志使用 `nativeView/open`。已有版本、方法、通知和四语后端协议均不变。 |
 | 本 PR（待合入） | 待确认 | API-45 | `agents` 0 内的补充 | [`sessionSources[].convert`](../contract/v1/README.md#session-records) 可选。每次授权同步按来源将原始文件转为完整 JSON Lines 快照，Core 隔离缓存后交给 `scan` / `read`。仅有 `convert` 时可选 [`paged`](../contract/v1/README.md#paged-conversion) 分页、复用已知文件和跨页拼接，缺省仍单次转换。省略 `convert` 时仍直接读取，旧 Core 拒绝新字段。四语 SDK 沿用普通函数，清单、能力与函数协议均不升版。 |
 | 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 用户标记网关供应商：新增宿主命令 `agentUsage.setGateway {provider, gateway}`（只接受用户发起的请求，供应商名 1–256 字节、不含 `/`，至多 64 个，超出以新错误码 `agentUsage.invalidGateway` 拒绝），`agentUsage.read` 新增 `gateways`。标记后读取记录时，网关供应商的调用改按模型 ID 第一个 `/` 前的部分作为供应商、其余作为模型统计，不保留网关名；没有前缀的模型仍记在网关下；概览的每日缓存按新标记重建。插件不改，仍原样报告供应商和模型；没有新增插件可调用的宿主方法、通知或能力版本，四语 SDK 不改代码。 |
 | [#359](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/359)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | `setProviderModels` 仍需 `addProvider`，不再限于 CLI 保存列表。CLI 可用快照 `targets.modelCatalog` 指向独立目录文件（缺省用 `targets.providers`），选中项写入非空目录后重新绑定，切换后刷新。Lithe 保存列表时改用 `provider.models` 传递按协议派生的 ID，不持久化列表。读回通过后提交，失败时尝试回滚文件与备份。旧 Core 可能拒绝新快照或声明。 |
@@ -96,6 +97,7 @@
 | `toolDefinitions` | 1 | 2026-11-18 | [#99](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/99) |
 | `toolchainProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | `toolchainProviders` | 1 | 2026-11-23 | [#182](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/182)（[#2260](https://github.com/1lck/Lithe-IDEA/issues/2260)） |
+| `nativeUI` | 0 | 待合入 | 本 PR |
 | `ui` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | `vcsProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 

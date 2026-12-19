@@ -30,7 +30,7 @@ io.github.<你的用户名>.zig-support/
 └── …            # plugin.json 引用的资源
 ```
 
-Lithe 读取并校验 `plugin.json`，然后自己启动其中声明的外部进程。插件代码不会加载进 Lithe 进程，所以同一个插件包不需要为每个 Lithe 版本重新构建。
+Lithe 读取并校验 `plugin.json`，然后自己启动其中声明的外部进程。只有显式声明 [原生库视图](contract/v1/README.md#native-library-views) 的插件才可能在宿主进程中运行代码；需要宿主支持 `nativeUI` 0、每次加载前明确同意并重新校验文件。
 
 社区插件必须遵守这几条：
 
@@ -259,7 +259,7 @@ io.github.<your-user-name>.zig-support/
 └── …            # resources referenced by plugin.json
 ```
 
-Lithe reads and validates `plugin.json` and then starts the external processes it declares itself. Plugin code is never loaded into the Lithe process, so the same package does not need rebuilding for each Lithe version.
+Lithe reads and validates `plugin.json` and then starts the external processes it declares itself. Only [native library views](contract/v1/README.md#native-library-views) can load code into the host process, with `nativeUI` 0 support, explicit consent and file verification before every load.
 
 Community plugins must follow these rules:
 

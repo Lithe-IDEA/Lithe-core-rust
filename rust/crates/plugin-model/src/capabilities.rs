@@ -64,6 +64,8 @@ pub const SOURCE_SETTINGS: &str = "sourceSettings";
 /// `ui`: tool windows with text, web, or plugin view content, plugin views in
 /// settings regions, and commands.
 pub const UI: &str = "ui";
+/// Native library bodies in tool windows, in addition to the UI shell.
+pub const NATIVE_UI: &str = "nativeUI";
 /// Declarative build detection, models, and command plans.
 /// Version 1 adds command-based test discovery. Version 2 adds registry
 /// connection debugging for provider applications.
@@ -149,6 +151,7 @@ pub const SUPPORTED_CAPABILITIES: &[(&str, &[u32])] = &[
     (LANGUAGE_SERVERS, &[0, 1]),
     (LANGUAGES, &[0]),
     (MANAGED_RUNTIMES, &[0, 1]),
+    (NATIVE_UI, &[0]),
     (OUTPUT_LINK_MATCHERS, &[0]),
     (PACKAGE_TRUST, &[0]),
     (PLUGIN_FUNCTIONS, &[0]),

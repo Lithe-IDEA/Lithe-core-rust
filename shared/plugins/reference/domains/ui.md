@@ -4,7 +4,7 @@
 
 ## 中文
 
-插件可以在工作台里放工具窗口和命令。窗口的外壳（停靠、标题、活动栏、顺序、布局、主题、生命周期）始终归宿主；插件只提供窗口内容：纯文本、包内网页，或插件视图：后端函数返回界面树（宿主控件、树）和画布节点，由宿主用原生控件绘制。同样的插件视图也能放进设置页的设置区域。命令可以打开插件自己的窗口，也可以不打开窗口，只通知后端。
+插件可以在工作台里放工具窗口和命令。窗口的外壳（停靠、标题、活动栏、顺序、布局、主题、生命周期）始终归宿主；插件只提供窗口内容：纯文本、包内网页、原生库视图或插件视图。插件视图的后端函数返回界面树（宿主控件、树）和画布节点，由宿主用原生控件绘制。同样的插件视图也能放进设置页的设置区域。命令可以打开插件自己的窗口，也可以不打开窗口，只通知后端。
 
 | 项目 | 内容 |
 | --- | --- |
@@ -18,7 +18,8 @@
 
 ### 规则
 
-- **工具窗口**：1–64 个。每个窗口有稳定的 `id`、`title`、初始 `placement`（`left`、`bottom` 或 `right`）、整数 `order`（默认 0），以及且只能有一种内容：`text`（纯文本）、`web`（包内网页）或 `view`（插件视图）。
+- **工具窗口**：1–64 个。每个窗口有稳定的 `id`、`title`、初始 `placement`（`left`、`bottom` 或 `right`）、整数 `order`（默认 0），以及且只能有一种内容：`text`（纯文本）、`web`（包内网页）、`view`（插件视图）或 `nativeView`（原生库视图）。
+- **[原生库视图](../../contract/v1/README.md#native-library-views)**：`nativeView: {library, sha256, maxPending?}` 也可放进设置区域。另需 `nativeUI` 0，后端可选。必须逐次明确同意，加载前排除链接并核验文件摘要；不能用安装批准代替。
 - **命令**：最多 128 个，`placements` 非空，取值为 `commandPalette`、`toolbar`、`menu`。带 `toolWindowID` 的命令打开同一插件的一个窗口；省略 `toolWindowID` 的命令只通知后端，此时 `toolWindows` 可以为空或省略。
 - **网页窗口**：`web.entry` 是包内 `.html` 文件的相对路径，需要 `ui.web` 权限。网页的桥接和生命周期见[网页内容](../../contract/v1/README.md#web-content)。
 - **插件视图**：`view.function` 是插件后端的私有函数，清单需要 `backend`、`ui` 0 和 `ui.contribute` 权限。宿主按事件（`open`、`click`、`change`、`select`、`viewport` 等）调用它，为某个工作区显示的视图调用时带着该窗口的工作区上下文，函数返回整个视图或按节点 ID 的补丁。一个视图最多 512 个界面节点、深度 16、2000 个树项和 8 个画布，每个画布最多 2000 个节点；超出预算或违反界面规则的结果整体拒绝，宿主保留上一版视图并显示错误和重试。工具窗口里不能绑定设置，设置区域里不能放树。设置区域里的工具行带 `choose` 时是该工具的[选择器](../../contract/v1/README.md#tool-rows-and-pickers)。官方 SDK 都用 `view(id, handler)`（Go 是 `View(id, handler)`）声明视图函数（[Node.js](../../sdk/node/README.md#plugin-views)、[Rust](../../sdk/rust/README.md#plugin-views)、[Go](../../sdk/go/README.md#plugin-views)、[Java](../../sdk/java/README.md#plugin-views)）。
@@ -44,6 +45,7 @@
 | --- | --- |
 | [`manifest/hello-lithe.plugin.json`](../../contract/v1/fixtures/manifest/hello-lithe.plugin.json) | `ui` 0：一个文本窗口和打开它的命令 |
 | [`ui/web-panel.plugin.json`](../../contract/v1/fixtures/ui/web-panel.plugin.json) | 两个网页窗口和一个命令 |
+| [`ui/native-panel.plugin.json`](../../contract/v1/fixtures/ui/native-panel.plugin.json) · [`ui/native-settings.plugin.json`](../../contract/v1/fixtures/ui/native-settings.plugin.json) | `nativeUI` 0: `nativeView` |
 | [`ui/view-panel.plugin.json`](../../contract/v1/fixtures/ui/view-panel.plugin.json) | 工具窗口和设置区域里的插件视图 |
 | [`ui/view-results.json`](../../contract/v1/fixtures/ui/view-results.json) | `plugins.ui.applyResult` 的接受与拒绝用例：整页视图、补丁、画布颜色、界面规则 |
 | [`backend/backend.plugin.json`](../../contract/v1/fixtures/backend/backend.plugin.json) | 网页窗口调用 `backend` 0 |
@@ -60,7 +62,7 @@
 
 ## English
 
-A plugin can place tool windows and commands in the workbench. The window shell (docking, title, activity bar, order, layout, theme, lifecycle) always belongs to the host; the plugin supplies only the content: plain text, a packaged web page, or a plugin view: a backend function returns a UI tree (host controls and trees) and canvas nodes that the host draws with native controls. The same plugin views can also sit in a settings region of a settings page. A command can open one of the plugin's windows, or open none and only notify the backend.
+A plugin can place tool windows and commands in the workbench. The window shell (docking, title, activity bar, order, layout, theme, lifecycle) always belongs to the host; the plugin supplies only the content: plain text, a packaged web page, a native library view or a plugin view. For a plugin view, a backend function returns a UI tree (host controls and trees) and canvas nodes that the host draws with native controls. The same plugin views can also sit in a settings region of a settings page. A command can open one of the plugin's windows, or open none and only notify the backend.
 
 | Item | Value |
 | --- | --- |
@@ -74,7 +76,8 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 
 ### Rules
 
-- **Tool windows**: 1–64. Each has a stable `id`, `title`, initial `placement` (`left`, `bottom`, or `right`), integer `order` (default 0), and exactly one kind of content: `text` (plain text), `web` (a packaged page), or `view` (a plugin view).
+- **Tool windows**: 1–64. Each has a stable `id`, `title`, initial `placement` (`left`, `bottom`, or `right`), integer `order` (default 0), and exactly one kind of content: `text` (plain text), `web` (a packaged page), `view` (a plugin view), or `nativeView` (a native library).
+- **[Native library views](../../contract/v1/README.md#native-library-views)**: `nativeView: {library, sha256, maxPending?}` also works in settings regions. Requires `nativeUI` 0 in addition to `ui` 0. A backend is optional. Check consent, reject links and verify the file digest before every load, independently of install approval.
 - **Commands**: up to 128. `placements` is nonempty and takes `commandPalette`, `toolbar`, or `menu`. A command with `toolWindowID` opens one of the same plugin's windows. A command without `toolWindowID` only notifies the backend; `toolWindows` may then be empty or omitted.
 - **Web windows**: `web.entry` is a package-relative `.html` path and requires the `ui.web` permission. The bridge and lifecycle are in [Web content](../../contract/v1/README.md#web-content).
 - **Plugin views**: `view.function` is a private function of the plugin's backend; the manifest needs `backend`, `ui` 0, and the `ui.contribute` permission. The host calls it once per event (`open`, `click`, `change`, `select`, `viewport`, and so on), with the window's workspace context when the view is shown for a workspace, and it returns a whole view or patches by node ID. A view holds at most 512 UI nodes, depth 16, 2000 tree items and 8 canvases of at most 2000 nodes each; a result over budget or against a surface rule is refused whole, and the host keeps the last view with an error and Retry. A tool window cannot bind settings, and a settings region cannot show a tree. A tool row with `choose` in a settings region is the tool's [picker](../../contract/v1/README.md#tool-rows-and-pickers). All official SDKs declare a view function with `view(id, handler)` (`View(id, handler)` in Go) ([Node.js](../../sdk/node/README.md#plugin-views), [Rust](../../sdk/rust/README.md#plugin-views), [Go](../../sdk/go/README.md#plugin-views), [Java](../../sdk/java/README.md#plugin-views)).
@@ -100,6 +103,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | --- | --- |
 | [`manifest/hello-lithe.plugin.json`](../../contract/v1/fixtures/manifest/hello-lithe.plugin.json) | `ui` 0: one text window and the command that opens it |
 | [`ui/web-panel.plugin.json`](../../contract/v1/fixtures/ui/web-panel.plugin.json) | Two web windows and a command |
+| [`ui/native-panel.plugin.json`](../../contract/v1/fixtures/ui/native-panel.plugin.json) · [`ui/native-settings.plugin.json`](../../contract/v1/fixtures/ui/native-settings.plugin.json) | `nativeUI` 0: `nativeView` |
 | [`ui/view-panel.plugin.json`](../../contract/v1/fixtures/ui/view-panel.plugin.json) | Plugin views in a tool window and a settings region |
 | [`ui/view-results.json`](../../contract/v1/fixtures/ui/view-results.json) | Accepted and refused `plugins.ui.applyResult` cases: whole views, patches, canvas colors, surface rules |
 | [`backend/backend.plugin.json`](../../contract/v1/fixtures/backend/backend.plugin.json) | A web window calling `backend` 0 |

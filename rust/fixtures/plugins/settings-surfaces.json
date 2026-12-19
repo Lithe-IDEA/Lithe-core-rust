@@ -1,6 +1,78 @@
 {
   "cases": [
     {
+      "name": "native_region_without_backend",
+      "command": "plugins.settings.catalog",
+      "input": {
+        "plugins": [
+          {
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.native-settings",
+              "displayName": "Native Settings",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "ui": 0,
+                "settings": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [],
+              "settingRegions": [
+                {
+                  "id": "general",
+                  "nativeView": {
+                    "library": "lib/settings.so",
+                    "sha256": "abcde123abcde123abcde123abcde123abcde123abcde123abcde123abcde123"
+                  }
+                },
+                {
+                  "id": "options",
+                  "page": {
+                    "languageID": "example"
+                  },
+                  "keywords": [
+                    "options"
+                  ],
+                  "nativeView": {
+                    "library": "lib/options.dll",
+                    "sha256": "fedcba98fedcba98fedcba98fedcba98fedcba98fedcba98fedcba98fedcba98",
+                    "maxPending": 256
+                  }
+                }
+              ]
+            },
+            "owner": {
+              "pluginID": "dev.lithe.fixture.native-settings",
+              "version": "1.0.0"
+            },
+            "enabled": true
+          }
+        ]
+      },
+      "status": "ok",
+      "pages": 1,
+      "region": {
+        "id": "options",
+        "keywords": [
+          "options"
+        ],
+        "nativeView": {
+          "library": "lib/options.dll",
+          "sha256": "fedcba98fedcba98fedcba98fedcba98fedcba98fedcba98fedcba98fedcba98",
+          "maxPending": 256
+        }
+      }
+    },
+    {
       "name": "enabled_pages",
       "command": "plugins.settings.catalog",
       "input": {

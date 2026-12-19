@@ -342,6 +342,12 @@ fn settings_surfaces_shared_vectors() {
                 "{response}"
             );
         }
+        if let Some(region) = case.get("region") {
+            assert_eq!(
+                &data["pages"][0]["contributors"][0]["region"], region,
+                "{response}"
+            );
+        }
         if !case["delivery"].is_null() {
             assert_eq!(data["delivery"], case["delivery"], "{response}");
         }

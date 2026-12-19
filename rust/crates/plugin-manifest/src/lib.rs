@@ -1,7 +1,7 @@
 //! Declarative plugin contract: manifest validation and deterministic
 //! expansion of run/test command templates and language-server launch plans.
 //!
-//! A declarative plugin carries no host-loaded code. The host reads its
+//! Core never loads plugin code. The host reads the package's
 //! `plugin.json`, asks this module to validate and normalize it, and launches
 //! the declared external processes itself. Every host must produce the
 //! same outcome for the fixtures in `shared/plugins/contract/v1/`.
@@ -23,8 +23,8 @@ use lithe_plugin_model::settings::{
 use lithe_plugin_model::{
     decode_payload, invalid, invalid_template, is_bare_command, is_environment_name, is_identifier,
     is_official_namespace, is_plugin_id, is_safe_relative_path, is_semantic_version, outcome,
-    parse_template_with, regex_literal, sorted_unique, validate_minimum_version, PluginRejection,
-    TemplatePart, UIIcon, Validation, ViewDeclaration,
+    parse_template_with, regex_literal, sorted_unique, validate_minimum_version, NativeView,
+    PluginRejection, TemplatePart, UIIcon, Validation, ViewDeclaration,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};

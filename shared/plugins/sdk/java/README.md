@@ -87,6 +87,13 @@ Node.js sample answers.
 
 ## Plugin views
 
+A [native library view](../../contract/v1/README.md#native-library-views)
+uses `nativeView: {library, sha256, maxPending?}` **instead of** `view` in the manifest.
+It requires `nativeUI: 0`, `ui: 0` and `ui.contribute` (also `settings: 0` for
+regions). The desktop host verifies and opens the library with consent, not
+this backend SDK. Do not register a view handler for it. An optional backend
+can still register ordinary plugin functions; their protocol is unchanged.
+
 A tool window or settings region whose manifest entry has
 `view: { function }` is drawn by that backend function
 ([Plugin views](../../contract/v1/README.md#plugin-views)). Declare it with

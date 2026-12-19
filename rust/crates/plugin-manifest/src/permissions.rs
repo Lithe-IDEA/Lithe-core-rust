@@ -109,11 +109,7 @@ impl DeclarativePluginManifest {
             }
         }
         // A settings region that draws a view contributes UI like a window.
-        if self
-            .setting_regions
-            .iter()
-            .any(|region| region.view.is_some())
-        {
+        if self.setting_regions.iter().any(SettingRegion::has_view) {
             required.insert(PERMISSION_UI);
         }
         // A provider process of its own is a server process like a language

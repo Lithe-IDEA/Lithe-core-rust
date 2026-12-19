@@ -795,6 +795,151 @@
       "expectedCode": "plugin.manifest.invalid"
     },
     {
+      "name": "native window needs nativeUI",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/nativeUI"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "nativeUI version 1 is unsupported",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/requires/nativeUI","value":1}],
+      "expectedCode": "plugin.api.unsupported",
+      "expectedField": "requires.nativeUI"
+    },
+    {
+      "name": "nativeUI is not implied by a web window",
+      "base": "web-panel.plugin.json",
+      "edits": [{"op":"set","path":"/requires/nativeUI","value":0}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires.nativeUI"
+    },
+    {
+      "name": "native window and text are exclusive",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/text","value":"fallback"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0]"
+    },
+    {
+      "name": "native view rejects maxPending 0",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/maxPending","value":0}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending -1",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/1/nativeView/maxPending","value":-1}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending null",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/maxPending","value":null}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending 1.5",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/1/nativeView/maxPending","value":1.5}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending 257",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/maxPending","value":257}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native window rejects traversal",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/library","value":"lib/../panel.so"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.library"
+    },
+    {
+      "name": "native window library has a dynamic library suffix",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/library","value":"lib/panel.exe"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.library"
+    },
+    {
+      "name": "native view requires an exact digest",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"remove","path":"/ui/toolWindows/0/nativeView/sha256"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view must be an object, not a positional tuple",
+      "base": "native-panel.plugin.json",
+      "edits": [{ "op": "set", "path": "/ui/toolWindows/0/nativeView", "value": ["panel.so", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view accepts no entry point override",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/entry","value":"other"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native region needs UI permission",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/permissions","value":[]}],
+      "expectedCode": "plugin.permission.undeclared",
+      "expectedField": "permissions"
+    },
+    {
+      "name": "native region needs settings",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/settings"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "native region needs ui",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/ui"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "native region needs nativeUI",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/nativeUI"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "native region refuses uppercase digests",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/0/nativeView/sha256","value":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "settingRegions[0].nativeView.sha256"
+    },
+    {
+      "name": "native region cannot also call a view function",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/0/view","value":{"function":"draw"}}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "settingRegions[0]"
+    },
+    {
+      "name": "native region rejects absolute paths",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/0/nativeView/library","value":"/lib/view.so"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "settingRegions[0].nativeView.library"
+    },
+    {
+      "name": "native region refuses null even with keywords",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/1/nativeView","value":null}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
       "name": "UI web content needs its permission",
       "base": "web-panel.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": ["ui.contribute"] }],

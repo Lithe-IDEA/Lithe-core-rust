@@ -90,17 +90,17 @@ impl DeclarativePluginManifest {
     }
 }
 
-/// A window body is literal text, one package HTML page, or a plugin view
-/// that the plugin's backend draws.
+/// A tool window declares exactly one body. Core validates package paths
+/// without reading any file or loading native code.
 fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) -> Validation<()> {
     let field = format!("ui.toolWindows[{index}]");
-    match (&window.text, &window.web, &window.view) {
-        (Some(text), None, None) if text.len() <= 65536 => Ok(()),
-        (Some(_), None, None) => Err(invalid(
+    match (&window.text, &window.web, &window.view, &window.native_view) {
+        (Some(text), None, None, None) if text.len() <= 65536 => Ok(()),
+        (Some(_), None, None, None) => Err(invalid(
             format!("{field}.text"),
             "The window text is too long.",
         )),
-        (None, None, Some(view)) => {
+        (None, None, Some(view), None) => {
             view.validate(&format!("{field}.view"))?;
             if !has_backend {
                 return Err(invalid(
@@ -110,7 +110,7 @@ fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) 
             }
             Ok(())
         }
-        (None, Some(web), None) => {
+        (None, Some(web), None, None) => {
             let entry = &web.entry;
             let valid = is_safe_relative_path(entry)
                 && entry.len() <= 256
@@ -127,9 +127,10 @@ fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) 
                 ))
             }
         }
+        (None, None, None, Some(native)) => native.validate(&format!("{field}.nativeView")),
         _ => Err(invalid(
             field,
-            "A tool window shows exactly one of text, web and view.",
+            "A tool window shows exactly one of text, web, view and nativeView.",
         )),
     }
 }
