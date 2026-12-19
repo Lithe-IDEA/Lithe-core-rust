@@ -838,6 +838,40 @@ fn save_and_file_change_methods_carry_their_params_with_the_context() {
 }
 
 #[test]
+fn open_view_and_ai_generate_carry_their_params_with_the_context() {
+    let backend = Backend::new("editor-view-ai-test");
+    let handle = backend.handle();
+    let mut session = Session::start(backend);
+    for (method, params, answer) in [
+        (
+            "editor/openView",
+            json!({ "viewID": "dev.example.notes.panel", "title": "Notes" }),
+            json!({ "opened": true }),
+        ),
+        (
+            "ai/generate",
+            json!({ "prompt": "Summarize the selection.", "system": "Be brief." }),
+            json!({ "text": "The selection sorts the list." }),
+        ),
+    ] {
+        let host = handle.host();
+        let sent = params.clone();
+        let operation = background(move || match method {
+            "editor/openView" => host.editor().open_view(&context(), sent),
+            _ => host.ai().generate(&context(), sent),
+        });
+        let request = session.take(&format!("lithe/host/{method}"));
+        assert_eq!(request["params"]["context"], context().to_value());
+        for (key, value) in params.as_object().unwrap() {
+            assert_eq!(&request["params"][key], value, "{method} {key}");
+        }
+        session.reply(&request, answer.clone());
+        assert_eq!(done(&operation).unwrap(), answer, "{method}");
+    }
+    session.close();
+}
+
+#[test]
 fn host_path_root_ids_core_refuses_fail_locally_and_the_answer_holds_host_paths() {
     let backend = Backend::new("test-backend");
     let host = backend.handle().host();

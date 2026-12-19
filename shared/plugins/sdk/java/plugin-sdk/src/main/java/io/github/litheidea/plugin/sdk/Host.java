@@ -824,10 +824,39 @@ public final class Host {
         }
     }
 
+    /**
+     * One-shot text generation with the AI provider the user configured (plan
+     * API-34). {@code generate} needs {@code ai.generate}; the provider, model,
+     * endpoint and credential stay with the host.
+     */
+    public Ai ai() {
+        return new Ai();
+    }
+
+    public final class Ai {
+        /**
+         * {@code { prompt, system? }} answers {@code { text }}: the generated
+         * text, trimmed, with one Markdown fence wrapping the whole answer
+         * removed. {@code prompt} is at most 32000 UTF-8 bytes and must not be
+         * blank; {@code system} is optional and at most 16000 UTF-8 bytes.
+         */
+        public CompletableFuture<Map<String,Object>> generate(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_AI_GENERATE,context,params);}
+
+        private Ai() {}
+    }
+
     /** The text editor. */
     public final class Editor {
         /** Compare two read-only inline texts. Permission editor.open. */
         public CompletableFuture<Map<String,Object>> showDiff(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_EDITOR_SHOW_DIFF,context,params);}
+
+        /**
+         * Opens one of this plugin's declared tool window views in an editor
+         * tab, answering {@code { opened: true }}. Permission editor.open;
+         * {@code viewID} must be a {@code ui.toolWindows} entry of this
+         * plugin's manifest.
+         */
+        public CompletableFuture<Map<String,Object>> openView(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_EDITOR_OPEN_VIEW,context,params);}
 
         private Editor() {}
 

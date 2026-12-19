@@ -87,6 +87,8 @@ pub(crate) mod methods {
     pub const WINDOW_SHOW_INPUT_BOX: &str = "lithe/host/window/showInputBox";
     pub const PREVIEW_OPEN_MARKDOWN: &str = "lithe/host/preview/openMarkdown";
     pub const EDITOR_SHOW_DIFF: &str = "lithe/host/editor/showDiff";
+    pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";
+    pub const AI_GENERATE: &str = "lithe/host/ai/generate";
     pub const VIEWS_REFRESH: &str = "lithe/host/views/refresh";
     pub const OUTPUT_CREATE: &str = "lithe/host/output/create";
     pub const OUTPUT_APPEND: &str = "lithe/host/output/append";

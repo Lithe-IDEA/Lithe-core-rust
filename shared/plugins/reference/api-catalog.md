@@ -68,9 +68,9 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | ID | 名称 | 状态 | 计划提供 |
 | --- | --- | --- | --- |
 | API-26 | 诊断集合 | 未做 | 后端推送的诊断集合，带文档版本；现有的 LSP 诊断不属于这个 API |
-| API-28 | 自定义编辑器 | 未做 | 插件自有文档的编辑器，含保存、撤销、恢复 |
+| API-28 | 自定义编辑器 | 部分完成 | [在编辑器标签里打开本插件的工具窗口视图 `editor/openView`](../contract/v1/README.md#editor-views-of-a-plugin-window)：复用已声明的 `ui.toolWindows`，不新增清单字段 | 插件自有文档的编辑器，含保存、撤销、恢复 | [编辑器](domains/editor.md) |
 | API-32 | 服务 | 未做 | 通用服务提供者（仍是提案） |
-| API-34 | IDE/AI/MCP | 未做 | 插件可用的 IDE、AI、MCP 能力与授权 |
+| API-34 | IDE/AI/MCP | 部分完成 | [一次性文本生成 `ai/generate`](../contract/v1/README.md#one-shot-text-generation)：用用户已配置的 AI 供应商生成文本，权限 `ai.generate`，插件拿不到供应商、模型和密钥 | 其余 IDE、AI、MCP 能力与授权 | [AI 文本生成](domains/ai.md) |
 | API-36 | WASM | 未做 | WASM/WASI 运行时 |
 | API-39 | 身份验证 | 未做 | 身份验证会话和提供者 |
 | API-42 | 内置 Git 只读快照 | 未做 | 内置 Git 状态的只读快照和变化事件 |
@@ -162,12 +162,14 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-25 | `languageServer/request` | 向本插件自己的语言服务器发 JSON-RPC 请求，受会话策略检查，返回 `{value}` | `languageServer.request` | 0 |
 | API-25 | `languageServer/notify` | 向本插件自己的语言服务器发通知，返回 `{delivered}` | `languageServer.request` | 0 |
 | API-27 | `editor/registerActions` | 注册编辑器动作：把后端的普通函数绑定到文件范围（`selector`），返回 `subscriptionID` | `editor.actions`（同时需要 `documents.read`） | 0 |
+| API-28 | `editor/openView` | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则 `plugin.host.invalidParams` | `editor.open` | 0 |
 | API-29 | `tests/start` | 插件启动原生测试，完成及重跑时回调原会话 | `tests.start` | 0 |
 | API-29 | `tests/results` | 完成回调期间分页读取本次用例结果 | `tests.start` | 0 |
 | API-29 | `build/getOptions` | 读取本插件构建实例的生效选项 | `build.options.read` | 0 |
 | API-29 | `build/watchConfiguration` | 订阅构建选项与配置文件变更 | `build.configuration.watch` | 0 |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | 准备宿主启动的运行计划，可选 `outputEncoding` 声明进程管道编码；参数、失败码和生命周期见[运行准备](../contract/v1/README.md#provider-run-preparation) | `process.build` | `litheBuild` 0、1 |
 | API-30 | `debug/start` | 在本插件自己声明的调试适配器上启动 launch 或 attach 调试会话，返回 `sessionID` | `debug.start` | 0 |
+| API-34 | `ai/generate` | 用用户配置的 AI 供应商一次性生成文本，返回 `{text}`；`prompt` 非空且不超过 32000 字节，`system` 可选且不超过 16000 字节 | `ai.generate` | 0 |
 | API-35 | `functions/providers` | 列出导出某函数、已启用、且不是调用方自己的插件及其导出版本 | 无清单权限，需在 `pluginFunctions.calls` 声明该函数 | 0 |
 | API-35 | `functions/invoke` | 经 Core 调用另一个插件导出的函数，可带 `parentOperationID` 标明所属调用链，返回 `{value}` | 无清单权限，需在 `pluginFunctions.calls` 声明该函数 | 0 |
 | API-38 | `network/request` | 使用宿主代理策略发送有界 HTTP 请求 | `network.request` | 0 |
@@ -295,9 +297,9 @@ Status meanings:
 | ID | Name | Status | Planned |
 | --- | --- | --- | --- |
 | API-26 | Diagnostics collections | Not started | Diagnostics collections pushed by a backend, with document versions; existing LSP diagnostics are not this API |
-| API-28 | Custom editors | Not started | Editors for plugin-owned documents, with save, undo, and restore |
+| API-28 | Custom editors | Partial | [Open one of the plugin's own tool window views in an editor tab, `editor/openView`](../contract/v1/README.md#editor-views-of-a-plugin-window): it reuses the declared `ui.toolWindows` and adds no manifest field | Editors for plugin-owned documents, with save, undo, and restore | [Editor](domains/editor.md) |
 | API-32 | Services | Not started | General service providers (still a proposal) |
-| API-34 | IDE, AI, MCP | Not started | IDE, AI, and MCP capabilities for plugins, with authorization |
+| API-34 | IDE, AI, MCP | Partial | [One-shot text generation `ai/generate`](../contract/v1/README.md#one-shot-text-generation): generate text with the AI provider the user configured, permission `ai.generate`; the plugin learns neither the provider, the model nor the credential | The remaining IDE, AI and MCP capabilities and grants | [AI text generation](domains/ai.md) |
 | API-36 | WASM | Not started | A WASM/WASI runtime |
 | API-39 | Authentication | Not started | Authentication sessions and providers |
 | API-42 | Built-in Git read-only snapshot | Not started | A read-only snapshot of built-in Git state and change events |
@@ -389,12 +391,14 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-25 | `languageServer/request` | Sends a JSON-RPC request to the plugin's own language server, checked against the session policy, and returns `{value}` | `languageServer.request` | 0 |
 | API-25 | `languageServer/notify` | Sends a notification to the plugin's own language server and returns `{delivered}` | `languageServer.request` | 0 |
 | API-27 | `editor/registerActions` | Registers editor actions that bind an ordinary backend function to file ranges (`selector`) and returns a `subscriptionID` | `editor.actions` (also needs `documents.read`) | 0 |
+| API-28 | `editor/openView` | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise `plugin.host.invalidParams` | `editor.open` | 0 |
 | API-29 | `tests/start` | Starts a native Tests run with session-owned completion and rerun routing | `tests.start` | 0 |
 | API-29 | `tests/results` | Reads a page of per-case statuses during completion | `tests.start` | 0 |
 | API-29 | `build/getOptions` | Reads effective options of the calling plugin’s build instance | `build.options.read` | 0 |
 | API-29 | `build/watchConfiguration` | Subscribes to changes to build options and configuration files | `build.configuration.watch` | 0 |
 | API-29 | `lithe/build/prepareRun` (provider method) | Prepares a host-owned launch plan; optional `outputEncoding` declares the process pipe encoding; see [run preparation](../contract/v1/README.md#provider-run-preparation) for params, failures and lifecycle | `process.build` | `litheBuild` 0, 1 |
 | API-30 | `debug/start` | Starts a launch or attach debug session on a debug adapter the plugin itself declares, and returns a `sessionID` | `debug.start` | 0 |
+| API-34 | `ai/generate` | Generates text once with the AI provider the user configured, answering `{text}`; `prompt` is not blank and at most 32000 bytes, `system` is optional and at most 16000 bytes | `ai.generate` | 0 |
 | API-35 | `functions/providers` | Lists the enabled plugins, other than the caller, that export a function, with their exported versions | No manifest permission; the function must be declared in `pluginFunctions.calls` | 0 |
 | API-35 | `functions/invoke` | Calls a function another plugin exports, relayed by Core; can carry `parentOperationID` to name the call chain it belongs to, and returns `{value}` | No manifest permission; the function must be declared in `pluginFunctions.calls` | 0 |
 | API-38 | `network/request` | Send a bounded HTTP request with host proxy policy | `network.request` | 0 |

@@ -27,6 +27,16 @@ pub const DIRECTORY_TYPES_LIMIT: usize = 32;
 pub const DIRECTORY_MARKS_LIMIT: usize = 500;
 /// Maximum UTF-8 bytes of one directory mark path.
 pub const DIRECTORY_MARK_PATH_BYTES: usize = 1024;
+/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` prompt. It matches the
+/// bound the `ai.completion.plan` Core command enforces, so a prompt Core
+/// accepts is never refused here.
+pub const AI_GENERATE_PROMPT_BYTES: usize = 32_000;
+/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` system instruction,
+/// matching `ai.completion.plan`.
+pub const AI_GENERATE_SYSTEM_BYTES: usize = 16_000;
+/// Maximum UTF-8 bytes of the optional tab title of `editor/openView`, the
+/// bound every other single-line workflow title uses.
+pub const OPEN_VIEW_TITLE_BYTES: usize = 256;
 /// Icon names a plugin directory type may use. They match the icons
 /// `workspace.resolveDirectoryPresentation` accepts, so a type the host
 /// stores never makes the resolver refuse the whole request.
@@ -134,6 +144,8 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "originalTitle",
             "modifiedTitle",
         ],
+        "editor/openView" => &["context", "viewID", "title"],
+        "ai/generate" => &["context", "prompt", "system"],
         "views/refresh" => &["context", "instance"],
         "output/create" => &["context", "name"],
         "output/append" => &["context", "channelID", "text"],
@@ -242,6 +254,17 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             }) && ["title", "originalTitle", "modifiedTitle"]
                 .iter()
                 .all(|k| text(p, k, 256, false, true))
+        }
+        // Whether `viewID` names a tool window of this plugin is a manifest
+        // question, checked in `command`'s `prepare` before the host sees it.
+        "editor/openView" => {
+            key(p, "viewID") && text(p, "title", OPEN_VIEW_TITLE_BYTES, false, true)
+        }
+        // A prompt is free text and may span lines; a blank one is refused
+        // here so the host never asks the provider for nothing.
+        "ai/generate" => {
+            text(p, "prompt", AI_GENERATE_PROMPT_BYTES, true, false)
+                && text(p, "system", AI_GENERATE_SYSTEM_BYTES, false, false)
         }
         "views/refresh" => key(p, "instance"),
         "output/create" => text(p, "name", 256, true, true),
@@ -538,6 +561,29 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
                     }
                 }
             }
+            // A view the plugin did not declare in its own manifest is refused
+            // before the host sees the request, so no backend can open another
+            // plugin's view or a window that is not a view at all.
+            if name == "editor/openView" {
+                let view_id = params.get("viewID").and_then(Value::as_str);
+                let declared = view_id.is_some_and(|id| {
+                    p.get("manifest")
+                        .and_then(|m| m.pointer("/ui/toolWindows"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|windows| {
+                            windows
+                                .iter()
+                                .any(|window| window["id"].as_str() == Some(id))
+                        })
+                });
+                if !declared {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "The view is not a tool window declared by this plugin.",
+                    )
+                    .with_details(codes::HOST_INVALID_PARAMS));
+                }
+            }
             if matches!(
                 name,
                 "preview/openMarkdown" | "preview/openHTML" | "browser/openExternal"
@@ -728,7 +774,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{host_request, HostRoute};
+    use crate::{host_request, HostRoute, AI_GENERATE};
 
     #[test]
     fn grants_are_individual_and_workflow_params_are_strict() {
@@ -900,6 +946,86 @@ mod tests {
         let drive_path = json!({"operation":"prepare","method":"workspace/setDirectoryMarks",
             "params":{"context":context,"marks":[{"path":"c:/x","role":"sources"}]}});
         assert!(command(drive_path).is_err());
+    }
+
+    #[test]
+    fn editor_open_view_requires_a_declared_tool_window_of_this_plugin() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let manifest = json!({"ui":{"toolWindows":[{"id":"com.example.notes.panel"}]}});
+        let request = |params: Value, manifest: &Value| {
+            command(json!({"operation":"prepare","method":"editor/openView",
+                "params":params,"manifest":manifest.clone()}))
+        };
+        let valid = json!({"context":context,"viewID":"com.example.notes.panel","title":"Notes"});
+        assert_eq!(request(valid.clone(), &manifest).unwrap()["params"], valid);
+        // Another plugin's view, an undeclared ID and a missing manifest are
+        // all refused before the host sees the request.
+        for view in ["com.example.other.panel", "com.example.notes"] {
+            let mut foreign = valid.clone();
+            foreign["viewID"] = json!(view);
+            assert_eq!(
+                request(foreign, &manifest).unwrap_err().details.as_deref(),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{view}"
+            );
+        }
+        let empty = json!({});
+        assert!(request(valid.clone(), &empty).is_err());
+        // The declared window must be a tool window entry, not a command ID.
+        let commands_only = json!({"ui":{"commands":[{"id":"com.example.notes.panel"}]}});
+        assert!(request(valid.clone(), &commands_only).is_err());
+        // A title is optional, single-line and bounded like other titles.
+        let mut long_title = valid.clone();
+        long_title["title"] = json!("t".repeat(OPEN_VIEW_TITLE_BYTES + 1));
+        assert!(request(long_title, &manifest).is_err());
+        let mut multiline = valid.clone();
+        multiline["title"] = json!("Notes\nsecond line");
+        assert!(request(multiline, &manifest).is_err());
+        // Unknown fields keep the distinct unsupported-option error.
+        let mut unknown = valid;
+        unknown["view"] = json!("panel");
+        assert_eq!(
+            request(unknown, &manifest).unwrap_err().details.as_deref(),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+    }
+
+    #[test]
+    fn ai_generate_requires_a_bounded_prompt_and_an_optional_system_instruction() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let method = "ai/generate";
+        let grants = [AI_GENERATE.to_owned()].into_iter().collect();
+        let valid =
+            json!({"context":context,"prompt":"Summarize the selection.","system":"Be brief."});
+        assert_eq!(
+            host_request(AI_GENERATE, Some(&valid), Some(0), &grants).unwrap(),
+            HostRoute::Forward("ai")
+        );
+        // The system instruction is optional; a prompt may span lines.
+        let prompt_only = json!({"context":context,"prompt":"one\ntwo"});
+        assert!(check_params(method, &prompt_only).is_ok());
+        for invalid in [
+            json!({"context":context}),
+            json!({"context":context,"prompt":""}),
+            json!({"context":context,"prompt":"p".repeat(AI_GENERATE_PROMPT_BYTES + 1)}),
+            json!({"context":context,"prompt":"p","system":"s".repeat(AI_GENERATE_SYSTEM_BYTES + 1)}),
+            json!({"context":context,"prompt":"p","model":"other"}),
+            json!({"prompt":"p"}),
+        ] {
+            assert!(check_params(method, &invalid).is_err(), "{invalid}");
+        }
+        assert!(check_params(
+            method,
+            &json!({"context":context,"prompt":"p".repeat(AI_GENERATE_PROMPT_BYTES),"system":"s".repeat(AI_GENERATE_SYSTEM_BYTES)})
+        )
+        .is_ok());
+        // The permission is its own grant, not part of an aggregate service.
+        assert_eq!(
+            host_request(AI_GENERATE, Some(&valid), Some(0), &BTreeSet::new())
+                .unwrap_err()
+                .code,
+            codes::HOST_PERMISSION_DENIED
+        );
     }
 
     #[test]

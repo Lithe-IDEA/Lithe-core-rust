@@ -1,16 +1,54 @@
-# AI pull request descriptions and inline edits
+# AI pull request descriptions, completions and inline edits
 
-Version: 1. Behavioral fixtures: `rust/fixtures/ai/pull-request-description-v1.json`
-and `rust/fixtures/ai/inline-edit-v1.json`.
+Version: 1. Behavioral fixtures: `rust/fixtures/ai/pull-request-description-v1.json`,
+`rust/fixtures/ai/completion-v1.json` and `rust/fixtures/ai/inline-edit-v1.json`.
 
-Both are implemented in the `lithe-ai` crate (`rust/crates/ai`), like every `ai.*` command.
+All three are implemented in the `lithe-ai` crate (`rust/crates/ai`), like every `ai.*` command.
 
-Both features reuse the credential-free provider request model of
+All three features reuse the credential-free provider request model of
 [AI commit generation](ai-commit.md): Core validates the endpoint, appends the
 protocol path exactly once, encodes a non-streaming body, and extracts text from
 the complete response. Hosts resolve credentials, attach authentication headers,
 perform HTTP with a bounded response, and present the result. Credentials are never
 command inputs or outputs, and failures never echo patches, edit text or responses.
+
+## One-shot completions
+
+`ai.completion.plan` accepts `{provider, options?, system?, prompt}` and returns
+`{url, body}`. The typed Rust API is `plan_completion` / `decode_completion`.
+Plugins reach the same rules through the plugin host method
+`lithe/host/ai/generate` (see the plugin contract), so a plugin never resolves an
+AI provider or a credential itself.
+
+- `provider` is the AI commit `Provider` (`responses`, `chatCompletions`,
+  `anthropicMessages`); `geminiGenerateContent` is not one of the commit
+  contract's protocols and is `AI_COMMIT_INVALID_PROVIDER`.
+- `options` is optional. It carries `reasoningEffort` with the commit values;
+  omitting the object, the field or writing `default` omits the field on the
+  wire. An unknown value is `AI_COMMIT_INVALID_OPTIONS`.
+- `system` is optional. It is at most 16,000 UTF-8 bytes
+  (`AI_COMPLETION_SYSTEM_TOO_LONG`); a blank or omitted instruction becomes
+  Core's fixed default instruction: "You answer the user's request directly.
+  Return only the requested text, without commentary, labels or Markdown
+  fences." A given instruction is sent trimmed.
+- `prompt` is required and is sent unchanged. It is at most 32,000 UTF-8 bytes
+  (`AI_COMPLETION_PROMPT_TOO_LONG`) and must not be blank
+  (`AI_COMPLETION_EMPTY_PROMPT`).
+
+Core allows 4,096 output tokens, the budget commit and pull request generation
+use, because providers count reasoning against the same limit. No sampling
+temperature is sent and the request is never streamed. Provider, endpoint and
+option failures reuse the `AI_COMMIT_*` codes of the commit contract.
+
+`ai.completion.decode` accepts `{protocol, response}` and returns `{text}`: the
+generated text, trimmed, with one Markdown fence wrapping the whole answer
+removed. A truncated generation is `AI_COMMIT_OUTPUT_LIMIT`, so partial text is
+never presented as the answer, and missing or blank text is
+`AI_COMPLETION_EMPTY_RESPONSE`.
+
+## Pull request descriptions
+
+
 
 ## Pull request descriptions
 

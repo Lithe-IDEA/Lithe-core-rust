@@ -2,8 +2,9 @@
 
 use super::generation::commit_input_budget;
 use super::{
-    decode_message, decode_pull_request, plan_commit_bounded, plan_pull_request, CommitFile,
-    CommitOptions, Provider, PullRequestComparison, PullRequestOptions,
+    decode_completion, decode_message, decode_pull_request, plan_commit_bounded, plan_completion,
+    plan_pull_request, CommitFile, CommitOptions, CompletionOptions, Provider,
+    PullRequestComparison, PullRequestOptions,
 };
 use crate::{AiError, AiErrorCode};
 use serde::Deserialize;
@@ -93,4 +94,44 @@ pub(crate) fn decode_pull_request_command(payload: Value) -> Result<Value, AiErr
     let description = decode_pull_request(&request.protocol, &request.response)
         .map_err(|code| AiError::new(AiErrorCode::InvalidRequest, code))?;
     serde_json::to_value(description).map_err(|_| invalid_payload())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompletionPlanRequest {
+    provider: Provider,
+    #[serde(default)]
+    options: CompletionOptions,
+    #[serde(default)]
+    system: String,
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+struct CompletionDecodeRequest {
+    protocol: String,
+    response: Value,
+}
+
+/// `ai.completion.plan`: credential-free request for one generated text.
+pub(crate) fn plan_completion_command(payload: Value) -> Result<Value, AiError> {
+    let request: CompletionPlanRequest =
+        serde_json::from_value(payload).map_err(|_| invalid_payload())?;
+    let plan = plan_completion(
+        &request.provider,
+        &request.options,
+        &request.system,
+        &request.prompt,
+    )
+    .map_err(|code| AiError::new(AiErrorCode::InvalidRequest, code))?;
+    Ok(json!({"url": plan.url, "body": plan.body}))
+}
+
+/// `ai.completion.decode`: the generated text of a complete provider response.
+pub(crate) fn decode_completion_command(payload: Value) -> Result<Value, AiError> {
+    let request: CompletionDecodeRequest =
+        serde_json::from_value(payload).map_err(|_| invalid_payload())?;
+    let text = decode_completion(&request.protocol, &request.response)
+        .map_err(|code| AiError::new(AiErrorCode::InvalidRequest, code))?;
+    Ok(json!({"text": text}))
 }

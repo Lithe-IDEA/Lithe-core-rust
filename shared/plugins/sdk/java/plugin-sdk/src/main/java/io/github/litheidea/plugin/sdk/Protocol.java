@@ -97,6 +97,8 @@ public final class Protocol {
     public static final String HOST_WINDOW_SHOW_INPUT_BOX = "lithe/host/window/showInputBox";
     public static final String HOST_PREVIEW_OPEN_MARKDOWN = "lithe/host/preview/openMarkdown";
     public static final String HOST_EDITOR_SHOW_DIFF = "lithe/host/editor/showDiff";
+    public static final String HOST_EDITOR_OPEN_VIEW = "lithe/host/editor/openView";
+    public static final String HOST_AI_GENERATE = "lithe/host/ai/generate";
     public static final String HOST_VIEWS_REFRESH = "lithe/host/views/refresh";
     public static final String HOST_OUTPUT_CREATE = "lithe/host/output/create";
     public static final String HOST_OUTPUT_APPEND = "lithe/host/output/append";

@@ -153,6 +153,24 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some("editor.open"),
         params: HostParams::Workflow,
     },
+    // Plan API-28: opens one of the plugin's own tool window views in an
+    // editor tab. Core checks that the view is declared before the host sees
+    // the request, so a backend cannot name another plugin's view.
+    HostMethod {
+        method: EDITOR_OPEN_VIEW,
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-34: one-shot text generation with the AI provider the user
+    // configured. The host resolves credentials and performs HTTP, like it
+    // does for commit messages and pull request descriptions.
+    HostMethod {
+        method: AI_GENERATE,
+        service: "ai",
+        permission: Some(PERMISSION_AI_GENERATE),
+        params: HostParams::Workflow,
+    },
     HostMethod {
         method: "lithe/host/views/refresh",
         service: "views",

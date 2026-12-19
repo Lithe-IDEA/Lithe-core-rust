@@ -186,7 +186,22 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     PERMISSION_WORKSPACE_FILES_WRITE,
     PERMISSION_AGENTS_NATIVE,
     PERMISSION_AGENTS_USAGE,
+    PERMISSION_AI_GENERATE,
 ];
+
+/// Permission of `lithe/host/ai/generate` (plan API-34): the backend asks the
+/// host to generate text once with the AI provider the user configured, the
+/// same provider setup the host uses for commit messages and pull request
+/// descriptions. It grants nothing else and reads no other AI data.
+pub const PERMISSION_AI_GENERATE: &str = "ai.generate";
+
+/// Opens one of the plugin's own tool window views in an editor tab of the
+/// host (plan API-28).
+pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";
+
+/// Generates text once with the AI provider the user configured (plan
+/// API-34).
+pub const AI_GENERATE: &str = "lithe/host/ai/generate";
 
 /// Host service of agent sessions (plan API-45). Core answers its methods
 /// itself; the host never sees them.

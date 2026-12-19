@@ -1,3 +1,4 @@
+mod ai_completion;
 mod ai_provider_library;
 mod before_launch_steps;
 mod before_launch_tasks;

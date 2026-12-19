@@ -1920,6 +1920,7 @@ Older hosts that do not advertise this capability reject
 | `agents.sessions.read` | an agent declares `sessionSources` (and only then); after the user consents, Core hands the backend lines or, for `convert`, matched raw input paths |
 | `agents.usage.read` | the backend reads [usage totals](#native-sessions) with `lithe/host/agents/usage`; requires `backend`. Grants numbers and model names only, no conversation text, titles, session IDs or directories |
 | `agents.configuration` | an agent declares `configuration` (and only then); after the user consents, Core reads and changes the declared instruction file and skills directory, and the backend reads the declared configuration files and edits staged copies of them. See [Agent configuration](#agent-configuration) |
+| `ai.generate` | the backend generates text with the user's configured AI provider through `lithe/host/ai/generate`; requires `backend`. Grants one-shot text generation only: the plugin never learns the provider, model, endpoint or credential, and reads no other AI data |
 
 | Activation event | Meaning |
 | --- | --- |
@@ -8614,6 +8615,7 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | `workspace/findText` | `workspace.search` | root `resource,pattern,fileMask?,caseSensitive?,wholeWords?,regularExpression?,cursor?,limit?` | same envelope, matches `{resource,line,preview,range:null}`; the upstream search owner currently reports lines, not exact match spans |
 | `workspace/registerSearchProvider` | `workspace.searchProviders` | `id,title,function,icon?,includeInAll?` | `{subscriptionID}`; registers a custom Search Everywhere provider for the workspace context (local only; see below) |
 | `editor/open`, `editor/reveal` | `editor.open` | `resource,activation?` (`select` or `background`), `range?,tab?` (`regular` only) | document identity/version and state, `wasAlreadyOpen,windowIsForeground,appliedSelection` |
+| `editor/openView` | `editor.open` | `viewID` of a tool window this plugin declares, `title?` | `{opened:true}`; see [Workflow host methods](#workflow-host-methods) |
 | `preview/openHTML`, `preview/openMarkdown` | `preview.open` | `resource` or inline `id,title,text`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation`; see [Workflow host methods](#workflow-host-methods) |
 | `browser/openExternal` | `browser.open` | exactly one of HTTP(S) `url` or HTML `resource`; `unsaved?` (`openSavedFile` or `requireSaved`) for a resource | `{opened:true,source:"web"|"disk",hasUnsavedChanges?}` |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | `text,actions?` | `{selectedIndex}`; zero-based, or `null` on dismissal |
@@ -8808,6 +8810,8 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `window/showInputBox` | `window.input` | `title?`, `prompt?`, `placeholder?`, `value?`, `password?` | `{value:string}` or `null` when dismissed |
 | `preview/openMarkdown`, `preview/openHTML` | `preview.open` | exactly one of `resource` or `text`; inline also requires `id,title`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation` |
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
+| `editor/openView` | `editor.open` | `viewID`, `title?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
+| `ai/generate` | `ai.generate` | `prompt`, `system?` | `{text}`; see [One-shot text generation](#one-shot-text-generation) |
 | `views/refresh` | `views.refresh` | `instance` of an open view | `{refreshed:true}` |
 | `output/create` | `output.write` | `name` | `{channelID}` |
 | `output/append` | `output.write` | `channelID,text` | `null` |
@@ -8946,6 +8950,53 @@ no URL/query/header/body details. Cancellation and timeout use the existing
 Remote backend callers may request desktop HTTP; resource operations still
 refuse remote authority. Downloads to files and authentication sessions are
 not part of this method.
+
+#### Editor views of a plugin window
+
+`editor/openView` (API-28) opens one of the plugin's own tool window views in an
+editor tab of the window that owns the context, so the same view function or
+`nativeView` a user reaches from the tool window can be shown beside the code it
+describes. No new manifest field is needed: the view is one of the
+`ui.toolWindows[]` entries the plugin already declares, and the permission is the
+`editor.open` grant of `editor/open` and `editor/showDiff`.
+
+- `viewID` is the `id` of a tool window the calling plugin's own manifest
+  declares. Core checks it before the host sees the request: an undeclared ID, a
+  window of another plugin, a manifest without `ui.toolWindows` and a request
+  without a manifest are `plugin.host.invalidParams` (-32602).
+- `title` is optional. A given title is single-line, at most 256 bytes and free
+  of control characters; without one the tab uses the tool window's title.
+- The tab draws the view like its tool window does, with the same events,
+  results, patches and budgets, and its own instance ID. Opening a tab is not
+  activation: the plugin needs no extra command, and the backend still answers
+  the view function.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### One-shot text generation
+
+`ai/generate` (API-34) generates text once with the AI provider the user
+configured for Lithe's own AI features, such as commit messages. The plugin
+sends a prompt and receives text; the provider, model, endpoint and credential
+stay with the host.
+
+- `prompt` is required: free text, not blank and at most 32000 UTF-8 bytes.
+- `system` is optional, at most 16000 UTF-8 bytes. A blank or omitted
+  instruction becomes the fixed default of Core's `ai.completion.plan`.
+- The result is `{text}`: the generated text, trimmed, with one Markdown fence
+  wrapping the whole answer removed.
+- The host plans and decodes through Core's `ai.completion.plan` and
+  `ai.completion.decode`, so the same provider protocols, output-token budget and
+  decoding apply. It resolves the credential and performs the HTTPS request with
+  its own AI request bounds. Partial text is never returned: a truncated
+  generation is `plugin.host.failed` (-32603) instead of a shorter answer.
+- No configured provider, a missing credential, a provider failure and an empty
+  answer are `plugin.host.failed` (-32603); a request that runs past the host's
+  AI deadline is `plugin.host.timeout` (-32015). Failures carry neither the
+  prompt, the answer nor a credential, and nothing beyond the plugin, session and
+  outcome is logged.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
 
 See [Plugin workflows](../../guides/plugin-workflows.md) for SDK usage.
 

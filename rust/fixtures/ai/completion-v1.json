@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "provider": {
+    "id": "fixture-provider",
+    "name": "Example",
+    "endpoint": "https://api.example.com/v1",
+    "model": "example-model",
+    "apiProtocol": "chatCompletions",
+    "authentication": "bearer",
+    "source": "local",
+    "requiresApiKey": true,
+    "allowsInsecureHttp": false,
+    "chatTokenLimitField": "max_completion_tokens"
+  },
+  "options": {
+    "reasoningEffort": "default"
+  },
+  "system": "Answer in one sentence.",
+  "prompt": "Summarize the selected code.",
+  "expectedPrompt": {
+    "outputTokens": 4096,
+    "system": "Answer in one sentence.",
+    "user": "Summarize the selected code.",
+    "defaultSystem": "You answer the user's request directly."
+  },
+  "responses": [
+    {
+      "protocol": "responses",
+      "tokenField": "max_output_tokens",
+      "body": {
+        "output_text": "  The selection sorts the list.  "
+      },
+      "expectedText": "The selection sorts the list."
+    },
+    {
+      "protocol": "chatCompletions",
+      "tokenField": "max_completion_tokens",
+      "body": {
+        "choices": [
+          {
+            "message": {
+              "content": "```text\n  The selection sorts the list.  \n```"
+            }
+          }
+        ]
+      },
+      "expectedText": "The selection sorts the list."
+    },
+    {
+      "protocol": "anthropicMessages",
+      "tokenField": "max_tokens",
+      "body": {
+        "content": [
+          {
+            "type": "text",
+            "text": "The selection sorts the list."
+          }
+        ]
+      },
+      "expectedText": "The selection sorts the list."
+    }
+  ],
+  "planRejections": [
+    {
+      "case": "blankPrompt",
+      "prompt": "  \n  ",
+      "code": "AI_COMPLETION_EMPTY_PROMPT"
+    },
+    {
+      "case": "promptOverTheByteBound",
+      "promptBytes": 32001,
+      "code": "AI_COMPLETION_PROMPT_TOO_LONG"
+    },
+    {
+      "case": "systemOverTheByteBound",
+      "systemBytes": 16001,
+      "code": "AI_COMPLETION_SYSTEM_TOO_LONG"
+    },
+    {
+      "case": "unknownReasoningEffort",
+      "options": { "reasoningEffort": "extreme" },
+      "code": "AI_COMMIT_INVALID_OPTIONS"
+    },
+    {
+      "case": "unsupportedProtocol",
+      "provider": { "apiProtocol": "geminiGenerateContent" },
+      "code": "AI_COMMIT_INVALID_PROVIDER"
+    },
+    {
+      "case": "insecureEndpoint",
+      "provider": { "endpoint": "http://api.example.com/v1" },
+      "code": "AI_COMMIT_INSECURE_ENDPOINT"
+    },
+    {
+      "case": "blankModel",
+      "provider": { "model": "  " },
+      "code": "AI_COMMIT_INVALID_PROVIDER"
+    }
+  ],
+  "decodeRejections": [
+    {
+      "case": "missingText",
+      "protocol": "chatCompletions",
+      "body": { "choices": [{ "message": { "content": "" } }] },
+      "code": "AI_COMPLETION_EMPTY_RESPONSE"
+    },
+    {
+      "case": "fencedWhitespaceOnly",
+      "protocol": "responses",
+      "body": { "output_text": "```text\n   \n```" },
+      "code": "AI_COMPLETION_EMPTY_RESPONSE"
+    },
+    {
+      "case": "outputLimit",
+      "protocol": "responses",
+      "body": { "output_text": "The selection", "incomplete_details": { "reason": "max_output_tokens" } },
+      "code": "AI_COMMIT_OUTPUT_LIMIT"
+    },
+    {
+      "case": "unknownProtocol",
+      "protocol": "geminiGenerateContent",
+      "body": { "candidates": [{ "content": { "parts": [{ "text": "x" }] } }] },
+      "code": "AI_COMMIT_INVALID_PROVIDER"
+    }
+  ]
+}

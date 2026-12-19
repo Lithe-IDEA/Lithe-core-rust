@@ -222,6 +222,10 @@ pub enum AiCommand {
     PullRequestPlan,
     /// Decodes a strict pull request title and description (`ai.pullRequest.decode`).
     PullRequestDecode,
+    /// Plans a credential-free one-shot completion request (`ai.completion.plan`).
+    CompletionPlan,
+    /// Extracts the generated text of a completion response (`ai.completion.decode`).
+    CompletionDecode,
     /// Plans a credential-free inline edit request (`ai.inlineEdit.plan`).
     InlineEditPlan,
     /// Decodes the replacement text of an inline edit response (`ai.inlineEdit.decode`).
@@ -1526,6 +1530,8 @@ impl CoreCommand {
             "ai.configuration.parse" => Some(Self::Ai(AiCommand::ConfigurationParse)),
             "ai.pullRequest.plan" => Some(Self::Ai(AiCommand::PullRequestPlan)),
             "ai.pullRequest.decode" => Some(Self::Ai(AiCommand::PullRequestDecode)),
+            "ai.completion.plan" => Some(Self::Ai(AiCommand::CompletionPlan)),
+            "ai.completion.decode" => Some(Self::Ai(AiCommand::CompletionDecode)),
             "ai.inlineEdit.plan" => Some(Self::Ai(AiCommand::InlineEditPlan)),
             "ai.inlineEdit.decode" => Some(Self::Ai(AiCommand::InlineEditDecode)),
             "ai.providerProbe.plan" => Some(Self::Ai(AiCommand::ProviderProbePlan)),
