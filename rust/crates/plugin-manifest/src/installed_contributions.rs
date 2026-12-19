@@ -199,6 +199,9 @@ impl Catalog {
             if let Some(view) = &window.view {
                 entry["view"] = json!(view.function);
             }
+            if let Some(native_view) = &window.native_view {
+                entry["nativeView"] = json!(native_view);
+            }
             if let Some(icon) = &window.icon {
                 entry["icon"] = json!(icon);
             }

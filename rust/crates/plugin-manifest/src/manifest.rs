@@ -111,7 +111,7 @@ pub struct DeclarativePluginManifest {
 /// activity bar, order, visibility, layout and lifecycle. A window body is
 /// text, web content that the host loads from the package into a sandboxed
 /// web view inside that shell, or a plugin view the backend draws and the
-/// host renders natively (see `lithe_plugin_ui`).
+/// host renders natively (see `lithe_plugin_ui`), or a native library view.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UIContributions {
@@ -121,7 +121,7 @@ pub(crate) struct UIContributions {
     pub(crate) commands: Vec<UICommand>,
 }
 
-/// A stable tool-window identity and plain-text content rendered by the host.
+/// A stable tool-window identity and exactly one body declaration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UIToolWindow {
@@ -133,7 +133,6 @@ pub(crate) struct UIToolWindow {
     #[serde(default)]
     pub(crate) order: i32,
     /// Plain text shown in the window body; the host never interprets markup.
-    /// Exactly one of `text`, `web` and `view`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text: Option<String>,
     /// The plugin's own page shown in the window body.
@@ -142,6 +141,13 @@ pub(crate) struct UIToolWindow {
     /// Backend function that draws the window body as a plugin view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) view: Option<ViewDeclaration>,
+    /// Package library and digest for a native tool-window body.
+    #[serde(
+        default,
+        deserialize_with = "NativeView::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) native_view: Option<NativeView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<UIIcon>,
 }
@@ -433,6 +439,19 @@ impl DeclarativePluginManifest {
 }
 
 impl DeclarativePluginManifest {
+    /// Both surfaces use the same package resource and review contract.
+    pub(crate) fn native_views(&self) -> impl Iterator<Item = &NativeView> {
+        self.ui
+            .iter()
+            .flat_map(|ui| &ui.tool_windows)
+            .filter_map(|window| window.native_view.as_ref())
+            .chain(
+                self.setting_regions
+                    .iter()
+                    .filter_map(|region| region.native_view.as_ref()),
+            )
+    }
+
     /// Every program the host may start on this plugin's behalf, in a stable
     /// order. Each entry carries everything that decides what actually runs:
     /// the executable plus its arguments, the language server's validation
@@ -490,6 +509,14 @@ impl DeclarativePluginManifest {
         }
         for agent in &self.agents {
             programs.extend(lithe_plugin_agents::programs(agent));
+        }
+        // Install review records the pin, not permission to load a library.
+        for native in self.native_views() {
+            programs.push(json!({
+                "kind": "nativeView",
+                "library": native.library,
+                "sha256": native.sha256,
+            }));
         }
         // Order by kind, then language or tool, then the full serialized
         // value as a total tie-breaker; duplicates (two servers needing the

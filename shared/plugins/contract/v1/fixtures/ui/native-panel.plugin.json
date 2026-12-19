@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.native-panel",
+  "displayName": "Native Panel",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": { "ui": 0, "nativeUI": 0 },
+  "vendor": {
+    "id": "org.example",
+    "displayName": "Example",
+    "signatureRequirement": "publisherPackage"
+  },
+  "permissions": ["ui.contribute"],
+  "activationEvents": ["onView:dev.lithe.fixture.native-panel.window"],
+  "ui": {
+    "toolWindows": [
+      {
+        "id": "dev.lithe.fixture.native-panel.window",
+        "title": "Native Panel",
+        "placement": "right",
+        "nativeView": {
+          "library": "lib/panel.dylib",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "maxPending": 128
+        }
+      }
+    ]
+  }
+}

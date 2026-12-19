@@ -2,6 +2,104 @@
   "description": "plugins.installed.contributions: the contribution catalog of installed plugins, projected from their manifests. Every manifest is a synthetic dev.lithe.fixture plugin, most copied from shared/plugins/contract/v1/fixtures. A rejected or unreadable manifest contributes nothing but keeps its Installed tab summary; the cross-plugin lists are ordered by Core.",
   "cases": [
     {
+      "name": "a native tool window retains its library and digest without a backend",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.native-panel",
+              "displayName": "Native Panel",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.native-panel.window"
+              ],
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.native-panel.window",
+                    "title": "Native Panel",
+                    "placement": "right",
+                    "nativeView": {
+                      "library": "lib/panel.dylib",
+                      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                      "maxPending": 128
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "identity": {
+              "id": "dev.lithe.fixture.native-panel",
+              "displayName": "Native Panel",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onView:dev.lithe.fixture.native-panel.window"
+            ]
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "pluginName": "Native Panel",
+            "id": "dev.lithe.fixture.native-panel.window",
+            "title": "Native Panel",
+            "placement": "right",
+            "order": 0,
+            "nativeView": {
+              "library": "lib/panel.dylib",
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "maxPending": 128
+            }
+          }
+        ],
+        "toolCommands": [],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "name": "Native Panel",
+            "vendor": "Example",
+            "permissions": [
+              "ui.contribute"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.native-panel.window",
+                "title": "Native Panel"
+              }
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
       "name": "tool windows and commands are ordered by plugin ID, then order, then ID",
       "request": {
         "plugins": [

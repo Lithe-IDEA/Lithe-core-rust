@@ -182,8 +182,13 @@ impl DeclarativePluginManifest {
                 "Settings categories and audiences need toolDefinitions 1.",
             ));
         }
+        let has_native_region = self
+            .setting_regions
+            .iter()
+            .any(|region| region.native_view.is_some());
         if self.languages.is_empty()
             && self.ui.is_none()
+            && !has_native_region
             && self.build_systems.is_empty()
             && self.vcs_providers.is_empty()
             && self.debug_adapters.is_empty()
@@ -274,6 +279,7 @@ impl DeclarativePluginManifest {
         if self.language_servers.is_empty()
             && self.execution_providers.is_empty()
             && self.ui.is_none()
+            && !has_native_region
             && self.build_systems.is_empty()
             && self.vcs_providers.is_empty()
             && self.debug_adapters.is_empty()
@@ -333,15 +339,14 @@ impl DeclarativePluginManifest {
         if let Some(backend) = &self.backend {
             backend.validate(&lithe_plugin_backend::DeclarationContext {
                 declared_settings: &declared_settings,
-                // Web pages and plugin views both call the backend once shown.
+                // An interactive window can call its own backend once shown.
                 has_web_window: self.ui.as_ref().is_some_and(|ui| {
-                    ui.tool_windows
-                        .iter()
-                        .any(|window| window.web.is_some() || window.view.is_some())
-                }) || self
-                    .setting_regions
-                    .iter()
-                    .any(|region| region.view.is_some()),
+                    ui.tool_windows.iter().any(|window| {
+                        window.web.is_some()
+                            || window.view.is_some()
+                            || window.native_view.is_some()
+                    })
+                }) || self.setting_regions.iter().any(SettingRegion::has_view),
                 has_command: self.ui.as_ref().is_some_and(|ui| !ui.commands.is_empty()),
                 activates_on_workspace_open: self
                     .activation_events
@@ -418,11 +423,11 @@ impl DeclarativePluginManifest {
             ),
             (
                 capabilities::UI,
-                self.ui.is_some()
-                    || self
-                        .setting_regions
-                        .iter()
-                        .any(|region| region.view.is_some()),
+                self.ui.is_some() || self.setting_regions.iter().any(SettingRegion::has_view),
+            ),
+            (
+                capabilities::NATIVE_UI,
+                self.native_views().next().is_some(),
             ),
             (capabilities::BUILD_SYSTEMS, !self.build_systems.is_empty()),
             (

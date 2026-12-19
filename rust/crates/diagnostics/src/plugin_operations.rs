@@ -34,9 +34,9 @@ pub enum Stage {
     Plan,
     /// The declared executable or launch input could not be resolved.
     Resolve,
-    /// The resolved process could not be started.
+    /// The resolved process could not start or the library could not load.
     Launch,
-    /// The protocol handshake failed after the process started.
+    /// The process handshake or native view initialization failed.
     Initialize,
     /// The attempt exceeded its host or Core deadline.
     Timeout,
@@ -54,18 +54,23 @@ pub enum Lifecycle {
     ProcessStart,
     /// A one-shot command whose output the host decodes into a contract document.
     CommandRun,
+    /// A host-verified library opened and initialized in a UI slot.
+    NativeViewOpen,
 }
 
 impl Lifecycle {
     /// Stable code for a failed stage; `None` marks a stage this lifecycle cannot
     /// reach, and such a fact is rejected instead of mapped.
     pub fn code(self, stage: Stage) -> Option<&'static str> {
-        use Lifecycle::{CommandRun, ProcessStart};
+        use Lifecycle::{CommandRun, NativeViewOpen, ProcessStart};
         Some(match (self, stage) {
             (_, Stage::Resolve) => "host.executableUnavailable",
             (_, Stage::Launch) => "host.launchFailed",
+            (NativeViewOpen, Stage::Plan | Stage::Timeout | Stage::Exit | Stage::Decode) => {
+                return None
+            }
             (_, Stage::Timeout) => "host.timedOut",
-            (ProcessStart, Stage::Initialize) => "host.initializeFailed",
+            (ProcessStart | NativeViewOpen, Stage::Initialize) => "host.initializeFailed",
             (ProcessStart, Stage::Exit) => "host.exitedEarly",
             (CommandRun, Stage::Plan) => "host.planFailed",
             (CommandRun, Stage::Exit) => "host.commandFailed",
@@ -125,6 +130,12 @@ pub static COMMAND_INSTALLER_INSTALL: Contribution = Contribution {
     lifecycle: Lifecycle::CommandRun,
 };
 
+/// One consented native library load, never an individual draw call.
+pub static NATIVE_VIEW_OPEN: Contribution = Contribution {
+    operation: "nativeView/open",
+    lifecycle: Lifecycle::NativeViewOpen,
+};
+
 /// Every contribution kind this ingress accepts. Supporting a new declarative
 /// contract means adding its row here and reporting the same token from its owner.
 pub static CONTRIBUTIONS: &[&Contribution] = &[
@@ -134,6 +145,7 @@ pub static CONTRIBUTIONS: &[&Contribution] = &[
     &BUILD_TEST_DISCOVERY,
     &BUILD_DEPENDENCIES,
     &COMMAND_INSTALLER_INSTALL,
+    &NATIVE_VIEW_OPEN,
 ];
 
 impl Contribution {
@@ -397,6 +409,11 @@ mod tests {
     #[test]
     fn diagnostics_host_plugin_operations_map_each_stage_to_one_code() {
         let expected = |lifecycle: Lifecycle, stage: &str| -> Option<&str> {
+            if lifecycle == Lifecycle::NativeViewOpen
+                && !matches!(stage, "resolve" | "launch" | "initialize")
+            {
+                return None;
+            }
             let command = lifecycle == Lifecycle::CommandRun;
             match (stage, command) {
                 ("plan", true) => Some("host.planFailed"),
@@ -448,6 +465,7 @@ mod tests {
             ("lithe/build/discoverTests", Lifecycle::CommandRun),
             ("lithe/build/dependencies", Lifecycle::CommandRun),
             ("commandInstaller/install", Lifecycle::CommandRun),
+            ("nativeView/open", Lifecycle::NativeViewOpen),
         ];
         let rows: Vec<_> = CONTRIBUTIONS
             .iter()

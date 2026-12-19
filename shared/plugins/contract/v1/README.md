@@ -3,9 +3,8 @@
 A declarative plugin describes language support, build and run integration, version control,
 debugging, project generation and host-rendered UI as data. The host reads
 `plugin.json`, validates it, checks the applicable signature or community approval, and launches the
-declared external processes itself. The host never loads plugin code into its
-own process, so a package does not depend on the host's binary layout and does
-not need to be rebuilt for each Lithe release.
+declared external processes itself. Only an explicitly admitted [native library view](#native-library-views)
+can run in the host process. Other contributions do not depend on the host ABI.
 
 This directory is the cross-platform source of truth:
 
@@ -25,7 +24,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/languages/` | Language support: packaged, system-command, and host-integration language servers, `node-runtime` for a runtime launch, and `language-grammar` with `grammars/`; `command-plans.json` holds golden run/test command expansions and language-server launch plans; `language-server-backend-launch.plugin.json` is a language server whose backend resolves the launch and a session policy, and `language-server-launch-resolution.json` holds its golden first-step plans and decoded answers |
 | `fixtures/backend/` | Plugin backends (`backend`, `backend-workspace`, `command-backend`, `terminal-backend`); cross-plugin calls (`plugin-functions-exporter`, `plugin-functions-caller`); `function-protocol.json` holds golden plugin-function negotiation, registration, invocation, outcome, progress, and refusal cases, `plugin-logging.json` the golden `litheLogging` negotiation and notifications |
 | `fixtures/editor/` | Editor actions served by a backend: `editor-actions.plugin.json`, icons, alternatives and click results in `editor-actions.json`; editor providers in `editor-providers.plugin.json` with registration and result cases in `editor-providers.json` |
-| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel |
+| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend |
 | `fixtures/settings/` | Plugin settings; `l10n/zh-Hans.json` translates `settings.plugin.json`, and `localization-cases.json` holds golden translation choices and rejections |
 | `fixtures/build-systems/` | Build systems (`build-*`: static file, command output, instance options, model producer and consumer, tool path, toolchains); `build-plans.json` holds golden build-system plans and decoded outputs |
 | `fixtures/run-configuration-types/` | `run-configuration-types.plugin.json`: Go Build and Go Test kinds of run configuration with choice, text, file, directory, arguments and checkbox fields, and `l10n/zh-Hans.json` translating them |
@@ -607,14 +606,16 @@ is one `lithe/build/model`, `lithe/build/dependencies`, or
 `lithe/build/discoverTests` operation, using the SDK request names. Each
 installation of a [command installer](#command-installers) the user confirmed is
 one `commandInstaller/install` operation, from planning the chosen target until
-every provided command is in its directory. A failure carries one `code`:
+every provided command is in its directory. A consented native library load is
+one `nativeView/open` operation: file and digest validation (`resolve`), library
+loading (`launch`) and ABI binding/open (`initialize`). A failure carries one `code`:
 
 | Code | Meaning |
 | --- | --- |
 | `host.planFailed` | The declared command could not be planned |
 | `host.executableUnavailable` | The declared executable or launch input could not be resolved |
-| `host.launchFailed` | The resolved process could not be started |
-| `host.initializeFailed` | A started server or adapter failed its `initialize` handshake |
+| `host.launchFailed` | The resolved process could not be started or a native library could not be loaded |
+| `host.initializeFailed` | A server or adapter failed its `initialize` handshake, or native view initialization failed |
 | `host.timedOut` | The attempt exceeded its deadline |
 | `host.exitedEarly` | A server or adapter exited before `initialize` succeeded |
 | `host.commandFailed` | A build command or an installation exited unsuccessfully |
@@ -737,7 +738,7 @@ its `source` (`project`, `global`, or `default`).
 
 `settingRegions` (at most 16, unique `id`s, at most one per page) gives a
 plugin a part of a settings page that the host cannot describe with declared
-rows: search keywords, a [plugin view](#plugin-views), or both. A region sits
+rows: search keywords, a view (backend or native), or both. A region sits
 on its `page` (as for settings, plus `{ "compilerID": … }` for a compiler
 page), or on the plugin's own Settings tab when it names no page. Fixture:
 `fixtures/settings/settings.plugin.json`.
@@ -755,9 +756,10 @@ page), or on the plugin's own Settings tab when it names no page. Fixture:
 | `page` | The page the region appears on; the plugin's own Settings tab when absent |
 | `keywords` | 1–32 distinct words (ignoring case) of 1–64 characters without line breaks or surrounding spaces. Settings search finds the page by them in addition to the page title and the declared rows, and opens the page at this plugin's part. |
 | `view` | `{function}`: the plugin view drawn between the page header and the plugin's declared rows on that page |
+| `nativeView` | [Native library view](#native-library-views) instead of `view`; a backend is optional |
 
-A region declares `keywords`, `view`, or both. Keywords alone need no
-backend; a view needs what [plugin views](#plugin-views) need. Translations
+A region declares `keywords`, one of `view` and `nativeView`, or both keywords
+and one body. Keywords alone need no backend; `view` needs what [plugin views](#plugin-views) need. Translations
 may add keywords for other languages, and the page projection lists the
 declared keywords followed by the translated ones that differ, so the page is
 found in both languages. Declaring regions counts as using `settings`. A
@@ -1066,7 +1068,8 @@ belongs to one capability:
 | `languageServers` | [`languageServers[]`](#language-servers) apart from their launch fields, including [`workspaceConfiguration`](#workspace-configuration) and the [session fields](#plugin-owned-sessions) | — | Starts the server as [Process start](#process-start) says, delivers its workspace configuration, and serves its plugin-owned sessions. |
 | `executionProviders` | [`executionProviders[]`](#execution-providers) | — | Runs and discovers tests through the declared commands. |
 | `settings` | [`settings[]` and `settingActions[]`](#plugin-settings) with [placement, scope, effect and page buttons](#placement-scope-effect-and-page-buttons) | — | Shows the declared settings pages and applies their effects. |
-| `ui` | [`ui`](#host-owned-workbench-ui): text, [web](#web-content) and [plugin view](#plugin-views) tool windows, views in [settings regions](#settings-regions), commands, and [backend-only commands](#backend-only-commands) | — | Renders every kind of window and command, serves the web bridge, and draws plugin views through `plugins.ui.applyResult`. |
+| `nativeUI` | [Native library views](#native-library-views) in tool windows or settings regions, in addition to `ui` | — | Checks package files, enforces per-load consent and supports the native ABI. |
+| `ui` | [`ui`](#host-owned-workbench-ui): text, [web](#web-content) and [plugin view](#plugin-views) tool windows, views in [settings regions](#settings-regions), commands, and [backend-only commands](#backend-only-commands) | — | Renders non-native-library windows and commands, serves the web bridge, and draws plugin views through `plugins.ui.applyResult`. |
 | `buildSystems` | [`buildSystems[]`](#build-systems) without `provider`: detection, options, project model, tasks, run entries, tests, diagnostics, dependencies, sync, and [declarative preparation](#declarative-project-preparation) | — | Detects projects, loads the model, and runs the declared commands. |
 | `buildProviders` | `buildSystems[].provider`, including own-process and shared language-server providers | `litheBuild` | Starts the provider and speaks `litheBuild` with workspace-owned sessions. |
 | `runConfigurationTypes` | [`buildSystems[].runConfigurationTypes`](#run-configuration-types) | — | Lists the types in the Run/Debug Configurations dialog, draws their editors, and runs their saved configurations through `build.runConfigurationPlan`. |
@@ -1898,7 +1901,7 @@ Older hosts that do not advertise this capability reject
 | `project.generate` | `projectGenerators` is not empty |
 | `commands.install` | `commandInstallers` is not empty (and only then); permits running the declared installations after the user confirms each, nothing else |
 | `runtimes.install` | `managedRuntimes` is present (and only then); permits the host to download and install its pinned archives after normal plugin install/update review, and repair their managed storage |
-| `ui.contribute` | `ui` is declared |
+| `ui.contribute` | `ui` is declared or a settings region declares `view` or `nativeView` |
 | `ui.web` | a tool window shows [web content](#web-content) |
 | `backend.launch` | `backend` is declared |
 | `keymaps.provide` | `keymapImportProviders` is nonempty; permits offering mappings, not reading files by itself |
@@ -2153,6 +2156,7 @@ the plugin, sorted by `kind`, language, and tool:
 
 | `kind` | Fields | Meaning |
 | --- | --- | --- |
+| `nativeView` | `library`, `sha256` | One entry per distinct native library and digest, including settings regions. Changing either triggers fresh review; this is not load consent. |
 | `packagedLanguageServer` | `languageID`, `path`, `arguments`, `validationArguments` | Executable inside the package, with its launch arguments and validation probe |
 | `systemLanguageServer` | `languageID`, `commands`, `arguments`, `validationArguments` | Command resolved by host tool discovery |
 | `runtimeLanguageServer` | `languageID`, `tool`, `packagedRuntime`, `entry`, `runtimeArguments`, `arguments`, `validationArguments` | Package entry started by a runtime; `packagedRuntime` is `null` for a discovered runtime |
@@ -3736,7 +3740,8 @@ A backend may start without a page and learns about workspaces only through
 contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
 
 - It may start without a page. It needs at least one way to start: a web
-  tool window (first page call), a `ui.commands[]` entry
+  tool window (first page call), a `view` or `nativeView` in a window or
+  settings region (first backend call), a `ui.commands[]` entry
   (its `onCommand:<id>` also starts the backend), the `onWorkspaceOpen`
   event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
@@ -10086,7 +10091,7 @@ UI-only packages may omit `languages`. See `fixtures/manifest/hello-lithe.plugin
 and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 - `ui.toolWindows`: 1–64 entries with stable `id`, `title`, initial `placement`
-  (`left`, `bottom` or `right`), integer `order` (default 0), and plain `text`.
+  (`left`, `bottom` or `right`), integer `order` (default 0), and one body.
 - `ui.commands`: up to 128 entries with stable `id`, `title`, `toolWindowID`,
   integer `order` (default 0), and nonempty `placements` (`commandPalette`,
   `toolbar`, `menu`). A command opens one of the same plugin's tool windows.
@@ -10095,8 +10100,8 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
   fields are rejected with `plugin.manifest.invalid`.
 - Titles are at most 256 UTF-8 bytes and window text at most 65536 UTF-8 bytes.
   Text is displayed literally; it is never evaluated as HTML or a script.
-  A window shows exactly one of `text`, [`web`](#web-content) and
-  [`view`](#plugin-views).
+  A window shows exactly one of `text`, [`web`](#web-content),
+  [`view`](#plugin-views) and [`nativeView`](#native-library-views).
 - Declare `onView:<window-id>` and `onCommand:<command-id>` for every window and
   command, plus `ui.contribute`. The existing permission and activation error
   codes apply. IDs and presentation order are normalized deterministically.
@@ -10112,6 +10117,54 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 A host may support mouse docking through the existing shared dock state;
 that presentation behavior does not grant additional plugin execution capabilities.
+
+### Native library views
+
+A tool window or settings region can declare this body instead of a backend
+view. The object requires two strings and allows optional `maxPending`; null and unknown fields
+are invalid. Omitting it preserves the existing body and keyword rules.
+
+```json
+{
+  "nativeView": {
+    "library": "lib/panel.dylib",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}
+```
+
+- Declare `requires.nativeUI: 0` **if and only if** any body is native. Also
+  declare `requires.ui: 0` and `ui.contribute`, plus `requires.settings: 0` for
+  regions. A window still needs `onView:<window-id>`; a region adds no event.
+  An optional backend can serve either surface under the existing `backend`
+  capability and `backend.launch` permission. No `ui.web` permission is implied.
+  A host lacking `nativeUI: [0]` must reject the package (`plugin.api.unsupported`,
+  `requires.nativeUI`), not substitute another body. Core validation without
+  host capabilities checks the contract only, not admission.
+- `maxPending` limits pending requests per view. It must be an integer from 1
+  through 256. Omission stays omitted in projections and means 64 at the host.
+  This does not change v1: only one request may be in flight at a time.
+  Changing this limit alone does not change the approved library or digest.
+- `library` is a literal package-relative path of at most 256 ASCII bytes.
+  Use only letters, digits, `.`, `_`, `-` and `/` separators. No empty, dot,
+  parent, trailing-dot or device components. A nonempty filename stem must
+  precede `.dylib`, `.so` or `.dll`. No templates, URLs or search paths.
+  `sha256` is exactly 64 lowercase hexadecimal digits over the library bytes.
+  Invalid declarations use `plugin.manifest.invalid`. Both projections keep
+  the object intact; it is never a `plugins.ui.applyResult` surface.
+- The installer must reject links and escapes and check that the resource is
+  a regular file inside the package. Before **each load**, the desktop host
+  must obtain explicit consent for in-process code, recheck the installed
+  owner and every path component without following links, and verify the
+  digest of the file it will load. Reject missing, changed or incompatible
+  files. Neither the manifest, a digest match, a signature nor install review
+  grants load permission. Core only validates metadata and never opens a library.
+- The desktop adapter uses Viva's `viva_plugin_open` and may adapt
+  `lithe_native_bind_v1`. Backend functions still use the existing same-plugin
+  protocol. No raw Core handle, new RPC or SDK view event is exposed.
+  Report load failures through the host's unified plugin diagnostics with
+  installed plugin ID, operation, stage and stable reason. Never log library
+  bytes, paths, digests or payloads; do not log each draw.
 
 ### Web content
 
