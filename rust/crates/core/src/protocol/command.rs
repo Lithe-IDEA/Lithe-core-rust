@@ -53,6 +53,8 @@ pub struct RequestOrigin {
 pub enum CoreCommand {
     /// Plans CLI launch and native shell registration (`application.cli.*`).
     ApplicationCli,
+    /// Resolves desktop appearance and plans checked configuration edits (`theme.*`).
+    DesktopTheme,
     /// Plans built-in text format registration (`application.fileAssociations.*`).
     ApplicationFileAssociations,
     /// Controls the native IDE capability broker (`ideHost.control`).
@@ -1516,9 +1518,13 @@ impl CoreCommand {
     /// case variations that could behave differently across hosts.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "application.cli.planLaunch"
-            | "application.cli.openTarget"
-            | "application.cli.editRegistration" => Some(Self::ApplicationCli),
+            "application.cli.planLaunch" => Some(Self::ApplicationCli),
+            "application.cli.openTarget" => Some(Self::ApplicationCli),
+            "application.cli.editRegistration" => Some(Self::ApplicationCli),
+            "theme.planRead" => Some(Self::DesktopTheme),
+            "theme.resolve" => Some(Self::DesktopTheme),
+            "theme.planEdit" => Some(Self::DesktopTheme),
+            "theme.schema" => Some(Self::DesktopTheme),
             "application.fileAssociations.catalog" => Some(Self::ApplicationFileAssociations),
             "application.fileAssociations.plan" => Some(Self::ApplicationFileAssociations),
             "core.ping" => Some(Self::Ping),

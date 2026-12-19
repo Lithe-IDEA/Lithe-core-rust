@@ -40,6 +40,9 @@ pub struct DeclarativePluginManifest {
     pub(crate) languages: Vec<LanguageDeclaration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ui: Option<UIContributions>,
+    /// Data-only themes and plugin-scoped colors. No code runs to list them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) contributes: Option<lithe_theme::Contributions>,
     #[serde(default)]
     pub(crate) language_servers: Vec<LanguageServerDeclaration>,
     #[serde(default)]

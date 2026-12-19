@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "request": {
+    "mode": "dark",
+    "config": {
+      "lightTheme": "default",
+      "darkTheme": "custom:night"
+    },
+    "files": {
+      "base": "{\"version\":1,\"id\":\"base\",\"name\":\"Base\",\"type\":\"dark\",\"palette\":{\"ocean\":\"#39F\"},\"colors\":{\"ui.primary\":\"@ocean\",\"ui.warning\":\"#f80\",\"log.tx\":\"#ffeedd\"}}",
+      "night": "{\"version\":1,\"id\":\"night\",\"name\":\"Night\",\"type\":\"dark\",\"extends\":\"custom:base\",\"colors\":{\"ui.editor\":\"#141622\",\"ai.accent\":\"#AB12CD\",\"terminal.ansi1\":\"#DB6C6C\",\"ui.missing\":\"#FFF\"},\"syntax\":{\"keyword\":\"#FA8\"}}"
+    },
+    "overrides": "{\"ui.primary\":\"#57afff\",\"[Night]\":{\"ui.warning\":\"#123456\"},\"[custom:night]\":{\"ui.warning\":\"default\",\"syntax.keyword\":\"#f80\"}}"
+  },
+  "expected": {
+    "ui.primary": "#57AFFF",
+    "settings.accent": "#57AFFF",
+    "ai.accent": "#AB12CD",
+    "ui.warning": "#FF8800",
+    "syntax.keyword": "#FF8800",
+    "log.tx": "#FFEEDD",
+    "editor.background": "#141622",
+    "terminal.ansi1": "#DB6C6C"
+  }
+}

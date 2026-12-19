@@ -62,7 +62,7 @@ pub const SETTINGS: &str = "settings";
 /// compiler pages and guarded native staging receipts.
 pub const SOURCE_SETTINGS: &str = "sourceSettings";
 /// `ui`: tool windows with text, web, or plugin view content, plugin views in
-/// settings regions, and commands.
+/// settings regions, commands and data-only theme contributions.
 pub const UI: &str = "ui";
 /// Native library bodies in tool windows, in addition to the UI shell.
 pub const NATIVE_UI: &str = "nativeUI";

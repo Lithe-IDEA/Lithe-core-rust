@@ -251,10 +251,9 @@ fn dispatch(
 ) -> DispatchResponse {
     let id = parsed.id;
     let response = match command {
-        CoreCommand::ApplicationFileAssociations => {
-            rules_response(id, &parsed.command, parsed.payload)
-        }
-        CoreCommand::ApplicationCli => rules_response(id, &parsed.command, parsed.payload),
+        CoreCommand::ApplicationFileAssociations
+        | CoreCommand::ApplicationCli
+        | CoreCommand::DesktopTheme => rules_response(id, &parsed.command, parsed.payload),
         CoreCommand::IdeHostControl => {
             let action = parsed.payload["action"].as_str().unwrap_or("");
             match lithe_ide_host::execute(action, parsed.payload["arguments"].clone()) {

@@ -7,3 +7,4 @@ export { HostPath } from './host.mjs';
 export { runProcess } from './process.mjs';
 export { openStateStore } from './state.mjs';
 export { HOST_ERRORS, HOST_METHODS, isFunctionId, isVcsId, LIMITS, VCS_ERRORS } from './protocol.mjs';
+export { themeDefinition, themeContributions } from './theme.mjs';

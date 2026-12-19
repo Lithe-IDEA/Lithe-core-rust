@@ -465,6 +465,13 @@ or removing a command fails until the table changes in the same commit.
 
 | Command | Purpose |
 | --- | --- |
+| `application.cli.planLaunch` | Route a literal path, link, window launch or theme subcommand |
+| `application.cli.openTarget` | Plan opening an observed file or directory |
+| `application.cli.editRegistration` | Plan a shell launcher registration edit |
+| `theme.planRead` | Select portable theme file candidates and read bounds |
+| `theme.resolve` | Resolve both slots, per-role sources, styles and diagnostics |
+| `theme.planEdit` | Plan checked theme queries, previews, edits and imports |
+| `theme.schema` | Return authoring schemas for theme and override documents |
 | `application.fileAssociations.catalog` | Project the built-in highlighted text suffixes into native package formats |
 | `application.fileAssociations.plan` | Validate an explicit selection against current native association revisions |
 | `core.ping` | Verify the ABI and protocol version |
@@ -10053,7 +10060,17 @@ root. Optional project discovery omits paths outside the supported native bounds
 usable pin still resolves. Both project and external installations can omit `pathPrepend`
 directories explicitly observed as missing.
 
+## Appearance and theme commands
+
+See the [theme contract](themes.md) for `theme.planRead`, `theme.resolve`,
+`theme.planEdit`, `theme.schema` and the optional data-only `contributes`
+projection in each enabled plugin's `plugins.installed.contributions` entry.
+
 ## CLI launch and standalone documents
+
+The explicit `[--cli] theme <operation>` form accepts up to 12 operands
+starting at the operation. It returns `action: "theme"`, a typed `theme`
+operation and false launch flags. The limits below apply to other launches.
 
 `application.cli.planLaunch` accepts `{args: string[]}` (at most four arguments,
 32768 bytes each). It returns `{action: "welcome"|"open"|"link"|"help"|"version", path,

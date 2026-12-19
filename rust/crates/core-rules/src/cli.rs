@@ -40,6 +40,21 @@ struct LaunchRequest {
 pub fn plan_launch_json(payload: Value) -> Result<Value, RuleError> {
     let request: LaunchRequest =
         serde_json::from_value(payload).map_err(|_| invalid("Invalid CLI arguments"))?;
+    // A single "theme" still opens a directory. A literal -- always wins.
+    // CLI queries keep stdout, and set waits for a receipt from the owning
+    // application rather than detaching a new, unobservable GUI child.
+    let words = request.args.as_slice();
+    let theme_args = if words.first().is_some_and(|arg| arg == "--cli") {
+        &words[1..]
+    } else {
+        words
+    };
+    if theme_args.len() > 1 && theme_args[0] == "theme" {
+        let command = lithe_theme::plan_cli(&theme_args[1..]).map_err(invalid)?;
+        return Ok(
+            json!({"action":"theme","theme":command,"path":"","detach":false,"newWindow":false,"handOff":false}),
+        );
+    }
     if request.args.len() > 4
         || request
             .args
@@ -467,5 +482,40 @@ mod tests {
     fn malformed_markers_never_overwrite_shell_configuration() {
         let request = json!({"shell": "zsh", "source": BEGIN, "directory": "/bin", "executable": "/app", "action": "install"});
         assert!(edit_registration_json(request).is_err());
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn theme_selection_never_detaches_or_steals_a_literal_path() {
+        for args in [
+            json!(["--cli", "theme", "set", "custom:night", "--dark", "--json"]),
+            json!(["theme", "set", "custom:night", "--dark", "--json"]),
+        ] {
+            let plan = plan_launch_json(json!({"args":args})).unwrap();
+            assert_eq!(plan["action"], "theme");
+            assert_eq!(plan["theme"]["slot"], "dark");
+            assert_eq!(plan["theme"]["id"], "custom:night");
+            assert_eq!(plan["detach"], false);
+            assert_eq!(plan["handOff"], false);
+        }
+        for args in [
+            json!(["--", "theme"]),
+            json!(["theme"]),
+            json!(["--cli", "--", "theme"]),
+        ] {
+            let plan = plan_launch_json(json!({"args":args})).unwrap();
+            assert_eq!(plan["path"], "theme");
+        }
+        for args in [
+            json!(["theme", "set"]),
+            json!(["theme", "validate", ""]),
+            json!(["--", "theme", "delete", "x"]),
+        ] {
+            assert!(plan_launch_json(json!({"args":args})).is_err());
+        }
     }
 }

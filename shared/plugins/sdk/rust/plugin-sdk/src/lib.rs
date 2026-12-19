@@ -52,6 +52,7 @@ mod panic_boundary;
 mod process;
 mod protocol;
 mod stdio;
+pub mod theme;
 pub mod toolchains;
 mod vcs;
 pub mod view;
