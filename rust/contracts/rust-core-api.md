@@ -465,6 +465,13 @@ or removing a command fails until the table changes in the same commit.
 
 | Command | Purpose |
 | --- | --- |
+| `application.cli.planLaunch` | Route a literal path, link, window launch or theme subcommand |
+| `application.cli.openTarget` | Plan opening an observed file or directory |
+| `application.cli.editRegistration` | Plan a shell launcher registration edit |
+| `theme.planRead` | Select portable theme file candidates and read bounds |
+| `theme.resolve` | Resolve both slots, per-role sources, styles and diagnostics |
+| `theme.planEdit` | Plan checked theme queries, previews, edits and imports |
+| `theme.schema` | Return authoring schemas for theme and override documents |
 | `application.fileAssociations.catalog` | Project the built-in highlighted text suffixes into native package formats |
 | `application.fileAssociations.plan` | Validate an explicit selection against current native association revisions |
 | `core.ping` | Verify the ABI and protocol version |

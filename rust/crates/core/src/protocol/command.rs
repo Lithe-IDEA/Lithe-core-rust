@@ -1518,12 +1518,13 @@ impl CoreCommand {
     /// case variations that could behave differently across hosts.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "application.cli.planLaunch"
-            | "application.cli.openTarget"
-            | "application.cli.editRegistration" => Some(Self::ApplicationCli),
-            "theme.planRead" | "theme.resolve" | "theme.planEdit" | "theme.schema" => {
-                Some(Self::DesktopTheme)
-            }
+            "application.cli.planLaunch" => Some(Self::ApplicationCli),
+            "application.cli.openTarget" => Some(Self::ApplicationCli),
+            "application.cli.editRegistration" => Some(Self::ApplicationCli),
+            "theme.planRead" => Some(Self::DesktopTheme),
+            "theme.resolve" => Some(Self::DesktopTheme),
+            "theme.planEdit" => Some(Self::DesktopTheme),
+            "theme.schema" => Some(Self::DesktopTheme),
             "application.fileAssociations.catalog" => Some(Self::ApplicationFileAssociations),
             "application.fileAssociations.plan" => Some(Self::ApplicationFileAssociations),
             "core.ping" => Some(Self::Ping),
