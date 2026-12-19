@@ -317,6 +317,7 @@ fn invoke(
             function_id: function_id.to_string(),
         },
         params,
+        native_view: false,
         timeout_milliseconds: Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
         context,
     };

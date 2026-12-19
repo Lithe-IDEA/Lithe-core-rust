@@ -4116,6 +4116,7 @@ fn invoke_with_operation(
                     function_id: function_id.to_string(),
                 },
                 params: json!({ "project": "app" }),
+                native_view: false,
                 timeout_milliseconds,
                 context: None,
             },
@@ -4379,6 +4380,60 @@ fn a_cancelled_plugin_function_ignores_its_late_reply_and_progress() {
         1,
         "progress after cancellation must be dropped"
     );
+}
+
+#[test]
+fn native_view_call_survives_deadline_sweeps_until_explicit_cancel() {
+    let mut harness = function_backend();
+    let request: PluginFunctionRequest = serde_json::from_str(include_str!(
+        "../../../fixtures/lsp/native-view-call-v1.json"
+    ))
+    .expect("host native view call");
+    let operation = request.operation_id.clone().unwrap();
+    harness
+        .session()
+        .function_request(request, operation.clone(), None)
+        .expect("sent");
+    let id = harness
+        .server
+        .await_request("lithe/function/invoke")
+        .expect("native call");
+    let bounded =
+        invoke(&harness, FUNCTION_PLUGIN, "snapshot.refresh", Some(2_000)).expect("view call");
+    let default =
+        invoke(&harness, FUNCTION_PLUGIN, "snapshot.refresh", None).expect("ordinary call");
+    harness
+        .session()
+        .expire_deadlines_at(Instant::now() + Duration::from_secs(86_400));
+    for other in [bounded, default] {
+        let event = harness.await_event(|event| event.operation_id.as_ref() == Some(&other));
+        assert_eq!(event.error.as_ref().unwrap().code, "requestTimeout");
+    }
+    assert_eq!(
+        harness.snapshot().pending_operation_ids,
+        vec![operation.clone()]
+    );
+    assert!(completions(&mut harness, &operation).is_empty());
+    harness
+        .session()
+        .cancel_operation(&operation)
+        .expect("cancel native request");
+    harness
+        .server
+        .send(json!({ "jsonrpc": "2.0", "id": id, "result": "too late" }));
+    harness.server.send(json!({ "jsonrpc": "2.0", "id": "fence", "method": "workspace/configuration", "params": { "items": [] } }));
+    await_reply(&harness, "fence");
+    assert_eq!(
+        notifications(&harness, "$/cancelRequest")
+            .iter()
+            .filter(|msg| msg["params"]["id"] == id)
+            .count(),
+        1
+    );
+    let ended = completions(&mut harness, &operation);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].error.as_ref().unwrap().code, "requestCancelled");
+    assert!(harness.snapshot().pending_operation_ids.is_empty());
 }
 
 #[test]
@@ -5438,6 +5493,7 @@ fn invocations_carry_the_workspace_context() {
                     function_id: "snapshot.refresh".to_string(),
                 },
                 params: json!({}),
+                native_view: false,
                 timeout_milliseconds: None,
                 context: Some(context),
             },

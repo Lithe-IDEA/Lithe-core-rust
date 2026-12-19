@@ -273,6 +273,7 @@ impl RelayHub {
                 function_id: plan.function_id,
             },
             params: plan.params,
+            native_view: false,
             timeout_milliseconds: Some(milliseconds),
             context: Some(plan.context),
         };

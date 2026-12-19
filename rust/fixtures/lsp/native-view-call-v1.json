@@ -1,0 +1,7 @@
+{
+  "sessionId": "native-view-session",
+  "operationId": "native-view-call",
+  "function": { "pluginID": "dev.lithe.fixture.build", "functionID": "snapshot.refresh" },
+  "params": { "project": "app" },
+  "nativeView": true
+}
