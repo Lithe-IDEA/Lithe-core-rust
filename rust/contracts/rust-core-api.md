@@ -10053,7 +10053,17 @@ root. Optional project discovery omits paths outside the supported native bounds
 usable pin still resolves. Both project and external installations can omit `pathPrepend`
 directories explicitly observed as missing.
 
+## Appearance and theme commands
+
+See the [theme contract](themes.md) for `theme.planRead`, `theme.resolve`,
+`theme.planEdit`, `theme.schema` and the optional data-only `contributes`
+projection in each enabled plugin's `plugins.installed.contributions` entry.
+
 ## CLI launch and standalone documents
+
+The explicit `[--cli] theme <operation>` form accepts up to 12 operands
+starting at the operation. It returns `action: "theme"`, a typed `theme`
+operation and false launch flags. The limits below apply to other launches.
 
 `application.cli.planLaunch` accepts `{args: string[]}` (at most four arguments,
 32768 bytes each). It returns `{action: "welcome"|"open"|"link"|"help"|"version", path,

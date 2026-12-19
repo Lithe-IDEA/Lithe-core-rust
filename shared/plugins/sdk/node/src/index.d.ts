@@ -1317,3 +1317,31 @@ export const LIMITS: Readonly<{
 export interface QuickPickItem {id:string;label:string;description?:string;detail?:string;picked?:boolean}
 /** Exactly one saved resource or an inline read-only document. */
 export type PreviewParams = ({resource:WorkspaceResource}|{id:string;title:string;text:string}) & {presentation?:'editorAndPreview'|'previewOnly';range?:TextRange};
+
+/** Data-only API-27 manifest authoring helpers. Requires ui 0 and ui.contribute. */
+export interface ThemeTokenStyle {
+  foreground?: string;
+  fontStyle?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+}
+export interface ThemeStyles {
+  extends?: string;
+  palette?: Record<string, string>;
+  colors?: Record<string, string>;
+  syntax?: Record<string, string>;
+  textMateRules?: { scope: string | string[]; settings: ThemeTokenStyle }[];
+  semanticTokenColors?: Record<string, string | ThemeTokenStyle>;
+}
+export interface ThemeDefinition extends ThemeStyles {
+  version: 1;
+  id: string;
+  name: string;
+  type: 'light' | 'dark';
+}
+export interface ThemeColor { id: string; description: string; light: string; dark: string }
+export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }
+export function themeDefinition(id: string, name: string, type: 'light' | 'dark', styles?: ThemeStyles): ThemeDefinition;
+export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[]): ThemeContributions;

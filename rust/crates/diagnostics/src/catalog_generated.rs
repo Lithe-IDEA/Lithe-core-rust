@@ -1227,6 +1227,19 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "Lithe",
     },
     EventMetadata {
+        id: "app.theme.diagnostic_received",
+        channel: "app",
+        level: LogLevel::Warn,
+        message: "Theme resolution reported {reason}",
+        fields: &[
+            FieldMetadata { name: "reason", field_type: FieldType::Token, required: true, description: "Stable color or document diagnostic code such as invalid_color, inheritance_cycle or invalid_json", reason: None },
+            FieldMetadata { name: "severity", field_type: FieldType::Token, required: true, description: "Whether the resolver skipped one color (warning) or retained the previous palette (error)", reason: None },
+        ],
+        span: None,
+        rate: 30,
+        owner: "Lithe",
+    },
+    EventMetadata {
         id: "app.window.loop_failed",
         channel: "app",
         level: LogLevel::Error,

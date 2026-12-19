@@ -1,0 +1,13 @@
+[package]
+name = "lithe-theme"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Deterministic desktop theme resolution, validation and interchange"
+
+[dependencies]
+lithe-platform = { path = "../platform" }
+lithe-plugin-model = { path = "../plugin-model" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+quick-xml = "0.42"

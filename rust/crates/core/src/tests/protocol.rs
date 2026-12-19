@@ -500,6 +500,45 @@ fn visibility_fixture_crosses_the_core_json_boundary() {
 }
 
 #[test]
+fn theme_plans_and_fixture_cross_the_host_json_boundary() {
+    let call = |command: &str, payload: Value| -> Value {
+        let reply: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({"id":"theme","command":command,"payload":payload}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(reply["ok"], true, "{command}: {reply}");
+        reply["data"].clone()
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/application/theme-v1.json"
+    ))
+    .unwrap();
+    let plan = call(
+        "theme.planRead",
+        serde_json::json!({"entries":["night.json","night.json.tmp","../secret.json"]}),
+    );
+    assert_eq!(
+        plan["files"],
+        serde_json::json!([{"id":"night","name":"themes/night.json"}])
+    );
+    let resolved = call("theme.resolve", fixture["request"].clone());
+    for (id, value) in fixture["expected"].as_object().unwrap() {
+        assert_eq!(&resolved["dark"]["colors"][id], value, "{id}");
+    }
+    let launch = call(
+        "application.cli.planLaunch",
+        serde_json::json!({"args":["theme","set","custom:night","--dark"]}),
+    );
+    let edit = call(
+        "theme.planEdit",
+        serde_json::json!({"input":fixture["request"],"command":launch["theme"]}),
+    );
+    assert_eq!(edit["config"]["darkTheme"], "custom:night");
+    let schema = call("theme.schema", serde_json::json!({}));
+    assert!(schema["overrides"]["properties"]["ui.primary"].is_object());
+}
+
+#[test]
 fn every_rules_crate_command_is_routed_by_core() {
     for command in lithe_core_rules::COMMANDS {
         assert!(
