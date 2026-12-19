@@ -54,7 +54,7 @@ impl RuntimeSession {
                         document_version: None,
                         hover: None,
                         created_at: now,
-                        deadline: now + shutdown_timeout,
+                        deadline: Some(now + shutdown_timeout),
                     },
                 );
                 state.client = response.state;
@@ -358,7 +358,7 @@ impl RuntimeSession {
                     matches!(
                         pending.kind,
                         PendingKind::Feature | PendingKind::PluginServer
-                    ) && now >= pending.deadline
+                    ) && pending.deadline.is_some_and(|deadline| now >= deadline)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();

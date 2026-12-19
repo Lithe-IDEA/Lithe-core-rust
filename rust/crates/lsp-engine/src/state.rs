@@ -45,7 +45,8 @@ pub(crate) struct PendingRequest {
     /// Set for a host hover whose answer may be kept in `SessionState::hover_cache`.
     pub(crate) hover: Option<HoverRequest>,
     pub(crate) created_at: Instant,
-    pub(crate) deadline: Instant,
+    /// Native view calls stay pending until completion, cancellation or teardown.
+    pub(crate) deadline: Option<Instant>,
 }
 
 /// Links one host operation to the exact backend request and function it owns.

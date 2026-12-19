@@ -350,6 +350,7 @@ impl Backend {
                     function_id: function.to_string(),
                 },
                 params: json!({}),
+                native_view: false,
                 timeout_milliseconds: None,
                 context: None,
             },

@@ -236,7 +236,7 @@ impl LspEngine {
                         document_version: None,
                         hover: None,
                         created_at: now,
-                        deadline: now + initialize_timeout,
+                        deadline: Some(now + initialize_timeout),
                     },
                 )]),
                 request_by_operation: BTreeMap::new(),

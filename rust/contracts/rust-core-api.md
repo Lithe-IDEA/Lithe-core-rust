@@ -4147,7 +4147,12 @@ and is announced at once when the client is initialized or with
 sessions refuse it with `invalid_request`.
 
 `lsp.functionRequest` accepts `{ sessionId, operationId?, function: { pluginID,
-functionID }, params?, timeoutMilliseconds? }` and returns `{ operationId }`.
+functionID }, params?, context?, timeoutMilliseconds?, nativeView? }` and returns `{ operationId }`.
+Only the desktop host sets `nativeView: true` for native view business calls.
+These have no deadline and reject a simultaneous `timeoutMilliseconds`. The host
+cancels on request cancellation or view disposal. Normal completion, revocation
+and session termination still retire the operation. The marker is not forwarded
+to the backend. Ordinary calls retain their session default or explicit timeout.
 It sends `lithe/function/invoke` to a session started with
 `lsp.startServer.pluginId` equal to `function.pluginID` that negotiated
 `capabilities.experimental.litheFunctions` and registered the function.

@@ -91,7 +91,7 @@ pub(crate) fn register_plugin_server_request(
             document_version: None,
             hover: None,
             created_at,
-            deadline,
+            deadline: Some(deadline),
         },
     );
     state

@@ -448,8 +448,10 @@ pub struct PluginFunctionRequest {
     /// Serializable function input; must be a JSON object.
     #[serde(default = "empty_object")]
     pub params: Value,
-    /// Deadline of this call, in milliseconds, capped at one hour; the
-    /// session's request timeout when absent.
+    /// Only the desktop native view bridge owns cancellation-only calls.
+    #[serde(default)]
+    pub(crate) native_view: bool,
+    /// Ordinary calls default to the session timeout and are capped at one hour.
     #[serde(default)]
     pub timeout_milliseconds: Option<u64>,
     /// Workspace context `{ contextID, generation }` the call belongs to.

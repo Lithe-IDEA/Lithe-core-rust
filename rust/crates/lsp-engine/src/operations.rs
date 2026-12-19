@@ -125,7 +125,7 @@ impl RuntimeSession {
                         document_version: None,
                         hover: None,
                         created_at: now,
-                        deadline: now + timeout,
+                        deadline: Some(now + timeout),
                     },
                 );
                 state
@@ -209,7 +209,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: Some(now + timeout),
                 },
             );
             state
@@ -279,7 +279,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: Some(now + timeout),
                 },
             );
             state
@@ -354,7 +354,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: Some(now + timeout),
                 },
             );
             state
@@ -419,14 +419,19 @@ impl RuntimeSession {
             let mut params = params;
             lithe_plugin_rpc::attach_context(&mut params, request.context.as_ref())?;
             lithe_plugin_rpc::attach_caller(&mut params, caller);
-            let timeout = request
-                .timeout_milliseconds
-                .map(|milliseconds| {
-                    Duration::from_millis(
-                        milliseconds.clamp(1, lithe_plugin_rpc::MAX_FUNCTION_TIMEOUT_MS),
-                    )
-                })
-                .unwrap_or(state.request_timeout);
+            let timeout = match (request.native_view, request.timeout_milliseconds) {
+                (true, None) if caller.is_none() => None,
+                (true, _) => {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Native view calls must be direct host calls without a timeout.",
+                    ))
+                }
+                (false, Some(ms)) => Some(Duration::from_millis(
+                    ms.clamp(1, lithe_plugin_rpc::MAX_FUNCTION_TIMEOUT_MS),
+                )),
+                (false, None) => Some(state.request_timeout),
+            };
             let response = allocate_raw_request(
                 state.client.clone(),
                 lithe_plugin_rpc::INVOKE_METHOD,
@@ -445,7 +450,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: timeout.map(|duration| now + duration),
                 },
             );
             state
@@ -847,7 +852,7 @@ impl RuntimeSession {
                 }),
                 hover,
                 created_at: now,
-                deadline: now + state.request_timeout,
+                deadline: Some(now + state.request_timeout),
             };
             state.client = response.state;
             state.pending.insert(request_id.clone(), pending);
