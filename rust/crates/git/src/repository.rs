@@ -4,8 +4,8 @@
 use super::*;
 use lithe_platform::names::is_reserved_device_name;
 use lithe_platform::paths::{
-    invalid_native_relative_path, invalid_relative_path, relative_path_contains,
-    simplify_verbatim_path, slash_separated, slash_separated_path,
+    invalid_native_relative_path, invalid_relative_path, is_absolute_path, join_native,
+    relative_path_contains, simplify_verbatim_path, slash_separated, slash_separated_path,
 };
 use lithe_platform::Platform;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -214,7 +214,7 @@ pub fn workspace_repositories(
                 if name == ".git" {
                     // Only openable repositories join the workspace list; a dangling gitfile
                     // entry must not poison status and reference loads for sibling roots.
-                    if git_entry_opens_as_repository(&entry.path()) {
+                    if git_entry_opens_as_repository(&entry.path())? {
                         candidate_repositories.push(CandidateRepository {
                             path: canonical_directory.clone(),
                             node_index: scan_dir.node_index,
@@ -350,7 +350,7 @@ pub fn workspace_repositories(
                 let tentatively_pruned = check_ignore
                     && is_conservatively_ignored(child_ignore_layer.as_ref(), &repo_pathspec)
                     && !(in_worktree_container
-                        && git_entry_opens_as_repository(&child_path.join(".git")));
+                        && git_entry_opens_as_repository(&child_path.join(".git"))?);
 
                 let node_index = nodes.len();
                 nodes.push(CandidateNode {
@@ -412,7 +412,7 @@ pub fn workspace_repositories(
             // ignore pattern for that container; keep openable linked worktree checkouts.
             let keep_linked_worktree = git_ignored
                 && node.in_worktree_container
-                && git_entry_opens_as_repository(&node.path.join(".git"));
+                && git_entry_opens_as_repository(&node.path.join(".git"))?;
 
             if git_ignored && !keep_linked_worktree {
                 let keep_for_submodule = if let Some(active_repo) = &node.active_repo {
@@ -516,11 +516,12 @@ pub fn workspace_repositories(
 
 fn load_repo_exclude_layer(repo_root: &Path) -> Result<Option<Rc<IgnoreLayer>>, CoreError> {
     let git_entry = repo_root.join(".git");
+    let platform = git_path_platform();
     let gitdir = if fs::is_dir(&git_entry).unwrap_or(false) {
         Some(git_entry)
     } else {
         match fs::read_to_string(&git_entry) {
-            Ok(contents) => resolve_gitfile_gitdir(&git_entry, &contents).map(|dir| {
+            Ok(contents) => resolve_gitfile_gitdir(&git_entry, &contents, platform).map(|dir| {
                 let commondir_path = dir.join("commondir");
                 if let Ok(common) = fs::read_to_string(&commondir_path) {
                     if let Some(target) = common
@@ -529,11 +530,7 @@ fn load_repo_exclude_layer(repo_root: &Path) -> Result<Option<Rc<IgnoreLayer>>, 
                         .map(str::trim)
                         .filter(|t| !t.is_empty())
                     {
-                        let target_path = Path::new(target);
-                        if target_path.is_absolute() {
-                            return target_path.to_path_buf();
-                        }
-                        return dir.join(target_path);
+                        return resolve_git_dir_target(&dir, target, platform);
                     }
                 }
                 dir
@@ -675,7 +672,7 @@ fn stopped_candidate_is_eligible(
         });
     let keep_linked_worktree = git_ignored
         && stopped.in_worktree_container
-        && git_entry_opens_as_repository(&stopped.path.join(".git"));
+        && git_entry_opens_as_repository(&stopped.path.join(".git"))?;
 
     if (stopped.manually_excluded || git_ignored) && !keep_linked_worktree {
         let Some(active_repo) = &stopped.active_repo else {
@@ -1032,20 +1029,44 @@ fn repository_scan_error(error: std::io::Error) -> CoreError {
     .with_details(error.to_string())
 }
 
+/// Remote workspace servers use Unix paths even on a Windows client.
+pub(super) fn git_path_platform() -> Platform {
+    if lithe_workspace::is_remote() {
+        Platform::Unix
+    } else {
+        Platform::HOST
+    }
+}
+
+/// Git stores both gitdir and commondir targets in the workspace's path syntax.
+pub(super) fn resolve_git_dir_target(base: &Path, target: &str, platform: Platform) -> PathBuf {
+    if is_absolute_path(target, platform) {
+        // Project before appending HEAD, commondir or index on the client.
+        return lithe_workspace::local_path(Path::new(target));
+    }
+    if platform != Platform::HOST {
+        // A relative Unix name such as C:/repo must not replace a Windows base.
+        if let Some(directory) = base.to_str() {
+            return PathBuf::from(join_native(directory, target, platform));
+        }
+    }
+    base.join(target)
+}
+
 /// Resolves the gitdir a `.git` gitfile points at, mirroring Git's `read_gitfile`:
 /// the target may be absolute or relative to the gitfile's own directory.
 /// Returns `None` when the file is not a valid gitfile Git would open.
-pub(crate) fn resolve_gitfile_gitdir(gitfile: &Path, contents: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_gitfile_gitdir(
+    gitfile: &Path,
+    contents: &str,
+    platform: Platform,
+) -> Option<PathBuf> {
     let line = contents.lines().next()?;
     let target = line.strip_prefix("gitdir:")?.trim().trim_matches('"');
     if target.is_empty() {
         return None;
     }
-    let target_path = Path::new(target);
-    if target_path.is_absolute() {
-        return Some(target_path.to_path_buf());
-    }
-    Some(gitfile.parent()?.join(target_path))
+    Some(resolve_git_dir_target(gitfile.parent()?, target, platform))
 }
 
 /// A discovered `.git` entry only counts as a repository when Git can open it:
@@ -1054,17 +1075,21 @@ pub(crate) fn resolve_gitfile_gitdir(gitfile: &Path, contents: &str) -> Option<P
 /// submodule gitfile whose `.git/modules` directory was removed) would otherwise
 /// be listed as a workspace repository and fail every status or reference load
 /// for the healthy sibling repositories.
-fn git_entry_opens_as_repository(git_path: &Path) -> bool {
-    if git_path.is_dir() {
-        return git_path.join("HEAD").is_file();
-    }
-    let contents = match std::fs::read_to_string(git_path) {
-        Ok(contents) => contents,
-        Err(_) => return false,
+fn git_entry_opens_as_repository(git_path: &Path) -> Result<bool, CoreError> {
+    let check = || {
+        if fs::is_dir(git_path)? {
+            return fs::is_file(git_path.join("HEAD"));
+        }
+        let contents = fs::read_to_string(git_path)?;
+        let Some(dir) = resolve_gitfile_gitdir(git_path, &contents, git_path_platform()) else {
+            return Ok(false);
+        };
+        fs::is_file(dir.join("HEAD"))
     };
-    resolve_gitfile_gitdir(git_path, &contents)
-        .map(|gitdir| gitdir.join("HEAD").is_file())
-        .unwrap_or(false)
+    match check() {
+        Err(error) if fs::is_transport_failure(&error) => Err(CoreError::from(error)),
+        result => Ok(result.unwrap_or(false)),
+    }
 }
 
 pub(crate) fn discover_containing_repository(root: &Path) -> Result<Option<PathBuf>, CoreError> {
@@ -1247,6 +1272,42 @@ mod tests {
     use lithe_platform::Platform;
     use serde_json::Value;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn gitfile_absolute_target_uses_the_workspace_platform() {
+        let marker = Path::new("C:/placeholder/checkout/.git");
+        for (platform, target) in [
+            (Platform::Unix, "/srv/project/.git/worktrees/checkout"),
+            (Platform::Windows, r"D:\project\.git\worktrees\checkout"),
+            (Platform::Windows, r"\\server\share\repo.git"),
+        ] {
+            let contents = format!("gitdir: {target}\n");
+            assert_eq!(
+                super::resolve_gitfile_gitdir(marker, &contents, platform).as_deref(),
+                Some(Path::new(target))
+            );
+        }
+    }
+
+    #[test]
+    fn relative_gitfile_and_commondir_targets_keep_their_base() {
+        let marker = Path::new("checkout/.git");
+        for (platform, expected) in [
+            (Platform::Unix, "checkout/../repo/trees/topic/../.."),
+            (Platform::Windows, r"checkout\..\repo\trees\topic\..\.."),
+        ] {
+            let contents = "gitdir: \"../repo/trees/topic\"\r\n";
+            let dir = super::resolve_gitfile_gitdir(marker, contents, platform).unwrap();
+            assert_eq!(
+                super::resolve_git_dir_target(&dir, "../..", platform),
+                Path::new(expected)
+            );
+        }
+        assert_eq!(
+            super::resolve_git_dir_target(Path::new("checkout"), "C:/repo", Platform::Unix),
+            Path::new("checkout/C:/repo")
+        );
+    }
 
     #[test]
     fn discovered_roots_project_onto_the_shared_identities() {
