@@ -71,6 +71,16 @@ struct Config {
 }
 
 impl Config {
+    // Inactive contrast and appearance slots must survive edits too.
+    fn selections(&self) -> [(&str, bool); 4] {
+        [
+            (&self.light_theme, false),
+            (&self.dark_theme, true),
+            (&self.high_contrast_light_theme, false),
+            (&self.high_contrast_dark_theme, true),
+        ]
+    }
+
     fn slot_mut(&mut self, dark: bool) -> &mut String {
         match (self.high_contrast, dark) {
             (false, false) => &mut self.light_theme,
@@ -152,6 +162,10 @@ impl Input {
     fn check(&self) -> Result<()> {
         if self.files.len() > MAX_THEMES
             || self.read_errors.len() > MAX_THEMES + 1
+            // A failed read still occupies a slot in the next directory plan.
+            || self.files.len() + self.read_errors.keys().filter(|id| {
+                id.as_str() != "overrides.json" && !self.files.contains_key(*id)
+            }).count() > MAX_THEMES
             || self.plugins.len() > MAX_THEMES
             || self.native_ansi.len() > 16
             || self.syntax_overrides.len() > MAX_RULES

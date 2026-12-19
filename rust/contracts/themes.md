@@ -96,17 +96,25 @@ observations as resolve, a CLI command or settings edit, and the optional
 raw input text. A failed plan never authorizes a write. Responses use `ok`,
 `diagnostics`, optional `theme`, `choices`, `config`, `document` or a relative
 `target` and `content` / `remove`. Verify the captured bytes and publish
-atomically only after explicit confirmation.
+atomically only after explicit confirmation. Before creating a new file,
+recheck `theme.planRead` with the proposed basename added to the current
+directory entries. Non-theme files also consume the directory entry budget.
 
 * list, current, show, validate, export and schema are read-only. Validate
   checks a candidate independently of local overrides. Supply the ID from
   the read plan for a local candidate to enforce the filename. An external
   copy may have a different filename. Export writes the
-  portable document to stdout.
+  portable document to stdout. It resolves palette references at each layer
+  and preserves effective semantic styles when a child rule is ignored.
 * create, generate, import and update produce a single user document.
   Import accepts standalone VS Code JSON/JSONC, IntelliJ .icls and XML
   .tmTheme palettes. Unsupported foreign roles do not create new IDs.
   Includes, external token files and entity definitions are rejected.
+  Updates return `theme_in_use` if they would invalidate a working selection
+  (including inactive contrast slots) or an existing descendant chain.
+  File write plans check the final serialized bytes, including the retained
+  override file. Unreadable themes still count toward the local theme limit.
+  Exceeding the combined size or file count returns `catalog_limit`.
 * delete refuses a selected or inherited theme. set changes just one
   selection under the application's preference lock. A successful process
   handoff is insufficient evidence of a successful save.

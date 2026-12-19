@@ -149,7 +149,7 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
             // An installed candidate must match its filename. Portable
             // copies outside that directory can have arbitrary names.
             let stem = (!cmd.id.is_empty()).then_some(cmd.id.as_str());
-            return Ok(check_document(&mut input, &text, stem, false));
+            return Ok(check_document(&mut input, &text, stem, None));
         }
         "create" | "generate" | "update" | "import" | "delete" => {
             if !identifier(id) {
@@ -163,14 +163,7 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
                 return Ok(reject(Diagnostic::error("theme_missing", "id")));
             }
             if cmd.operation == "delete" {
-                let config = &input.config;
-                if [
-                    &config.light_theme,
-                    &config.dark_theme,
-                    &config.high_contrast_light_theme,
-                    &config.high_contrast_dark_theme,
-                ]
-                .contains(&&key)
+                if input.config.selections().iter().any(|&(id, _)| id == key)
                     || catalog
                         .docs
                         .values()
@@ -188,7 +181,7 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
                         &mut input,
                         &source.ok_or("Missing theme source")?,
                         Some(id),
-                        true,
+                        Some(&catalog),
                     ))
                 }
                 "generate" => {
@@ -220,7 +213,12 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
                 }
                 _ => {}
             }
-            return Ok(check_document(&mut input, &doc.to_string(), Some(id), true));
+            return Ok(check_document(
+                &mut input,
+                &doc.to_string(),
+                Some(id),
+                Some(&catalog),
+            ));
         }
         "set" | "preview" | "show" | "export" | "current" | "override" | "reset" => {}
         _ => return Err("Unsupported theme command"),
@@ -305,11 +303,17 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
                 "theme.overrides.json",
             )));
         }
-        input.overrides = Some(content.clone());
+        input.overrides = Some(content);
+        if input.check().is_err() {
+            return Ok(reject(Diagnostic::error("catalog_limit", "$")));
+        }
         let slot = resolve::slot(&input, &catalog, &selected, dark);
-        return Ok(
-            json!({"ok":slot["valid"],"diagnostics":slot["diagnostics"],"target":"theme.overrides.json","content":content,"theme":slot}),
-        );
+        let mut reply = json!({"ok":slot["valid"],"diagnostics":slot["diagnostics"],"theme":slot});
+        if slot["valid"] == true {
+            reply["target"] = json!("theme.overrides.json");
+            reply["content"] = json!(input.overrides);
+        }
+        return Ok(reply);
     }
     let slot = resolve::slot(&input, &catalog, &selected, dark);
     let mut response = json!({"ok":slot["valid"],"diagnostics":slot["diagnostics"],"config":input.config,
@@ -326,35 +330,37 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
         if let Ok(chain) = catalog.chain(&selected, dark) {
             let mut named = Colors::new();
             let mut lexical = vec![];
-            let mut semantic = json!({});
             for (_, parent) in chain {
                 // Resolution has already reported invalid aliases. Use the same
                 // ordering and forward-reference rules when flattening a chain.
                 resolve::extend_palette(&mut named, &parent.palette, &mut Vec::new());
                 for rule in &parent.lexical {
                     let mut rule = rule.clone();
-                    if let Some(rgb) = resolve::value_color(&rule["settings"]["foreground"], &named)
+                    if let Some(rgb) = resolve::value_color(&rule["settings"], &named) {
+                        rule["settings"] = json!({"foreground":rgb});
+                    } else if let Some(rgb) =
+                        resolve::value_color(&rule["settings"]["foreground"], &named)
                     {
                         rule["settings"]["foreground"] = json!(rgb);
                     }
                     lexical.push(rule);
                 }
-                for (selector, value) in &parent.semantic {
-                    let mut style = value.clone();
-                    if let Some(rgb) = resolve::value_color(&style, &named) {
-                        style = json!(rgb);
-                    } else if let Some(rgb) = resolve::value_color(&style["foreground"], &named) {
-                        style["foreground"] = json!(rgb);
-                    }
-                    semantic[selector] = style;
-                }
             }
             if !lexical.is_empty() {
                 doc["textMateRules"] = json!(lexical);
             }
-            if semantic != json!({}) {
-                doc["semanticTokenColors"] = semantic;
+        }
+        // A malformed child rule is ignored by the resolver. Replaying raw
+        // declarations here would overwrite its valid inherited style.
+        for (selector, style) in slot["semantic"].as_object().expect("semantic styles") {
+            let mut portable = json!({});
+            if style["foreground"] != "" {
+                portable["foreground"] = style["foreground"].clone();
             }
+            if style["setsFontStyle"] == true {
+                portable["fontStyle"] = style["fontStyle"].clone();
+            }
+            doc["semanticTokenColors"][selector] = portable;
         }
         // A flattened chain can be larger than any individual input. Never
         // report success for an export the importer itself would reject.
@@ -370,33 +376,52 @@ fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("JSON value") + "\n"
 }
 
-fn check_document(input: &mut Input, text: &str, expected: Option<&str>, publish: bool) -> Value {
+// Validate a portable candidate in isolation. For publication, the original
+// catalog also lets us check the effect on already working selections and
+// descendants, without blocking repairs to unrelated broken documents.
+fn check_document(
+    input: &mut Input,
+    text: &str,
+    expected: Option<&str>,
+    before: Option<&Catalog>,
+) -> Value {
     let doc = match Document::read(text, expected) {
         Ok(doc) => doc,
         Err(error) => return reject(error),
     };
     let key = format!("custom:{}", doc.id);
-    input.files.insert(doc.id.clone(), text.to_string());
+    let content = if before.is_some() {
+        pretty(&serde_json::from_str(text).expect("validated theme"))
+    } else {
+        text.to_owned()
+    };
+    if content.len() > MAX_BYTES {
+        return reject(Diagnostic::error("file_too_large", "$"));
+    }
+    input.files.insert(doc.id.clone(), content);
     input.read_errors.remove(&doc.id);
+    // Account for the exact bytes to be published, including the existing
+    // override file. Read-only validation does not consume a directory slot.
+    if before.is_some() && input.check().is_err() {
+        return reject(Diagnostic::error("catalog_limit", "$"));
+    }
     // A broken local override must not mask a broken candidate or invalidate
     // a portable document on another machine.
     input.overrides = None;
     input.read_errors.remove("overrides.json");
     input.syntax_overrides.clear();
     input.native_ansi.clear();
-    if input.check().is_err() {
-        return reject(Diagnostic::error("catalog_limit", "$"));
-    }
     let catalog = Catalog::build(input);
     let theme = resolve::slot(input, &catalog, &key, doc.dark());
     let mut reply = json!({"ok":theme["valid"],"theme":theme,"diagnostics":theme["diagnostics"]});
-    if publish && theme["valid"] == true {
-        let content = pretty(&serde_json::from_str(text).expect("validated theme"));
-        if content.len() > MAX_BYTES {
-            return reject(Diagnostic::error("file_too_large", "$"));
+    if let Some(previous) = before.filter(|_| theme["valid"] == true) {
+        if previous.docs.contains_key(&key)
+            && previous.breaks_dependents(&catalog, &input.config, &key)
+        {
+            return reject(Diagnostic::error("theme_in_use", "id"));
         }
         reply["target"] = json!(format!("themes/{}.json", doc.id));
-        reply["content"] = json!(content);
+        reply["content"] = json!(input.files[&doc.id]);
     }
     reply
 }

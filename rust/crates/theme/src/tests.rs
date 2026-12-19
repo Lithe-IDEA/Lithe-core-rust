@@ -353,3 +353,162 @@ fn invalid_overrides_can_be_checked_separately_and_exports_keep_token_rules() {
         );
     }
 }
+
+fn assert_rejected_write(plan: &Value, code: &str) {
+    assert_eq!(plan["ok"], false, "unexpected write to {}", plan["target"]);
+    assert_eq!(plan["diagnostics"][0]["code"], code);
+    assert!(plan.get("target").is_none() && plan.get("content").is_none());
+}
+
+// Fill the read budget with valid padded documents, leaving room for a
+// candidate whose serialized size can differ from its input size.
+fn filled_catalog(remaining: usize) -> Value {
+    let mut files = json!({});
+    let mut bytes = MAX_TOTAL - remaining;
+    for i in 0.. {
+        let id = format!("t{i}");
+        let text = json!({"version":1,"type":"dark","name":"T","id":id}).to_string();
+        let width = bytes.min(MAX_BYTES);
+        assert!(width >= text.len());
+        files[id] = json!(text.clone() + &" ".repeat(width - text.len()));
+        bytes -= width;
+        if bytes == 0 {
+            break;
+        }
+    }
+    json!({"files":files})
+}
+
+#[test]
+fn edits_count_retained_overrides_and_replacements_once() {
+    let mut input = filled_catalog(MAX_BYTES);
+    input["overrides"] = json!("{}".to_owned() + &" ".repeat(MAX_BYTES - 2));
+    let create = command(&["create", "next"], input.clone(), None);
+    assert_rejected_write(&create, "catalog_limit");
+    let replacement = input["files"]["t0"].as_str().unwrap().to_string();
+    let update = command(&["update", "t0", "copy.json"], input, Some(&replacement));
+    assert_eq!(update["ok"], true);
+}
+
+#[test]
+fn edits_budget_the_serialized_document_including_its_final_newline() {
+    let create = |input| command(&["create", "next"], input, None);
+    let size = create(json!({}))["content"].as_str().unwrap().len();
+    assert_rejected_write(&create(filled_catalog(size - 1)), "catalog_limit");
+    let mut input = filled_catalog(size);
+    input["files"]["next"] = create(input.clone())["content"].clone();
+    input["config"] = json!({"lightTheme":"custom:next"});
+    assert_eq!(resolve(input)["light"]["valid"], true);
+}
+
+#[test]
+fn override_plans_require_a_reloadable_catalog_and_selection() {
+    let edit = |input| {
+        execute(PLAN_EDIT, json!({"command":{"operation":"override","key":"ui.primary","value":"#123"},"input":input})).unwrap()
+    };
+    assert_rejected_write(&edit(filled_catalog(0)), "catalog_limit");
+    assert_rejected_write(
+        &edit(json!({"config":{"lightTheme":"custom:missing"}})),
+        "theme_missing",
+    );
+}
+
+#[test]
+fn unreadable_files_still_occupy_directory_slots() {
+    let mut input = json!({"files":{},"readErrors":{"blocked":"read","overrides.json":"read"}});
+    for i in 0..MAX_THEMES - 1 {
+        let id = format!("t{i}");
+        input["files"][&id] =
+            json!(json!({"version":1,"type":"light","name":"T","id":id}).to_string());
+    }
+    assert_rejected_write(
+        &command(&["create", "extra"], input.clone(), None),
+        "catalog_limit",
+    );
+    input["readErrors"]
+        .as_object_mut()
+        .unwrap()
+        .remove("blocked");
+    assert_eq!(command(&["create", "extra"], input, None)["ok"], true);
+}
+
+#[test]
+fn updates_protect_inactive_selections_and_dependent_themes() {
+    let parent = json!({"version":1,"type":"dark","name":"Parent","id":"parent"});
+    let mut replacement = parent.clone();
+    replacement["type"] = json!("light");
+    let update = |input| {
+        command(
+            &["update", "parent", "replacement.json"],
+            input,
+            Some(&replacement.to_string()),
+        )
+    };
+    let mut input = json!({"files":{"parent":parent.to_string()}});
+    assert_eq!(update(input.clone())["ok"], true);
+    for slot in ["darkTheme", "highContrastDarkTheme"] {
+        let mut selected = input.clone();
+        selected["config"] = json!({(slot):"custom:parent"});
+        assert_rejected_write(&update(selected), "theme_in_use");
+    }
+    input["files"]["child"] = json!(
+        json!({"version":1,"type":"dark","name":"Child","id":"child","extends":"custom:parent"})
+            .to_string()
+    );
+    assert_rejected_write(&update(input.clone()), "theme_in_use");
+    assert_eq!(
+        command(
+            &["update", "parent", "replacement.json"],
+            input,
+            Some(&parent.to_string())
+        )["ok"],
+        true
+    );
+}
+
+#[test]
+fn updates_cannot_overflow_a_descendants_inheritance_chain() {
+    let mut files = json!({});
+    for i in 0..MAX_DEPTH {
+        let mut doc = json!({"version":1,"type":"dark","name":"T","id":format!("t{i}")});
+        if i != 0 {
+            doc["extends"] = json!(format!("custom:t{}", i - 1));
+        }
+        files[format!("t{i}")] = json!(doc.to_string());
+    }
+    let source =
+        json!({"version":1,"type":"dark","name":"T","id":"t0","extends":"midnight"}).to_string();
+    let update = command(
+        &["update", "t0", "new.json"],
+        json!({"files":files}),
+        Some(&source),
+    );
+    assert_rejected_write(&update, "theme_in_use");
+}
+
+#[test]
+fn exports_preserve_effective_inherited_styles_after_warnings() {
+    let parent = json!({"version":1,"type":"dark","name":"P","id":"p","palette":{"ink":"#abc"},
+        "textMateRules":[{"scope":"string","settings":"@ink"}],
+        "semanticTokenColors":{"method":"@ink","class":{"bold":false}}});
+    let child = json!({"version":1,"type":"dark","name":"C","id":"c","extends":"custom:p",
+        "palette":{"ink":"#fff"},"semanticTokenColors":{"method":"bad"}});
+    let export = command(
+        &["export", "custom:c"],
+        json!({"files":{"p":parent.to_string(),"c":child.to_string()}}),
+        None,
+    );
+    assert_eq!(
+        export["theme"]["semantic"]["method"]["foreground"],
+        "#AABBCC"
+    );
+    let check = command(
+        &["validate", "copy.json"],
+        json!({}),
+        Some(&export["document"].to_string()),
+    );
+    assert_eq!(check["ok"], true);
+    for field in ["semantic", "tokens"] {
+        assert_eq!(check["theme"][field], export["theme"][field], "{field}");
+    }
+}

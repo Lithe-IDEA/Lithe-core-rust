@@ -262,6 +262,19 @@ impl Catalog {
         scopes
     }
 
+    // A longer parent chain may exceed the depth limit only at a grandchild.
+    // Compare complete paths, including those not currently visible.
+    pub fn breaks_dependents(&self, next: &Self, config: &Config, edited: &str) -> bool {
+        let broken = |id: &str, dark| next.chain(id, dark).is_err() && self.chain(id, dark).is_ok();
+        config
+            .selections()
+            .iter()
+            .any(|&(id, dark)| id == edited && broken(id, dark))
+            || self.docs.iter().any(|(id, doc)| {
+                id != edited && id.starts_with("custom:") && broken(id, doc.dark())
+            })
+    }
+
     pub fn chain<'a>(
         &'a self,
         id: &str,
