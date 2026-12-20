@@ -4,11 +4,11 @@
 //! declaration, and glob patterns relative to it. Symbolic links are not
 //! followed, so a listing never leaves the root the user agreed to.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use lithe_protocol::{CoreError, ErrorCode};
-use walkdir::WalkDir;
 
 /// Deepest directory level below a root that a listing enters.
 pub const MAX_DISCOVERY_DEPTH: usize = 16;
@@ -51,6 +51,17 @@ pub fn discover_outside(
     source: &SessionSource,
     cache: Option<&Path>,
 ) -> Result<Discovery, CoreError> {
+    discover_outside_with(source, cache, |_| {})
+}
+
+pub(crate) fn discover_outside_with<F>(
+    source: &SessionSource,
+    cache: Option<&Path>,
+    mut on_dir_open: F,
+) -> Result<Discovery, CoreError>
+where
+    F: FnMut(&Path),
+{
     let patterns = glob_set(&source.include)?;
     let mut discovery = Discovery::default();
     if source.include.is_empty()
@@ -60,52 +71,77 @@ pub fn discover_outside(
         return Ok(discovery);
     }
     let pruner = DirPruner::new(&source.include);
-    let walker = WalkDir::new(&source.root)
-        .follow_links(false)
-        .max_depth(MAX_DISCOVERY_DEPTH)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| {
-            if cache.is_some_and(|cache| entry.path().starts_with(cache)) {
-                return false;
-            }
-            if entry.depth() == 0 || !entry.file_type().is_dir() {
-                return true;
-            }
-            let Some(relative) = relative_glob_path(&source.root, entry.path()) else {
-                return true;
-            };
-            pruner.should_enter(entry.depth(), &relative)
-        });
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
+    // Explicit depth-first traversal so pruned directories are skipped before
+    // `read_dir` is ever called on them.
+    let mut stack: Vec<(PathBuf, usize)> = vec![(source.root.clone(), 0)];
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        on_dir_open(&dir);
+        let read_dir = match fs::read_dir(&dir) {
+            Ok(read_dir) => read_dir,
             Err(_) => {
                 discovery.unreadable_entries += 1;
                 continue;
             }
         };
-        if !entry.file_type().is_file() {
-            continue;
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(_) => discovery.unreadable_entries += 1,
+            }
         }
-        let Some(relative) = relative_glob_path(&source.root, entry.path()) else {
-            discovery.unreadable_entries += 1;
-            continue;
-        };
-        // Only direct JSON Lines sources get transparent decompression. Raw
-        // converter inputs must still match exactly what the plugin declared.
-        let matches_plain = is_compressed(entry.path())
-            && relative
-                .strip_suffix(".zst")
-                .is_some_and(|plain| patterns.is_match(plain));
-        if !matches_plain && !patterns.is_match(&relative) {
-            continue;
+        entries.sort_by_key(|entry| entry.file_name());
+        let child_depth = depth + 1;
+        let mut subdirs = Vec::new();
+        for entry in entries {
+            let path = entry.path();
+            if cache.is_some_and(|cache| path.starts_with(cache)) {
+                continue;
+            }
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => {
+                    discovery.unreadable_entries += 1;
+                    continue;
+                }
+            };
+            if file_type.is_dir() {
+                if child_depth < MAX_DISCOVERY_DEPTH {
+                    let should_enter = match relative_glob_path(&source.root, &path) {
+                        Some(relative) => pruner.should_enter(child_depth, &relative),
+                        None => true,
+                    };
+                    if should_enter {
+                        subdirs.push((path, child_depth));
+                    }
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(relative) = relative_glob_path(&source.root, &path) else {
+                discovery.unreadable_entries += 1;
+                continue;
+            };
+            // Only direct JSON Lines sources get transparent decompression. Raw
+            // converter inputs must still match exactly what the plugin declared.
+            let matches_plain = is_compressed(&path)
+                && relative
+                    .strip_suffix(".zst")
+                    .is_some_and(|plain| patterns.is_match(plain));
+            if !matches_plain && !patterns.is_match(&relative) {
+                continue;
+            }
+            if discovery.files.len() == MAX_FILES_PER_SOURCE {
+                discovery.truncated = true;
+                break 'walk;
+            }
+            discovery.files.push(path);
         }
-        if discovery.files.len() == MAX_FILES_PER_SOURCE {
-            discovery.truncated = true;
-            break;
+        for subdir in subdirs.into_iter().rev() {
+            stack.push(subdir);
         }
-        discovery.files.push(entry.into_path());
     }
     discovery.files.sort();
     // During compression both names may coexist. Prefer the live file only

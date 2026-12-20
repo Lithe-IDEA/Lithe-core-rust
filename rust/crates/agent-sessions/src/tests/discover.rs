@@ -6,7 +6,7 @@ use std::path::Path;
 use lithe_protocol::ErrorCode;
 
 use super::TempDir;
-use crate::discover::{discover, Discovery, SessionSource};
+use crate::discover::{discover, discover_outside_with, Discovery, SessionSource};
 
 fn tree() -> TempDir {
     let dir = TempDir::new("discover");
@@ -169,6 +169,41 @@ fn pruning_matches_exact_nested_and_flat_patterns() {
     );
 }
 
+#[test]
+fn pruning_never_opens_excluded_directories() {
+    let dir = TempDir::new("discover-prune-never-open");
+    let target = dir
+        .path()
+        .join("s1/.system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"{}\n").unwrap();
+
+    // Populate a flat excluded sibling directory so WalkDir-style pre-reading
+    // would have opened and enumerated it before filtering.
+    let unrelated = dir.path().join("s1/scratch");
+    fs::create_dir_all(&unrelated).unwrap();
+    for i in 0..8 {
+        fs::write(unrelated.join(format!("cache-{i}.tmp")), b"cache").unwrap();
+    }
+
+    let mut opened = Vec::new();
+    let discovery = discover_outside_with(
+        &source(dir.path(), &["*/.system_generated/logs/transcript.jsonl"]),
+        None,
+        |path| opened.push(path.to_path_buf()),
+    )
+    .expect("pruned discovery should succeed");
+
+    assert_eq!(discovery.unreadable_entries, 0);
+    assert_eq!(discovery.files, [target]);
+    assert!(
+        !opened.iter().any(|path| path == &unrelated),
+        "excluded directory must never be opened: {opened:?}"
+    );
+    assert!(opened.contains(&dir.path().to_path_buf()));
+    assert!(opened.contains(&dir.path().join("s1/.system_generated/logs")));
+}
+
 #[cfg(unix)]
 #[test]
 fn pruning_skips_unrelated_directories_without_descending() {
@@ -186,10 +221,12 @@ fn pruning_skips_unrelated_directories_without_descending() {
     fs::write(unrelated.join("ignored.jsonl"), b"{}\n").unwrap();
     fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let discovery = discover(&source(
-        dir.path(),
-        &["*/.system_generated/logs/transcript.jsonl"],
-    ))
+    let mut opened = Vec::new();
+    let discovery = discover_outside_with(
+        &source(dir.path(), &["*/.system_generated/logs/transcript.jsonl"]),
+        None,
+        |path| opened.push(path.to_path_buf()),
+    )
     .expect("pruned discovery should succeed");
 
     // Restore permissions before assertions so TempDir cleanup always succeeds.
@@ -197,4 +234,8 @@ fn pruning_skips_unrelated_directories_without_descending() {
 
     assert_eq!(discovery.unreadable_entries, 0);
     assert_eq!(discovery.files, [target]);
+    assert!(
+        !opened.iter().any(|path| path == &unrelated),
+        "excluded unreadable directory must never be opened: {opened:?}"
+    );
 }

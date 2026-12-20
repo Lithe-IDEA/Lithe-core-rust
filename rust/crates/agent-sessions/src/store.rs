@@ -1408,7 +1408,6 @@ impl SessionStore {
             {
                 Plan::Unchanged
             } else {
-                logical_size = compressed::decoded_size(&mut file)?;
                 Plan::FromStart
             }
         } else {
@@ -1418,8 +1417,12 @@ impl SessionStore {
             report.files_unchanged += 1;
             return Ok(());
         }
-        // Verify the parser backend is available before mutating any cached cursor.
+        // Verify the parser backend is available before decompressing archives
+        // or mutating any cached cursor.
         parser.prepare_scan(path).map_err(SyncFailure::Abort)?;
+        if compressed {
+            logical_size = compressed::decoded_size(&mut file)?;
+        }
         let (file_id, generation, start, mut state, mut committed_stamp) = match (plan, known) {
             (Plan::Unchanged, _) => unreachable!(),
             (Plan::Append { offset }, Some(known)) => (
@@ -1508,6 +1511,7 @@ impl SessionStore {
             )
             .map_err(SyncFailure::Abort)?;
             commit(tx).map_err(SyncFailure::Abort)?;
+            parser.on_chunk_committed();
             committed_offset = end;
             committed_stamp = None;
             state = output.state;

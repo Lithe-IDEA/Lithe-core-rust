@@ -315,4 +315,8 @@ pub trait SessionParser {
     /// without moving its cursor, so the same chunk is offered again by the
     /// next sync.
     fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError>;
+
+    /// Notifies the parser that the chunk returned by the most recent
+    /// [`scan`](Self::scan) call has been durably committed to the store.
+    fn on_chunk_committed(&mut self) {}
 }

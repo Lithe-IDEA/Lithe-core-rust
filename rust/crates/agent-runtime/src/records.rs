@@ -550,16 +550,22 @@ impl Records {
             agent_id: &agent.agent.id,
             routes: &routes,
             backends: vec![None; routes.len()],
-            rate_limits: None,
+            pending_rate_limits: None,
+            snapshot_rate_limits: None,
+            committed_rate_limits: None,
         };
-        let report = if snapshot {
-            store.sync_snapshot(&key, &files, &mut parser, || check_access(runtime, agent))?
+        let result = if snapshot {
+            store.sync_snapshot(&key, &files, &mut parser, || check_access(runtime, agent))
         } else {
-            store.sync_agent(&key, &files, &mut parser)?
+            store.sync_agent(&key, &files, &mut parser)
         };
-        if let Some(snapshot) = parser.rate_limits.take() {
+        if result.is_ok() {
+            parser.commit_snapshot_rate_limits();
+        }
+        if let Some(snapshot) = parser.committed_rate_limits.take() {
             self.keep_rate_snapshot(&key, snapshot);
         }
+        let report = result?;
         let mut answer = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
         answer["truncatedSources"] = json!(truncated);
         answer["unreadableEntries"] = json!(unreadable_entries);
@@ -2643,8 +2649,12 @@ struct PluginParser<'a> {
     agent_id: &'a str,
     routes: &'a [Route],
     backends: Vec<Option<String>>,
-    /// The newest rate-limit snapshot the scans found.
-    rate_limits: Option<RateSnapshot>,
+    /// Rate-limit snapshot from the current uncommitted ordinary chunk.
+    pending_rate_limits: Option<RateSnapshot>,
+    /// Newest rate-limit snapshot from converted snapshot files pending commit.
+    snapshot_rate_limits: Option<RateSnapshot>,
+    /// Newest rate-limit snapshot whose corresponding chunk has committed.
+    committed_rate_limits: Option<RateSnapshot>,
 }
 
 #[derive(Deserialize)]
@@ -2679,7 +2689,22 @@ impl PluginParser<'_> {
         Ok(backend)
     }
 
-    fn note(&mut self, limits: Value) -> Result<(), CoreError> {
+    fn merge_rate_snapshot(slot: &mut Option<RateSnapshot>, snapshot: RateSnapshot) {
+        if slot
+            .as_ref()
+            .is_none_or(|current| current.at_ms <= snapshot.at_ms)
+        {
+            *slot = Some(snapshot);
+        }
+    }
+
+    fn commit_snapshot_rate_limits(&mut self) {
+        if let Some(snapshot) = self.snapshot_rate_limits.take() {
+            Self::merge_rate_snapshot(&mut self.committed_rate_limits, snapshot);
+        }
+    }
+
+    fn note(&mut self, limits: Value, is_snapshot: bool) -> Result<(), CoreError> {
         let invalid = || {
             CoreError::new(
                 ErrorCode::ParseFailed,
@@ -2697,12 +2722,10 @@ impl PluginParser<'_> {
             plan: limits.plan,
         };
         snapshot.check().map_err(|_| invalid())?;
-        if self
-            .rate_limits
-            .as_ref()
-            .is_none_or(|current| current.at_ms <= snapshot.at_ms)
-        {
-            self.rate_limits = Some(snapshot);
+        if is_snapshot {
+            Self::merge_rate_snapshot(&mut self.snapshot_rate_limits, snapshot);
+        } else {
+            self.pending_rate_limits = Some(snapshot);
         }
         Ok(())
     }
@@ -2760,6 +2783,7 @@ impl SessionParser for PluginParser<'_> {
     }
 
     fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
+        self.pending_rate_limits = None;
         let Some(index) = self.route_index(chunk.path) else {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -2768,6 +2792,7 @@ impl SessionParser for PluginParser<'_> {
         };
         let backend = self.resolve_backend(index)?;
         let route = &self.routes[index];
+        let is_snapshot = route.source.convert.is_some();
         // `threads` asks for the subagent threads the lines describe, and
         // `promptRanges` for the prompt of each call's turn; a backend sends
         // them only when asked.
@@ -2802,7 +2827,7 @@ impl SessionParser for PluginParser<'_> {
             .as_object_mut()
             .and_then(|object| object.remove("rateLimits"))
         {
-            self.note(limits)?;
+            self.note(limits, is_snapshot)?;
         }
         serde_json::from_value(answer).map_err(|_| {
             CoreError::new(
@@ -2811,6 +2836,12 @@ impl SessionParser for PluginParser<'_> {
             )
             .with_details("agentSessions.invalidScan")
         })
+    }
+
+    fn on_chunk_committed(&mut self) {
+        if let Some(snapshot) = self.pending_rate_limits.take() {
+            Self::merge_rate_snapshot(&mut self.committed_rate_limits, snapshot);
+        }
     }
 }
 
