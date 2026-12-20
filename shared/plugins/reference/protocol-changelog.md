@@ -14,33 +14,8 @@
 
 ## 待合入
 
-还没合入的 PR 先在这里登记，日期写“待合入”；合入后移进下面的时间线，并回填“按协议查首次出现”和“宿主方法（按 API 编号）”里的日期。
+目前没有待合入的条目。
 
-| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
-| --- | --- | --- | --- | --- |
-| 本 PR（待合入） | 待确认 | API-28、API-34 | 现有协议内的补充（无版本升版） | 新增两个宿主方法。`lithe/host/editor/openView`（权限 `editor.open`，单独方法授权，需 `backend`）把本插件清单已声明的 `ui.toolWindows` 视图在编辑器标签里打开，参数 `{context, viewID, title?}`、返回 `{opened:true}`：`viewID` 必须是本插件自己的工具窗口 ID，Core 在宿主之前校验，不合格是 `plugin.host.invalidParams`；`title` 可选、单行、至多 256 字节且不含控制字符；不需要新清单字段。`lithe/host/ai/generate`（新权限 `ai.generate`，单独方法授权，需 `backend`）用用户配置的 AI 供应商一次性生成文本，参数 `{context, prompt, system?}`、返回 `{text}`：`prompt` 非空且至多 32000 UTF-8 字节，`system` 可选且至多 16000 字节，空白或省略时用 Core 的固定默认指令；宿主经 Core 的 `ai.completion.plan` / `ai.completion.decode` 规划与解码，沿用提交信息生成的供应商协议、端点规范化与 4096 输出 token 预算，插件拿不到供应商、模型、端点和密钥，生成被截断时是失败而不是半截答案。Core 新增命令 `ai.completion.plan`（`{provider, options?, system?, prompt}` → `{url, body}`）和 `ai.completion.decode`（`{protocol, response}` → `{text}`），新增稳定码 `AI_COMPLETION_EMPTY_PROMPT`、`AI_COMPLETION_PROMPT_TOO_LONG`、`AI_COMPLETION_SYSTEM_TOO_LONG`、`AI_COMPLETION_EMPTY_RESPONSE`，其余沿用 `AI_COMMIT_*`。不新增宿主错误码。契约 README、manifest schema（`ai.generate` 权限与 `requires.backend`）、fixture、API 总表中英、专题页与 Rust/Go/Node/Java 四语官方 SDK 同 PR 补齐。 |
-| [#378](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/378)（待合入） | [@Mucheen](https://github.com/Mucheen) | API-14、API-27 | `ui` 0 | [主题与颜色声明](../contract/v1/README.md#theme-contributions)增加静态清单 `contributes.themes`、`contributes.colors` 和四语打包接口，沿用 `ui.themeChanged` 网页事件，同一明暗模式下也更新配色并撤销失效变量。 |
-| 本 PR（待合入） | 待确认 | API-13、API-19 | **`nativeUI` 0** | 工具窗口和设置区域可选 [`nativeView: {library, sha256, maxPending?}`](../contract/v1/README.md#native-library-views)，与旧视图互斥，后端可选。`maxPending` 为 1–256 的整数，省略时投影不补字段，宿主默认 64，v1 仍单条。安装审批只记录库路径和摘要；宿主每次加载独立征得同意并复核文件，统一日志使用 `nativeView/open`。已有版本、方法、通知和四语后端协议均不变。 |
-| 本 PR（待合入） | 待确认 | API-45 | `agents` 0 内的补充 | [`sessionSources[].convert`](../contract/v1/README.md#session-records) 可选。每次授权同步按来源将原始文件转为完整 JSON Lines 快照，Core 隔离缓存后交给 `scan` / `read`。仅有 `convert` 时可选 [`paged`](../contract/v1/README.md#paged-conversion) 分页、复用已知文件和跨页拼接，缺省仍单次转换。省略 `convert` 时仍直接读取，旧 Core 拒绝新字段。四语 SDK 沿用普通函数，清单、能力与函数协议均不升版。 |
-| 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 用户标记网关供应商：新增宿主命令 `agentUsage.setGateway {provider, gateway}`（只接受用户发起的请求，供应商名 1–256 字节、不含 `/`，至多 64 个，超出以新错误码 `agentUsage.invalidGateway` 拒绝），`agentUsage.read` 新增 `gateways`。标记后读取记录时，网关供应商的调用改按模型 ID 第一个 `/` 前的部分作为供应商、其余作为模型统计，不保留网关名；没有前缀的模型仍记在网关下；概览的每日缓存按新标记重建。插件不改，仍原样报告供应商和模型；没有新增插件可调用的宿主方法、通知或能力版本，四语 SDK 不改代码。 |
-| [#359](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/359)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | `setProviderModels` 仍需 `addProvider`，不再限于 CLI 保存列表。CLI 可用快照 `targets.modelCatalog` 指向独立目录文件（缺省用 `targets.providers`），选中项写入非空目录后重新绑定，切换后刷新。Lithe 保存列表时改用 `provider.models` 传递按协议派生的 ID，不持久化列表。读回通过后提交，失败时尝试回滚文件与备份。旧 Core 可能拒绝新快照或声明。 |
-| 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 全局供应商的模型改为按 Agent 激活：新增宿主命令 `agentProviders.activateGlobalModels {agent, providerId, activate?, deactivate?, key?}`（只接受用户请求），激活记录存在资源库目录的 `models.json`，`agentProviders.read` 给出 `activeGlobalModels`，原 `hiddenGlobalModels` 与 `showModels` 的 `showGlobal`、`hideGlobal` 删除（仍可读旧文件的 `hiddenGlobal`，不作激活）。显式改名后 `globalEntries` 给出保留的 Agent 条目 ID；宿主 `apply` 的 `setModel` 可带 `providerId` 在同一文件暂存并校验两项，不改变插件操作格式。`providers.operations` 新增只由 Core 发出的 `setProviderModels {id, models: [{id, name?, contextWindow?}]}`（需 `addProvider` 和 `listKeptBy: "cli"`），快照的供应商新增可选 `models`（模型 ID，最多 512 个）：Core 按 Agent 预设的 `wire` 添加或更新 CLI 里的全局供应商条目，并把该协议能到达的已激活模型写进去，重读不符是 `agentProviders.editNotApplied`，失败时激活记录恢复。`useGlobalModel` 同时激活所用模型并更新条目的模型列表。补写 `showModels` 已有的 `hideBuiltin` 与 `read` 的 `hideBuiltinModels`。旧 Core 不认识新操作和字段，声明 `setProviderModels` 的插件需要新 Core。 |
-| 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `managedRuntimes` 0/1 内的补充 | `toolDownloads` 新增可选 `vendor`、`release` 标签；`plan` 的下载项总带这两个字段（缺省为 ID 与版本），并新增 `toolDownloadReleases` 分组（版本线按自然顺序从新到旧，组内按供应商）。标签不进缓存键，已装目录不受影响；旧 Core 拒绝带标签的清单。无新 RPC、错误码或 SDK 接口。 |
-| 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `managedRuntimes` 0/1 内的修正 | 修正 [#353](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/353) 审查意见里的清单校验分歧：`plugin-manifest.schema.json` 的 `dependencies.items` 明确禁止 `vendor` 和 `release`，两个下载标签复用同一 `managedRuntimeDownloadLabel` 定义检查 64 字符上限、控制字符与首尾空白（Core 仍按 64 UTF-8 字节判定，Schema 按字符计数）；`RuntimeDependency` 改用 `present` 读取标签，缺失字段仍是缺省，显式 `null` 成为 `plugin.manifest.invalid`。共享无效清单新增 6 个下载标签用例。命令、错误码和四语 SDK 不变。 |
-| 本地变更（待合入） | 待提交 | API-23 | `managedRuntimes` 0/1 内的补充 | [toolDownloads](../contract/v1/README.md#optional-tool-downloads) 声明用户按需安装的工具版本。同工具同版本的不同发行版通过独立 ID 和各平台归档摘要区分。Core 校验确认与版本证据，不纳入服务依赖；旧 Core 不认识此字段，需同步桌面接线。无新 RPC、错误码或后端 SDK 接口。 |
-| 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `commandInstallers` 1 内的补充 | [`buildProvider: true`](../contract/v1/README.md#packaged-build-provider-commands) 允许同插件的 packaged 构建提供者独立消费各命令。`requirements` 按构建系统逐命令返回单元素列表。省略保持原行为。旧 Core 拒绝未知字段，桌面首发版本待定。无新增 RPC 或错误码。 |
-| 本 PR（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-08 | 现有协议内的补充（无版本升版） | 新增宿主方法 `lithe/host/workspace/registerSearchProvider`（权限 `workspace.searchProviders`，单独方法授权，需 `backend`，本地工作区）：后端注册自定义 Search Everywhere 搜索提供者（`context`、`id`、`title`、`function`、`icon?`、`includeInAll?`），返回 `subscriptionID`，经 `subscriptions/dispose` 或会话/上下文结束释放；每插件每上下文上限 8 个。Core 新增 `plugins.searchProviders.decode` 统一校验 `{items}`（上限 100 条、安全相对路径 `file` 目标或同插件 `function` 目标含 ≤16 KiB `data`）、按 `id` 去重、复用 Search Everywhere 匹配器计算 `matchingDegree` 与 UTF-16 `nameMatchRanges`（保留语义命中兜底得分 1）并稳定排序截断，并列入 `request_trace::is_hot`。复用既有错误码，不新增；契约 README、manifest schema、fixture、API 总表中英与 Rust/Go/Node/Java 四语官方 SDK 同 PR 补齐。 |
-| [#336](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/336)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | `agentSessions.search` 支持与列表一致的 `archived`，在命中上限前筛选。`agentSessions.files` 仅接受用户请求，增加 `trashable` 和各文件的 `size`、`modifiedMs`、`generation`，校验来源、共享关系、文件身份和完整内容。归档标记序列化后超过 16 MiB 时拒绝覆盖。仅调整桌面宿主命令，四语 SDK 不变。 |
-| [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agents/write` 的请求不再受通用的 `hostRequestBytes`（1 MiB）限制，改按它自己的上限：各行合计不超过 16 MiB（超出仍是 `-32602`），序列化后的请求超过 32 MiB 才以 `plugin.host.limitExceeded` 拒绝，给 JSON 转义留出余量。以前契约写的 16 MiB 实际达不到：带图片的提示以 base64 写成一行交给 CLI，请求超过 1 MiB 就被 Core 以 `plugin.host.limitExceeded` 拒绝，这一轮失败。`getCapabilities` 报告的 `hostRequestBytes` 和其他宿主方法的限制不变；没有新增宿主方法、通知、错误码或能力版本，四语 SDK 不改。 |
-| [#315](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/315)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-12、API-25、API-27 | 现有协议内的说明修正（无版本升版） | 补充 `documents/registerContentProvider`、`editor/registerActions`、`editor/registerProviders` 已有校验的契约边界：`fixtures/backend/function-protocol.json` 覆盖 64/65 字节 scheme、全部 13 个保留 scheme 与 128/129 字节函数 ID；`fixtures/editor/editor-actions.json`（新增 `registration` 类用例）和 `editor-providers.json` 覆盖 0/128/129 字节及含控制字符的注册 ID、格式错误的函数 ID。README 写明 Core 在宿主之前检查 scheme、注册 ID 和函数 ID，不合格返回 `plugin.host.invalidParams`。规则、错误码和 wire 格式不变，宿主可以不再自带这些规则（见 1lck/Lithe-IDEA#1892）；四语 SDK 不改代码。 |
-| [#312](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/312)（待合入） | [@Yager-42](https://github.com/Yager-42) | API-37 | 现有协议内的补充（无版本升版） | `lsp.startServer` 新增可选 `locale`（RFC 5646 §2.1 格式且不超过 64 字节 ASCII 的 BCP 47 标签；缺省或 `null` 时省略 wire 字段 `locale`，非法取值在派生进程前以 `InvalidRequest` / `details: "locale"` 拒绝），随标准 LSP `initialize.locale` 传入所有会话角色，见 `rust/fixtures/lsp/initialize-locale-v1.json`。四语官方 SDK（Rust / Go / Node / Java）同步只读访问 `initialize.locale`（未提供或非非空字符串归一为空，就绪后提交、退出或失败后清空）。不提升 `pluginAPIVersion` 或任何能力/协议版本，旧后端忽略未识别字段即兼容。 |
-| [#307](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/307)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 宿主命令 `agents.updateQueue` 新增可选 `move: {input, to}`（按去掉该项后的从零位置调整排队顺序，超出末尾即放到最后）和 `steer` + `expectedTurn`（把一条排队输入按 `mode: "steer"` 的规则立即补充给当前轮，沿用原 `input` ID，被 Core 拒绝时仍留在队列，CLI 拒绝时交回草稿）。一次只改一项，组合非法时返回新错误 `agents.invalidQueueUpdate`。插件通知不变，没有提升 API、能力、清单或函数协议版本；旧 Core 严格拒绝新字段。 |
-| [#291](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/291)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 会话来源可声明 `parserVersion`。版本变化后，Core 重扫该来源的文件，中断后从已提交的游标继续。 |
-| [#290](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/290)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 宿主恢复配置支持断点重试。读取备份时声明可跳过失效项，用户恢复命令返回实际恢复数和跳过 ID，并清理本轮创建的空目录。 重试复用同一份历史。已恢复部分文件后遇到外部修改，返回 `agentProviders.restoreFailed`，剩余文件保留到下次确认。 |
-| [#289](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/289)（待合入） | [@WhiteZeek](https://github.com/WhiteZeek) | — | `backend` 0 | 明确初始化应答先于下一条宿主请求处理。四语 SDK 增加一次性就绪回调，沿用现有消息和权限。 |
-| [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269)（待合入） | [@David-on-Code](https://github.com/David-on-Code) | API-05 | 现有协议内的补充 | 新增起始页最近项目管理的三个宿主方法（替换未发布的 `importEntries`，无兼容负担）：`workspace/recentProjects.list`（权限 `workspace.recentProjects.read`）读取列表与当前/默认保留上限，远程项目只返回显示名 `remote.name`，不含连接 ID、SSH 指纹、WSL、容器；`workspace/recentProjects.edit`（权限 `workspace.recentProjects.write`）按 `operations`（upsert/remove/setPinned/setTags）整批原子修改，Core 新增批量动作承载，排序裁剪只在末尾一次，作用于最新列表、不存在的路径忽略、upsert 只接受本地路径不能新建远程项目，路径总数 ≤1024，`dryRun` 只算不存不发；`workspace/recentProjects.setCapacity`（同写权限）设 1–200 上限，`dryRun` 预览，调低立即裁剪未置顶项目、置顶保留，宿主持久化该值并用于所有 reduce 调用、发布到各窗口。删除 `workspace.recentProjects.import`，读写分成两个单独方法授权，需 `backend`。复用既有错误码，不新增；日志不记路径列表。fixture（三方法转发/授权/拒绝、示例清单换新权限）、API 总表中英、专题页 `reference/domains/recent-projects.md`、四语 SDK 同 PR 更新。无能力/协议版本变化。 |
-| [#263](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/263)（待合入） | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 插件可在 `configuration.providers` 的 `read` 快照里列出 Agent 能用的模型 `models`（每项 `{id, name?, provider?, efforts?, defaultEffort?, speeds?, defaultSpeed?, contextWindow?, description?}`，最多 512 个），以及 CLI 提供的推理强度 `efforts`、速度档 `speeds`（各最多 16 个，每项 `{id, name?}`）、正在用的 `effort`、`speed`（`{id, source?}`）、CLI 自己的模型菜单 `modelMenu` 和写它的文件 `targets.modelMenu`；插件不列就没有，宿主和 Core 不内置任何模型名单。`configuration.providers.operations` 新增 `setEffort`、`setSpeed`、`setModelMenu`，`setModel` 可带 `effort`、`speed`（插件也声明了 `setEffort`、`setSpeed` 时）；有清单时 Core 在调用插件前检查选择在清单里、组合是模型支持的，换模型时保留的强度和速度也要新模型支持（来源层是 `default` 的不查），新增错误码 `agentProviders.unknownModel`、`agentProviders.unknownEffort`、`agentProviders.unknownSpeed`、`agentProviders.unsupportedCombination`。`setModelMenu` 只由 Core 发给插件，宿主经 `agentProviders.apply` 发它以 `agentProviders.invalidChange` 拒绝。`agentProviders.read` 总是回答 `models`，每项带 `shown`。新增宿主命令 `agentProviders.showModels {agent, show?, hide?}`：用户隐藏的模型按隐藏顺序记在资源库目录的 `models.json`（仅所有者可读写），默认全部显示，插件新加的模型也显示，插件去掉的模型保留记录，每个 Agent 最多 1024 条，超出先丢最早的、已不在清单里的；插件声明 `setModelMenu` 时 Core 经暂存副本让插件把显示的模型写进 CLI 的菜单，写失败把开关放回，不声明时开关只影响 Lithe 的选择器。新增 `agentProviders.readModelSettings {agent}` 和 `agentProviders.applyModelSettings {agent, settings}`，把开关和模型、强度、速度作为一组读出和写回（写回先全部检查，一个被拒就都不改），供以后的模型方案使用。日志 `agent.providers.change_applied`、`agent.providers.change_failed` 的 `change` 新增取值 `showModels`、`applyModelSettings`。样例见 `contract/v1/fixtures/agents/model-catalog.json`。插件函数 `edit` 新增上述操作，`read` 回答新增上述字段；没有新增插件可调用的宿主方法、通知或能力版本，四语 SDK 不改代码，只更新说明。 |
-| [#281](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/281) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agentLibrary.serverProcesses` 不再隐藏 Core 自己进程启动的进程：以前 Core 把自己的进程连同它的整棵子树排除在外，而桌面端把 Core 运行在自己的进程里，Agent CLI 由它启动、MCP 服务器又由 CLI 启动，于是 Lithe 启动的 Agent 的服务器全都列不出来。现在只排除正在运行的检查的进程树和 Core 自己的进程本身；`agentLibrary.endServerProcess` 对 Core 自己的进程回答 `agentLibrary.notServerProcess`。宿主命令的参数、回答和错误码不变；没有插件可调用的宿主方法、通知或能力版本变化，四语 SDK 不变。 |
 
 ## 按协议查首次出现
 
@@ -99,7 +74,7 @@
 | `toolDefinitions` | 1 | 2026-11-18 | [#99](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/99) |
 | `toolchainProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | `toolchainProviders` | 1 | 2026-11-23 | [#182](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/182)（[#2260](https://github.com/1lck/Lithe-IDEA/issues/2260)） |
-| `nativeUI` | 0 | 待合入 | 本 PR |
+| `nativeUI` | 0 | 2026-12-19 | [#375](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/375) |
 | `ui` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | `vcsProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 
@@ -139,9 +114,9 @@
 | API-05 | `workspace/setDirectoryTypes` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
 | API-05 | `workspace/setDirectoryMarks` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
 | API-05 | `workspace/setDirectoryMarks` | 0（接受内建 `package` role） | 2026-12-02 | [#250](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/250) |
-| API-05 | `workspace/recentProjects.list` | 0 | 待合入 | [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) |
-| API-05 | `workspace/recentProjects.edit` | 0 | 待合入 | [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) |
-| API-05 | `workspace/recentProjects.setCapacity` | 0 | 待合入 | [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) |
+| API-05 | `workspace/recentProjects.list` | 0 | 2026-12-05 | [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) |
+| API-05 | `workspace/recentProjects.edit` | 0 | 2026-12-05 | [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) |
+| API-05 | `workspace/recentProjects.setCapacity` | 0 | 2026-12-05 | [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) |
 | API-06 | `workspace/readDirectory` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-06 | `workspace/readDirectory` | 0（执行/校验补充） | 2026-11-23 | [#190](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/190) |
 | API-06 | `workspace/stat` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -155,7 +130,7 @@
 | API-08 | `workspace/findFiles` | 0（执行/校验补充） | 2026-11-23 | [#190](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/190) |
 | API-08 | `workspace/findText` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-08 | `workspace/findText` | 0（执行/校验补充） | 2026-11-23 | [#190](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/190) |
-| API-08 | `workspace/registerSearchProvider` | 0 | 待合入 | 本 PR |
+| API-08 | `workspace/registerSearchProvider` | 0 | 2026-12-12 | [#333](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/333) |
 | API-09 | `documents/list` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-09 | `documents/getSnapshot` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-09 | `editor/getActive` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -180,7 +155,7 @@
 | API-12 | `editor/showDiff` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-12 | `documents/registerContentProvider` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-13 | `views/refresh` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
-| API-14 | `ui.themeChanged`（网页桥事件，无 `lithe/host/` 前缀） | `ui` 0（同模式更新和失效变量清理） | 待合入 | [#378](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/378) |
+| API-14 | `ui.themeChanged`（网页桥事件，无 `lithe/host/` 前缀） | `ui` 0（同模式更新和失效变量清理） | 2026-12-20 | [#378](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/378) |
 | API-15 | `editor/open` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-15 | `editor/reveal` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-16 | `preview/openMarkdown` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
@@ -230,21 +205,21 @@
 | API-25 | `languageServer/didReceiveNotification`（通知） | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-27 | `editor/registerActions` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-27 | `editor/registerActions` | 0（`actionIcons` 新增 4 个导航图标 token） | 2026-11-24 | [#198](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/198) |
-| API-28 | `editor/openView` | 0 | 待合入 | 本 PR |
+| API-28 | `editor/openView` | 0 | 2026-12-19 | [#377](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/377) |
 | API-29 | `tests/start` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `tests/results` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `build/watchConfiguration` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | `litheBuild` 0、1（返回值 `outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |
 | API-30 | `debug/start` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
-| API-34 | `ai/generate` | 0 | 待合入 | 本 PR |
+| API-34 | `ai/generate` | 0 | 2026-12-19 | [#377](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/377) |
 | API-35 | `functions/providers` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-35 | `functions/invoke` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-35 | `functions/invoke` | 0（转发远程工作区上下文的调用） | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-38 | `network/request` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-40 | `workspace/getHostPaths` | 0 | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-45 | `agents/write` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
-| API-45 | `agents/write` | 0（请求按自己的 16 MiB 行上限校验，不再受 `hostRequestBytes` 限制） | 待合入 | [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331) |
+| API-45 | `agents/write` | 0（请求按自己的 16 MiB 行上限校验，不再受 `hostRequestBytes` 限制） | 2026-12-12 | [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331) |
 | API-45 | `agents/report` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/report` | 0（事件新增 `configOptions`） | 2026-11-28 | [#220](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/220) |
 | API-45 | `agents/report` | 0（交互能力、提问/撤回、回答交付与立即补充确认；封闭失败分类；停止中抑制当前轮次问题，保留整批结束） | 2026-12-01 | [#239](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/239) |
@@ -271,11 +246,72 @@
 
 ## 时间线（新的在上）
 
+### 2026-12-20
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#378](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/378) | [@Mucheen](https://github.com/Mucheen) | API-14、API-27 | `ui` 0 | [主题与颜色声明](../contract/v1/README.md#theme-contributions)增加静态清单 `contributes.themes`、`contributes.colors` 和四语打包接口，沿用 `ui.themeChanged` 网页事件，同一明暗模式下也更新配色并撤销失效变量。 |
+
+### 2026-12-19
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#377](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/377) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-28、API-34 | 现有协议内的补充（无版本升版） | 新增两个宿主方法。`lithe/host/editor/openView`（权限 `editor.open`，单独方法授权，需 `backend`）把本插件清单已声明的 `ui.toolWindows` 视图在编辑器标签里打开，参数 `{context, viewID, title?}`、返回 `{opened:true}`：`viewID` 必须是本插件自己的工具窗口 ID，Core 在宿主之前校验，不合格是 `plugin.host.invalidParams`；`title` 可选、单行、至多 256 字节且不含控制字符；不需要新清单字段。`lithe/host/ai/generate`（新权限 `ai.generate`，单独方法授权，需 `backend`）用用户配置的 AI 供应商一次性生成文本，参数 `{context, prompt, system?}`、返回 `{text}`：`prompt` 非空且至多 32000 UTF-8 字节，`system` 可选且至多 16000 字节，空白或省略时用 Core 的固定默认指令；宿主经 Core 的 `ai.completion.plan` / `ai.completion.decode` 规划与解码，沿用提交信息生成的供应商协议、端点规范化与 4096 输出 token 预算，插件拿不到供应商、模型、端点和密钥，生成被截断时是失败而不是半截答案。Core 新增命令 `ai.completion.plan`（`{provider, options?, system?, prompt}` → `{url, body}`）和 `ai.completion.decode`（`{protocol, response}` → `{text}`），新增稳定码 `AI_COMPLETION_EMPTY_PROMPT`、`AI_COMPLETION_PROMPT_TOO_LONG`、`AI_COMPLETION_SYSTEM_TOO_LONG`、`AI_COMPLETION_EMPTY_RESPONSE`，其余沿用 `AI_COMMIT_*`。不新增宿主错误码。契约 README、manifest schema（`ai.generate` 权限与 `requires.backend`）、fixture、API 总表中英、专题页与 Rust/Go/Node/Java 四语官方 SDK 同 PR 补齐。 |
+| [#375](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/375) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-13、API-19 | **`nativeUI` 0** | 工具窗口和设置区域可选 [`nativeView: {library, sha256, maxPending?}`](../contract/v1/README.md#native-library-views)，与旧视图互斥，后端可选。`maxPending` 为 1–256 的整数，省略时投影不补字段，宿主默认 64，v1 仍单条。安装审批只记录库路径和摘要；宿主每次加载独立征得同意并复核文件，统一日志使用 `nativeView/open`。已有版本、方法、通知和四语后端协议均不变。 |
+
+### 2026-12-17
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#368](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/368) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | [`sessionSources[].convert`](../contract/v1/README.md#session-records) 可选。每次授权同步按来源将原始文件转为完整 JSON Lines 快照，Core 隔离缓存后交给 `scan` / `read`。仅有 `convert` 时可选 [`paged`](../contract/v1/README.md#paged-conversion) 分页、复用已知文件和跨页拼接，缺省仍单次转换。省略 `convert` 时仍直接读取，旧 Core 拒绝新字段。四语 SDK 沿用普通函数，清单、能力与函数协议均不升版。 |
+
+### 2026-12-16
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#363](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/363) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 用户标记网关供应商：新增宿主命令 `agentUsage.setGateway {provider, gateway}`（只接受用户发起的请求，供应商名 1–256 字节、不含 `/`，至多 64 个，超出以新错误码 `agentUsage.invalidGateway` 拒绝），`agentUsage.read` 新增 `gateways`。标记后读取记录时，网关供应商的调用改按模型 ID 第一个 `/` 前的部分作为供应商、其余作为模型统计，不保留网关名；没有前缀的模型仍记在网关下；概览的每日缓存按新标记重建。插件不改，仍原样报告供应商和模型；没有新增插件可调用的宿主方法、通知或能力版本，四语 SDK 不改代码。 |
+
+### 2026-12-15
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#359](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/359) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | `setProviderModels` 仍需 `addProvider`，不再限于 CLI 保存列表。CLI 可用快照 `targets.modelCatalog` 指向独立目录文件（缺省用 `targets.providers`），选中项写入非空目录后重新绑定，切换后刷新。Lithe 保存列表时改用 `provider.models` 传递按协议派生的 ID，不持久化列表。读回通过后提交，失败时尝试回滚文件与备份。旧 Core 可能拒绝新快照或声明。 |
+| [#357](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/357) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `managedRuntimes` 0/1 内的修正 | 修正 [#353](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/353) 审查意见里的清单校验分歧：`plugin-manifest.schema.json` 的 `dependencies.items` 明确禁止 `vendor` 和 `release`，两个下载标签复用同一 `managedRuntimeDownloadLabel` 定义检查 64 字符上限、控制字符与首尾空白（Core 仍按 64 UTF-8 字节判定，Schema 按字符计数）；`RuntimeDependency` 改用 `present` 读取标签，缺失字段仍是缺省，显式 `null` 成为 `plugin.manifest.invalid`。共享无效清单新增 6 个下载标签用例。命令、错误码和四语 SDK 不变。 |
+| [#356](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/356) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 全局供应商的模型改为按 Agent 激活：新增宿主命令 `agentProviders.activateGlobalModels {agent, providerId, activate?, deactivate?, key?}`（只接受用户请求），激活记录存在资源库目录的 `models.json`，`agentProviders.read` 给出 `activeGlobalModels`，原 `hiddenGlobalModels` 与 `showModels` 的 `showGlobal`、`hideGlobal` 删除（仍可读旧文件的 `hiddenGlobal`，不作激活）。显式改名后 `globalEntries` 给出保留的 Agent 条目 ID；宿主 `apply` 的 `setModel` 可带 `providerId` 在同一文件暂存并校验两项，不改变插件操作格式。`providers.operations` 新增只由 Core 发出的 `setProviderModels {id, models: [{id, name?, contextWindow?}]}`（需 `addProvider` 和 `listKeptBy: "cli"`），快照的供应商新增可选 `models`（模型 ID，最多 512 个）：Core 按 Agent 预设的 `wire` 添加或更新 CLI 里的全局供应商条目，并把该协议能到达的已激活模型写进去，重读不符是 `agentProviders.editNotApplied`，失败时激活记录恢复。`useGlobalModel` 同时激活所用模型并更新条目的模型列表。补写 `showModels` 已有的 `hideBuiltin` 与 `read` 的 `hideBuiltinModels`。旧 Core 不认识新操作和字段，声明 `setProviderModels` 的插件需要新 Core。 |
+
+### 2026-12-14
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#353](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/353) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `managedRuntimes` 0/1 内的补充 | `toolDownloads` 新增可选 `vendor`、`release` 标签；`plan` 的下载项总带这两个字段（缺省为 ID 与版本），并新增 `toolDownloadReleases` 分组（版本线按自然顺序从新到旧，组内按供应商）。标签不进缓存键，已装目录不受影响；旧 Core 拒绝带标签的清单。无新 RPC、错误码或 SDK 接口。 |
+| [#350](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/350) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `managedRuntimes` 0/1 内的补充 | [toolDownloads](../contract/v1/README.md#optional-tool-downloads) 声明用户按需安装的工具版本。同工具同版本的不同发行版通过独立 ID 和各平台归档摘要区分。Core 校验确认与版本证据，不纳入服务依赖；旧 Core 不认识此字段，需同步桌面接线。无新 RPC、错误码或后端 SDK 接口。 |
+
 ### 2026-12-13
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#337](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/337) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-23 | `commandInstallers` 1 内的补充 | [`buildProvider: true`](../contract/v1/README.md#packaged-build-provider-commands) 允许同插件的 packaged 构建提供者独立消费各命令。`requirements` 按构建系统逐命令返回单元素列表。省略保持原行为。旧 Core 拒绝未知字段，桌面首发版本待定。无新增 RPC 或错误码。 |
+| [#336](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/336) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | `agentSessions.search` 支持与列表一致的 `archived`，在命中上限前筛选。`agentSessions.files` 仅接受用户请求，增加 `trashable` 和各文件的 `size`、`modifiedMs`、`generation`，校验来源、共享关系、文件身份和完整内容。归档标记序列化后超过 16 MiB 时拒绝覆盖。仅调整桌面宿主命令，四语 SDK 不变。 |
 | [#335](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/335) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 新增宿主命令 `agentSessions.archive {agent, sessionID, archived}`，给一条已记录会话加上或去掉归档标记，回答 `{}`。标记是 Lithe 自己的，存在 `dataDirectory` 的 `archived-sessions.json`（仅所有者可读写，读不出时改名为 `archived-sessions.unreadable.json` 保留），不改 Agent 的会话文件，最多 50000 条；只接受用户发起的请求，`agent` 只需格式正确，已卸载 Agent 的会话也能取消归档。新增错误码 `agentSessions.userActionRequired`、`agentSessions.invalidSession`、`agentSessions.noDataDirectory`、`agentSessions.tooManyArchived`、`agentSessions.archiveSaveFailed`。`agentSessions.list` 新增可选 `archived`（`include` 默认、`hide`、`only`），分页和计数一起按它筛选，已归档的会话带 `archived: true`；`agentSessions.forget` 同时清掉该 Agent 的标记。新增宿主命令 `agentSessions.files {agent, sessionID}`，回答 `{files: [{path, otherSessions}]}`：记录这条会话的文件（最多 256 个）和每个文件里另外记着的会话数（不算这条会话的子代理），供宿主删除会话时判断移到废纸篓会不会连带别的会话；Core 不删文件。新增日志 `agent.records.archive_changed`、`agent.records.archive_failed`。没有新增插件可调用的宿主方法、通知或能力版本，四语 SDK 不变。 |
+
+### 2026-12-12
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#333](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/333) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-08 | 现有协议内的补充（无版本升版） | 新增宿主方法 `lithe/host/workspace/registerSearchProvider`（权限 `workspace.searchProviders`，单独方法授权，需 `backend`，本地工作区）：后端注册自定义 Search Everywhere 搜索提供者（`context`、`id`、`title`、`function`、`icon?`、`includeInAll?`），返回 `subscriptionID`，经 `subscriptions/dispose` 或会话/上下文结束释放；每插件每上下文上限 8 个。Core 新增 `plugins.searchProviders.decode` 统一校验 `{items}`（上限 100 条、安全相对路径 `file` 目标或同插件 `function` 目标含 ≤16 KiB `data`）、按 `id` 去重、复用 Search Everywhere 匹配器计算 `matchingDegree` 与 UTF-16 `nameMatchRanges`（保留语义命中兜底得分 1）并稳定排序截断，并列入 `request_trace::is_hot`。复用既有错误码，不新增；契约 README、manifest schema、fixture、API 总表中英与 Rust/Go/Node/Java 四语官方 SDK 同 PR 补齐。 |
+| [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agents/write` 的请求不再受通用的 `hostRequestBytes`（1 MiB）限制，改按它自己的上限：各行合计不超过 16 MiB（超出仍是 `-32602`），序列化后的请求超过 32 MiB 才以 `plugin.host.limitExceeded` 拒绝，给 JSON 转义留出余量。以前契约写的 16 MiB 实际达不到：带图片的提示以 base64 写成一行交给 CLI，请求超过 1 MiB 就被 Core 以 `plugin.host.limitExceeded` 拒绝，这一轮失败。`getCapabilities` 报告的 `hostRequestBytes` 和其他宿主方法的限制不变；没有新增宿主方法、通知、错误码或能力版本，四语 SDK 不改。 |
+
+### 2026-12-11
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#315](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/315) | [@WhiteZeek](https://github.com/WhiteZeek) | API-12、API-25、API-27 | 现有协议内的说明修正（无版本升版） | 补充 `documents/registerContentProvider`、`editor/registerActions`、`editor/registerProviders` 已有校验的契约边界：`fixtures/backend/function-protocol.json` 覆盖 64/65 字节 scheme、全部 13 个保留 scheme 与 128/129 字节函数 ID；`fixtures/editor/editor-actions.json`（新增 `registration` 类用例）和 `editor-providers.json` 覆盖 0/128/129 字节及含控制字符的注册 ID、格式错误的函数 ID。README 写明 Core 在宿主之前检查 scheme、注册 ID 和函数 ID，不合格返回 `plugin.host.invalidParams`。规则、错误码和 wire 格式不变，宿主可以不再自带这些规则（见 1lck/Lithe-IDEA#1892）；四语 SDK 不改代码。 |
+
+### 2026-12-10
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#312](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/312) | [@Yager-42](https://github.com/Yager-42) | API-37 | 现有协议内的补充（无版本升版） | `lsp.startServer` 新增可选 `locale`（RFC 5646 §2.1 格式且不超过 64 字节 ASCII 的 BCP 47 标签；缺省或 `null` 时省略 wire 字段 `locale`，非法取值在派生进程前以 `InvalidRequest` / `details: "locale"` 拒绝），随标准 LSP `initialize.locale` 传入所有会话角色，见 `rust/fixtures/lsp/initialize-locale-v1.json`。四语官方 SDK（Rust / Go / Node / Java）同步只读访问 `initialize.locale`（未提供或非非空字符串归一为空，就绪后提交、退出或失败后清空）。不提升 `pluginAPIVersion` 或任何能力/协议版本，旧后端忽略未识别字段即兼容。 |
 
 ### 2026-12-09
 
@@ -287,12 +323,33 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#307](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/307) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 宿主命令 `agents.updateQueue` 新增可选 `move: {input, to}`（按去掉该项后的从零位置调整排队顺序，超出末尾即放到最后）和 `steer` + `expectedTurn`（把一条排队输入按 `mode: "steer"` 的规则立即补充给当前轮，沿用原 `input` ID，被 Core 拒绝时仍留在队列，CLI 拒绝时交回草稿）。一次只改一项，组合非法时返回新错误 `agents.invalidQueueUpdate`。插件通知不变，没有提升 API、能力、清单或函数协议版本；旧 Core 严格拒绝新字段。 |
 | [#300](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/300) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | `agents/didStart` 新增可选 `composerItems: true`，`agents/report` 新增不带轮次的 `composerItems` 全量替换候选事件（最多 512 项），`agents/didPrompt` 新增可选 `references`（最多 64 项，空时省略）。Core 新增 `agents.composerAnalyze`、`agents.composerSuggest`、`agents.composerReconcile`：统一 UTF-8 字节位置的 `/`、`$`、`¥`、`@` 触发规则、候选匹配与高亮、冷启动资源库回退、插入文本和引用核对；会话已报告空列表也不回退。新增桌面错误 `agents.tooManyReferences`、`agents.invalidReferences`、`agents.invalidComposerText`、`agents.invalidComposerCursor`、`agents.invalidComposerLimit`，插件报告复用 `plugin.host.invalidParams`（-32602）和 `plugin.host.limitExceeded`（-32014），未分配新 RPC 编号。四语 SDK、schema、夹具与中英文参考同改，失败复用现有统一日志并禁止记录正文和候选/引用 ID、名称；API-45、`agents`、`litheFunctions`、`pluginAPIVersion`、`schemaVersion` 均不升版，实际首发宿主版本待发布时登记。 |
+
+### 2026-12-07
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#291](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/291) | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 会话来源可声明 `parserVersion`。版本变化后，Core 重扫该来源的文件，中断后从已提交的游标继续。 |
+| [#290](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/290) | [@WhiteZeek](https://github.com/WhiteZeek) | API-45 | `agents` 0 | 宿主恢复配置支持断点重试。读取备份时声明可跳过失效项，用户恢复命令返回实际恢复数和跳过 ID，并清理本轮创建的空目录。 重试复用同一份历史。已恢复部分文件后遇到外部修改，返回 `agentProviders.restoreFailed`，剩余文件保留到下次确认。 |
+
+### 2026-12-06
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#289](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/289) | [@WhiteZeek](https://github.com/WhiteZeek) | — | `backend` 0 | 明确初始化应答先于下一条宿主请求处理。四语 SDK 增加一次性就绪回调，沿用现有消息和权限。 |
+
+### 2026-12-05
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#269](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/269) | [@David-on-Code](https://github.com/David-on-Code) | API-05 | 现有协议内的补充 | 新增起始页最近项目管理的三个宿主方法（替换未发布的 `importEntries`，无兼容负担）：`workspace/recentProjects.list`（权限 `workspace.recentProjects.read`）读取列表与当前/默认保留上限，远程项目只返回显示名 `remote.name`，不含连接 ID、SSH 指纹、WSL、容器；`workspace/recentProjects.edit`（权限 `workspace.recentProjects.write`）按 `operations`（upsert/remove/setPinned/setTags）整批原子修改，Core 新增批量动作承载，排序裁剪只在末尾一次，作用于最新列表、不存在的路径忽略、upsert 只接受本地路径不能新建远程项目，路径总数 ≤1024，`dryRun` 只算不存不发；`workspace/recentProjects.setCapacity`（同写权限）设 1–200 上限，`dryRun` 预览，调低立即裁剪未置顶项目、置顶保留，宿主持久化该值并用于所有 reduce 调用、发布到各窗口。删除 `workspace.recentProjects.import`，读写分成两个单独方法授权，需 `backend`。复用既有错误码，不新增；日志不记路径列表。fixture（三方法转发/授权/拒绝、示例清单换新权限）、API 总表中英、专题页 `reference/domains/recent-projects.md`、四语 SDK 同 PR 更新。无能力/协议版本变化。 |
 
 ### 2026-12-04
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#281](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/281) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的修正 | `agentLibrary.serverProcesses` 不再隐藏 Core 自己进程启动的进程：以前 Core 把自己的进程连同它的整棵子树排除在外，而桌面端把 Core 运行在自己的进程里，Agent CLI 由它启动、MCP 服务器又由 CLI 启动，于是 Lithe 启动的 Agent 的服务器全都列不出来。现在只排除正在运行的检查的进程树和 Core 自己的进程本身；`agentLibrary.endServerProcess` 对 Core 自己的进程回答 `agentLibrary.notServerProcess`。宿主命令的参数、回答和错误码不变；没有插件可调用的宿主方法、通知或能力版本变化，四语 SDK 不变。 |
 | [#275](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/275) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | 插件清单 `schemaVersion` 0 内的修正 | `plugin-manifest.schema.json` 补上 30 条 JSON Schema 能表达、以前漏写的 Core 清单规则：插件包和项目里的相对路径（打包的启动程序、运行时 `entry`、语法文件、可执行文件候选的 `projectFile`、`requires` 和 `environment`、静态模型 `file`、同步监视和布局排除路径）不能是绝对路径，不能含 `..` 段、反斜杠或 NUL，`managedRuntimes` 归档内路径按 Core 规则检查；`runtime` 启动不带 `validationArguments`，也不同时写 `packagedRuntime` 和 `minimumVersion`；构建调用的 `minimumVersion` 需要版本探测 `version`，运行时依赖写了 `minimumVersion` 却没有探测时，候选最多一个且只能是 `toolchain`（由工具定义检查版本）；构建模型选择器按 `@key`、`$`、`/…` 语法检查，字面量字段不能为空白或含控制字符；`targetTags` 需要 `target` 作用域，依赖的 `scopes` 只取 `workspace`、`project`；`toolbar` 选项必须是带图标的 `boolean`，`tree` 选项必须是 `multiSelect`，其他选项不能有图标；任务分类标题最多 120 字节、注释分隔符 1–16 字节且不含控制字符；`requestMethods` 含 `workspace/executeCommand` 时必须列出 `commands`，否则不能写；后端不能请求或转发宿主自己处理的 LSP 方法（`initialize`、文档同步、`$/` 开头等）；项目生成器字段按 `type` 限定能写的属性（`tool` 字段必须写 `tool`，`pinAs`、`minimumVersion` 只给 `tool` 字段，`options` 只给 `enum`、`multiSelect` 等）。`fixtures/manifest/invalid-manifests.json` 新增标记 `coreOnly`：100 个用例的规则需要跨字段引用、能力要求、权限、激活事件、唯一性、值比较、模板、正则或宿主提供的名字，JSON Schema 表达不了，留给 Core；其余 185 个用例 schema 也必须拒绝。Core 修正：`tree` 选项带 `icon` 时按契约 README 以 `plugin.manifest.invalid`（字段 `buildSystems[i].options[j].icon`）拒绝，以前会接受，新增用例 `a tree option has no icon`；已发布插件里的 `tree` 选项都没有图标。`lithe-plugin-manifest` 新增测试，用 JSON Schema 2020-12 检查全部 fixture 清单、拒绝用例和其他 schema 的 fixture 文档。能力版本不变，没有新增宿主方法、通知、错误码，四语 SDK 不改。 |
 | [#270](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/270) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 资源库 MCP 服务器的健康检查与进程管理。宿主命令：新增 `agentLibrary.checkServer {server, environment?, stderr?}`，只接受用户发起的请求，按资源库里的值和超时（缺省 30 秒、最多 120 秒）走 MCP `initialize`、`notifications/initialized` 和 `tools/list`：`stdio` 服务器只在本机、用户主目录里启动，检查结束（含失败和超时）一定结束整个进程树；`http`、`sse` 只检查回环地址（`localhost`、`127.0.0.0/8`、`::1`），其他地址回答 `unsupported`/`remoteAddress`、回环上的 `https` 回答 `secureConnection`，都不发请求；回答 `result`（`ok`、`startFailed`、`exited`、`unreachable`、`timedOut`、`handshakeFailed`、`protocolError`、`unsupported`）、`step`、`reason`、`exitCode`、`httpStatus`、`rpcCode`、`durationMs`、`protocolVersion`、`serverInfo`、`toolCount`、`tools`（最多 500 个，`disabledTools` 里有的标 `disabled: true`）、`toolsTruncated`、`unlistedDisabledTools`、`cleanupFailed`，`stderr: true` 时另给去掉变量值并截断的标准错误摘要。新增 `agentLibrary.serverProcesses {agentTools?}`（用各系统接口列出命令行启动资源库 `stdio` 服务器的进程，每棵树只列最上面一个，带 `processID`、`startKey`、启动时间、服务器、子孙数、父进程和能判断时的 Agent）和 `agentLibrary.endServerProcess {processID, startKey}`（结束该进程及其子孙，回答 `{ended}`）。新增错误码 `agentLibrary.checkBusy`、`agentLibrary.invalidServerEnvironment`、`agentLibrary.processesUnsupported`、`agentLibrary.processTableUnreadable`、`agentLibrary.processGone`、`agentLibrary.notServerProcess`、`agentLibrary.processEndRefused`、`agentLibrary.processEndTimedOut`。新增日志事件 `agent.library.server_check_finished`、`agent.library.server_check_failed`、`agent.library.server_check_cleanup_failed`、`agent.library.server_process_scan_finished`、`agent.library.server_process_end_finished`、`agent.library.server_process_end_failed`，只记服务器在资源库里的序号、结果类别和计数。没有新增插件可调用的宿主方法、通知或能力版本；四语 SDK 不变。 |
 | [#276](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/276) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 请求列表的内容摘要与定位，Core 不存正文、对具体 Agent 零特判。会话来源 `scan` 函数增加可选请求参数 `promptRanges`：只有 `true` 时，调用才可带可选 `promptRange {start, end}`，即开启这一轮的用户提示在同一文件里的字节范围（只指用户输入，不指工具结果或 Agent 追加的上下文；同一轮的调用可共用一个范围，可在更早的块里），须满足 `start < end <= range.end`，否则这一块的回答无效；插件只在被要求时报告。缓存只存范围（会话缓存布局升到 5，旧缓存删除后重建）。宿主命令 `agentSessions.calls` 的行和 `agentSessions.subagents` 的调用新增 `readBytes`、`generation`（与搜索命中相同），宿主用 `agentSessions.page` 以 `call.range.end` 向前或以 `call.promptRange.start` 向后翻页即可在会话里定位到这次调用；`agentSessions.calls` 新增可选 `previews`，为 `true` 时 Core 通过 `read`（`messages` 模式）读出每个不同的提示范围，只取 `user` 消息，合成一行、最多 120 个字符、截断处加 `…`，作为行的 `promptPreview`；上限与搜索片段相同（单个范围 256 KiB、每页 4 MiB，从最新的行开始），读不到的行不带摘要，命令不失败，Core 不保留摘要。新增日志事件 `agent.records.excerpts_failed`（插件、Agent、用途 `snippets`/`previews`、稳定原因、范围数，不含路径和正文），搜索片段读取失败也记这一条。样例见 `contract/v1/fixtures/agents/record-scan.json`。没有新增错误码、插件可调用的宿主方法、通知或能力版本；`scan` 仍是普通 JSON 函数，四语 SDK 不改代码。 |
