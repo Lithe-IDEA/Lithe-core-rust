@@ -23,7 +23,17 @@ and [color registry](../crates/theme/src/colors.json).
    `choices` with stable selectors and display names, `errors` by selector,
    and `light` and `dark` results. Each carries `requested`, effective `id`,
    `name`, `dark`, `valid`, `colors`, `origins`, `tokens`, `semantic`,
-   per-owner `variables` and `diagnostics`. Publish a complete immutable
+   per-owner `variables` and `diagnostics`. Each choice is `{id, name, dark,
+   highContrast, preview}`: `preview` holds the resolved colors a settings
+   picker card renders for that document — `ui.background`, `ui.panel`,
+   `ui.editor`, `ui.text`, `ui.subtle`, `ui.primary`, `ui.primaryForeground`,
+   `ui.line`, `ui.selection`, `ui.accent`, `syntax.keyword`, `syntax.string`,
+   `syntax.comment`, `syntax.number`, `syntax.functionDeclaration`,
+   `syntax.type` and `syntax.boolean`. A preview resolves the document's own
+   palette, colors and syntax chain with derived and default colors filled in,
+   without global or scoped overrides, editor syntax preferences or native
+   ANSI. A chain that cannot resolve still gets a preview from the built-in
+   default of the same appearance. Publish a complete immutable
    snapshot only if the read is still current. Never reuse a removed plugin's
    contributions.
 
@@ -41,7 +51,8 @@ and [color registry](../crates/theme/src/colors.json).
 ## Theme files and overrides
 
 A selector is `default`, a built-in (default-light, default-dark, mist, midnight,
-contrast-light, contrast-dark), `custom:<id>` or `plugin:<pluginID>:<id>`.
+alma-light, motty-dark, contrast-light, contrast-dark), `custom:<id>` or
+`plugin:<pluginID>:<id>`.
 An empty selection chooses the default matching the contrast and appearance.
 The file `themes/dusk.json` could contain the following.
 
