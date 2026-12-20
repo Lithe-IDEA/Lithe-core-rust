@@ -1965,3 +1965,124 @@ fn overview_reuses_only_days_with_identical_calendar_bounds() {
         assert_eq!(answer.summaries[0].calls, 2);
     }
 }
+
+#[test]
+fn prepare_scan_is_skipped_for_unchanged_files_and_aborts_without_mutating_changed_files() {
+    struct RejectingParser {
+        prepare_calls: usize,
+        scan_calls: usize,
+    }
+    impl SessionParser for RejectingParser {
+        fn prepare_scan(&mut self, _path: &Path) -> Result<(), lithe_protocol::CoreError> {
+            self.prepare_calls += 1;
+            Err(
+                lithe_protocol::CoreError::new(ErrorCode::InvalidRequest, "backend not running")
+                    .with_details("agentSessions.backendUnavailable"),
+            )
+        }
+
+        fn scan(&mut self, _chunk: ScanChunk<'_>) -> Result<ScanOutput, lithe_protocol::CoreError> {
+            self.scan_calls += 1;
+            unreachable!("scan must not run when prepare_scan fails")
+        }
+    }
+
+    let mut f = Fixture::new("prepare-scan");
+    let file = f.file("session.jsonl");
+    append(
+        &file,
+        &(session_line("s1", "/work", 1_000) + &call_line("c1", 1_100, "m", 10, 5)),
+    );
+    let initial = f.sync(std::slice::from_ref(&file));
+    assert_eq!(initial.files_read, 1);
+
+    // Unchanged file skips prepare_scan and scan completely.
+    let mut rejecting = RejectingParser {
+        prepare_calls: 0,
+        scan_calls: 0,
+    };
+    let unchanged = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&file), &mut rejecting)
+        .expect("unchanged file must not require parser backend");
+    assert_eq!(unchanged.files_unchanged, 1);
+    assert_eq!(unchanged.files_read, 0);
+    assert_eq!(rejecting.prepare_calls, 0);
+    assert_eq!(rejecting.scan_calls, 0);
+
+    // Once the file changes, prepare_scan aborts before modifying the cached cursor/records.
+    append(&file, &call_line("c2", 1_200, "m", 20, 5));
+    let err = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&file), &mut rejecting)
+        .expect_err("changed file must abort when prepare_scan fails");
+    assert_eq!(
+        err.details.as_deref(),
+        Some("agentSessions.backendUnavailable")
+    );
+    assert_eq!(rejecting.prepare_calls, 1);
+    assert_eq!(rejecting.scan_calls, 0);
+    // Existing records survive intact and a subsequent sync with a live parser picks up the append.
+    assert_eq!(keys(&f.calls()), ["c1"]);
+    let resumed = f.sync(std::slice::from_ref(&file));
+    assert_eq!(resumed.files_read, 1);
+    assert_eq!(keys(&f.calls()), ["c1", "c2"]);
+}
+
+#[test]
+fn prepare_scan_runs_before_decompressing_compressed_archives() {
+    struct RejectingParser {
+        prepare_calls: usize,
+    }
+    impl SessionParser for RejectingParser {
+        fn prepare_scan(&mut self, _path: &Path) -> Result<(), lithe_protocol::CoreError> {
+            self.prepare_calls += 1;
+            Err(
+                lithe_protocol::CoreError::new(ErrorCode::InvalidRequest, "backend not running")
+                    .with_details("agentSessions.backendUnavailable"),
+            )
+        }
+
+        fn scan(&mut self, _chunk: ScanChunk<'_>) -> Result<ScanOutput, lithe_protocol::CoreError> {
+            unreachable!("scan must not run when prepare_scan fails")
+        }
+    }
+
+    let mut f = Fixture::new("prepare-scan-compressed");
+    let archive = f.file("session.jsonl.zst");
+    let payload = session_line("s1", "/work", 1_000) + &call_line("c1", 1_100, "m", 10, 5);
+    fs::write(&archive, zstd::encode_all(payload.as_bytes(), 1).unwrap()).unwrap();
+    let initial = f.sync(std::slice::from_ref(&archive));
+    assert_eq!(initial.files_read, 1);
+    assert_eq!(keys(&f.calls()), ["c1"]);
+
+    // Unchanged archive still fast-returns without invoking prepare_scan.
+    let mut rejecting = RejectingParser { prepare_calls: 0 };
+    let unchanged = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&archive), &mut rejecting)
+        .expect("unchanged compressed archive must skip prepare_scan");
+    assert_eq!(unchanged.files_unchanged, 1);
+    assert_eq!(rejecting.prepare_calls, 0);
+
+    // Replace with corrupt zstd data of a different size. If decoded_size ran
+    // before prepare_scan, sync_agent would record a file read error instead of
+    // aborting with backendUnavailable.
+    fs::write(&archive, b"not-valid-zstd-payload-extra-bytes").unwrap();
+    let err = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&archive), &mut rejecting)
+        .expect_err("changed archive must fail prepare_scan before decompressing");
+    assert_eq!(
+        err.details.as_deref(),
+        Some("agentSessions.backendUnavailable")
+    );
+    assert_eq!(rejecting.prepare_calls, 1);
+    assert_eq!(keys(&f.calls()), ["c1"]);
+
+    // Once the backend is available, full-stream validation still catches the
+    // corrupt archive without replacing previously cached records.
+    let failed = f.sync(std::slice::from_ref(&archive));
+    assert_eq!(failed.files_failed, 1);
+    assert_eq!(keys(&f.calls()), ["c1"]);
+}

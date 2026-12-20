@@ -537,11 +537,9 @@ impl Records {
                 );
                 root
             };
-            let backend = backend_for(&*runtime.link, &agent.plugin_id, &source.scan)?;
             routes.push(Route {
                 root,
                 source: source.clone(),
-                backend,
             });
         }
 
@@ -551,16 +549,23 @@ impl Records {
             plugin_id: &agent.plugin_id,
             agent_id: &agent.agent.id,
             routes: &routes,
-            rate_limits: None,
+            backends: vec![None; routes.len()],
+            pending_rate_limits: None,
+            snapshot_rate_limits: None,
+            committed_rate_limits: None,
         };
-        let report = if snapshot {
-            store.sync_snapshot(&key, &files, &mut parser, || check_access(runtime, agent))?
+        let result = if snapshot {
+            store.sync_snapshot(&key, &files, &mut parser, || check_access(runtime, agent))
         } else {
-            store.sync_agent(&key, &files, &mut parser)?
+            store.sync_agent(&key, &files, &mut parser)
         };
-        if let Some(snapshot) = parser.rate_limits.take() {
+        if result.is_ok() {
+            parser.commit_snapshot_rate_limits();
+        }
+        if let Some(snapshot) = parser.committed_rate_limits.take() {
             self.keep_rate_snapshot(&key, snapshot);
         }
+        let report = result?;
         let mut answer = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
         answer["truncatedSources"] = json!(truncated);
         answer["unreadableEntries"] = json!(unreadable_entries);
@@ -2634,17 +2639,22 @@ pub(crate) fn validate_projection_page(messages: &[Value]) -> Result<(), CoreErr
 struct Route {
     root: PathBuf,
     source: SessionSourceDeclaration,
-    backend: String,
 }
 
-/// A [`SessionParser`] that asks the agent plugin's backend.
+/// A [`SessionParser`] that asks the agent plugin's backend, resolving each
+/// route's backend lazily only when a file actually needs scanning.
 struct PluginParser<'a> {
     link: &'a dyn BackendLink,
     plugin_id: &'a str,
     agent_id: &'a str,
     routes: &'a [Route],
-    /// The newest rate-limit snapshot the scans found.
-    rate_limits: Option<RateSnapshot>,
+    backends: Vec<Option<String>>,
+    /// Rate-limit snapshot from the current uncommitted ordinary chunk.
+    pending_rate_limits: Option<RateSnapshot>,
+    /// Newest rate-limit snapshot from converted snapshot files pending commit.
+    snapshot_rate_limits: Option<RateSnapshot>,
+    /// Newest rate-limit snapshot whose corresponding chunk has committed.
+    committed_rate_limits: Option<RateSnapshot>,
 }
 
 #[derive(Deserialize)]
@@ -2657,14 +2667,44 @@ struct ScannedRateLimits {
 }
 
 impl PluginParser<'_> {
-    fn route(&self, path: &Path) -> Option<&Route> {
+    fn route_index(&self, path: &Path) -> Option<usize> {
         self.routes
             .iter()
-            .filter(|route| path.starts_with(&route.root))
-            .max_by_key(|route| route.root.components().count())
+            .enumerate()
+            .filter(|(_, route)| path.starts_with(&route.root))
+            .max_by_key(|(_, route)| route.root.components().count())
+            .map(|(index, _)| index)
     }
 
-    fn note(&mut self, limits: Value) -> Result<(), CoreError> {
+    fn route(&self, path: &Path) -> Option<&Route> {
+        self.route_index(path).map(|index| &self.routes[index])
+    }
+
+    fn resolve_backend(&mut self, index: usize) -> Result<String, CoreError> {
+        if let Some(backend) = &self.backends[index] {
+            return Ok(backend.clone());
+        }
+        let backend = backend_for(self.link, self.plugin_id, &self.routes[index].source.scan)?;
+        self.backends[index] = Some(backend.clone());
+        Ok(backend)
+    }
+
+    fn merge_rate_snapshot(slot: &mut Option<RateSnapshot>, snapshot: RateSnapshot) {
+        if slot
+            .as_ref()
+            .is_none_or(|current| current.at_ms <= snapshot.at_ms)
+        {
+            *slot = Some(snapshot);
+        }
+    }
+
+    fn commit_snapshot_rate_limits(&mut self) {
+        if let Some(snapshot) = self.snapshot_rate_limits.take() {
+            Self::merge_rate_snapshot(&mut self.committed_rate_limits, snapshot);
+        }
+    }
+
+    fn note(&mut self, limits: Value, is_snapshot: bool) -> Result<(), CoreError> {
         let invalid = || {
             CoreError::new(
                 ErrorCode::ParseFailed,
@@ -2682,12 +2722,10 @@ impl PluginParser<'_> {
             plan: limits.plan,
         };
         snapshot.check().map_err(|_| invalid())?;
-        if self
-            .rate_limits
-            .as_ref()
-            .is_none_or(|current| current.at_ms <= snapshot.at_ms)
-        {
-            self.rate_limits = Some(snapshot);
+        if is_snapshot {
+            Self::merge_rate_snapshot(&mut self.snapshot_rate_limits, snapshot);
+        } else {
+            self.pending_rate_limits = Some(snapshot);
         }
         Ok(())
     }
@@ -2734,13 +2772,27 @@ impl SessionParser for PluginParser<'_> {
             .map_or(0, |version| version.get())
     }
 
-    fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
-        let Some(route) = self.route(chunk.path) else {
+    fn prepare_scan(&mut self, path: &Path) -> Result<(), CoreError> {
+        let Some(index) = self.route_index(path) else {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "The file is not in a session directory of the agent.",
             ));
         };
+        self.resolve_backend(index).map(|_| ())
+    }
+
+    fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
+        self.pending_rate_limits = None;
+        let Some(index) = self.route_index(chunk.path) else {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "The file is not in a session directory of the agent.",
+            ));
+        };
+        let backend = self.resolve_backend(index)?;
+        let route = &self.routes[index];
+        let is_snapshot = route.source.convert.is_some();
         // `threads` asks for the subagent threads the lines describe, and
         // `promptRanges` for the prompt of each call's turn; a backend sends
         // them only when asked.
@@ -2758,7 +2810,7 @@ impl SessionParser for PluginParser<'_> {
         let mut answer = self
             .link
             .call(
-                &route.backend,
+                &backend,
                 self.plugin_id,
                 &route.source.scan,
                 params,
@@ -2775,7 +2827,7 @@ impl SessionParser for PluginParser<'_> {
             .as_object_mut()
             .and_then(|object| object.remove("rateLimits"))
         {
-            self.note(limits)?;
+            self.note(limits, is_snapshot)?;
         }
         serde_json::from_value(answer).map_err(|_| {
             CoreError::new(
@@ -2784,6 +2836,12 @@ impl SessionParser for PluginParser<'_> {
             )
             .with_details("agentSessions.invalidScan")
         })
+    }
+
+    fn on_chunk_committed(&mut self) {
+        if let Some(snapshot) = self.pending_rate_limits.take() {
+            Self::merge_rate_snapshot(&mut self.committed_rate_limits, snapshot);
+        }
     }
 }
 

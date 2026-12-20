@@ -1385,3 +1385,218 @@ fn session_files_say_which_other_sessions_share_them() {
         "agentSessions.unknownAgent"
     );
 }
+
+#[test]
+fn sync_skips_backend_when_all_files_are_unchanged_and_refuses_when_new_or_changed() {
+    let harness = Harness::new("lazy-backend-sync", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let path = write_records(
+        &harness,
+        "already-indexed.jsonl",
+        &[
+            json!({ "type": "session", "id": "s1", "cwd": "/work", "at": 1_000 }),
+            json!({ "type": "call", "session": "s1", "key": "c1", "input": 12, "at": 1_100 }),
+        ],
+    );
+    let first = sync(&harness);
+    assert_eq!(first["filesRead"], 1);
+    assert_eq!(harness.link.calls_of("sessions.scan").len(), 1);
+
+    // Stop the backend: re-syncing unchanged files succeeds without calling the backend.
+    harness.link.set_backend(None);
+    let second = sync(&harness);
+    assert_eq!(second["filesRead"], 0);
+    assert_eq!(second["filesUnchanged"], 1);
+    assert_eq!(harness.link.calls_of("sessions.scan").len(), 1);
+
+    // Adding a new file while the backend is stopped reports backendUnavailable cleanly
+    // without losing already-indexed sessions.
+    let second_path = write_records(
+        &harness,
+        "new-session.jsonl",
+        &[
+            json!({ "type": "session", "id": "s2", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "call", "session": "s2", "key": "c2", "input": 34, "at": 2_100 }),
+        ],
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+    assert_eq!(session_row(&harness, "s1")["sessionID"], "s1");
+
+    // Once the backend starts, the pending new file is indexed cleanly.
+    harness.link.set_backend(Some(BACKEND));
+    let third = sync(&harness);
+    assert_eq!(third["filesRead"], 1);
+    assert_eq!(third["filesUnchanged"], 1);
+    assert_eq!(session_row(&harness, "s2")["sessionID"], "s2");
+
+    // Removing a file while the backend is stopped also succeeds without starting it.
+    fs::remove_file(second_path).unwrap();
+    harness.link.set_backend(None);
+    let fourth = sync(&harness);
+    assert_eq!(fourth["filesRemoved"], 1);
+    assert_eq!(fourth["filesUnchanged"], 1);
+    assert!(session_row(&harness, "s2").is_null());
+    assert!(path.exists());
+}
+
+#[test]
+fn sync_preserves_committed_rate_limits_on_partial_abort_without_publishing_uncommitted_snapshots()
+{
+    let harness = Harness::new("partial-abort-rate-limits", ALL_GRANTS);
+    let mut dual = manifest();
+    dual["agents"][0]["sessionSources"] = json!([
+        {
+            "id": "source-a",
+            "roots": ["${userHome}/.sample/sessions/a"],
+            "include": ["**/*.jsonl"],
+            "format": "jsonLines",
+            "scan": "sessions.scanA",
+            "read": "sessions.read"
+        },
+        {
+            "id": "source-b",
+            "roots": ["${userHome}/.sample/sessions/b"],
+            "include": ["**/*.jsonl"],
+            "format": "jsonLines",
+            "scan": "sessions.scanB",
+            "read": "sessions.read"
+        }
+    ]);
+    configure(&harness, dual, ALL_GRANTS);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": path_text(&harness.dir.path().join("cache")),
+            "dataDirectory": path_text(&harness.dir.path().join("data")),
+            "userHome": path_text(&harness.dir.path().join("home")),
+        }),
+    );
+    harness.link.set_answer(|function, params| match function {
+        "sessions.scanA" | "sessions.scanB" => Ok(scan(params)),
+        _ => session_backend(function, params),
+    });
+
+    let write_under = |h: &Harness, rel: &str, records: &[Value]| -> PathBuf {
+        let path = h.dir.path().join("home/.sample/sessions").join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text: String = records.iter().map(|record| format!("{record}\n")).collect();
+        fs::write(&path, text).unwrap();
+        path
+    };
+
+    write_under(
+        &harness,
+        "a/one.jsonl",
+        &[
+            json!({ "type": "session", "id": "sa", "cwd": "/work", "at": 1_000 }),
+            json!({ "type": "call", "session": "sa", "key": "ca", "input": 10, "at": 1_100 }),
+            json!({ "type": "limits", "used": 42.0, "at": 5_000 }),
+        ],
+    );
+    write_under(
+        &harness,
+        "b/two.jsonl",
+        &[
+            json!({ "type": "session", "id": "sb", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "call", "session": "sb", "key": "cb", "input": 20, "at": 2_100 }),
+        ],
+    );
+
+    // First sync scans source-a (committing its cursor + rate limit) and aborts on source-b.
+    harness
+        .link
+        .unavailable_functions
+        .lock()
+        .unwrap()
+        .insert("sessions.scanB".to_string());
+    assert_eq!(
+        harness.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+
+    // Register scanB and retry: a/one.jsonl is already indexed (unchanged) and b/two.jsonl
+    // carries no rate limits, yet the committed rate limit from source-a must be preserved.
+    harness.link.unavailable_functions.lock().unwrap().clear();
+    let retried = sync(&harness);
+    assert_eq!(retried["filesUnchanged"], 1);
+    assert_eq!(retried["filesRead"], 1);
+    let stats = harness.run("agentSessions.stats", json!({ "groupBy": "agent" }));
+    assert_eq!(stats["rateLimits"][0]["windows"][0]["usedPercent"], 42.0);
+    let history = harness.run(
+        "agentUsage.rateLimitHistory",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    assert_eq!(history["windows"][0]["points"][0]["usedPercent"], 42.0);
+
+    // Uncommitted converted snapshots must NOT publish their rate limits if snapshot sync aborts.
+    let snap = Harness::new("uncommitted-snapshot-rate-limits", ALL_GRANTS);
+    let mut mixed = manifest();
+    mixed["agents"][0]["sessionSources"] = json!([
+        {
+            "id": "converted",
+            "roots": ["${userHome}/.sample/sessions/raw"],
+            "include": ["**/*.db"],
+            "format": "jsonLines",
+            "convert": "sessions.convert",
+            "scan": "sessions.scanConverted",
+            "read": "sessions.read"
+        },
+        {
+            "id": "ordinary",
+            "roots": ["${userHome}/.sample/sessions/plain"],
+            "include": ["**/*.jsonl"],
+            "format": "jsonLines",
+            "scan": "sessions.scanPlain",
+            "read": "sessions.read"
+        }
+    ]);
+    configure(&snap, mixed, ALL_GRANTS);
+    let converted_line = format!(
+        "{}\n{}\n",
+        json!({ "type": "session", "id": "sc", "cwd": "/work", "at": 1_000 }),
+        json!({ "type": "limits", "used": 88.0, "at": 9_000 })
+    );
+    snap.link
+        .set_answer(move |function, params| match function {
+            "sessions.convert" => Ok(json!({
+                "files": [{ "name": "history.jsonl", "content": converted_line }]
+            })),
+            "sessions.scanConverted" | "sessions.scanPlain" => Ok(scan(params)),
+            _ => session_backend(function, params),
+        });
+    let raw_db = write_under(&snap, "raw/records.db", &[]);
+    fs::write(&raw_db, [0xff, 0, 1]).unwrap();
+    write_under(
+        &snap,
+        "plain/p.jsonl",
+        &[json!({ "type": "session", "id": "sp", "cwd": "/work", "at": 2_000 })],
+    );
+    snap.link
+        .unavailable_functions
+        .lock()
+        .unwrap()
+        .insert("sessions.scanPlain".to_string());
+    assert_eq!(
+        snap.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+    let snap_stats = snap.run("agentSessions.stats", json!({ "groupBy": "agent" }));
+    assert!(
+        snap_stats["rateLimits"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "uncommitted conversion snapshot must not publish rate limits: {snap_stats}"
+    );
+}

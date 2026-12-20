@@ -4,11 +4,11 @@
 //! declaration, and glob patterns relative to it. Symbolic links are not
 //! followed, so a listing never leaves the root the user agreed to.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use lithe_protocol::{CoreError, ErrorCode};
-use walkdir::WalkDir;
 
 /// Deepest directory level below a root that a listing enters.
 pub const MAX_DISCOVERY_DEPTH: usize = 16;
@@ -51,46 +51,97 @@ pub fn discover_outside(
     source: &SessionSource,
     cache: Option<&Path>,
 ) -> Result<Discovery, CoreError> {
+    discover_outside_with(source, cache, |_| {})
+}
+
+pub(crate) fn discover_outside_with<F>(
+    source: &SessionSource,
+    cache: Option<&Path>,
+    mut on_dir_open: F,
+) -> Result<Discovery, CoreError>
+where
+    F: FnMut(&Path),
+{
     let patterns = glob_set(&source.include)?;
     let mut discovery = Discovery::default();
-    if cache.is_some_and(|cache| source.root.starts_with(cache)) || !source.root.is_dir() {
+    if source.include.is_empty()
+        || cache.is_some_and(|cache| source.root.starts_with(cache))
+        || !source.root.is_dir()
+    {
         return Ok(discovery);
     }
-    let walker = WalkDir::new(&source.root)
-        .follow_links(false)
-        .max_depth(MAX_DISCOVERY_DEPTH)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| !cache.is_some_and(|cache| entry.path().starts_with(cache)));
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
+    let pruner = DirPruner::new(&source.include);
+    // Explicit depth-first traversal so pruned directories are skipped before
+    // `read_dir` is ever called on them.
+    let mut stack: Vec<(PathBuf, usize)> = vec![(source.root.clone(), 0)];
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        on_dir_open(&dir);
+        let read_dir = match fs::read_dir(&dir) {
+            Ok(read_dir) => read_dir,
             Err(_) => {
                 discovery.unreadable_entries += 1;
                 continue;
             }
         };
-        if !entry.file_type().is_file() {
-            continue;
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(_) => discovery.unreadable_entries += 1,
+            }
         }
-        let Some(relative) = relative_glob_path(&source.root, entry.path()) else {
-            discovery.unreadable_entries += 1;
-            continue;
-        };
-        // Only direct JSON Lines sources get transparent decompression. Raw
-        // converter inputs must still match exactly what the plugin declared.
-        let matches_plain = is_compressed(entry.path())
-            && relative
-                .strip_suffix(".zst")
-                .is_some_and(|plain| patterns.is_match(plain));
-        if !matches_plain && !patterns.is_match(&relative) {
-            continue;
+        entries.sort_by_key(|entry| entry.file_name());
+        let child_depth = depth + 1;
+        let mut subdirs = Vec::new();
+        for entry in entries {
+            let path = entry.path();
+            if cache.is_some_and(|cache| path.starts_with(cache)) {
+                continue;
+            }
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => {
+                    discovery.unreadable_entries += 1;
+                    continue;
+                }
+            };
+            if file_type.is_dir() {
+                if child_depth < MAX_DISCOVERY_DEPTH {
+                    let should_enter = match relative_glob_path(&source.root, &path) {
+                        Some(relative) => pruner.should_enter(child_depth, &relative),
+                        None => true,
+                    };
+                    if should_enter {
+                        subdirs.push((path, child_depth));
+                    }
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(relative) = relative_glob_path(&source.root, &path) else {
+                discovery.unreadable_entries += 1;
+                continue;
+            };
+            // Only direct JSON Lines sources get transparent decompression. Raw
+            // converter inputs must still match exactly what the plugin declared.
+            let matches_plain = is_compressed(&path)
+                && relative
+                    .strip_suffix(".zst")
+                    .is_some_and(|plain| patterns.is_match(plain));
+            if !matches_plain && !patterns.is_match(&relative) {
+                continue;
+            }
+            if discovery.files.len() == MAX_FILES_PER_SOURCE {
+                discovery.truncated = true;
+                break 'walk;
+            }
+            discovery.files.push(path);
         }
-        if discovery.files.len() == MAX_FILES_PER_SOURCE {
-            discovery.truncated = true;
-            break;
+        for subdir in subdirs.into_iter().rev() {
+            stack.push(subdir);
         }
-        discovery.files.push(entry.into_path());
     }
     discovery.files.sort();
     // During compression both names may coexist. Prefer the live file only
@@ -244,17 +295,7 @@ pub fn discover_inputs(
 fn glob_set(patterns: &[String]) -> Result<GlobSet, CoreError> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
-        let glob = GlobBuilder::new(pattern)
-            .literal_separator(true)
-            .backslash_escape(true)
-            .build()
-            .map_err(|error| {
-                CoreError::new(
-                    ErrorCode::InvalidRequest,
-                    "A session source has an invalid file pattern",
-                )
-                .with_details(error.to_string())
-            })?;
+        let glob = compile_glob(pattern)?;
         builder.add(glob);
     }
     builder.build().map_err(|error| {
@@ -264,6 +305,137 @@ fn glob_set(patterns: &[String]) -> Result<GlobSet, CoreError> {
         )
         .with_details(error.to_string())
     })
+}
+
+fn compile_glob(pattern: &str) -> Result<globset::Glob, CoreError> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .backslash_escape(true)
+        .build()
+        .map_err(|error| {
+            CoreError::new(
+                ErrorCode::InvalidRequest,
+                "A session source has an invalid file pattern",
+            )
+            .with_details(error.to_string())
+        })
+}
+
+/// Prunes directory subtrees that cannot possibly contain any file matching the
+/// declared glob patterns. Any pattern with syntax that can cross `/` in a way
+/// not represented by segment prefixes falls back conservatively so pruning
+/// never skips a directory that could hold a matching file.
+struct DirPruner {
+    allow_all: bool,
+    patterns: Vec<PrunePattern>,
+}
+
+struct PrunePattern {
+    recursive_from: Option<usize>,
+    max_dir_depth: usize,
+    prefix_matchers: Vec<globset::GlobMatcher>,
+}
+
+impl DirPruner {
+    fn new(patterns: &[String]) -> Self {
+        let mut compiled = Vec::with_capacity(patterns.len());
+        for pattern in patterns {
+            match PrunePattern::compile(pattern) {
+                Some(entry) => compiled.push(entry),
+                None => {
+                    return Self {
+                        allow_all: true,
+                        patterns: Vec::new(),
+                    };
+                }
+            }
+        }
+        Self {
+            allow_all: false,
+            patterns: compiled,
+        }
+    }
+
+    fn should_enter(&self, depth: usize, relative: &str) -> bool {
+        if self.allow_all {
+            return true;
+        }
+        self.patterns
+            .iter()
+            .any(|pattern| pattern.should_enter(depth, relative))
+    }
+}
+
+impl PrunePattern {
+    fn compile(pattern: &str) -> Option<Self> {
+        if pattern.contains('{') || pattern.contains('}') || pattern.contains('\\') {
+            return None;
+        }
+        let segments = split_pattern_segments(pattern)?;
+        if segments.is_empty()
+            || segments
+                .iter()
+                .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+        {
+            return None;
+        }
+        let rec_idx = segments.iter().position(|seg| seg.contains("**"));
+        let prefix_count = match rec_idx {
+            Some(idx) => idx,
+            None => segments.len().saturating_sub(1),
+        };
+        let mut prefix_matchers = Vec::with_capacity(prefix_count);
+        for len in 1..=prefix_count {
+            let prefix = segments[..len].join("/");
+            let glob = compile_glob(&prefix).ok()?;
+            prefix_matchers.push(glob.compile_matcher());
+        }
+        Some(Self {
+            recursive_from: rec_idx.map(|idx| idx + 1),
+            max_dir_depth: segments.len().saturating_sub(1),
+            prefix_matchers,
+        })
+    }
+
+    fn should_enter(&self, depth: usize, relative: &str) -> bool {
+        if depth == 0 {
+            return true;
+        }
+        if let Some(recursive_from) = self.recursive_from {
+            if depth >= recursive_from {
+                return true;
+            }
+        } else if depth > self.max_dir_depth {
+            return false;
+        }
+        self.prefix_matchers
+            .get(depth - 1)
+            .is_none_or(|matcher| matcher.is_match(relative))
+    }
+}
+
+/// Splits `pattern` on `/` unless a `/` appears inside a `[...]` character class.
+fn split_pattern_segments(pattern: &str) -> Option<Vec<&str>> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut in_brackets = false;
+    for (index, ch) in pattern.char_indices() {
+        match ch {
+            '[' if !in_brackets => in_brackets = true,
+            ']' if in_brackets => in_brackets = false,
+            '/' if in_brackets => return None,
+            '/' => {
+                segments.push(&pattern[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_brackets {
+        return None;
+    }
+    segments.push(&pattern[start..]);
+    Some(segments)
 }
 
 /// The path of `path` below `root` with `/` separators, or `None` when a

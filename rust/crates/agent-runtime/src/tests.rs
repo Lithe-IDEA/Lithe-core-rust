@@ -20,7 +20,7 @@ use lithe_plugin_rpc::{
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_request_context::{trace, Source};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -303,6 +303,7 @@ struct Notice {
 /// The engine as the runtime sees it, with one backend of [`PLUGIN`].
 struct FakeLink {
     backend: Mutex<Option<String>>,
+    unavailable_functions: Mutex<BTreeSet<String>>,
     answer: Mutex<Answer>,
     calls: Mutex<Vec<(String, Value)>>,
     notices: Mutex<Vec<Notice>>,
@@ -368,6 +369,7 @@ impl FakeLink {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             backend: Mutex::new(Some(BACKEND.to_string())),
+            unavailable_functions: Mutex::new(BTreeSet::new()),
             answer: Mutex::new(Box::new(sample_backend)),
             calls: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
@@ -490,10 +492,18 @@ impl BackendLink for FakeLink {
     fn session_for(
         &self,
         plugin_id: &str,
-        _function_id: &str,
+        function_id: &str,
         _root_uri: Option<&str>,
     ) -> Option<String> {
         if plugin_id != PLUGIN {
+            return None;
+        }
+        if self
+            .unavailable_functions
+            .lock()
+            .unwrap()
+            .contains(function_id)
+        {
             return None;
         }
         self.backend.lock().unwrap().clone()

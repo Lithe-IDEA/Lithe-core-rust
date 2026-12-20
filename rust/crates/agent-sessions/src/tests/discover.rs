@@ -6,7 +6,7 @@ use std::path::Path;
 use lithe_protocol::ErrorCode;
 
 use super::TempDir;
-use crate::discover::{discover, Discovery, SessionSource};
+use crate::discover::{discover, discover_outside_with, Discovery, SessionSource};
 
 fn tree() -> TempDir {
     let dir = TempDir::new("discover");
@@ -137,5 +137,105 @@ fn symbolic_links_are_not_followed() {
     assert_eq!(
         listed(&dir, &["**/*.jsonl"]),
         ["a.jsonl", "sub/c.jsonl", "sub/deep/d.jsonl"]
+    );
+}
+
+#[test]
+fn pruning_matches_exact_nested_and_flat_patterns() {
+    let dir = TempDir::new("discover-prune");
+    for file in [
+        "root.jsonl",
+        "s1/.system_generated/logs/transcript.jsonl",
+        "s1/.system_generated/logs/nested/ignored.jsonl",
+        "s1/scratch/deep/ignored.jsonl",
+        "s2/.system_generated/logs/transcript.jsonl.zst",
+        "other/sub/nested.jsonl",
+    ] {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"{}\n").unwrap();
+    }
+    assert_eq!(
+        listed(&dir, &["*/.system_generated/logs/transcript.jsonl"]),
+        [
+            "s1/.system_generated/logs/transcript.jsonl",
+            "s2/.system_generated/logs/transcript.jsonl.zst",
+        ]
+    );
+    assert_eq!(listed(&dir, &["*.jsonl"]), ["root.jsonl"]);
+    assert_eq!(
+        listed(&dir, &["other/**/*.jsonl"]),
+        ["other/sub/nested.jsonl"]
+    );
+}
+
+#[test]
+fn pruning_never_opens_excluded_directories() {
+    let dir = TempDir::new("discover-prune-never-open");
+    let target = dir
+        .path()
+        .join("s1/.system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"{}\n").unwrap();
+
+    // Populate a flat excluded sibling directory so WalkDir-style pre-reading
+    // would have opened and enumerated it before filtering.
+    let unrelated = dir.path().join("s1/scratch");
+    fs::create_dir_all(&unrelated).unwrap();
+    for i in 0..8 {
+        fs::write(unrelated.join(format!("cache-{i}.tmp")), b"cache").unwrap();
+    }
+
+    let mut opened = Vec::new();
+    let discovery = discover_outside_with(
+        &source(dir.path(), &["*/.system_generated/logs/transcript.jsonl"]),
+        None,
+        |path| opened.push(path.to_path_buf()),
+    )
+    .expect("pruned discovery should succeed");
+
+    assert_eq!(discovery.unreadable_entries, 0);
+    assert_eq!(discovery.files, [target]);
+    assert!(
+        !opened.iter().any(|path| path == &unrelated),
+        "excluded directory must never be opened: {opened:?}"
+    );
+    assert!(opened.contains(&dir.path().to_path_buf()));
+    assert!(opened.contains(&dir.path().join("s1/.system_generated/logs")));
+}
+
+#[cfg(unix)]
+#[test]
+fn pruning_skips_unrelated_directories_without_descending() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("discover-prune-unreadable");
+    let target = dir
+        .path()
+        .join("s1/.system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"{}\n").unwrap();
+
+    let unrelated = dir.path().join("s1/scratch");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(unrelated.join("ignored.jsonl"), b"{}\n").unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut opened = Vec::new();
+    let discovery = discover_outside_with(
+        &source(dir.path(), &["*/.system_generated/logs/transcript.jsonl"]),
+        None,
+        |path| opened.push(path.to_path_buf()),
+    )
+    .expect("pruned discovery should succeed");
+
+    // Restore permissions before assertions so TempDir cleanup always succeeds.
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(discovery.unreadable_entries, 0);
+    assert_eq!(discovery.files, [target]);
+    assert!(
+        !opened.iter().any(|path| path == &unrelated),
+        "excluded unreadable directory must never be opened: {opened:?}"
     );
 }
