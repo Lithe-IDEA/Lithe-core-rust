@@ -17,6 +17,7 @@
     {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["usage"], "properties": {"usage": {"anyOf": [{"required": ["rateLimits"]}, {"required": ["exchangeRates"]}]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "agents.usage.read"}}}}, "then": {"required": ["backend"]}},
     {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "ai.generate"}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if":{"required":["contributes"]},"then":{"required":["permissions"],"properties":{"requires":{"required":["ui"]},"permissions":{"contains":{"const":"ui.contribute"}}}}},
     {"if": {"required": ["outputLinkMatchers"]}, "then": {"properties": {"requires": {"required": ["outputLinkMatchers"]}}}},
     {"if": {"required": ["toolDefinitions"]}, "then": {"properties": {"requires": {"required": ["toolDefinitions"]}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["runConfigurationTypes"]}}}}, "then": {"properties": {"requires": {"required": ["runConfigurationTypes"]}}}},
@@ -88,7 +89,7 @@
         "toolchainProviders": { "description": "Version 1 uses distinct permission and authority error numbers (-32082/-32083); version 0 keeps -32070/-32071.", "enum": [0, 1] },
         "keymapImportProviders": { "enum": [0] },
         "pluginFunctions": { "description": "Required exactly when pluginFunctions is present: functions this plugin's backend exports to other plugins, and exported functions it calls. Needs backend.", "enum": [0] },
-        "ui": { "description": "Required exactly when ui is present or a settings region declares a view. Covers tool windows with text, web content, a plugin view or a native library, settings-region views, and backend-only commands.", "enum": [0] },
+        "ui": { "description": "Required for ui, contributes, or a settings region declaring a view. Covers tool windows with text, web content, a plugin view or a native library, settings-region views, and backend-only commands.", "enum": [0] },
         "vcsProviders": { "description": "Required exactly when vcsProviders is non-empty. The provider protocol itself is negotiated in initialize (https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/vcs-provider-v1.md).", "enum": [0] }
       }
     },
@@ -156,6 +157,41 @@
       "maxItems": 32,
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/toolchainToolID" }
+    },
+    "contributes": {
+      "type": "object", "additionalProperties": false,
+      "anyOf": [
+        {"required":["themes"], "properties":{"themes":{"minItems":1}}},
+        {"required":["colors"], "properties":{"colors":{"minItems":1}}}
+      ],
+      "properties": {
+        "themes": {
+          "type": "array", "maxItems": 16, "items": {
+            "type":"object", "additionalProperties":false, "required":["version","id","name","type"],
+            "properties": {
+              "version": {"const":1}, "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+              "type":{"enum":["light","dark"]}, "name":{"type":"string","minLength":1,"maxLength":128},
+              "extends":{"type":"string","not":{"pattern":"^custom:"}},
+              "palette":{"type":"object","additionalProperties":{"$ref":"#/$defs/themeColor"}},
+              "colors":{"type":"object","additionalProperties":{"$ref":"#/$defs/themeColor"}},
+              "syntax":{"type":"object","additionalProperties":{"$ref":"#/$defs/themeColor"}},
+              "textMateRules":{"type":"array","maxItems":512,"items":{"type":"object","required":["scope","settings"]}},
+              "semanticTokenColors":{"type":"object","maxProperties":512},
+              "$schema":{"type":"string"}
+            }
+          }
+        },
+        "colors": {
+          "type":"array", "maxItems":64, "items":{
+            "type":"object","additionalProperties":false,"required":["id","description","light","dark"],
+            "properties":{
+              "id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,39}$"},
+              "description":{"type":"string","minLength":1,"maxLength":128},
+              "light":{"$ref":"#/$defs/themeHex"},"dark":{"$ref":"#/$defs/themeHex"}
+            }
+          }
+        }
+      }
     },
     "outputLinkMatchers": {
       "description": "requires.outputLinkMatchers: patterns that turn Run and Test console text into links.",
@@ -358,6 +394,8 @@
     }
   },
   "$defs": {
+    "themeHex": {"type":"string","pattern":"^#([a-fA-F0-9]{3,4}|[a-fA-F0-9]{6}([a-fA-F0-9]{2})?)$"},
+    "themeColor": {"anyOf":[{"$ref":"#/$defs/themeHex"},{"type":"string","pattern":"^@[a-zA-Z0-9_.-]{1,64}$"}]},
     "agentID": {
       "description": "Agent or session-source ID: lowercase ASCII letters, digits and hyphens, not starting or ending with a hyphen.",
       "type": "string",

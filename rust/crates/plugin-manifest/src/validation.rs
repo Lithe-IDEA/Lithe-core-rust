@@ -114,6 +114,11 @@ impl DeclarativePluginManifest {
             }
         }
         capabilities::check_used(&self.requires, &self.used_capabilities())?;
+        if let Some(contributes) = &self.contributes {
+            contributes
+                .validate()
+                .map_err(|reason| invalid("contributes", reason))?;
+        }
         if self
             .language_servers
             .iter()
@@ -196,6 +201,7 @@ impl DeclarativePluginManifest {
             && self.tool_definitions.is_empty()
             && self.toolchain_providers.is_empty()
             && self.keymap_import_providers.is_empty()
+            && self.contributes.is_none()
             && self.output_link_matchers.is_empty()
             && self.agents.is_empty()
             // A backend may be the whole plugin: it starts on a workspace.
@@ -288,6 +294,7 @@ impl DeclarativePluginManifest {
             && self.toolchain_providers.is_empty()
             && self.keymap_import_providers.is_empty()
             // Console links alone are a complete plugin: Core matches them.
+            && self.contributes.is_none()
             && self.output_link_matchers.is_empty()
             && self.backend.is_none()
             // A terminal-only agent is a complete plugin: Core runs its tool.
@@ -423,7 +430,9 @@ impl DeclarativePluginManifest {
             ),
             (
                 capabilities::UI,
-                self.ui.is_some() || self.setting_regions.iter().any(SettingRegion::has_view),
+                self.ui.is_some()
+                    || self.contributes.is_some()
+                    || self.setting_regions.iter().any(SettingRegion::has_view),
             ),
             (
                 capabilities::NATIVE_UI,

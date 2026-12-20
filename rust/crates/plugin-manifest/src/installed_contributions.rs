@@ -121,6 +121,9 @@ impl Catalog {
         let mut summary = json!({ "pluginIndex": index, "pluginID": plugin_id });
         if let Some(manifest) = manifest {
             describe_runtime(&mut plugin, manifest);
+            if let Some(themes) = &manifest.contributes {
+                plugin["contributes"] = json!(themes);
+            }
             put(&mut plugin, "languages", languages(manifest));
             put(&mut plugin, "searchLanguages", search_languages(manifest));
             put(
@@ -540,4 +543,51 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         capabilities.push(capability("agent", &agent.id, &agent.display_name));
     }
     put(summary, "capabilities", capabilities);
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    fn project(manifest: Value) -> Value {
+        installed_contributions_command(
+            json!({"plugins":[{"pluginID":"dev.lithe.test.themes","manifest":manifest}]}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn theme_only_packages_use_the_existing_consent_and_never_activate_a_provider() {
+        let manifest: Value = serde_json::from_str(include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/manifest/themes.plugin.json"
+        ))
+        .unwrap();
+        let result = project(manifest.clone());
+        assert_eq!(result["rejected"], json!([]), "{result}");
+        assert_eq!(result["plugins"][0]["contributes"], manifest["contributes"]);
+        assert_ne!(result["plugins"][0]["hasBackend"], true);
+        for (field, value) in [
+            ("permissions", json!([])),
+            ("requires", json!({})),
+            ("contributes", json!({})),
+            (
+                "contributes",
+                json!({"themes":[manifest["contributes"]["themes"][0],manifest["contributes"]["themes"][0]]}),
+            ),
+            (
+                "contributes",
+                json!({"colors":[{"id":"../badge","description":"Invalid","light":"#abc","dark":"#abc"}]}),
+            ),
+        ] {
+            let mut bad = manifest.clone();
+            bad[field] = value;
+            let rejected = project(bad);
+            assert_eq!(
+                rejected["rejected"].as_array().unwrap().len(),
+                1,
+                "{field}: {rejected}"
+            );
+            assert!(rejected["plugins"][0].get("contributes").is_none());
+        }
+    }
 }

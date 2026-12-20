@@ -4,6 +4,10 @@
 
 ## 中文
 
+### 声明主题与颜色
+
+仅提供配色的插件在打包时写入 [`contributes.themes` 和 `contributes.colors`](../../contract/v1/README.md#theme-contributions)，声明 `requires.ui: 0` 和 `ui.contribute`。可从[合成示例](../../contract/v1/fixtures/manifest/themes.plugin.json)开始。无需后端或激活事件。以下方法适用于带后端的插件。
+
 插件后端通过插件函数协议读取打开的文档和选区、做版本化编辑、打开和定位文件、打开 HTML 预览或外部浏览器，并在编辑器里注册自己的动作和语言功能 Provider（定义、悬浮、补全等），还能把没有对应文件的文档（例如反编译出的库类源码）按 URI scheme 交给宿主打开。这些都是宿主方法，由 Rust Core 按权限校验、宿主执行；插件不直接操作编辑器。
 
 | 项目 | 内容 |
@@ -96,6 +100,10 @@
 ---
 
 ## English
+
+### Theme and color declarations
+
+For a palette-only package declare [`contributes.themes` and `contributes.colors`](../../contract/v1/README.md#theme-contributions), `requires.ui: 0` and `ui.contribute`. Start with the [manifest fixture](../../contract/v1/fixtures/manifest/themes.plugin.json). No backend or activation event is needed. The following methods apply to plugins with a backend.
 
 Through the plugin-function protocol, a plugin backend reads open documents and selections, applies versioned edits, opens and reveals files, opens an HTML preview or an external browser, and registers its own editor actions and language-feature providers (definition, hover, completion, and so on). It can also serve documents that have no file (such as the decompiled source of a library class) to the host as a URI scheme. These are host methods: Rust Core checks permissions and the host executes them. The plugin never drives the editor directly.
 

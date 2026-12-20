@@ -1386,6 +1386,7 @@ dependencies = [
  "lithe-document-uri",
  "lithe-platform",
  "lithe-plugin-model",
+ "lithe-theme",
  "serde",
  "serde_json",
  "unicode-normalization",
@@ -1780,6 +1781,7 @@ dependencies = [
  "lithe-plugin-ui",
  "lithe-project-generators",
  "lithe-protocol",
+ "lithe-theme",
  "lithe-toolchain",
  "lithe-vcs",
  "regex",
@@ -1989,6 +1991,17 @@ name = "lithe-text"
 version = "0.1.0"
 dependencies = [
  "lithe-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lithe-theme"
+version = "0.1.0"
+dependencies = [
+ "lithe-platform",
+ "lithe-plugin-model",
+ "quick-xml",
  "serde",
  "serde_json",
 ]

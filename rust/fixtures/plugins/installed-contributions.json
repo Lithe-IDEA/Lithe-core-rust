@@ -7739,7 +7739,7 @@
             "index": 1,
             "error": {
               "code": "plugin.manifest.invalid",
-              "message": "The plugin manifest is invalid: unknown field `unexpected`, expected one of `schemaVersion`, `id`, `displayName`, `version`, `pluginAPIVersion`, `requires`, `vendor`, `repository`, `permissions`, `activationEvents`, `languages`, `ui`, `languageServers`, `executionProviders`, `settings`, `settingActions`, `settingRegions`, `buildSystems`, `vcsProviders`, `debugAdapters`, `commandInstallers`, `managedRuntimes`, `projectGenerators`, `backend`, `toolDefinitions`, `toolchainProviders`, `keymapImportProviders`, `requiresTools`, `outputLinkMatchers`, `pluginFunctions`, `agents`"
+              "message": "The plugin manifest is invalid: unknown field `unexpected`, expected one of `schemaVersion`, `id`, `displayName`, `version`, `pluginAPIVersion`, `requires`, `vendor`, `repository`, `permissions`, `activationEvents`, `languages`, `ui`, `contributes`, `languageServers`, `executionProviders`, `settings`, `settingActions`, `settingRegions`, `buildSystems`, `vcsProviders`, `debugAdapters`, `commandInstallers`, `managedRuntimes`, `projectGenerators`, `backend`, `toolDefinitions`, `toolchainProviders`, `keymapImportProviders`, `requiresTools`, `outputLinkMatchers`, `pluginFunctions`, `agents`"
             }
           }
         ]

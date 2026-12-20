@@ -3,6 +3,26 @@
   "root": "app",
   "events": [
     {
+      "id": "app.theme.diagnostic_received",
+      "channel": "app",
+      "level": "warn",
+      "message": "Theme resolution reported {reason}",
+      "fields": {
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable color or document diagnostic code such as invalid_color, inheritance_cycle or invalid_json"
+        },
+        "severity": {
+          "type": "token",
+          "required": true,
+          "description": "Whether the resolver skipped one color (warning) or retained the previous palette (error)"
+        }
+      },
+      "rate": 30,
+      "owner": "Lithe"
+    },
+    {
       "id": "app.diagnostics.export_failed",
       "channel": "app",
       "level": "error",

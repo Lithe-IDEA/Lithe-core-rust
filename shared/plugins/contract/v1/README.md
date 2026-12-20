@@ -162,6 +162,8 @@ symbolic links. A host treats an installed package as read-only.
 
 ## Manifest
 
+The optional [theme contributions](#theme-contributions) field is also valid on a package without code.
+
 | Field | Meaning |
 | --- | --- |
 | `schemaVersion` | Always `0`. Any other value is refused with `plugin.schema.unsupported`. |
@@ -180,6 +182,7 @@ symbolic links. A host treats an installed package as read-only.
 | `executionProviders` | At most one run/test provider per declared language. |
 | `settings` | User-adjustable plugin options. |
 | `ui` | Host-rendered tool windows and commands. |
+| `contributes` | Optional [theme and color contributions](#theme-contributions) with UI 0. |
 | `buildSystems` | Project-level build tools. |
 | `commandInstallers` | How the host installs a bare command a launch, agent CLI or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
 | `managedRuntimes` | Pinned dependencies qualified by a packaged backend and installed in host-owned storage independent of plugin version; requires `managedRuntimes: 0` and `runtimes.install`; see [Managed runtimes](#managed-runtimes). |
@@ -10135,6 +10138,39 @@ command payload is a Core `invalid_request` failure instead.
 Host-facing plugin states are `notInstalled`, `installed` (enabled or
 disabled), `running`, `restartRequired`, `updateRequired`, and `failed`.
 
+## Theme contributions
+
+A package can supply **only** `contributes`. The [complete example](fixtures/manifest/themes.plugin.json)
+uses API-27 with `requires.ui: 0` and permission `ui.contribute`. No backend,
+activation event, file URL or host method is required. Hosts predating this
+addition reject the unknown field at installation. Omitting it changes nothing.
+
+* `contributes.themes` holds up to 16 inline v1 documents. Each has a distinct
+  local `id`, a display `name`, `version: 1` and `type` of `light` or `dark`.
+  Use lowercase portable IDs matching `[a-z][a-z0-9_-]{0,63}`, excluding device
+  names. Select the theme as `plugin:<plugin ID>:<id>`. Optional `extends`
+  names a built-in or plugin theme of the same appearance. User files
+  (`custom:`) cannot be parents. Missing parents, cycles and chains over 16
+  levels reject the selection. See the [theme contract](../../../../rust/contracts/themes.md)
+  for palette references, color IDs, overrides, scope rules and diagnostics.
+* `contributes.colors` holds up to 64 distinct local IDs matching
+  `[a-z][a-z0-9-]{0,39}`. Supply `description`, `light` and `dark` literal hex
+  defaults. Only the owning page receives `--lithe-plugin-<id>`; themes and
+  overrides address it as `plugin.<plugin ID>.<id>`. The ordinary
+  `--lithe-*` variables are unchanged. A theme switch delivers the existing
+  `ui.themeChanged` notification even within one appearance.
+* At least one section must be nonempty. Invalid structure, identity, bounds
+  or duplicate local IDs produce `plugin.manifest.invalid` and prevent
+  admission. Missing permission produces `plugin.permission.undeclared`.
+  Individual invalid theme colors produce selection-time warnings and fall
+  back. Disabling, uninstalling or replacing a plugin refreshes the available
+  choices and variables. A removed contribution cannot execute, mutate
+  settings or write to its package.
+* SDK manifest helpers are available in [Rust](../../sdk/rust/README.md),
+  [Go](../../sdk/go/README.md), [Node](../../sdk/node/README.md) and
+  [Java](../../sdk/java/README.md). They serialize data for packaging. The
+  host remains responsible for validation, errors, logging and lifecycle.
+
 ## Host-owned workbench UI
 
 `ui` contributions need `requires.ui: 0` and the `ui.contribute` permission.
@@ -10290,7 +10326,7 @@ their output appears in the host's Build output window.
 | `build.instancesChanged` | `{ instances }`, as `build.instances` returns them |
 | `build.runChanged` | `{ run, instance, state, exitCode? }`, `state` one of `running`, `succeeded`, `failed`, `cancelled` |
 | `functions.progress` | `{ call, instance?, function, message?, percentage? }`, only for a call made with `call`; `instance` absent for a backend call |
-| `ui.themeChanged` | `{ theme }` |
+| `ui.themeChanged` | `{ theme }` with `light` or `dark`, also sent on a palette change within the same mode. CSS variables are updated first and removed contributions are cleared. |
 
 The file dialogs are the host's: they name the plugin that asks, a page
 has at most one open at a time, and the page learns only the path the user

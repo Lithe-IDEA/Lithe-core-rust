@@ -6,6 +6,7 @@ license = "Apache-2.0"
 description = "Declarative plugin manifests: validation, normalization and the run, test, debug, settings and language-server plans derived from them"
 
 [dependencies]
+lithe-theme = { path = "../theme" }
 lithe-build = { path = "../build" }
 lithe-debug = { path = "../debug" }
 lithe-platform = { path = "../platform" }
