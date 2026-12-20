@@ -110,6 +110,7 @@ impl SessionStore {
                 report.files_unchanged += 1;
                 continue;
             }
+            parser.prepare_scan(path)?;
             let bytes = contents(path)?;
             let size = bytes.len() as u64;
             let mut chunks: Vec<ScanOutput> = vec![];

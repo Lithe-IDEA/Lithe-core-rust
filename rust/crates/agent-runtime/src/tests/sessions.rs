@@ -1385,3 +1385,62 @@ fn session_files_say_which_other_sessions_share_them() {
         "agentSessions.unknownAgent"
     );
 }
+
+#[test]
+fn sync_skips_backend_when_all_files_are_unchanged_and_refuses_when_new_or_changed() {
+    let harness = Harness::new("lazy-backend-sync", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let path = write_records(
+        &harness,
+        "already-indexed.jsonl",
+        &[
+            json!({ "type": "session", "id": "s1", "cwd": "/work", "at": 1_000 }),
+            json!({ "type": "call", "session": "s1", "key": "c1", "input": 12, "at": 1_100 }),
+        ],
+    );
+    let first = sync(&harness);
+    assert_eq!(first["filesRead"], 1);
+    assert_eq!(harness.link.calls_of("sessions.scan").len(), 1);
+
+    // Stop the backend: re-syncing unchanged files succeeds without calling the backend.
+    harness.link.set_backend(None);
+    let second = sync(&harness);
+    assert_eq!(second["filesRead"], 0);
+    assert_eq!(second["filesUnchanged"], 1);
+    assert_eq!(harness.link.calls_of("sessions.scan").len(), 1);
+
+    // Adding a new file while the backend is stopped reports backendUnavailable cleanly
+    // without losing already-indexed sessions.
+    let second_path = write_records(
+        &harness,
+        "new-session.jsonl",
+        &[
+            json!({ "type": "session", "id": "s2", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "call", "session": "s2", "key": "c2", "input": 34, "at": 2_100 }),
+        ],
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+    assert_eq!(session_row(&harness, "s1")["sessionID"], "s1");
+
+    // Once the backend starts, the pending new file is indexed cleanly.
+    harness.link.set_backend(Some(BACKEND));
+    let third = sync(&harness);
+    assert_eq!(third["filesRead"], 1);
+    assert_eq!(third["filesUnchanged"], 1);
+    assert_eq!(session_row(&harness, "s2")["sessionID"], "s2");
+
+    // Removing a file while the backend is stopped also succeeds without starting it.
+    fs::remove_file(second_path).unwrap();
+    harness.link.set_backend(None);
+    let fourth = sync(&harness);
+    assert_eq!(fourth["filesRemoved"], 1);
+    assert_eq!(fourth["filesUnchanged"], 1);
+    assert!(session_row(&harness, "s2").is_null());
+    assert!(path.exists());
+}

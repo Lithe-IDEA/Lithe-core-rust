@@ -303,6 +303,14 @@ pub trait SessionParser {
         Ok(())
     }
 
+    /// Checks that the parser is ready to scan `path` (for example, that its
+    /// plugin backend is running) before the store mutates cached records or
+    /// opens the file for reading. An error aborts the sync without modifying
+    /// the file's existing cursor or records.
+    fn prepare_scan(&mut self, _path: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     /// Derives the records of one chunk. An error stops reading the file
     /// without moving its cursor, so the same chunk is offered again by the
     /// next sync.

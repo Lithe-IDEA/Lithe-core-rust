@@ -1322,6 +1322,48 @@ impl SessionStore {
         let known = self
             .known_file(agent, path_text)
             .map_err(SyncFailure::Abort)?;
+        let parser_version = parser.parser_version(path);
+        // Fast path: already-indexed files whose (size, mtime) stamp matches
+        // never need to be opened or handed to a parser backend.
+        match fs::metadata(path) {
+            Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "An agent session path is not a regular file",
+                    )
+                    .into());
+                }
+                let stamp = FileStamp::of(&metadata);
+                let unchanged = stamp.modified_ms != ingest::UNKNOWN_MODIFIED_MS
+                    && known.as_ref().is_some_and(|known| {
+                        known.parser_version == parser_version && known.cursor.stamp == Some(stamp)
+                    });
+                if unchanged {
+                    report.files_unchanged += 1;
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(known) = known {
+                    let transaction = self.transaction().map_err(SyncFailure::Abort)?;
+                    check_checkpoint(
+                        &transaction,
+                        known.id,
+                        known.generation,
+                        known.cursor.offset,
+                        known.cursor.stamp,
+                    )?;
+                    forget_file(&transaction, known.id).map_err(SyncFailure::Abort)?;
+                    commit(transaction).map_err(SyncFailure::Abort)?;
+                    report.files_removed += 1;
+                }
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(io_error("Could not open an agent session file", error).into())
+            }
+        }
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1354,7 +1396,6 @@ impl SessionStore {
             .into());
         }
         let stamp = FileStamp::of(&metadata);
-        let parser_version = parser.parser_version(path);
         let cursor = known
             .as_ref()
             .filter(|known| known.parser_version == parser_version)
@@ -1373,11 +1414,14 @@ impl SessionStore {
         } else {
             ingest::plan(&mut file, stamp, cursor).map_err(ingest::read_failed)?
         };
+        if matches!(plan, Plan::Unchanged) {
+            report.files_unchanged += 1;
+            return Ok(());
+        }
+        // Verify the parser backend is available before mutating any cached cursor.
+        parser.prepare_scan(path).map_err(SyncFailure::Abort)?;
         let (file_id, generation, start, mut state, mut committed_stamp) = match (plan, known) {
-            (Plan::Unchanged, _) => {
-                report.files_unchanged += 1;
-                return Ok(());
-            }
+            (Plan::Unchanged, _) => unreachable!(),
             (Plan::Append { offset }, Some(known)) => (
                 known.id,
                 known.generation,

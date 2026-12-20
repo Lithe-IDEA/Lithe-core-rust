@@ -537,11 +537,9 @@ impl Records {
                 );
                 root
             };
-            let backend = backend_for(&*runtime.link, &agent.plugin_id, &source.scan)?;
             routes.push(Route {
                 root,
                 source: source.clone(),
-                backend,
             });
         }
 
@@ -551,6 +549,7 @@ impl Records {
             plugin_id: &agent.plugin_id,
             agent_id: &agent.agent.id,
             routes: &routes,
+            backends: vec![None; routes.len()],
             rate_limits: None,
         };
         let report = if snapshot {
@@ -2634,15 +2633,16 @@ pub(crate) fn validate_projection_page(messages: &[Value]) -> Result<(), CoreErr
 struct Route {
     root: PathBuf,
     source: SessionSourceDeclaration,
-    backend: String,
 }
 
-/// A [`SessionParser`] that asks the agent plugin's backend.
+/// A [`SessionParser`] that asks the agent plugin's backend, resolving each
+/// route's backend lazily only when a file actually needs scanning.
 struct PluginParser<'a> {
     link: &'a dyn BackendLink,
     plugin_id: &'a str,
     agent_id: &'a str,
     routes: &'a [Route],
+    backends: Vec<Option<String>>,
     /// The newest rate-limit snapshot the scans found.
     rate_limits: Option<RateSnapshot>,
 }
@@ -2657,11 +2657,26 @@ struct ScannedRateLimits {
 }
 
 impl PluginParser<'_> {
-    fn route(&self, path: &Path) -> Option<&Route> {
+    fn route_index(&self, path: &Path) -> Option<usize> {
         self.routes
             .iter()
-            .filter(|route| path.starts_with(&route.root))
-            .max_by_key(|route| route.root.components().count())
+            .enumerate()
+            .filter(|(_, route)| path.starts_with(&route.root))
+            .max_by_key(|(_, route)| route.root.components().count())
+            .map(|(index, _)| index)
+    }
+
+    fn route(&self, path: &Path) -> Option<&Route> {
+        self.route_index(path).map(|index| &self.routes[index])
+    }
+
+    fn resolve_backend(&mut self, index: usize) -> Result<String, CoreError> {
+        if let Some(backend) = &self.backends[index] {
+            return Ok(backend.clone());
+        }
+        let backend = backend_for(self.link, self.plugin_id, &self.routes[index].source.scan)?;
+        self.backends[index] = Some(backend.clone());
+        Ok(backend)
     }
 
     fn note(&mut self, limits: Value) -> Result<(), CoreError> {
@@ -2734,13 +2749,25 @@ impl SessionParser for PluginParser<'_> {
             .map_or(0, |version| version.get())
     }
 
-    fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
-        let Some(route) = self.route(chunk.path) else {
+    fn prepare_scan(&mut self, path: &Path) -> Result<(), CoreError> {
+        let Some(index) = self.route_index(path) else {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "The file is not in a session directory of the agent.",
             ));
         };
+        self.resolve_backend(index).map(|_| ())
+    }
+
+    fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
+        let Some(index) = self.route_index(chunk.path) else {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "The file is not in a session directory of the agent.",
+            ));
+        };
+        let backend = self.resolve_backend(index)?;
+        let route = &self.routes[index];
         // `threads` asks for the subagent threads the lines describe, and
         // `promptRanges` for the prompt of each call's turn; a backend sends
         // them only when asked.
@@ -2758,7 +2785,7 @@ impl SessionParser for PluginParser<'_> {
         let mut answer = self
             .link
             .call(
-                &route.backend,
+                &backend,
                 self.plugin_id,
                 &route.source.scan,
                 params,
