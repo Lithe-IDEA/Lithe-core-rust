@@ -6,7 +6,21 @@ use std::path::Path;
 use lithe_protocol::ErrorCode;
 
 use super::TempDir;
-use crate::discover::{discover, discover_outside_with, Discovery, SessionSource};
+use crate::discover::{
+    discover, discover_outside_with, Discovery, SessionSource, MAX_DISCOVERY_DEPTH,
+};
+
+/// Creates `levels` nested directories below `start` and writes a JSON Lines
+/// file into every one of them. Returns the deepest directory.
+fn nested_jsonl_tree(start: &Path, levels: usize) -> std::path::PathBuf {
+    let mut current = start.to_path_buf();
+    for level in 0..levels {
+        current.push(format!("d{level}"));
+        fs::create_dir_all(&current).expect("create a nested directory");
+        fs::write(current.join(format!("f{level}.jsonl")), b"{}\n").expect("write a file");
+    }
+    current
+}
 
 fn tree() -> TempDir {
     let dir = TempDir::new("discover");
@@ -238,4 +252,87 @@ fn pruning_skips_unrelated_directories_without_descending() {
         !opened.iter().any(|path| path == &unrelated),
         "excluded unreadable directory must never be opened: {opened:?}"
     );
+}
+
+#[test]
+fn a_literal_include_ignores_an_unrelated_tree_below_the_depth_limit() {
+    let dir = TempDir::new("discover-literal-deep");
+    let root = dir.path().canonicalize().expect("resolve the root");
+    fs::write(root.join("chat_threads.db"), b"db").expect("write the database");
+    let deep = nested_jsonl_tree(&root.join("workspaces/default/go/pkg/mod"), 24);
+    assert!(
+        deep.components().count() > root.components().count() + MAX_DISCOVERY_DEPTH,
+        "the unrelated tree must be deeper than the discovery limit: {deep:?}"
+    );
+
+    let input = source(&root, &["chat_threads.db"]);
+    assert_eq!(
+        crate::discover_inputs(&input, &root.join("cache"), 10).expect("list the inputs"),
+        [root.join("chat_threads.db")]
+    );
+    assert_eq!(listed(&dir, &["chat_threads.db"]), ["chat_threads.db"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_unrelated_directory_does_not_fail_raw_discovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("discover-literal-unreadable");
+    let root = dir.path().canonicalize().expect("resolve the root");
+    fs::write(root.join("chat_threads.db"), b"db").expect("write the database");
+    let unrelated = root.join("workspaces/default");
+    fs::create_dir_all(&unrelated).expect("create the unrelated directory");
+    fs::write(unrelated.join("ignored.jsonl"), b"{}\n").expect("write a file");
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o000)).expect("deny reading");
+
+    let input = source(&root, &["chat_threads.db"]);
+    let inputs = crate::discover_inputs(&input, &root.join("cache"), 10);
+    let discovery = discover(&input);
+
+    // Restore permissions before assertions so TempDir cleanup always succeeds.
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700)).expect("restore reading");
+
+    assert_eq!(
+        inputs.expect("an unrelated unreadable directory must not fail the listing"),
+        [root.join("chat_threads.db")]
+    );
+    let discovery = discovery.expect("direct discovery ignores the unreadable directory");
+    assert_eq!(discovery.unreadable_entries, 0);
+    assert_eq!(discovery.files, [root.join("chat_threads.db")]);
+}
+
+#[test]
+fn a_recursive_include_still_reports_the_limit_past_the_depth_limit() {
+    let dir = TempDir::new("discover-recursive-depth");
+    let root = dir.path().canonicalize().expect("resolve the root");
+    let levels = MAX_DISCOVERY_DEPTH + 4;
+    let deep = nested_jsonl_tree(&root, levels);
+    assert!(deep.join(format!("f{}.jsonl", levels - 1)).is_file());
+
+    let input = source(&root, &["**/*.jsonl"]);
+    let error = crate::discover_inputs(&input, &root.join("cache"), 10_000)
+        .expect_err("a matching subtree below the depth limit is a limit error");
+    assert_eq!(
+        error.details.as_deref(),
+        Some("agentSessions.conversionLimit")
+    );
+}
+
+#[test]
+fn a_direct_child_include_only_descends_into_the_named_directory() {
+    let dir = TempDir::new("discover-sub-only");
+    let root = dir.path().canonicalize().expect("resolve the root");
+    fs::create_dir_all(root.join("sub")).expect("create the named directory");
+    fs::write(root.join("sub/a.jsonl"), b"{}\n").expect("write a file");
+    // A deep sibling proves only `sub` is entered: descending into `other`
+    // would be a limit error instead of a listing of `sub/a.jsonl`.
+    nested_jsonl_tree(&root.join("other"), 24);
+
+    let input = source(&root, &["sub/*.jsonl"]);
+    assert_eq!(
+        crate::discover_inputs(&input, &root.join("cache"), 10).expect("list the inputs"),
+        [root.join("sub/a.jsonl")]
+    );
+    assert_eq!(listed(&dir, &["sub/*.jsonl"]), ["sub/a.jsonl"]);
 }
