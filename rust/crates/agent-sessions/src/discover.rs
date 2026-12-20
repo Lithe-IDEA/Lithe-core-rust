@@ -213,6 +213,10 @@ pub fn discover_inputs(
         .with_details("agentSessions.conversionLimit")
     };
     let patterns = glob_set(&source.include).map_err(|_| failed())?;
+    // The same include-driven pruning as direct discovery: a subtree that
+    // cannot hold a matching file must not be entered, so an unrelated deep or
+    // unreadable directory below the root can never fail the whole listing.
+    let pruner = DirPruner::new(&source.include);
     if !source.root.is_absolute()
         || source.root.starts_with(cache)
         || source
@@ -249,16 +253,22 @@ pub fn discover_inputs(
         let directory = child.as_ref().unwrap_or(&root);
         directory
             .visit(|name, meta| {
-                visited += 1;
-                if visited > MAX_FILES_PER_SOURCE {
-                    return Err(io::ErrorKind::FileTooLarge.into());
-                }
                 let path = current.join(name);
                 if path.starts_with(cache) {
                     return Ok(());
                 }
                 let relative =
                     relative_glob_path(&source.root, &path).ok_or(io::ErrorKind::InvalidData)?;
+                // A directory no include pattern can match below is skipped
+                // before it counts toward the visited budget or the depth
+                // limit, so unrelated subtrees neither truncate nor fail.
+                if meta.kind == Kind::Directory && !pruner.should_enter(depth + 1, &relative) {
+                    return Ok(());
+                }
+                visited += 1;
+                if visited > MAX_FILES_PER_SOURCE {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
                 match meta.kind {
                     Kind::Directory if depth + 1 >= MAX_DISCOVERY_DEPTH => {
                         return Err(io::ErrorKind::FileTooLarge.into())
