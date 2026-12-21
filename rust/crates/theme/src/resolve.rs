@@ -205,6 +205,74 @@ impl Layer {
     }
 }
 
+/// Applies one resolved inheritance chain, parents first, so the leaf theme
+/// wins. Only documents with token rules contribute palettes.
+fn apply_chain<'a>(
+    layer: &mut Layer,
+    chain: &[(&'a str, &'a catalog::Document)],
+    leaf: &str,
+    palettes: &mut Vec<(&'a catalog::Document, Colors)>,
+) {
+    for (base, doc) in chain {
+        let origin = if *base == leaf { "theme" } else { "inherited" };
+        extend_palette(&mut layer.named, &doc.palette, &mut layer.warnings);
+        for (name, value) in &doc.colors {
+            layer.set(name, value, origin, format!("colors.{name}"), None);
+        }
+        for (name, value) in &doc.syntax {
+            let path = format!("syntax.{name}");
+            layer.set(&path, value, origin, path.clone(), None);
+        }
+        if !doc.lexical.is_empty() || !doc.semantic.is_empty() {
+            palettes.push((*doc, layer.named.clone()));
+        }
+    }
+}
+
+/// The fixed set of colors a settings picker card renders.
+const PREVIEW_IDS: [&str; 17] = [
+    "ui.background",
+    "ui.panel",
+    "ui.editor",
+    "ui.text",
+    "ui.subtle",
+    "ui.primary",
+    "ui.primaryForeground",
+    "ui.line",
+    "ui.selection",
+    "ui.accent",
+    "syntax.keyword",
+    "syntax.string",
+    "syntax.comment",
+    "syntax.number",
+    "syntax.functionDeclaration",
+    "syntax.type",
+    "syntax.boolean",
+];
+
+/// Resolves one theme document on its own for its picker card. Global and
+/// scoped overrides, editor syntax preferences and native ANSI are excluded:
+/// the card describes the theme, not the current session.
+fn preview(catalog: &Catalog, key: &str, doc: &catalog::Document) -> Value {
+    let dark = doc.dark();
+    let mut layer = Layer::new(catalog, dark);
+    let mut palettes = Vec::new();
+    // A chain that cannot resolve still gets a card. The built-in default of
+    // the same appearance always resolves.
+    let builtin = format!("default-{}", appearance(dark));
+    let chain = catalog
+        .chain(key, dark)
+        .unwrap_or_else(|_| catalog.chain(&builtin, dark).expect("built-in theme"));
+    let leaf = chain.last().map_or(key, |(id, _)| *id);
+    apply_chain(&mut layer, &chain, leaf, &mut palettes);
+    layer.finalize(&Input::default(), dark);
+    let colors: Colors = PREVIEW_IDS
+        .iter()
+        .filter_map(|id| Some(((*id).to_string(), layer.colors.get(*id)?.clone())))
+        .collect();
+    json!(colors)
+}
+
 pub(crate) fn override_document(input: &Input) -> std::result::Result<Value, Diagnostic> {
     if let Some(reason) = input.read_errors.get("overrides.json") {
         return Err(Diagnostic::error(
@@ -261,20 +329,7 @@ pub(crate) fn slot(input: &Input, catalog: &Catalog, id: &str, dark: bool) -> Va
     };
     let (key, selected) = *chain.last().expect("selected document");
     let mut palettes = Vec::new();
-    for (base, doc) in &chain {
-        let origin = if *base == key { "theme" } else { "inherited" };
-        extend_palette(&mut layer.named, &doc.palette, &mut layer.warnings);
-        for (name, value) in &doc.colors {
-            layer.set(name, value, origin, format!("colors.{name}"), None);
-        }
-        for (name, value) in &doc.syntax {
-            let path = format!("syntax.{name}");
-            layer.set(&path, value, origin, path.clone(), None);
-        }
-        if !doc.lexical.is_empty() || !doc.semantic.is_empty() {
-            palettes.push((*doc, layer.named.clone()));
-        }
-    }
+    apply_chain(&mut layer, &chain, key, &mut palettes);
     layer.overrides(&overrides, &catalog.scopes(key));
     for (name, value) in &input.syntax_overrides {
         let path = format!("syntax.{name}");
@@ -336,7 +391,8 @@ pub(crate) fn slot(input: &Input, catalog: &Catalog, id: &str, dark: bool) -> Va
 pub(crate) fn resolve(input: &Input) -> Value {
     let catalog = Catalog::build(input);
     let choices:Vec<_>=catalog.docs.iter().map(|(key,doc)|json!({
-        "id":key,"name":doc.name,"dark":doc.dark(),"highContrast":key.starts_with("contrast-")
+        "id":key,"name":doc.name,"dark":doc.dark(),"highContrast":key.starts_with("contrast-"),
+        "preview":preview(&catalog,key,doc)
     })).collect();
     let (syntax_ids, color_ids): (Vec<_>, Vec<_>) = catalog
         .entries

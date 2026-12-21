@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// The preview colors a settings picker card expects from `theme.resolve`.
+const PREVIEW: [&str; 17] = [
+    "ui.background",
+    "ui.panel",
+    "ui.editor",
+    "ui.text",
+    "ui.subtle",
+    "ui.primary",
+    "ui.primaryForeground",
+    "ui.line",
+    "ui.selection",
+    "ui.accent",
+    "syntax.keyword",
+    "syntax.string",
+    "syntax.comment",
+    "syntax.number",
+    "syntax.functionDeclaration",
+    "syntax.type",
+    "syntax.boolean",
+];
+
 fn resolve(payload: Value) -> Value {
     execute(RESOLVE, payload).unwrap()
 }
@@ -484,6 +505,85 @@ fn updates_cannot_overflow_a_descendants_inheritance_chain() {
         Some(&source),
     );
     assert_rejected_write(&update, "theme_in_use");
+}
+
+#[test]
+fn choices_include_the_alma_themes_with_resolved_preview_colors() {
+    let out = resolve(json!({}));
+    let choices = out["choices"].as_array().unwrap();
+    let find = |id: &str| {
+        choices
+            .iter()
+            .find(|choice| choice["id"] == id)
+            .unwrap_or_else(|| panic!("missing choice {id}"))
+    };
+    for (id, name, dark, high) in [
+        ("default-light", "Lithe Light", false, false),
+        ("default-dark", "Lithe Dark", true, false),
+        ("contrast-light", "High Contrast Light", false, true),
+        ("contrast-dark", "High Contrast Dark", true, true),
+        ("mist", "Mist", false, false),
+        ("midnight", "Midnight", true, false),
+        ("alma-light", "Alma Dawn", false, false),
+        ("motty-dark", "Motty Dark", true, false),
+    ] {
+        let choice = find(id);
+        assert_eq!(choice["name"], name, "{id}");
+        assert_eq!(choice["dark"], dark, "{id}");
+        assert_eq!(choice["highContrast"], high, "{id}");
+    }
+    for (id, background) in [("alma-light", "#FFFFFF"), ("motty-dark", "#282C34")] {
+        let preview = &find(id)["preview"];
+        assert_eq!(preview["ui.background"], background, "{id}");
+        for &key in PREVIEW.iter() {
+            let color = preview[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id} {key}"));
+            assert_eq!(normalize(color).as_deref(), Some(color), "{id} {key}");
+        }
+    }
+}
+
+#[test]
+fn every_choice_including_custom_and_plugin_themes_carries_a_preview() {
+    let plugin = json!({"pluginID":"dev.lithe.test.sample","contributes":{
+        "themes":[{"version":1,"type":"dark","id":"night","name":"Night","colors":{"ui.primary":"#123"}}]}});
+    let out = resolve(json!({
+        "files":{
+            "dusk":r##"{"version":1,"id":"dusk","name":"Dusk","type":"dark","extends":"midnight",
+                "palette":{"iris":"#B6ACFF"},"colors":{"ui.primary":"@iris"}}"##,
+            "broken":r#"{"version":1,"id":"broken","name":"Broken","type":"light","extends":"custom:missing"}"#
+        },
+        "plugins":[plugin]}));
+    let choices = out["choices"].as_array().unwrap();
+    for choice in choices {
+        let preview = &choice["preview"];
+        for &key in PREVIEW.iter() {
+            let color = preview[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{} {key}", choice["id"]));
+            assert_eq!(
+                normalize(color).as_deref(),
+                Some(color),
+                "{} {key}",
+                choice["id"]
+            );
+        }
+    }
+    let find = |id: &str| {
+        choices
+            .iter()
+            .find(|choice| choice["id"] == id)
+            .unwrap_or_else(|| panic!("missing choice {id}"))
+    };
+    assert_eq!(find("custom:dusk")["preview"]["ui.primary"], "#B6ACFF");
+    assert_eq!(find("custom:dusk")["preview"]["ui.background"], "#101725");
+    assert_eq!(
+        find("plugin:dev.lithe.test.sample:night")["preview"]["ui.primary"],
+        "#112233"
+    );
+    // An unresolvable chain still gets a card from its built-in default.
+    assert_eq!(find("custom:broken")["preview"]["ui.background"], "#FFFFFF");
 }
 
 #[test]

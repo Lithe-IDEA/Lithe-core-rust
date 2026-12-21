@@ -230,6 +230,20 @@ impl Catalog {
                 Some("default-dark"),
                 json!({"ui.background":"#101725","ui.panel":"#161F31","ui.text":"#E5EBF8","ui.primary":"#A6B8FF","ui.primaryForeground":"#101725","syntax.keyword":"#F09ABA","syntax.string":"#99DDB0"}),
             ),
+            (
+                "alma-light",
+                "Alma Dawn",
+                "light",
+                Some("default-light"),
+                json!({"ui.background":"#FFFFFF","ui.editor":"#FFFFFF","ui.panel":"#F8FAFC","ui.chrome":"#EEF2F6","ui.popover":"#FFFFFF","ui.text":"#1A1A1A","ui.subtle":"#64748B","ui.line":"#E2E8F0","ui.border":"#E2E8F0","ui.input":"#CBD5E1","ui.hover":"#F1F5F9","ui.active":"#E8ECF1","ui.primary":"#7299A0","ui.primaryForeground":"#F8FAFC","ui.accent":"#7299A0","ui.success":"#3D9EA0","ui.warning":"#B07A2A","ui.deleted":"#C45C5C","editor.foreground":"#1A1A1A","editor.background":"#FFFFFF","terminal.background":"#FFFFFF","terminal.foreground":"#1A1A1A","syntax.keyword":"#2D5F6E","syntax.string":"#2F7F82","syntax.comment":"#64748B","syntax.number":"#B07A2A","syntax.functionDeclaration":"#4F7A83","syntax.type":"#A84747","syntax.boolean":"#C45C5C","syntax.property":"#2D5F6E","syntax.operator":"#64748B"}),
+            ),
+            (
+                "motty-dark",
+                "Motty Dark",
+                "dark",
+                Some("default-dark"),
+                json!({"ui.background":"#282C34","ui.editor":"#282C34","ui.panel":"#21252B","ui.chrome":"#21252B","ui.popover":"#21252B","ui.text":"#DCDFE4","ui.subtle":"#8B92A4","ui.line":"#3E4451","ui.border":"#3E4451","ui.input":"#4B5263","ui.hover":"#3B404C","ui.active":"#3E4451","ui.primary":"#61AFEF","ui.primaryForeground":"#0C111A","ui.accent":"#61AFEF","ui.success":"#98C379","ui.warning":"#E5C07B","ui.deleted":"#E06C75","editor.foreground":"#DCDFE4","editor.background":"#282C34","terminal.background":"#21252B","terminal.foreground":"#DCDFE4","syntax.keyword":"#C678DD","syntax.string":"#98C379","syntax.comment":"#8B92A4","syntax.number":"#E5C07B","syntax.functionDeclaration":"#61AFEF","syntax.type":"#E5C07B","syntax.boolean":"#E06C75","syntax.property":"#E06C75","syntax.operator":"#56B6C2"}),
+            ),
         ] {
             let doc: Document = decode(
                 json!({"version":1,"id":id,"name":name,"type":kind,"extends":base,"colors":colors}),
