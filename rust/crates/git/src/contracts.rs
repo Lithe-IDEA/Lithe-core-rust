@@ -93,6 +93,10 @@ pub struct GitStatusResponse {
     pub(crate) ahead: usize,
     pub(crate) behind: usize,
     pub(crate) changes: Vec<GitChange>,
+    /// Repository-relative ignored paths requested with `includeIgnored`; directories keep
+    /// Git's trailing `/`. Omitted when the request did not ask for ignored paths.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ignored_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
