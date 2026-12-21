@@ -25,8 +25,8 @@ and [color registry](../crates/theme/src/colors.json).
    `name`, `dark`, `valid`, `colors`, `origins`, `tokens`, `semantic`,
    per-owner `variables` and `diagnostics`. Each choice is `{id, name, dark,
    highContrast, preview}`: `preview` holds the resolved colors a settings
-   picker card renders for that document — `ui.background`, `ui.panel`,
-   `ui.editor`, `ui.text`, `ui.subtle`, `ui.primary`, `ui.primaryForeground`,
+   picker card renders for that document — `ui.background`, `ui.chrome`,
+   `ui.panel`, `ui.editor`, `ui.text`, `ui.subtle`, `ui.primary`, `ui.primaryForeground`,
    `ui.line`, `ui.selection`, `ui.accent`, `syntax.keyword`, `syntax.string`,
    `syntax.comment`, `syntax.number`, `syntax.functionDeclaration`,
    `syntax.type` and `syntax.boolean`. A preview resolves the document's own

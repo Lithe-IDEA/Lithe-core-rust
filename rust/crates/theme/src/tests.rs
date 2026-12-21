@@ -3,8 +3,9 @@
 use super::*;
 
 /// The preview colors a settings picker card expects from `theme.resolve`.
-const PREVIEW: [&str; 17] = [
+const PREVIEW: [&str; 18] = [
     "ui.background",
+    "ui.chrome",
     "ui.panel",
     "ui.editor",
     "ui.text",
@@ -554,6 +555,8 @@ fn choices_include_the_alma_themes_with_resolved_preview_colors() {
         assert_eq!(choice["dark"], dark, "{id}");
         assert_eq!(choice["highContrast"], high, "{id}");
     }
+    assert_eq!(find("default-light")["preview"]["ui.chrome"], "#E8EBEF");
+    assert_eq!(find("default-dark")["preview"]["ui.chrome"], "#28292C");
     for (id, background) in [("alma-light", "#FFFFFF"), ("motty-dark", "#282C34")] {
         let preview = &find(id)["preview"];
         assert_eq!(preview["ui.background"], background, "{id}");
