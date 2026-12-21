@@ -81,6 +81,7 @@ fn vscode(source: &str, doc: &mut Value, infer: bool) -> Result<()> {
                 "gitDecoration.addedResourceForeground" => "git.added",
                 "gitDecoration.deletedResourceForeground" => "git.fileDeleted",
                 "gitDecoration.untrackedResourceForeground" => "git.untracked",
+                "gitDecoration.ignoredResourceForeground" => "git.ignored",
                 "terminal.background" => "terminal.background",
                 "terminal.foreground" => "terminal.foreground",
                 "terminalCursor.foreground" => "terminal.cursor",

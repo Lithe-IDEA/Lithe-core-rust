@@ -337,6 +337,7 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
             include_index_only_changes: false,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })?;
         for change in snapshot
             .changes

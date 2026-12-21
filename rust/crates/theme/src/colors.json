@@ -31,6 +31,8 @@
   "git.added": {"light": "#067D17", "dark": "#73BD79", "description": "Git added"},
   "git.fileDeleted": {"light": "#6C707E", "dark": "#6F737A", "description": "Git file deleted"},
   "git.untracked": {"light": "#B23247", "dark": "#E88F89", "description": "Git untracked"},
+  "git.ignored": {"light": "#8C4F00", "dark": "#D69A6B", "description": "Git ignored"},
+  "git.conflicted": {"light": "#DE1B2E", "dark": "#DE6A66", "description": "Git conflicted"},
   "gutter.added": {"light": "#7FC784", "dark": "#549159", "description": "Change bar added"},
   "gutter.modified": {"light": "#88ADF7", "dark": "#375FAD", "description": "Change bar modified"},
   "gutter.deleted": {"light": "#767A8A", "dark": "#868A91", "description": "Change bar deleted"},

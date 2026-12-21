@@ -1229,3 +1229,72 @@ fn status_fixture_flags_every_unmerged_record_as_conflicted() {
         unmerged.len()
     );
 }
+
+/// Ignored files outside ignored directories and ignored directories themselves are reported
+/// separately when requested, leaving the ordinary change list untouched.
+#[test]
+fn status_reports_ignored_paths_only_when_requested() {
+    struct Repository(std::path::PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = Repository(std::env::temp_dir().join(format!(
+        "lithe-status-ignored-{}-{}",
+        std::process::id(),
+        super::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    std::fs::create_dir_all(&repository.0).unwrap();
+    let root = repository.0.to_string_lossy().into_owned();
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+    let run = |args: &[&str]| {
+        let out = super::command(super::GitCommandRequest {
+            root: root.clone(),
+            arguments: args.iter().map(|arg| (*arg).to_string()).collect(),
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "git {args:?} failed: {}", out.output);
+    };
+
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(repository.0.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+    std::fs::write(repository.0.join("keep.txt"), "keep\n").unwrap();
+    run(&["add", ".gitignore", "keep.txt"]);
+    run(&["commit", "-q", "-m", "initial"]);
+    std::fs::write(repository.0.join("single.log"), "ignored file\n").unwrap();
+    std::fs::create_dir_all(repository.0.join("build")).unwrap();
+    std::fs::write(repository.0.join("build/out.txt"), "ignored dir\n").unwrap();
+
+    let plain = crate::status(crate::GitStatusRequest {
+        root: root.clone(),
+        include_index_only_changes: true,
+        repository_roots: Vec::new(),
+        summarize_untracked_directories: true,
+        include_ignored: false,
+    })
+    .unwrap();
+    assert!(plain.ignored_paths.is_empty(), "{plain:?}");
+    assert!(plain.changes.iter().all(|change| change.status != "!!"));
+
+    let with_ignored = crate::status(crate::GitStatusRequest {
+        root,
+        include_index_only_changes: true,
+        repository_roots: Vec::new(),
+        summarize_untracked_directories: true,
+        include_ignored: true,
+    })
+    .unwrap();
+    assert_eq!(
+        with_ignored.ignored_paths,
+        vec!["build/".to_string(), "single.log".to_string()]
+    );
+    assert!(with_ignored
+        .changes
+        .iter()
+        .all(|change| change.status != "!!"));
+}

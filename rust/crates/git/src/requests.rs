@@ -44,6 +44,10 @@ pub struct GitStatusRequest {
     /// the file-level `--untracked-files=all` projection.
     #[serde(default)]
     pub summarize_untracked_directories: bool,
+    /// Also report ignored paths in `ignoredPaths` instead of mixing them into `changes`.
+    /// Omission keeps the existing status projection without an ignored scan.
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Deserialize)]

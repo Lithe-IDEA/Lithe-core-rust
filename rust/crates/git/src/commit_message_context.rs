@@ -118,6 +118,7 @@ fn index_state(root: &str) -> Result<[u8; 32], CoreError> {
         include_index_only_changes: true,
         repository_roots: Vec::new(),
         summarize_untracked_directories: false,
+        include_ignored: false,
     })?;
     // Hash semantic entries and flags, not raw index stat fields: Git may
     // refresh those fields during a harmless status scan without changing any

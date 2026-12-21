@@ -612,6 +612,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(first.changes.is_empty(), "{first:?}");
@@ -630,6 +631,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(second.changes.is_empty(), "{second:?}");
@@ -665,6 +667,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(locked_status.changes.is_empty(), "{locked_status:?}");
@@ -691,6 +694,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(unlocked_status.changes.is_empty(), "{unlocked_status:?}");
@@ -716,6 +720,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(during_write.changes.is_empty(), "{during_write:?}");
@@ -731,6 +736,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(after_write.changes.is_empty(), "{after_write:?}");
@@ -766,6 +772,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(status.changes.is_empty(), "{status:?}");
@@ -791,6 +798,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert_eq!(status.changes.len(), 1, "{status:?}");
@@ -826,6 +834,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(paused.changes.is_empty(), "{paused:?}");
@@ -840,6 +849,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(refreshed.changes.is_empty(), "{refreshed:?}");
@@ -885,6 +895,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(status.changes.is_empty(), "{status:?}");
