@@ -211,6 +211,24 @@ pub(crate) fn edit(payload: Value) -> Result<Value> {
                         return Ok(reject(Diagnostic::error(code, "$")));
                     }
                 }
+                "create" => {
+                    // Start from the colors the slot shows now so the new file is a complete,
+                    // immediately editable document instead of an empty shell.
+                    let selected = input.config.selection(&catalog, dark);
+                    let resolved = resolve::slot(&input, &catalog, &selected, dark);
+                    if resolved["valid"] == true {
+                        let mut colors = serde_json::Map::new();
+                        let mut syntax = serde_json::Map::new();
+                        for (key, value) in resolved["colors"].as_object().expect("color map") {
+                            match key.strip_prefix("syntax.") {
+                                Some(role) => syntax.insert(role.to_owned(), value.clone()),
+                                None => colors.insert(key.clone(), value.clone()),
+                            };
+                        }
+                        doc["colors"] = json!(colors);
+                        doc["syntax"] = json!(syntax);
+                    }
+                }
                 _ => {}
             }
             return Ok(check_document(

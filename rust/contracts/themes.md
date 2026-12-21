@@ -118,7 +118,9 @@ directory entries. Non-theme files also consume the directory entry budget.
   portable document to stdout. It resolves palette references at each layer
   and preserves effective semantic styles when a child rule is ignored.
 * create, generate, import and update produce a single user document.
-  Import accepts standalone VS Code JSON/JSONC, IntelliJ .icls and XML
+  Create seeds every color and syntax role with the slot's resolved colors,
+  so the written file is immediately usable and editable. Import accepts
+  standalone VS Code JSON/JSONC, IntelliJ .icls and XML
   .tmTheme palettes. Unsupported foreign roles do not create new IDs.
   Includes, external token files and entity definitions are rejected.
   Updates return `theme_in_use` if they would invalidate a working selection
