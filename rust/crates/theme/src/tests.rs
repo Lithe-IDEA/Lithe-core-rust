@@ -190,6 +190,28 @@ fn plugin_ownership_high_contrast_and_custom_slots_are_independent() {
 }
 
 #[test]
+fn create_seeds_a_complete_theme_document_from_the_slot() {
+    let input = json!({"config":{"darkTheme":"midnight"}});
+    let created = command(&["create", "ocean", "--dark"], input.clone(), None);
+    assert_eq!(created["ok"], true);
+    let document: Value = serde_json::from_str(created["content"].as_str().unwrap()).unwrap();
+    assert_eq!(document["id"], "ocean");
+    assert_eq!(document["type"], "dark");
+    assert_eq!(document["name"], "ocean");
+    let resolved = resolve(input);
+    assert_eq!(
+        document["colors"]["ui.background"],
+        resolved["dark"]["colors"]["ui.background"]
+    );
+    assert_eq!(
+        document["syntax"]["keyword"],
+        resolved["dark"]["colors"]["syntax.keyword"]
+    );
+    assert!(document["colors"].as_object().unwrap().len() > 100);
+    assert!(document["syntax"].as_object().unwrap().len() >= 20);
+}
+
+#[test]
 fn edit_plans_never_mutate_unrelated_slots_or_overwrite_an_existing_file() {
     let created = command(&["generate", "ocean", "#08F", "--dark"], json!({}), None);
     assert_eq!(created["ok"], true);
