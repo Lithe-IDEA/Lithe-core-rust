@@ -155,6 +155,12 @@ pub(super) fn dispatch(
         GitCommand::ClassifyMetadataChanges => {
             plugin_response(id, payload, git::metadata_classification_command)
         }
+        GitCommand::ClassifyMetadataEffects => {
+            plugin_response(id, payload, git::metadata_effects_command)
+        }
+        GitCommand::ClassifyWorkspacePaths => {
+            plugin_response(id, payload, git::workspace_paths_command)
+        }
         GitCommand::WatchContext => {
             match serde_json::from_value::<GitWatchContextRequest>(payload)
                 .map_err(|error| {

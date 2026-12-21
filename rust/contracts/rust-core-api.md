@@ -906,6 +906,8 @@ or removing a command fails until the table changes in the same commit.
 | `git.workspaceCommitPrepare` | Build a reviewed multi-repository plan |
 | `git.workspaceCommitStep` | Execute one guarded workspace commit/push |
 | `git.classifyMetadataChanges` | Classify a bounded page of coalesced watcher paths without filesystem access |
+| `git.classifyMetadataEffects` | Classify what observed Git metadata paths can change, without filesystem access |
+| `git.classifyWorkspacePaths` | Classify what watched workspace paths can change, without filesystem access |
 | `git.watchContext` | Resolve the repository and absolute Git metadata roots needed by native file watchers |
 | `git.worktrees` | Return deterministic registered-worktree metadata with each worktree's state and allowed writes; `countChanges` also counts each checkout's local changes |
 | `git.pullRequestContext` | Resolve worktree-aware PR branch defaults, publication state, and uncommitted-change state |
@@ -2730,6 +2732,45 @@ ownership of native loss flags, watch lifetimes, and workspace visibility; on
 classification failure they must conservatively rescan. Native Rust callers can
 use the same typed classifier without JSON. The shared fixture is
 `rust/fixtures/git/metadata-classification-v1.json`.
+
+`git.classifyMetadataEffects` accepts `{context, paths, platform}` and returns
+`{paths}`, one `{affectsRepositories, affectsIgnoreRules, matches}` per
+requested path in the same order. The context carries `gitDirectory` and the
+optional `gitCommonDirectory`, the administrative directories a checkout's
+metadata watches observe; `platform` is `posix` or `windows`, the path syntax
+and case sensitivity of the workspace that was observed rather than of the host
+that observes it. `affectsIgnoreRules` is `true` when the path lies below either
+administrative directory and its first entry is `HEAD`, `config`,
+`config.worktree` or `info` (with nothing below it, or `info/exclude`);
+`affectsRepositories` is also `true` for a first entry of `worktrees` or
+`modules`. Plain index writes, refs, objects and commit logs are `false` for
+both. `matches` names the entries a metadata watch observes directly, in
+`gitDirectory`, `gitCommonDirectory` order: `direct` for one such entry that
+changes ignore evaluation, `infoExclude` for `info/exclude`, and no entry for
+every other path. A request carries at most 1024 non-empty paths of at most
+131,068 bytes; more, an empty path, an empty `gitDirectory`, an unknown platform
+or an unknown field return `invalid_request`. Core performs no IO, and a host
+that fails to classify must conservatively rescan. Native Rust callers can use
+the same typed classifier without JSON. The shared fixture is
+`rust/fixtures/git/watch-path-classification-v1.json`.
+
+`git.classifyWorkspacePaths` accepts `{paths, repositories?, platform}` and
+returns `{paths}`, one `{path, effect}` per requested path in the same order.
+`path` is the workspace-relative `/`-separated text once `.` and `..` segments
+are resolved, and `effect` is the first rule that matches: `root` for the
+workspace root itself, `ignoreRule` for a `.gitignore` file, `gitStructural`
+for a `.git` entry with nothing below it or one whose first child is `HEAD`,
+`config`, `config.worktree`, `worktrees`, `modules` or `info` (with nothing
+below it, or `info/exclude`), `gitChurn` for every other entry below `.git`,
+`repository` for a discovered repository identifier or a folder that contains
+one, and `other` for everything else. `repositories` lists the identifiers Core
+discovered in the workspace; an
+empty, `.` or `..`-prefixed identifier is ignored. `platform` is `posix` or
+`windows` and decides both the separators and the case sensitivity. A request
+carries at most 1024 paths and 1024 repository identifiers of at most 131,068
+bytes each; more, an unknown platform or an unknown field return
+`invalid_request`. Core performs no IO. The shared fixture is
+`rust/fixtures/git/watch-path-classification-v1.json`.
 
 `git.parseCheckoutMetadata` and `git.parseGitdirPointer` each accept `{text}`
 of at most 4096 UTF-8 bytes and return `{branch}` or `{path}`, respectively;
