@@ -1040,6 +1040,27 @@
       "required": ["library", "sha256"],
       "properties": {
         "maxPending": { "type": "integer", "minimum": 1, "maximum": 256, "default": 64 },
+        "dependencies": {
+          "description": "Package libraries the entry library imports, each pinned by digest. Omitting it keeps the previous behavior: the host loads the entry library alone. File names must be distinct from each other and the entry library must not be listed again.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/nativeDependency" }
+        },
+        "library": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*[A-Za-z0-9._-]+\\.(?:dylib|so|dll)(?![\\s\\S])"
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])" }
+      }
+    },
+    "nativeDependency": {
+      "description": "One package library a native view's entry library imports, pinned by digest. Hosts verify each digest before every load and resolve nothing else from the package.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["library", "sha256"],
+      "properties": {
         "library": {
           "type": "string",
           "maxLength": 256,

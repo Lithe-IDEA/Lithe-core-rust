@@ -6096,7 +6096,7 @@ Success returns `{ status: "ok", state }`. The state contains:
   find the page. `view` is `{ function }`; the host calls it and draws each
   result through `plugins.ui.applyResult`. Each entry of `pages` carries the
   region placed on that page in the same shape. Instead of `view`, a region
-  can carry `nativeView: { library, sha256, maxPending? }` unchanged. It is not a patch target.
+  can carry `nativeView: { library, sha256, maxPending?, dependencies? }` unchanged. It is not a patch target.
 - `editors`: `{ global, project }`, each an array in exactly `rows` order.
   Every entry contains `value`, `resetValue`, `source`, `editable`, `overridden`
   and `invalidStored`, plus `input`/`resetInput` native-control projections.
@@ -6293,7 +6293,7 @@ order, text?, web?, view?, nativeView?, icon? }` and `toolCommands[]` is `{ plug
 pluginID, id, title, order, placements, toolWindowID? }`; both are ordered by
 plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
 function and `icon` the declared icon. `nativeView` retains the manifest
-object `{ library, sha256, maxPending? }`; these four bodies are mutually exclusive. `agentPlugins[]` lists, ordered by plugin
+object `{ library, sha256, maxPending?, dependencies? }`; these four bodies are mutually exclusive. `agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
 `{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
 icons? }`: agent IDs in declaration order, session roots as written and listed
@@ -6460,7 +6460,11 @@ where `revision` names the GitHub repository and ref a host may look the newest 
 `installReview` accepts `{ manifest, expectedID?, expectedVersion?,
 approvedPrograms?, hostCapabilities? }` and returns `{ status: "ok", review: { id, version,
 permissions, programs, newPrograms } }`. Native bodies contribute distinct
-`{ kind: "nativeView", library, sha256 }` entries from windows, settings and terminal providers.
+`{ kind: "nativeView", library, sha256, dependencies? }` entries from windows,
+settings and terminal providers; a terminal provider never carries
+`dependencies`. `dependencies` is present only when the declaration lists
+package libraries the entry library imports, and each entry carries `library`
+and `sha256`, so a changed dependency is a new program to approve.
 `maxPending` is an optional integer (1–256) preserved in both projections.
 Omission stays omitted and means 64 at the host. V1 still permits only one
 request in flight. The limit is not part of the approval record.

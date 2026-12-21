@@ -103,6 +103,9 @@ fn fixture(name: &str) -> Value {
         "native-terminal.plugin.json" => contract_file!("fixtures/ui/native-terminal.plugin.json"),
         "native-panel.plugin.json" => contract_file!("fixtures/ui/native-panel.plugin.json"),
         "native-settings.plugin.json" => contract_file!("fixtures/ui/native-settings.plugin.json"),
+        "native-dependencies.plugin.json" => {
+            contract_file!("fixtures/ui/native-dependencies.plugin.json")
+        }
         "node-runtime.plugin.json" => NODE_RUNTIME_FIXTURE,
         "language-server-untrusted.plugin.json" => UNTRUSTED_SERVER_FIXTURE,
         "build-toolchains.plugin.json" => BUILD_TOOLCHAINS_FIXTURE,
@@ -1102,6 +1105,160 @@ fn native_views_reject_nonportable_libraries_malformed_pins_and_mixed_bodies() {
         validate(missing_event)["error"]["code"],
         "plugin.activation.invalid"
     );
+}
+
+/// Declared dependencies are part of what a native load runs: projections keep
+/// them, install review pins them, and a changed dependency needs a new
+/// approval. A view without them stays exactly as before.
+#[test]
+fn native_view_dependencies_stay_pinned_in_projections_and_install_review() {
+    use lithe_plugin_manifest::settings_state_command;
+    use lithe_plugin_marketplace::install_review_command;
+
+    let mut panel = fixture("native-dependencies.plugin.json");
+    assert_eq!(validate(panel.clone())["status"], "ok");
+    let native = panel["ui"]["toolWindows"][0]["nativeView"].clone();
+
+    // A settings region projects the declaration unchanged, dependencies
+    // included.
+    panel["requires"]["settings"] = json!(0);
+    panel["settingRegions"] = json!([{"id":"general", "nativeView":native}]);
+    let owner = json!({"pluginID":panel["id"], "version":panel["version"]});
+    let state = settings_state_command(json!({"manifest":panel, "owner":owner})).unwrap();
+    assert_eq!(
+        state["state"]["region"],
+        json!({"id":"general", "keywords":[], "nativeView":native})
+    );
+
+    let first = install_review_command(json!({"manifest": panel})).unwrap();
+    let programs = first["review"]["programs"].as_array().unwrap().clone();
+    assert_eq!(programs.len(), 1, "{programs:?}");
+    assert_eq!(programs[0]["kind"], "nativeView");
+    assert_eq!(programs[0]["library"], native["library"]);
+    assert_eq!(programs[0]["sha256"], native["sha256"]);
+    assert_eq!(programs[0]["dependencies"], native["dependencies"]);
+
+    let approved = json!(programs);
+    let review = |manifest: &Value| {
+        install_review_command(json!({"manifest":manifest, "approvedPrograms":approved})).unwrap()
+    };
+    assert_eq!(review(&panel)["review"]["newPrograms"], json!([]));
+
+    // A changed dependency digest is a new program; the entry pin alone does
+    // not cover it.
+    let mut changed = panel.clone();
+    changed["ui"]["toolWindows"][0]["nativeView"]["dependencies"][1]["sha256"] =
+        json!("3".repeat(64));
+    let new_programs = review(&changed)["review"]["newPrograms"].clone();
+    assert_eq!(new_programs.as_array().unwrap().len(), 1, "{new_programs}");
+    assert_eq!(
+        new_programs[0]["dependencies"],
+        changed["ui"]["toolWindows"][0]["nativeView"]["dependencies"]
+    );
+
+    // A view without dependencies is reviewed and projected as before.
+    let plain = fixture("native-panel.plugin.json");
+    let plain_review = install_review_command(json!({"manifest": plain})).unwrap();
+    let plain_program = &plain_review["review"]["programs"][0];
+    assert_eq!(
+        *plain_program,
+        json!({
+            "kind":"nativeView",
+            "library":plain["ui"]["toolWindows"][0]["nativeView"]["library"],
+            "sha256":plain["ui"]["toolWindows"][0]["nativeView"]["sha256"]
+        })
+    );
+}
+
+/// Dependency declarations are refused for the same portable paths and
+/// digests as the entry library, and for the shapes a staging host cannot
+/// resolve unambiguously.
+#[test]
+fn native_view_dependencies_reject_unusable_declarations() {
+    let panel = fixture("native-dependencies.plugin.json");
+    let field = "ui.toolWindows[0].nativeView";
+    for path in [
+        "",
+        ".dll",
+        "lib/.so",
+        "../x.so",
+        "lib/./x.dll",
+        "lib//x.dll",
+        "/x.so",
+        "C:/x.dll",
+        "lib\\x.dll",
+        "lib/NUL.dll",
+        "lib/x.so.1",
+        "https://example.org/x.so",
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"][0]["library"] = json!(path);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            format!("{field}.dependencies[0].library"),
+            "{path}"
+        );
+    }
+    for hash in [
+        "0".repeat(63),
+        "f".repeat(65),
+        "g".repeat(64),
+        "A".repeat(64),
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"][1]["sha256"] = json!(hash);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            format!("{field}.dependencies[1].sha256")
+        );
+    }
+    // The view's own library is not a dependency of itself.
+    let mut own = panel.clone();
+    own["ui"]["toolWindows"][0]["nativeView"]["dependencies"][0]["library"] =
+        json!("lib/panel.dll");
+    assert_eq!(
+        validate(own)["error"]["field"],
+        format!("{field}.dependencies[0].library")
+    );
+    // Two dependencies that a host stages beside the entry library must not
+    // name the same file, on any platform.
+    for duplicate in ["lib/helper.dll", "vendor/Helper.dll"] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"][1]["library"] =
+            json!(duplicate);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            format!("{field}.dependencies[1].library"),
+            "{duplicate}"
+        );
+    }
+    let mut many = panel.clone();
+    let libraries: Vec<Value> = (0..33)
+        .map(|index| {
+            json!({
+                "library": format!("lib/helper{index:02}.dll"),
+                "sha256": "1".repeat(64)
+            })
+        })
+        .collect();
+    many["ui"]["toolWindows"][0]["nativeView"]["dependencies"] = json!(libraries);
+    assert_eq!(
+        validate(many)["error"]["field"],
+        format!("{field}.dependencies")
+    );
+    for dependencies in [json!(null), json!([]), json!({"library":"lib/helper.dll"})] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"] = dependencies.clone();
+        assert_eq!(
+            validate(invalid)["error"]["code"],
+            "plugin.manifest.invalid",
+            "{dependencies}"
+        );
+    }
+    let mut tuple = panel;
+    tuple["ui"]["toolWindows"][0]["nativeView"]["dependencies"][0] =
+        json!(["lib/helper.dll", "1".repeat(64)]);
+    assert_eq!(validate(tuple)["error"]["code"], "plugin.manifest.invalid");
 }
 
 /// A plugin backend is a reviewed server process of the plugin itself. It is

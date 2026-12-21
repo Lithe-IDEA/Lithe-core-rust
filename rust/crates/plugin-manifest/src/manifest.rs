@@ -521,13 +521,19 @@ impl DeclarativePluginManifest {
         for agent in &self.agents {
             programs.extend(lithe_plugin_agents::programs(agent));
         }
-        // Install review records the pin, not permission to load a library.
+        // Install review records the pins, not permission to load a library.
+        // Declared dependencies are part of what the load runs, so a changed
+        // dependency is a new program to approve.
         for native in self.native_views() {
-            programs.push(json!({
+            let mut program = json!({
                 "kind": "nativeView",
                 "library": native.library,
                 "sha256": native.sha256,
-            }));
+            });
+            if !native.dependencies.is_empty() {
+                program["dependencies"] = json!(native.dependencies);
+            }
+            programs.push(program);
         }
         // Order by kind, then language or tool, then the full serialized
         // value as a total tie-breaker; duplicates (two servers needing the

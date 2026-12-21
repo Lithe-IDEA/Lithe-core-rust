@@ -41,4 +41,4 @@ pub use template::{parse_template_with, regex_literal, TemplatePart};
 pub use version::{
     validate_minimum_version, version_components, PluginVersion, PluginVersionRequirement,
 };
-pub use view::{NativeView, ViewDeclaration};
+pub use view::{NativeDependency, NativeView, ViewDeclaration, MAX_NATIVE_DEPENDENCIES};
