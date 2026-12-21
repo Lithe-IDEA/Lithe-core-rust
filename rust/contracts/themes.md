@@ -51,7 +51,9 @@ and [color registry](../crates/theme/src/colors.json).
 ## Theme files and overrides
 
 A selector is `default`, a built-in (default-light, default-dark, mist, midnight,
-alma-light, motty-dark, contrast-light, contrast-dark), `custom:<id>` or
+alma-light, motty-dark, contrast-light, contrast-dark, solarized-light,
+solarized-dark, gruvbox-light, gruvbox-dark, catppuccin-latte, catppuccin-mocha,
+rose-pine-dawn, dracula, tokyo-night, github-light), `custom:<id>` or
 `plugin:<pluginID>:<id>`.
 An empty selection chooses the default matching the contrast and appearance.
 The file `themes/dusk.json` could contain the following.

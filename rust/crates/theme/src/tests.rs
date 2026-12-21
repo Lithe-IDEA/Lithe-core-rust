@@ -549,6 +549,16 @@ fn choices_include_the_alma_themes_with_resolved_preview_colors() {
         ("midnight", "Midnight", true, false),
         ("alma-light", "Alma Dawn", false, false),
         ("motty-dark", "Motty Dark", true, false),
+        ("solarized-light", "Solarized Light", false, false),
+        ("solarized-dark", "Solarized Dark", true, false),
+        ("gruvbox-light", "Gruvbox Light", false, false),
+        ("gruvbox-dark", "Gruvbox Dark", true, false),
+        ("catppuccin-latte", "Catppuccin Latte", false, false),
+        ("catppuccin-mocha", "Catppuccin Mocha", true, false),
+        ("rose-pine-dawn", "Rosé Pine Dawn", false, false),
+        ("dracula", "Dracula", true, false),
+        ("tokyo-night", "Tokyo Night", true, false),
+        ("github-light", "GitHub Light", false, false),
     ] {
         let choice = find(id);
         assert_eq!(choice["name"], name, "{id}");
@@ -557,7 +567,21 @@ fn choices_include_the_alma_themes_with_resolved_preview_colors() {
     }
     assert_eq!(find("default-light")["preview"]["ui.chrome"], "#E8EBEF");
     assert_eq!(find("default-dark")["preview"]["ui.chrome"], "#28292C");
-    for (id, background) in [("alma-light", "#FFFFFF"), ("motty-dark", "#282C34")] {
+    assert_eq!(find("dracula")["preview"]["ui.chrome"], "#21222C");
+    for (id, background) in [
+        ("alma-light", "#FFFFFF"),
+        ("motty-dark", "#282C34"),
+        ("solarized-light", "#FDF6E3"),
+        ("solarized-dark", "#002B36"),
+        ("gruvbox-light", "#FBF1C7"),
+        ("gruvbox-dark", "#282828"),
+        ("catppuccin-latte", "#EFF1F5"),
+        ("catppuccin-mocha", "#1E1E2E"),
+        ("rose-pine-dawn", "#FAF4ED"),
+        ("dracula", "#282A36"),
+        ("tokyo-night", "#1A1B26"),
+        ("github-light", "#FFFFFF"),
+    ] {
         let preview = &find(id)["preview"];
         assert_eq!(preview["ui.background"], background, "{id}");
         for &key in PREVIEW.iter() {
