@@ -230,8 +230,9 @@ fn apply_chain<'a>(
 }
 
 /// The fixed set of colors a settings picker card renders.
-const PREVIEW_IDS: [&str; 17] = [
+const PREVIEW_IDS: [&str; 18] = [
     "ui.background",
+    "ui.chrome",
     "ui.panel",
     "ui.editor",
     "ui.text",
