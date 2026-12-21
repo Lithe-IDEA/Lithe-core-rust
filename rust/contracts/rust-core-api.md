@@ -908,6 +908,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.stopServer` | Gracefully shut down a session, with a bounded force-stop fallback |
 | `lsp.updateWorkspaceConfiguration` | Replace the plugin configuration a running plugin-owned session answers `workspace/configuration` with, and announce it |
 | `lsp.documentUri` | Convert a native absolute path into a canonical file URI |
+| `lsp.documentPath` | Resolve `file:` URIs into the native paths a platform host opens |
 | `lsp.syncDocument` | Open a document or apply a full-text or incremental `didChange` with monotonic versions |
 | `lsp.saveDocument` | Report a confirmed disk save with its exact saved text, honoring server save options |
 | `lsp.workspaceFilesChanged` | Publish normalized created, changed, or deleted workspace files to one session |
@@ -4122,6 +4123,24 @@ NUL and fit within 131,068 UTF-8 bytes. Windows extended drive and UNC prefixes
 are accepted. Core resolves lexical dot segments, preserves a trailing directory
 separator, and percent-encodes reserved characters and UTF-8. Invalid paths
 return `invalid_request`. See `rust/fixtures/lsp/document-uri-v1.json`.
+
+`lsp.documentPath` accepts `{ uris, platform }` and returns `{ paths }`.
+`platform` is `posix` or `windows`, the path syntax of the host that opens the
+answers; unlike `lsp.documentUri` it takes no `auto`, because a URI does not
+say which machine will open it. `paths` has one entry per URI, in the same
+order: the native absolute path, or `null` when the URI names no local file
+there. A request carries at most 1024 URIs; more, an unknown platform or an
+unknown field return `invalid_request`. Only a `file:` URI with an empty or
+`localhost` authority, no userinfo and no port resolves. Percent escapes are
+decoded before the path is read, so `file:///D%3A/x` is `D:\x` on Windows; a
+malformed escape, bytes that are not UTF-8 and a NUL in the decoded path resolve
+to `null`. A `?query` or `#fragment` is not part of a path and is ignored.
+POSIX answers keep `/` and refuse every other authority. Windows answers write
+`\` for `/`: a drive path keeps its letter and loses the leading slash of
+`file:///D:/…`, and a remote authority must name a UNC share whose host
+carries no `:`, `/` or `\` and whose share is neither empty, `.`, `..` nor a
+drive. This is lexical: it reads no file and grants no access to one.
+See `rust/fixtures/lsp/document-path-v1.json`.
 
 The `rootUri` of `lsp.startServer` and the `uri` fields of `lsp.syncDocument`,
 `lsp.saveDocument`, `lsp.closeDocument`, `lsp.request`, and each

@@ -12,6 +12,7 @@ mod core_request_traces;
 mod declarative_plugins;
 mod diagnostics_dispatch;
 mod directory_actions;
+mod document_path;
 mod document_uri;
 mod editor_dispatch;
 mod execution_commands;

@@ -1073,6 +1073,8 @@ pub enum LspCommand {
     UpdateWorkspaceConfiguration,
     /// Converts an absolute path to a file URI (`lsp.documentUri`).
     DocumentUri,
+    /// Resolves `file:` URIs into one platform's native paths (`lsp.documentPath`).
+    DocumentPath,
     /// Opens or updates a synchronized document (`lsp.syncDocument`).
     SyncDocument,
     /// Reports a successful native document save (`lsp.saveDocument`).
@@ -2109,6 +2111,7 @@ impl CoreCommand {
                 Some(Self::Lsp(LspCommand::UpdateWorkspaceConfiguration))
             }
             "lsp.documentUri" => Some(Self::Lsp(LspCommand::DocumentUri)),
+            "lsp.documentPath" => Some(Self::Lsp(LspCommand::DocumentPath)),
             "lsp.syncDocument" => Some(Self::Lsp(LspCommand::SyncDocument)),
             "lsp.saveDocument" => Some(Self::Lsp(LspCommand::SaveDocument)),
             "lsp.workspaceFilesChanged" => Some(Self::Lsp(LspCommand::WorkspaceFilesChanged)),
