@@ -91,5 +91,10 @@ pub(super) fn dispatch(
         ToolchainsCommand::SettingsView => {
             plugin_response(id, payload, crate::toolchain::settings_view_command)
         }
+        ToolchainsCommand::ExecutableLayoutHome => plugin_response(
+            id,
+            payload,
+            crate::toolchain::executable_layout_home_command,
+        ),
     }
 }

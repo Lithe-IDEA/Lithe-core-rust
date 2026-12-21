@@ -690,6 +690,7 @@ or removing a command fails until the table changes in the same commit.
 | `toolchains.candidates` | List one tool's root project-file candidates, login-shell homes (declared `environment` variables and, from the optional `commandHomes`, declared commands found on the PATH) and host-scanned installations with checked executables, versions or skip reasons, and the automatic-layer choice; never starts a probe. A shell home that checks out is also an `installations` entry with provider `host:shell`, once per canonical home, so a picker can offer every home the resolver may run; `selected` remains the automatic layer's own choice |
 | `toolchains.instantiateLaunch` | Expand an enabled tool definition's `launch` template for a selected executable, entry, runtime arguments and arguments; a part the template cannot carry is `plugin.toolchain.launchMismatch`; performs no I/O |
 | `toolchains.settingsView` | Project the settings list of every enabled tool from host-held facts: classify each resolver reason as `error`, `warning` or `ok`, filter by text and by problems, pins or pending edits, group by definition category (plugin-only runtimes last), plugin or nothing, apply default and user folding, and return rows, the first issues and counts; performs no resolution or I/O |
+| `toolchains.executableLayoutHome` | Name the installation root a native executable path belongs to under a tool definition's declared executable layouts, with the path syntax and case rules of the platform the host observed; reads no file |
 | `run.decodeStart` | Validate a plugin backend's `lithe/host/run/start` params against its manifest and the workspace, and return the normalized start with temporary-file paths substituted |
 | `debug.decodeBackendConfiguration` | Validate a plugin backend's `lithe/host/debug/start` params against its manifest and return the qualified adapter, request, label and configuration |
 | `outputLinks.match` | Find the links plugin `outputLinkMatchers` declare in Run or Test console lines, as UTF-16 ranges with candidate paths or a backend function to resolve them, and the web addresses the lines print, as `url` links the host opens in the browser |
@@ -6399,6 +6400,25 @@ earlier source already covers a position. The ordered result is
 entry?, runtimeArguments, arguments }` and returns `{ status: "ok", launch:
 { executable, arguments, versionArguments } }`. See
 [Launching a tool definition](../../shared/plugins/contract/v1/toolchains/README.md#launching-a-tool-definition).
+
+`toolchains.executableLayoutHome` accepts `{ executable, layouts, platform,
+caseSensitive }` and returns `{ home }`. `layouts` are a tool definition's
+declared executable positions, `{ path, platforms? }`, where `path` is a
+bounded `/`-separated relative path without traversal and an empty or absent
+`platforms` means every platform. `platform` is `macos`, `linux` or `windows`
+and decides the separators and the drive and share roots of `executable`;
+`caseSensitive` decides whether the layout text and the executable's own text
+compare exactly. The answer is the first layout of that platform whose
+`/<path>` ends the normalized executable, as `/`-separated text that keeps the
+executable's own case, so a host can observe and store it; a drive that is the
+whole home keeps its root separator. `home` is `null` when no declared layout
+places the executable inside an installation, when the executable is not an
+absolute path Core can normalize, or when a layout's path is not a bounded
+relative path. A request carries at most 8 layouts, an executable of at most
+4096 bytes and a layout path of at most 256 bytes; more, an unknown platform,
+an unknown field or a wrong type return `invalid_request`. Core performs no
+IO. The shared fixture is
+`rust/fixtures/toolchains/executable-layout-home-v1.json`.
 
 `run.decodeStart` accepts `{ manifest, workspaceRoot, temporaryDirectory?,
 params }`, where `params` are those of `lithe/host/run/start` as the backend sent

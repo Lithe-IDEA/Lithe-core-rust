@@ -755,6 +755,8 @@ pub enum ToolchainsCommand {
     InstantiateLaunch,
     /// Projects the settings list of every enabled tool: status, filter, groups and counts.
     SettingsView,
+    /// Names the installation root a native executable path belongs to.
+    ExecutableLayoutHome,
 }
 
 #[derive(Debug, Clone)]
@@ -1802,6 +1804,9 @@ impl CoreCommand {
                 Some(Self::Toolchains(ToolchainsCommand::InstantiateLaunch))
             }
             "toolchains.settingsView" => Some(Self::Toolchains(ToolchainsCommand::SettingsView)),
+            "toolchains.executableLayoutHome" => {
+                Some(Self::Toolchains(ToolchainsCommand::ExecutableLayoutHome))
+            }
             "run.decodeStart" => Some(Self::RunDecodeStart),
             "debug.decodeBackendConfiguration" => {
                 Some(Self::Debug(DebugCommand::DecodeBackendConfiguration))
