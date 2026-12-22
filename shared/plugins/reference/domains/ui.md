@@ -8,15 +8,17 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 清单字段 | `ui.toolWindows`、`ui.commands`（可选 `icon`） |
+| 清单字段 | `ui.terminalProviders`、`ui.toolWindows`、`ui.commands`（可选 `icon`） |
 | 能力版本 | `ui` 0；插件视图的结果形状见 [`plugin-ui.schema.json`](../../contract/v1/plugin-ui.schema.json)，不另带版本号。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | 协议 | 网页通过 `functions.*` 调用[插件后端](backend.md)；插件视图由宿主经 `lithe/function/invoke` 按事件调用视图函数，每个结果交给 Core 命令 `plugins.ui.applyResult` 校验；没有窗口的命令通过 `litheFunctions` 0 的 `lithe/host/commands/didRun` 通知后端 |
-| API 编号 | API-02、03、13、14、17，见 [API 总表](../api-catalog.md#现在能用的-api) |
-| 权限 | `ui.contribute`；网页加 `ui.web`；没有窗口的命令加 `backend.launch`；后端弹出消息用 `window.messages` |
-| 激活事件 | 每个窗口 `onView:<window-id>`，每个命令 `onCommand:<command-id>` |
+| API 编号 | API-02、03、13、14、17、24，见 [API 总表](../api-catalog.md#现在能用的-api) |
+| 权限 | `ui.contribute`；终端提供者加 `terminal.provide`；网页加 `ui.web`；没有窗口的命令加 `backend.launch`；后端弹出消息用 `window.messages` |
+| 激活事件 | 每个终端提供者 `onTerminalProvider:<id>`，每个窗口 `onView:<window-id>`，每个命令 `onCommand:<command-id>` |
 | Lithe 桌面端 | 声明 `ui` 0，呈现文本、网页和插件视图工具窗口，以及打开工具窗口的命令；插件视图用 Viva 原生绘制宿主控件、树和画布。不呈现不属于任何工具窗口的命令：这类包照常安装，但这些命令没有入口 |
 
 ### 规则
+
+- **[原生终端提供者](../../contract/v1/README.md#native-terminal-providers)**：`ui.terminalProviders[]` 另需 `nativeUI` 0、`terminal.provide` 和 `onTerminalProvider:<id>`。按完整组合选择，逐次授权；不授予 `terminal.create`。见[清单](../../contract/v1/fixtures/ui/native-terminal.plugin.json)。
 
 - **工具窗口**：1–64 个。每个窗口有稳定的 `id`、`title`、初始 `placement`（`left`、`bottom` 或 `right`）、整数 `order`（默认 0），以及且只能有一种内容：`text`（纯文本）、`web`（包内网页）、`view`（插件视图）或 `nativeView`（原生库视图）。
 - **[原生库视图](../../contract/v1/README.md#native-library-views)**：`nativeView: {library, sha256, maxPending?}` 也可放进设置区域。另需 `nativeUI` 0，后端可选。必须逐次明确同意，加载前排除链接并核验文件摘要；不能用安装批准代替。
@@ -66,15 +68,17 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 
 | Item | Value |
 | --- | --- |
-| Manifest fields | `ui.toolWindows`, `ui.commands` (optional `icon`) |
+| Manifest fields | `ui.terminalProviders`, `ui.toolWindows`, `ui.commands` (optional `icon`) |
 | Capability versions | `ui` 0; the shape of plugin view results is [`plugin-ui.schema.json`](../../contract/v1/plugin-ui.schema.json), which carries no version of its own. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | Protocols | Pages call the [plugin backend](backend.md) through `functions.*`; for a plugin view the host calls the view function through `lithe/function/invoke` once per event and passes each result to the Core command `plugins.ui.applyResult`; a command without a window notifies the backend with `lithe/host/commands/didRun` (`litheFunctions` 0) |
-| API IDs | API-02, 03, 13, 14, 17; see the [API catalog](../api-catalog.md#apis-usable-now) |
-| Permissions | `ui.contribute`; `ui.web` for web pages; `backend.launch` for a command without a window; `window.messages` for messages shown by the backend |
-| Activation events | `onView:<window-id>` per window, `onCommand:<command-id>` per command |
+| API IDs | API-02, 03, 13, 14, 17, 24; see the [API catalog](../api-catalog.md#apis-usable-now) |
+| Permissions | `ui.contribute`; `terminal.provide` for terminal providers; `ui.web` for web pages; `backend.launch` for a command without a window; `window.messages` for messages shown by the backend |
+| Activation events | `onTerminalProvider:<id>` per provider, `onView:<window-id>` per window, `onCommand:<command-id>` per command |
 | Lithe desktop | Declares `ui` 0 and presents text, web, and plugin view tool windows, and commands that open a tool window; plugin views draw their host controls, trees, and canvases natively with Viva. It does not present commands that belong to no tool window: such packages install, but those commands have no entry point |
 
 ### Rules
+
+- **[Native terminal providers](../../contract/v1/README.md#native-terminal-providers)**: `ui.terminalProviders[]` also requires `nativeUI` 0, `terminal.provide` and `onTerminalProvider:<id>`. Select whole variants, authorize each load; no `terminal.create` grant. See the [manifest](../../contract/v1/fixtures/ui/native-terminal.plugin.json).
 
 - **Tool windows**: 1–64. Each has a stable `id`, `title`, initial `placement` (`left`, `bottom`, or `right`), integer `order` (default 0), and exactly one kind of content: `text` (plain text), `web` (a packaged page), `view` (a plugin view), or `nativeView` (a native library).
 - **[Native library views](../../contract/v1/README.md#native-library-views)**: `nativeView: {library, sha256, maxPending?}` also works in settings regions. Requires `nativeUI` 0 in addition to `ui` 0. A backend is optional. Check consent, reject links and verify the file digest before every load, independently of install approval.

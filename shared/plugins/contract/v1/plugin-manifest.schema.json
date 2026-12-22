@@ -45,11 +45,26 @@
     {"if": {"required": ["languageServers"], "properties": {"languageServers": {"contains": {"required": ["launch"], "properties": {"launch": {"required": ["kind"], "properties": {"kind": {"const": "backend"}}}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
     {
       "if": {"anyOf": [
+        {"required":["ui"],"properties":{"ui":{"required":["terminalProviders"]}}},
         {"required":["ui"],"properties":{"ui":{"required":["toolWindows"],"properties":{"toolWindows":{"contains":{"required":["nativeView"]}}}}}},
         {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}
       ]},
       "then": {"required": ["permissions"], "properties": {"requires": {"required": ["ui", "nativeUI"]}, "permissions": {"contains": {"const": "ui.contribute"}}}},
       "else": {"properties": {"requires": {"not": {"required": ["nativeUI"]}}}}
+    },
+    {
+      "if": {"required":["ui"],"properties":{"ui":{"required":["terminalProviders"]}}},
+      "then": {
+        "required": ["activationEvents"],
+        "properties": {
+          "permissions": {"contains": {"const": "terminal.provide"}},
+          "activationEvents": {"contains": {"pattern": "^onTerminalProvider:"}}
+        }
+      },
+      "else": {"properties": {
+        "permissions": {"not": {"contains": {"const": "terminal.provide"}}},
+        "activationEvents": {"not": {"contains": {"pattern": "^onTerminalProvider:"}}}
+      }}
     },
     {"if": {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}, "then": {"properties": {"requires": {"required": ["settings"]}}}},
     {"if": {"required": ["settingRegions"], "properties": {"settingRegions": {"contains": {"required": ["view"]}}}}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["backend", "ui"]}, "permissions": {"contains": {"const": "ui.contribute"}}}}}
@@ -78,7 +93,7 @@
         "languageServers": { "description": "Required exactly when languageServers is non-empty. Covers languageServers[].workspaceConfiguration and the session fields requestMethods, commands, serializedCommands, forwardNotifications, state, and remote. Version 1 adds languageServers[].executesProjectCode.", "enum": [0, 1] },
         "languages": { "description": "Required exactly when languages is non-empty. Covers languages[].grammar, a TextMate grammar, and languages[].configuration.", "enum": [0] },
         "managedRuntimes": { "description": "Required exactly when managedRuntimes is present: approved pinned runtime archives, plugin-owned qualification and host-owned installation outside versioned packages. Version 1 adds optional artifact mirror URLs.", "enum": [0, 1] },
-        "nativeUI": { "description": "Required exactly when a tool window or settings region declares nativeView. Does not authorize loading code.", "enum": [0] },
+        "nativeUI": { "description": "Required exactly when a tool window, settings region or terminal provider declares nativeView. Does not authorize loading code.", "enum": [0] },
         "outputLinkMatchers": { "description": "Required exactly when outputLinkMatchers is non-empty.", "enum": [0] },
         "packageTrust": { "description": "Required exactly when vendor.bundledSignatureRequirement is present.", "enum": [0] },
         "projectGenerators": { "description": "Entries of the New Project window: fields, requirements, and steps, with tool fields that pick tool installations.", "enum": [0] },
@@ -133,6 +148,7 @@
           "browser.open",
           "window.messages",
           "terminal.create",
+          "terminal.provide",
           "tests.start",
           "run.start",
           "debug.start",
@@ -146,7 +162,7 @@
       "items": {
         "type": "string",
         "description": "onWorkspaceOpen names no ID and needs requires.backend; it starts the backend once a workspace is open. onAgent:<id> starts the backend for an agent that declares native, sessionSources or a configuration with read, and only for one.",
-        "pattern": "^((onLanguage|onRun|onTest|onView|onCommand|onBuildSystem|onVcsRoot|onDebug|onAgent):[a-z0-9.+_-]+|onWorkspaceOpen)$"
+        "pattern": "^((onLanguage|onRun|onTest|onView|onTerminalProvider|onCommand|onBuildSystem|onVcsRoot|onDebug|onAgent):[a-z0-9.+_-]+|onWorkspaceOpen)$"
       }
     },
     "toolDefinitions": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/toolchainToolDefinition" } },
@@ -261,8 +277,34 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
-      "description": "requires.ui: tool windows and commands. A command may be backend-only, without toolWindowID or tool windows.",
+      "description": "requires.ui: tool windows, terminal providers and commands. A command may be backend-only, without toolWindowID or tool windows.",
       "properties": {
+        "terminalProviders": {
+          "type": "array", "minItems": 1, "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "title", "nativeView", "variants"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z0-9.-]+$", "maxLength": 128},
+              "title": {"type": "string", "pattern": "\\S", "maxLength": 256},
+              "nativeView": {"$ref": "#/$defs/nativeView"},
+              "variants": {
+                "type": "array", "minItems": 1, "maxItems": 16,
+                "items": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["id", "session", "surface", "authority", "features"],
+                  "properties": {
+                    "id": {"$ref": "#/$defs/terminalToken"},
+                    "session": {"enum": ["stream", "managed"]},
+                    "surface": {"enum": ["canvas", "bitmap", "texture", "child"]},
+                    "authority": {"type": "array", "items": {"enum": ["local", "remote"]}, "uniqueItems": true, "minItems": 1, "maxItems": 2},
+                    "features": {"type": "array", "items": {"$ref": "#/$defs/terminalToken"}, "uniqueItems": true, "maxItems": 64}
+                  }
+                }
+              }
+            }
+          }
+        },
         "toolWindows": {
           "type": "array",
           "minItems": 0,
@@ -990,6 +1032,7 @@
       },
       "dependentRequired": {"paged": ["convert"]}
     },
+    "terminalToken": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
     "nativeView": {
       "description": "A pinned package library. Requires nativeUI 0 and ui 0. Hosts must check consent, package containment, absence of links and the digest before loading.",
       "type": "object",

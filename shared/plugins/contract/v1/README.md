@@ -181,7 +181,7 @@ The optional [theme contributions](#theme-contributions) field is also valid on 
 | `languageServers` | At most one language server per declared language. |
 | `executionProviders` | At most one run/test provider per declared language. |
 | `settings` | User-adjustable plugin options. |
-| `ui` | Host-rendered tool windows and commands. |
+| `ui` | Host-rendered tool windows, commands and [native terminal providers](#native-terminal-providers). |
 | `contributes` | Optional [theme and color contributions](#theme-contributions) with UI 0. |
 | `buildSystems` | Project-level build tools. |
 | `commandInstallers` | How the host installs a bare command a launch, agent CLI or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
@@ -610,7 +610,7 @@ is one `lithe/build/model`, `lithe/build/dependencies`, or
 installation of a [command installer](#command-installers) the user confirmed is
 one `commandInstaller/install` operation, from planning the chosen target until
 every provided command is in its directory. A consented native library load is
-one `nativeView/open` operation: file and digest validation (`resolve`), library
+one `nativeView/open` (for terminals, `terminalProvider/open`) operation: file and digest validation (`resolve`), library
 loading (`launch`) and ABI binding/open (`initialize`). A failure carries one `code`:
 
 | Code | Meaning |
@@ -1071,7 +1071,7 @@ belongs to one capability:
 | `languageServers` | [`languageServers[]`](#language-servers) apart from their launch fields, including [`workspaceConfiguration`](#workspace-configuration) and the [session fields](#plugin-owned-sessions) | — | Starts the server as [Process start](#process-start) says, delivers its workspace configuration, and serves its plugin-owned sessions. |
 | `executionProviders` | [`executionProviders[]`](#execution-providers) | — | Runs and discovers tests through the declared commands. |
 | `settings` | [`settings[]` and `settingActions[]`](#plugin-settings) with [placement, scope, effect and page buttons](#placement-scope-effect-and-page-buttons) | — | Shows the declared settings pages and applies their effects. |
-| `nativeUI` | [Native library views](#native-library-views) in tool windows or settings regions, in addition to `ui` | — | Checks package files, enforces per-load consent and supports the native ABI. |
+| `nativeUI` | [Native library views](#native-library-views) in tool windows, settings regions or terminal providers, in addition to `ui` | — | Checks package files, enforces per-load consent and supports the native ABI. |
 | `ui` | [`ui`](#host-owned-workbench-ui): text, [web](#web-content) and [plugin view](#plugin-views) tool windows, views in [settings regions](#settings-regions), commands, and [backend-only commands](#backend-only-commands) | — | Renders non-native-library windows and commands, serves the web bridge, and draws plugin views through `plugins.ui.applyResult`. |
 | `buildSystems` | [`buildSystems[]`](#build-systems) without `provider`: detection, options, project model, tasks, run entries, tests, diagnostics, dependencies, sync, and [declarative preparation](#declarative-project-preparation) | — | Detects projects, loads the model, and runs the declared commands. |
 | `buildProviders` | `buildSystems[].provider`, including own-process and shared language-server providers | `litheBuild` | Starts the provider and speaks `litheBuild` with workspace-owned sessions. |
@@ -1913,6 +1913,7 @@ Older hosts that do not advertise this capability reject
 | `workspace.metadata` | the backend uses the [workspace host service](#workspace-contexts-and-capability-discovery); refused without `backend` |
 | `editor.actions` | the backend registers independent editor actions; requires `backend` and `documents.read`, grants only `editor/registerActions`, not document edits or domain execution |
 | `editor.providers` | the backend supplies [editor language features](#editor-language-feature-providers) for matching files; requires `backend` and `documents.read`, grants only `editor/registerProviders`, not document edits |
+| `terminal.provide` | exactly when `ui.terminalProviders` is present; [native providers](#native-terminal-providers) only, no backend method |
 | `terminal.create` | the backend creates and manages its own [native terminals](#plugin-owned-native-terminals), including bounded display history for reopen; requires `backend` |
 | `run.start` | the backend starts and stops host-owned [Run sessions](#run-and-debug-sessions); grants `lithe/host/run/start`, `lithe/host/run/stop` and the `lithe/host/run/didExit` notification; requires `backend` |
 | `debug.start` | the backend starts a [debug session](#run-and-debug-sessions) on one of its own adapters; grants only `lithe/host/debug/start`; requires `backend` and a declared `debugAdapters` entry |
@@ -2160,7 +2161,7 @@ the plugin, sorted by `kind`, language, and tool:
 
 | `kind` | Fields | Meaning |
 | --- | --- | --- |
-| `nativeView` | `library`, `sha256` | One entry per distinct native library and digest, including settings regions. Changing either triggers fresh review; this is not load consent. |
+| `nativeView` | `library`, `sha256` | One entry per distinct native library and digest, including settings regions and terminal providers. Changing either triggers fresh review; this is not load consent. |
 | `packagedLanguageServer` | `languageID`, `path`, `arguments`, `validationArguments` | Executable inside the package, with its launch arguments and validation probe |
 | `systemLanguageServer` | `languageID`, `commands`, `arguments`, `validationArguments` | Command resolved by host tool discovery |
 | `runtimeLanguageServer` | `languageID`, `tool`, `packagedRuntime`, `entry`, `runtimeArguments`, `arguments`, `validationArguments` | Package entry started by a runtime; `packagedRuntime` is `null` for a discovered runtime |
@@ -10177,7 +10178,8 @@ addition reject the unknown field at installation. Omitting it changes nothing.
 UI-only packages may omit `languages`. See `fixtures/manifest/hello-lithe.plugin.json`
 and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
-- `ui.toolWindows`: 1–64 entries with stable `id`, `title`, initial `placement`
+- `ui.terminalProviders`: [native terminal implementations](#native-terminal-providers).
+- `ui.toolWindows`: up to 64 entries with stable `id`, `title`, initial `placement`
   (`left`, `bottom` or `right`), integer `order` (default 0), and one body.
 - `ui.commands`: up to 128 entries with stable `id`, `title`, `toolWindowID`,
   integer `order` (default 0), and nonempty `placements` (`commandPalette`,
@@ -10204,6 +10206,51 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 A host may support mouse docking through the existing shared dock state;
 that presentation behavior does not grant additional plugin execution capabilities.
+
+### Native terminal providers
+
+[Complete manifest](fixtures/ui/native-terminal.plugin.json) (API-13 / API-24).
+`ui.terminalProviders` is optional; omission registers nothing. When present it is
+an array of 1–16 `{id,title,nativeView,variants}` objects. No tool window or backend
+is needed. Use `requires.ui: 0`, `requires.nativeUI: 0`, `ui.contribute` and
+`terminal.provide`. Declare `onTerminalProvider:<id>` for each provider, not
+`onView`. Only an authorized open dispatches this event. An optional same-plugin
+backend follows the existing backend rules. Older strict Core versions reject
+unknown fields; `nativeUI` alone does not promise a terminal adapter.
+
+- `id` follows the shared UI namespace and uniqueness rules above, with a nonempty
+  suffix and at most 128 bytes. `title` is nonblank, at most 256 UTF-8 bytes.
+  `nativeView` is the required [library pin](#native-library-views), subject to
+  the same package restrictions, review and explicit per-load consent.
+- `variants` has 1–16 complete `{id,session,surface,authority,features}` rows.
+  Variant IDs are unique per provider. `session` is `stream` (host transport) or
+  `managed` (provider owns session; no second host PTY). `surface` is `canvas`,
+  `bitmap`, `texture` or `child`. `authority` lists one or both of `local`, `remote`.
+  `features` lists 0–64 names (`[]` for none). Both lists reject duplicates.
+  IDs of variants and feature names are case-sensitive `[A-Za-z0-9._-]{1,128}`.
+  Unrecognized well-formed feature names are preserved, never implicit grants.
+  `interactive` denotes interactive I/O and `hiddenStart` startup before display.
+  All fields are required; no unknown keys or null values.
+- Missing permission: `plugin.permission.undeclared`; `terminal.provide` without a
+  provider, malformed rows, pins or IDs: `plugin.manifest.invalid`; mismatched
+  events: `plugin.activation.invalid`. The provider permission grants **no**
+  `lithe/host/terminal/*` methods, subscription or access to other terminals.
+  `terminal.create` neither registers a provider nor authorizes a load.
+- The [host flow](../../../../rust/contracts/rust-core-api.md#installed-providers-and-authorization)
+  lists enabled, supported candidates without activation, selects one whole row,
+  checks actual grants and consent, then verifies the package and ABI before binding.
+  Never combine rows or substitute a local session for remote. Effective features
+  are limited by the row, platform, runtime and grant. Fail closed without a match.
+  Bind only this session generation. Execution approval is separate. On disable,
+  withdraw entries and close bindings; a changed default affects only new sessions.
+  No native binary ABI, PTY byte stream or backend RPC is defined by this metadata.
+- Report one `terminalProvider/open` instead of `nativeView/open` per consented
+  attempt via `diagnostics.recordPluginOperation`, with installed `pluginId`,
+  `operationId`, `durationMs` and `outcome` (`finished` or `failed`, `stage` only
+  on failure). Use `resolve` for file/owner/digest checks, `launch` for loading,
+  `initialize` for ABI, binding or capability failure. Cancellation is not failure.
+  Never record commands, paths, pins, environment, input/output, history or clipboard;
+  do not emit a record per frame or wake.
 
 ### Native library views
 

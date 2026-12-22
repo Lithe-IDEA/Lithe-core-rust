@@ -47,6 +47,7 @@ mod run_plans;
 mod settings;
 mod settings_surfaces;
 mod templates;
+mod terminal_providers;
 mod ui;
 mod validation;
 mod views;
@@ -69,6 +70,8 @@ pub use settings_surfaces::{
     settings_catalog_command, settings_delivery_command, settings_navigation_command,
 };
 use templates::*;
+pub use terminal_providers::authorize_terminal_provider_command;
+use terminal_providers::TerminalProvider;
 pub use validation::*;
 pub use views::apply_result_command;
 

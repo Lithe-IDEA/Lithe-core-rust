@@ -136,6 +136,12 @@ pub static NATIVE_VIEW_OPEN: Contribution = Contribution {
     lifecycle: Lifecycle::NativeViewOpen,
 };
 
+/// One consented terminal library load through terminal-specific binding.
+pub static TERMINAL_PROVIDER_OPEN: Contribution = Contribution {
+    operation: "terminalProvider/open",
+    lifecycle: Lifecycle::NativeViewOpen,
+};
+
 /// Every contribution kind this ingress accepts. Supporting a new declarative
 /// contract means adding its row here and reporting the same token from its owner.
 pub static CONTRIBUTIONS: &[&Contribution] = &[
@@ -146,6 +152,7 @@ pub static CONTRIBUTIONS: &[&Contribution] = &[
     &BUILD_DEPENDENCIES,
     &COMMAND_INSTALLER_INSTALL,
     &NATIVE_VIEW_OPEN,
+    &TERMINAL_PROVIDER_OPEN,
 ];
 
 impl Contribution {
@@ -466,6 +473,7 @@ mod tests {
             ("lithe/build/dependencies", Lifecycle::CommandRun),
             ("commandInstaller/install", Lifecycle::CommandRun),
             ("nativeView/open", Lifecycle::NativeViewOpen),
+            ("terminalProvider/open", Lifecycle::NativeViewOpen),
         ];
         let rows: Vec<_> = CONTRIBUTIONS
             .iter()

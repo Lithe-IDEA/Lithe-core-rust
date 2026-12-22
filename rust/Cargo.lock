@@ -1781,6 +1781,7 @@ dependencies = [
  "lithe-plugin-ui",
  "lithe-project-generators",
  "lithe-protocol",
+ "lithe-terminal",
  "lithe-theme",
  "lithe-toolchain",
  "lithe-vcs",

@@ -100,6 +100,7 @@ fn fixture(name: &str) -> Value {
         "language-system-command.plugin.json" => GO_FIXTURE,
         "hello-lithe.plugin.json" => HELLO_FIXTURE,
         "web-panel.plugin.json" => WEB_PANEL_FIXTURE,
+        "native-terminal.plugin.json" => contract_file!("fixtures/ui/native-terminal.plugin.json"),
         "native-panel.plugin.json" => contract_file!("fixtures/ui/native-panel.plugin.json"),
         "native-settings.plugin.json" => contract_file!("fixtures/ui/native-settings.plugin.json"),
         "node-runtime.plugin.json" => NODE_RUNTIME_FIXTURE,
@@ -2840,6 +2841,31 @@ fn pure_backend_commands_need_ui_and_grant_methods_individually() {
     assert!(grants.contains(&json!("lithe/host/editor/applyEdits")));
     assert!(!grants.contains(&json!("editor")));
     assert!(!grants.contains(&json!("lithe/host/workspace/readFile")));
+}
+
+#[test]
+fn terminal_provider_permission_is_not_an_owned_terminal_grant() {
+    let mut manifest = fixture("native-terminal.plugin.json");
+    let request = json!({"manifest":manifest,"hostCapabilities":{"ui":[0]}});
+    let denied = lithe_plugin_marketplace::install_review_command(request).unwrap();
+    assert_eq!(denied["error"]["field"], "requires.nativeUI");
+    manifest["backend"] = json!({"launch":{"kind":"packaged","path":"bin/backend"}});
+    manifest["requires"]["backend"] = json!(0);
+    manifest["permissions"] = json!(["ui.contribute", "terminal.provide", "backend.launch"]);
+    let plan = language_server_launch_plan_command(json!({
+        "manifest":manifest,"backend":true,
+        "request":{"pluginDirectory":"/plugins/terminal","stateDirectory":"/state/terminal","architecture":"arm64"}
+    })).unwrap();
+    assert_eq!(plan["status"], "ok", "{plan}");
+    let grants = plan["plan"]["backend"]["hostServices"].as_array().unwrap();
+    assert!(!grants
+        .iter()
+        .any(|s| s.as_str().unwrap().contains("terminal")));
+    manifest["permissions"] = json!(["ui.contribute", "terminal.create", "backend.launch"]);
+    assert_eq!(
+        validate(manifest)["error"]["code"],
+        "plugin.permission.undeclared"
+    );
 }
 
 #[test]

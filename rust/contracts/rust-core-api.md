@@ -272,6 +272,32 @@ starts a shell or changes shell preferences. Runtime capabilities and grants mus
   fields and malformed rows (even ineligible ones) fail with `invalid_request`.
   See `rust/fixtures/terminal/provider-v1.json`.
 
+### Installed providers and authorization
+
+After validation with host capabilities and install review, use
+`plugins.installed.contributions` to discover candidates. Rebuild on install,
+update, disable and removal. Intersect with `plugins.installed.lifecycle` enablement,
+trust and platform/ABI support. Concatenate the remaining `candidates` lists unchanged
+(up to 256 total, never silently truncate), keeping package versions and pins beside them.
+Do not dispatch activation on discovery or selection. Resolve again if this snapshot changes.
+
+Immediately before each load call the host-only `terminal.authorizeProvider` with
+`{manifest, hostCapabilities, pluginID, version, enabled, grantedPermissions, authority,
+selected, nativeView, loadConsent}`. All fields required. Send the current installed
+manifest, host version map, installed owner and version, effective enablement, **actual**
+granted permission names (not the manifest wish list), current workspace authority,
+unchanged selected row, corresponding reviewed native declaration and explicit consent
+for this load. Never accept these facts from a plugin. Core revalidates the manifest,
+requires both `ui.contribute` and `terminal.provide` and checks identity, version,
+whole row, authority and pin. Success: `{status:"ok",plan:{activationEvent,nativeView,selected}}`.
+Malformed requests fail with `invalid_request`. Invalid packages or unsupported capabilities
+return normal plugin rejections; stale selections, mismatches and missing grants return
+`{status:"rejected",error:{code:"plugin.host.permissionDenied",field,message}}`, no plan.
+This pure check issues no reusable token. The host must still verify files, layout,
+runtime capability intersection, cancellation and separate execution consent. See the
+[native terminal contract](../../shared/plugins/contract/v1/README.md#native-terminal-providers)
+and `rust/fixtures/terminal/installed-provider-v1.json` for host facts and diagnostics.
+
 ## Terminal link targets
 
 `terminal.parseLinkTarget` accepts `{texts: string[], baseDirectory?, homeDirectory?, providerSchemes?: string[]}`
@@ -811,6 +837,7 @@ or removing a command fails until the table changes in the same commit.
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
 | `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
 | `workbench.workspaceSession.planRestore` | Decide which saved project tabs to reopen at startup after checking launch overrides and existing directories (from `lithe-core-rules`) |
+| `terminal.authorizeProvider` | Recheck a selected installed row and current per-load grants (internal) |
 | `terminal.resolveProvider` | Select a complete terminal provider variant before authorization (internal) |
 | `terminal.parseLinkTarget` | Resolve terminal link candidates into file or external targets |
 | `outputStyle.decode` | Decode one chunk of console output with ANSI escapes into plain lines and styled ranges, carrying the console's state to the next chunk; bytes are decoded line by line with the encoding each line is valid in |
@@ -6167,10 +6194,14 @@ affects the other plugins. Empty lists and absent optional values are left out.
 
 `plugins[i]` answers request entry `i` in request order:
 `{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
-vcsProviders?, outputLinkMatchers?, functions?, identity?, hasBackend?,
+vcsProviders?, outputLinkMatchers?, terminalProviders?, functions?, identity?, hasBackend?,
 activationEvents?, languageServers?, requiresTools?, toolchainProviderIDs?,
 hasManagedRuntimes?, agentTools? }`.
 
+- `terminalProviders[]` in manifest order contains `{id,title,nativeView,candidates}`.
+  Each variant becomes one exact `terminal.resolveProvider` input row, with its ID
+  as `variantID` and the provider and installed IDs as `providerID` and `pluginID`.
+  A provider manifest whose ID differs from the installed key is rejected at `id`.
 - Only validated manifests have `identity: { id, displayName, version }`. The
   installed `pluginID` is still the host's key, even for rejected entries.
   `hasBackend` and `hasManagedRuntimes` are true only for present, non-null
@@ -6237,7 +6268,7 @@ with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
 each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
 count, followed by its `run` when it declares runs and its `test` when it
 declares one; each `debugger`; each `projectTemplate` with its `description`;
-each `toolWindow`; each `command`; each `versionControl` provider; each `agent`.
+each `terminalProvider`; each `toolWindow`; each `command`; each `versionControl` provider; each `agent`.
 Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
 
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
@@ -6388,7 +6419,7 @@ where `revision` names the GitHub repository and ref a host may look the newest 
 `installReview` accepts `{ manifest, expectedID?, expectedVersion?,
 approvedPrograms?, hostCapabilities? }` and returns `{ status: "ok", review: { id, version,
 permissions, programs, newPrograms } }`. Native bodies contribute distinct
-`{ kind: "nativeView", library, sha256 }` entries from windows and settings.
+`{ kind: "nativeView", library, sha256 }` entries from windows, settings and terminal providers.
 `maxPending` is an optional integer (1–256) preserved in both projections.
 Omission stays omitted and means 64 at the host. V1 still permits only one
 request in flight. The limit is not part of the approval record.
@@ -9249,6 +9280,7 @@ a code has one meaning across every contribution with that lifecycle:
 | `lithe/build/model` | `buildSystems[].model` command source | command run |
 | `lithe/build/dependencies` | `buildSystems[].dependencies` command source | command run |
 | `lithe/build/discoverTests` | `buildSystems[].test.discoveryCommand` | command run |
+| `terminalProvider/open` | One consented terminal provider load, including binding | native open (below) |
 | `nativeView/open` | `nativeView` on either surface, after explicit consent | native open (below) |
 | `commandInstaller/install` | `commandInstallers[]` installation the user confirmed; `decode` when a provided command is missing after a successful exit | command run |
 
@@ -9262,7 +9294,7 @@ a code has one meaning across every contribution with that lifecycle:
 | `exit` | `host.exitedEarly` | `host.commandFailed` |
 | `decode` | rejected | `host.outputInvalid` |
 
-For `nativeView/open` the desktop host reports once per consented attempt,
+For `nativeView/open` or `terminalProvider/open` the desktop host reports once per consented attempt,
 not per frame. Only `resolve` (owner, file, links or digest), `launch` (load)
 and `initialize` (ABI, binding or open) are valid failure stages, using the
 process-start codes above. Cancellation is not a failure. No path, digest,

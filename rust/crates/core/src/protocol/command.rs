@@ -176,6 +176,8 @@ pub enum CoreCommand {
     TerminalParseLinkTarget,
     /// Selects a complete terminal provider variant without activating it.
     TerminalResolveProvider,
+    /// Checks an installed selection and this load's grants before activation.
+    TerminalAuthorizeProvider,
     /// Decodes one chunk of console output with ANSI escapes into plain lines and styled ranges
     /// (`outputStyle.decode`), from `lithe-terminal`.
     OutputStyleDecode,
@@ -2009,6 +2011,7 @@ impl CoreCommand {
                 Some(Self::WorkbenchWorkspaceSessionPlanRestore)
             }
             "terminal.resolveProvider" => Some(Self::TerminalResolveProvider),
+            "terminal.authorizeProvider" => Some(Self::TerminalAuthorizeProvider),
             "terminal.parseLinkTarget" => Some(Self::TerminalParseLinkTarget),
             "outputStyle.decode" => Some(Self::OutputStyleDecode),
             "outputEncoding.resolve" => Some(Self::OutputEncodingResolve),

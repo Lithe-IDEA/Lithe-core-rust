@@ -1,0 +1,29 @@
+{
+  "description": "Host facts for shared/plugins/contract/v1/fixtures/ui/native-terminal.plugin.json. Add the installed manifest, selected row and matching nativeView from discovery before authorization.",
+  "authorization": {
+    "hostCapabilities": { "ui": [0], "nativeUI": [0] },
+    "pluginID": "dev.lithe.test.terminal",
+    "version": "1.0.0",
+    "enabled": true,
+    "grantedPermissions": ["terminal.provide", "ui.contribute"],
+    "authority": "remote",
+    "loadConsent": true
+  },
+  "selected": {
+    "pluginID": "dev.lithe.test.terminal",
+    "providerID": "dev.lithe.test.terminal.main",
+    "variantID": "B",
+    "session": "stream",
+    "surface": "canvas",
+    "authority": ["local", "remote"],
+    "features": ["interactive", "hiddenStart"]
+  },
+  "observation": {
+    "pluginId": "dev.lithe.test.terminal",
+    "operation": "terminalProvider/open",
+    "operationId": "terminal-open-7",
+    "outcome": "failed",
+    "stage": "initialize",
+    "durationMs": 12
+  }
+}

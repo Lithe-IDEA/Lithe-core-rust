@@ -323,6 +323,13 @@ with the scenario in
 
 ## Plugin views
 
+Use `terminal_provider::TerminalProvider` to author a [native terminal provider](../../contract/v1/README.md#native-terminal-providers)
+(`ui.terminalProviders[]`). The [fixture](../../contract/v1/fixtures/ui/native-terminal.plugin.json)
+shows `nativeUI: 0`, `ui: 0`, `ui.contribute`, `terminal.provide` and
+`onTerminalProvider:<id>`. Core validates the manifest. The host owns consent,
+binding and `terminalProvider/open` diagnostics. This grants no `terminal.create`
+methods and adds no SDK process protocol or binary ABI.
+
 A [native library view](../../contract/v1/README.md#native-library-views)
 uses `nativeView: {library, sha256, maxPending?}` **instead of** `view` in the manifest.
 It requires `nativeUI: 0`, `ui: 0` and `ui.contribute` (also `settings: 0` for
