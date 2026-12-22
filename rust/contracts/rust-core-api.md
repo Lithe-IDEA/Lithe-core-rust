@@ -6414,10 +6414,13 @@ executable's own case, so a host can observe and store it; a drive that is the
 whole home keeps its root separator. `home` is `null` when no declared layout
 places the executable inside an installation, when the executable is not an
 absolute path Core can normalize, or when a layout's path is not a bounded
-relative path. A request carries at most 8 layouts, an executable of at most
-4096 bytes and a layout path of at most 256 bytes; more, an unknown platform,
-an unknown field or a wrong type return `invalid_request`. Core performs no
-IO. The shared fixture is
+relative path. A request carries at most 8 layouts and a layout path of at most
+256 bytes, and an executable of at most 4096 bytes; more layouts, a longer
+layout path, an unknown platform, an unknown field or a wrong type return
+`invalid_request`, while an executable longer than 4096 bytes answers `home:
+null`. That path is what a host observed rather than declared, so one path Core
+cannot read must not fail the other tools the host loads. Core performs no IO.
+The shared fixture is
 `rust/fixtures/toolchains/executable-layout-home-v1.json`.
 
 `run.decodeStart` accepts `{ manifest, workspaceRoot, temporaryDirectory?,

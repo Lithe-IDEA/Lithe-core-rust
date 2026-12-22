@@ -113,7 +113,6 @@ pub fn executable_layout_home_command(payload: Value) -> Result<Value, CoreError
     let request: ExecutableLayoutHomeRequest =
         serde_json::from_value(payload).map_err(|_| invalid())?;
     if request.executable.is_empty()
-        || request.executable.len() > MAX_PATH_BYTES
         || request.layouts.len() > MAX_LAYOUTS
         || request
             .layouts
@@ -122,6 +121,12 @@ pub fn executable_layout_home_command(payload: Value) -> Result<Value, CoreError
         || !PLATFORMS.contains(&request.platform.as_str())
     {
         return Err(invalid());
+    }
+    if request.executable.len() > MAX_PATH_BYTES {
+        // The executable is what a host observed, not what it declared: a path this long is one
+        // Core cannot read, so it names no installation. Answering it keeps one unusual path
+        // from failing every other tool a host loads.
+        return Ok(json!({"home": null}));
     }
     let home = executable_layout_home(
         &request.executable,
@@ -274,5 +279,33 @@ mod tests {
             .unwrap(),
             json!({"home": null})
         );
+    }
+
+    #[test]
+    fn an_executable_longer_than_the_bound_names_no_installation() {
+        let layouts = json!([{"path": "bin/cc"}]);
+        let executable = format!("/opt/{}/bin/cc", "x".repeat(MAX_PATH_BYTES));
+        assert_eq!(
+            executable_layout_home_command(json!({
+                "executable": executable,
+                "layouts": layouts,
+                "platform": "linux",
+                "caseSensitive": true
+            }))
+            .unwrap(),
+            json!({"home": null})
+        );
+        // A declaration Core cannot read still fails the request.
+        assert!(matches!(
+            executable_layout_home_command(json!({
+                "executable": executable,
+                "layouts": layouts,
+                "platform": "solaris",
+                "caseSensitive": true
+            }))
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidRequest
+        ));
     }
 }
