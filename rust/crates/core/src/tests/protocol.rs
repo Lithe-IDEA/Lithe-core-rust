@@ -588,6 +588,19 @@ fn unparseable_requests_fail_without_an_id() {
 }
 
 #[test]
+fn terminal_provider_fixtures_cross_the_json_boundary() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/terminal/provider-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let result = call_fixture_command("terminal.resolveProvider", case["request"].clone());
+        assert_eq!(result["ok"], true, "{case}");
+        assert_eq!(result["data"], case["expected"], "{}", case["name"]);
+    }
+}
+
+#[test]
 fn terminal_link_fixtures_cross_the_json_boundary() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../fixtures/terminal/link-target-v1.json"

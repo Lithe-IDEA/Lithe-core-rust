@@ -585,6 +585,24 @@ fn dispatch(
         CoreCommand::WorkbenchWorkspaceSessionPlanRestore => {
             rules_response(id, "workbench.workspaceSession.planRestore", parsed.payload)
         }
+        CoreCommand::TerminalResolveProvider => {
+            let result =
+                serde_json::from_value::<lithe_terminal::ResolveProviderRequest>(parsed.payload)
+                    .map_err(|_| {
+                        CoreError::new(
+                            ErrorCode::InvalidRequest,
+                            "Invalid terminal provider request",
+                        )
+                    })
+                    .and_then(lithe_terminal::resolve_provider);
+            match result {
+                Ok(data) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(data).expect("terminal provider result should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         CoreCommand::TerminalParseLinkTarget => {
             let result =
                 serde_json::from_value::<lithe_terminal::ParseLinkTargetsRequest>(parsed.payload)
