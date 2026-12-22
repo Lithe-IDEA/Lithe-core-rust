@@ -585,6 +585,11 @@ fn dispatch(
         CoreCommand::WorkbenchWorkspaceSessionPlanRestore => {
             rules_response(id, "workbench.workspaceSession.planRestore", parsed.payload)
         }
+        CoreCommand::TerminalAuthorizeProvider => plugin_response(
+            id,
+            parsed.payload,
+            lithe_plugin_manifest::authorize_terminal_provider_command,
+        ),
         CoreCommand::TerminalResolveProvider => {
             let result =
                 serde_json::from_value::<lithe_terminal::ResolveProviderRequest>(parsed.payload)

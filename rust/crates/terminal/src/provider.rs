@@ -19,8 +19,35 @@ struct Preference {
     variant: Option<String>,
 }
 
+/// One manifest variant. The installed package supplies both owner IDs.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderVariant {
+    /// Stable identity within this provider.
+    pub id: String,
+    session: String,
+    surface: String,
+    authority: Vec<String>,
+    features: Vec<String>,
+}
+
+impl ProviderVariant {
+    /// Construct exactly the row the resolver accepts; never infer capabilities.
+    pub fn candidate(&self, plugin: &str, provider: &str) -> Candidate {
+        Candidate {
+            plugin: plugin.to_owned(),
+            provider: provider.to_owned(),
+            variant: self.id.clone(),
+            session: self.session.clone(),
+            surface: self.surface.clone(),
+            authority: self.authority.clone(),
+            features: self.features.clone(),
+        }
+    }
+}
+
 /// An indivisible implementation, not a provider-wide capability union.
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
     #[serde(rename = "pluginID")]
@@ -91,7 +118,13 @@ impl Candidate {
         (&self.plugin, &self.provider, &self.variant)
     }
 
-    fn valid(&self) -> bool {
+    /// Check the current workspace against this one row, not its siblings.
+    pub fn supports_authority(&self, value: &str) -> bool {
+        self.authority.iter().any(|a| a == value)
+    }
+
+    /// Shared by package admission and host selection.
+    pub fn valid(&self) -> bool {
         token(&self.plugin)
             && token(&self.provider)
             && token(&self.variant)
@@ -149,7 +182,7 @@ pub fn resolve_provider(request: ResolveProviderRequest) -> Result<Resolution, C
         }
     }
     rows.retain(|row| {
-        row.authority.contains(&request.authority)
+        row.supports_authority(&request.authority)
             && request.session.as_ref().is_none_or(|s| s == &row.session)
             && request.surface.as_ref().is_none_or(|s| s == &row.surface)
             && request

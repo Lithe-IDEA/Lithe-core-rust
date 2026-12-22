@@ -1342,6 +1342,24 @@ export interface ThemeDefinition extends ThemeStyles {
   type: 'light' | 'dark';
 }
 export interface ThemeColor { id: string; description: string; light: string; dark: string }
+/** Manifest only; no host terminal methods or native load rights. */
+export const TERMINAL_PROVIDER_PERMISSION: 'terminal.provide';
+export interface TerminalVariant {
+  id: string;
+  session: 'stream' | 'managed';
+  surface: 'canvas' | 'bitmap' | 'texture' | 'child';
+  authority: ('local' | 'remote')[];
+  features: string[];
+}
+export interface TerminalProvider {
+  id: string;
+  title: string;
+  nativeView: { library: string; sha256: string; maxPending?: number };
+  variants: TerminalVariant[];
+}
+export function terminalProvider(id: string, title: string, nativeView: TerminalProvider['nativeView'], variants: TerminalVariant[]): TerminalProvider;
+export function terminalProviderEvent(provider: TerminalProvider): string;
+
 export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }
 export function themeDefinition(id: string, name: string, type: 'light' | 'dark', styles?: ThemeStyles): ThemeDefinition;
 export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[]): ThemeContributions;

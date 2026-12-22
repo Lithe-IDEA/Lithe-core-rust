@@ -122,6 +122,8 @@ pub(crate) struct UIContributions {
     pub(crate) tool_windows: Vec<UIToolWindow>,
     #[serde(default)]
     pub(crate) commands: Vec<UICommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) terminal_providers: Vec<TerminalProvider>,
 }
 
 /// A stable tool-window identity and exactly one body declaration.
@@ -442,12 +444,18 @@ impl DeclarativePluginManifest {
 }
 
 impl DeclarativePluginManifest {
-    /// Both surfaces use the same package resource and review contract.
+    /// All native contributions use the same package resource and review contract.
     pub(crate) fn native_views(&self) -> impl Iterator<Item = &NativeView> {
         self.ui
             .iter()
             .flat_map(|ui| &ui.tool_windows)
             .filter_map(|window| window.native_view.as_ref())
+            .chain(
+                self.ui
+                    .iter()
+                    .flat_map(|ui| &ui.terminal_providers)
+                    .map(TerminalProvider::native_view),
+            )
             .chain(
                 self.setting_regions
                     .iter()

@@ -80,6 +80,7 @@ Lithe 桌面端声明下列能力，版本都是 `0`：`backend`、`buildProvide
 | `onBuildSystem:<id>` | 构建系统第一次计划、建模或解码之前激活；若插件同时声明了 `backend`，在受信任的本地非独立工作区里检测到该构建系统胜出实例时按需启动后端（旧版宿主不支持仅靠此事件激活后端，会以 `plugin.manifest.invalid` 拒绝） |
 | `onVcsRoot:<id>` | 工作区里检测到该 VCS 的根目录后启动 VCS 提供者 |
 | `onDebug:<id>` | 调试会话需要该适配器时启动 |
+| `onTerminalProvider:<id>` | 仅在选定原生终端提供者并获准加载后激活，不在发现时执行代码 |
 | `onView:<window-id>`、`onCommand:<command-id>` | 打开工具窗口、执行命令时激活界面模块；后端命令的 `onCommand` 同时启动后端 |
 | `onWorkspaceOpen` | 工作区打开后启动 `backend` 进程；唯一可选的事件，不带 ID |
 
@@ -192,6 +193,7 @@ Declaring a capability does not mean every feature of it is visible. What the de
 | `onBuildSystem:<id>` | Activate the build system before its first plan, model, or decode; when the plugin also declares a `backend`, start it on demand in a trusted local non-standalone workspace once workspace detection matches a winning instance of that build system (pre-feature hosts reject a backend relying solely on this event with `plugin.manifest.invalid`) |
 | `onVcsRoot:<id>` | Start the VCS provider once a root of its VCS is detected |
 | `onDebug:<id>` | Start the debug adapter when a debug session needs it |
+| `onTerminalProvider:<id>` | Activate a selected native terminal provider only after consent, never during discovery |
 | `onView:<window-id>`, `onCommand:<command-id>` | Activate the UI module when a tool window opens or a command runs; an `onCommand` for a backend command also starts the backend |
 | `onWorkspaceOpen` | Start a `backend` process once a workspace is open; the only optional event, and it names no ID |
 

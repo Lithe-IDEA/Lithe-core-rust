@@ -57,6 +57,15 @@ pub fn validate_manifest_value(value: Value) -> Validation<DeclarativePluginMani
             ));
         }
     }
+    if value
+        .pointer("/ui/terminalProviders")
+        .is_some_and(|v| v.as_array().is_none_or(Vec::is_empty))
+    {
+        return Err(invalid(
+            "ui.terminalProviders",
+            "Declare at least one terminal provider.",
+        ));
+    }
     let manifest: DeclarativePluginManifest = serde_json::from_value(value).map_err(|error| {
         PluginRejection::new(
             "plugin.manifest.invalid",
@@ -348,11 +357,12 @@ impl DeclarativePluginManifest {
                 declared_settings: &declared_settings,
                 // An interactive window can call its own backend once shown.
                 has_web_window: self.ui.as_ref().is_some_and(|ui| {
-                    ui.tool_windows.iter().any(|window| {
-                        window.web.is_some()
-                            || window.view.is_some()
-                            || window.native_view.is_some()
-                    })
+                    !ui.terminal_providers.is_empty()
+                        || ui.tool_windows.iter().any(|window| {
+                            window.web.is_some()
+                                || window.view.is_some()
+                                || window.native_view.is_some()
+                        })
                 }) || self.setting_regions.iter().any(SettingRegion::has_view),
                 has_command: self.ui.as_ref().is_some_and(|ui| !ui.commands.is_empty()),
                 activates_on_workspace_open: self
@@ -624,6 +634,11 @@ impl DeclarativePluginManifest {
             expected.insert(lithe_debug::adapters::activation_event(adapter));
         }
         if let Some(ui) = &self.ui {
+            expected.extend(
+                ui.terminal_providers
+                    .iter()
+                    .map(TerminalProvider::activation),
+            );
             for window in &ui.tool_windows {
                 expected.insert(format!("onView:{}", window.id));
             }

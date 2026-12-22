@@ -14,7 +14,7 @@
 
 ## 待合入
 
-目前没有待合入的条目。
+- API-13、API-24：`ui` / `nativeUI` 0 新增可选 [原生终端提供者](../contract/v1/README.md#native-terminal-providers) `ui.terminalProviders[]`、独立权限 `terminal.provide`、按需事件 `onTerminalProvider:<id>` 和宿主观测 `terminalProvider/open`。复用整行解析，逐次核验授权；不增加后端方法或通知，不改变 `terminal.create`。
 
 
 ## 按协议查首次出现

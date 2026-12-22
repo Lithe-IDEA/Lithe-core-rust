@@ -79,6 +79,22 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
         let manifest = match plugin.manifest {
             Value::Null => None,
             value => match validate_manifest_value(value) {
+                Ok(manifest)
+                    if manifest.id != plugin.plugin_id
+                        && manifest
+                            .ui
+                            .as_ref()
+                            .is_some_and(|ui| !ui.terminal_providers.is_empty()) =>
+                {
+                    let error = invalid(
+                        "id",
+                        "Installed terminal provider owner does not match the manifest.",
+                    );
+                    catalog
+                        .rejected
+                        .push(json!({ "index": index, "error": error }));
+                    None
+                }
                 Ok(manifest) => Some(manifest),
                 Err(error) => {
                     catalog
@@ -167,6 +183,16 @@ impl Catalog {
             );
             if let Some(functions) = &manifest.plugin_functions {
                 plugin["functions"] = function_declarations(functions);
+            }
+            if let Some(ui) = &manifest.ui {
+                put(
+                    &mut plugin,
+                    "terminalProviders",
+                    ui.terminal_providers
+                        .iter()
+                        .map(|provider| provider.presentation(plugin_id))
+                        .collect(),
+                );
             }
             self.add_ui(index, plugin_id, manifest);
             if let Some(agents) = agent_plugin(index, plugin_id, manifest) {
@@ -525,6 +551,13 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         capabilities.push(entry);
     }
     if let Some(ui) = &manifest.ui {
+        for provider in &ui.terminal_providers {
+            capabilities.push(capability(
+                "terminalProvider",
+                &provider.id,
+                &provider.title,
+            ));
+        }
         for window in &ui.tool_windows {
             capabilities.push(capability("toolWindow", &window.id, &window.title));
         }

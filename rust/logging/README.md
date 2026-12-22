@@ -101,6 +101,7 @@
   | `lithe/build/model` | `buildSystems[]` 的命令式模型 | 桌面宿主，op 为加载模型的操作；计划由插件后端提供时由 SDK 记录 | plan、resolve、launch、timeout、exit、decode |
   | `lithe/build/dependencies` | `buildSystems[]` 的命令式依赖树 | 桌面宿主，op 为加载依赖的操作；计划由插件后端提供时由 SDK 记录 | plan、resolve、launch、timeout、exit、decode |
   | `lithe/build/discoverTests` | `buildSystems[].test.discoveryCommand` | 桌面宿主，op 为发现测试的操作；provider 的请求由 SDK 记录 | plan、resolve、launch、timeout、exit、decode |
+  | `terminalProvider/open` | `ui.terminalProviders[].nativeView` | 宿主每次获准加载并绑定后只报一条终态，替代 `nativeView/open`；不记录输入输出、历史、命令、环境、剪贴板、路径或摘要 | resolve、launch、initialize |
   | `nativeView/open` | `ui.toolWindows[].nativeView`、`settingRegions[].nativeView` | 桌面宿主每次用户同意加载后记录一条终态；校验文件和摘要为 resolve、加载为 launch、绑定与打开为 initialize。不记录取消、逐帧绘制、路径和摘要 | resolve、launch、initialize |
   | `commandInstaller/install` | `commandInstallers[]` | 桌面宿主，每次用户确认的安装记一条，op 为这次安装；用户取消不记录；安装正常退出但命令不在目录里记 decode | plan、resolve、launch、timeout、exit、decode |
 

@@ -9,7 +9,9 @@ const PERMISSION_RUN: &str = "process.run";
 
 const PERMISSION_TEST: &str = "process.test";
 
-const PERMISSION_UI: &str = "ui.contribute";
+pub(crate) const PERMISSION_TERMINAL_PROVIDE: &str = "terminal.provide";
+
+pub(crate) const PERMISSION_UI: &str = "ui.contribute";
 
 /// Running the plugin's own scripts in a host-managed web view.
 const PERMISSION_UI_WEB: &str = "ui.web";
@@ -81,6 +83,7 @@ const KNOWN_PERMISSIONS: &[&str] = &[
     PERMISSION_RUNTIME_INSTALL,
     PERMISSION_TEST,
     PERMISSION_TOOLCHAINS,
+    PERMISSION_TERMINAL_PROVIDE,
     PERMISSION_UI,
     PERMISSION_UI_WEB,
     PERMISSION_VCS,
@@ -107,6 +110,22 @@ impl DeclarativePluginManifest {
             if ui.tool_windows.iter().any(|window| window.web.is_some()) {
                 required.insert(PERMISSION_UI_WEB);
             }
+        }
+        if self
+            .ui
+            .as_ref()
+            .is_some_and(|ui| !ui.terminal_providers.is_empty())
+        {
+            required.insert(PERMISSION_TERMINAL_PROVIDE);
+        } else if self
+            .permissions
+            .iter()
+            .any(|p| p == PERMISSION_TERMINAL_PROVIDE)
+        {
+            return Err(invalid(
+                "permissions",
+                "terminal.provide requires a terminal provider.",
+            ));
         }
         // A settings region that draws a view contributes UI like a window.
         if self.contributes.is_some() || self.setting_regions.iter().any(SettingRegion::has_view) {

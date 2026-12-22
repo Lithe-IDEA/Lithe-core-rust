@@ -8,17 +8,20 @@ impl DeclarativePluginManifest {
         let Some(ui) = &mut self.ui else {
             return Ok(());
         };
-        if (ui.tool_windows.is_empty() && ui.commands.is_empty())
+        if (ui.tool_windows.is_empty()
+            && ui.commands.is_empty()
+            && ui.terminal_providers.is_empty())
             || ui.tool_windows.len() > 64
             || ui.commands.len() > 128
         {
             return Err(invalid(
                 "ui",
-                "UI declares a tool window or a command, with at most 64 tool windows and 128 commands.",
+                "UI declares a terminal provider, tool window or command, with at most 64 tool windows and 128 commands.",
             ));
         }
         let prefix = format!("{}.", self.id);
         let mut ids = BTreeSet::new();
+        ui.validate_terminals(&self.id, &mut ids)?;
         let mut windows = BTreeSet::new();
         let mut action_ids = BTreeSet::new();
         for (index, window) in ui.tool_windows.iter().enumerate() {
