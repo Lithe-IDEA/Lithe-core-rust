@@ -248,6 +248,30 @@ tree, search, file events, Local History's default ignored folders, run discover
 repository discovery. Hosts send the full list at startup and whenever a plugin is enabled, disabled, installed or
 removed; `{plugins: []}` clears it. A malformed payload is `invalid_request`.
 
+## Terminal provider selection (internal)
+
+`terminal.resolveProvider` is a pure host command, not a plugin API. The trusted host supplies
+only enabled, platform-ready rows. Selection neither grants access nor loads code, opens a PTY,
+starts a shell or changes shell preferences. Runtime capabilities and grants must still be checked.
+
+- Request: `{authority, session?, surface?, requiredFeatures?, candidates, explicit?, workspace?, user?, distribution?}`.
+  Authority is `local` or `remote`; omitted session/surface are unconstrained and requiredFeatures defaults to [].
+- Each candidate is `{pluginID, providerID, variantID, session, surface, authority, features}`.
+  Session is `stream|managed`, surface is `canvas|bitmap|texture|child`, authority is a nonempty list
+  of supported authorities. A single row must match every constraint and contain every required feature.
+  `features` is a list of declarations only (`[]` for none), not an authorization grant. Unknown
+  well-formed extra names are preserved and do not block selection. Never combine variants;
+  the host must recheck actual runtime support and permissions before use.
+- Preferences are `{pluginID, providerID, variantID?}`. Explicit selection is binding; otherwise use
+  the first preference with eligible rows in workspace, user, distribution order, or all eligible rows.
+- Results: `{status:"selected", selected:row}`, `{status:"needsSelection", choices:[rows...]}` sorted
+  by pluginID, providerID, variantID (bytewise), or `{status:"unavailable", reason}` with reason
+  `explicitMissing`, `explicitIncompatible` or `noMatch`. Row contents retain their original list order.
+- At most 256 candidates and 64 features per list. IDs and feature names are case-sensitive,
+  1–128 ASCII bytes from `[A-Za-z0-9._-]`. Duplicate identities, repeated list entries, unknown
+  fields and malformed rows (even ineligible ones) fail with `invalid_request`.
+  See `rust/fixtures/terminal/provider-v1.json`.
+
 ## Terminal link targets
 
 `terminal.parseLinkTarget` accepts `{texts: string[], baseDirectory?, homeDirectory?, providerSchemes?: string[]}`
@@ -787,6 +811,7 @@ or removing a command fails until the table changes in the same commit.
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
 | `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
 | `workbench.workspaceSession.planRestore` | Decide which saved project tabs to reopen at startup after checking launch overrides and existing directories (from `lithe-core-rules`) |
+| `terminal.resolveProvider` | Select a complete terminal provider variant before authorization (internal) |
 | `terminal.parseLinkTarget` | Resolve terminal link candidates into file or external targets |
 | `outputStyle.decode` | Decode one chunk of console output with ANSI escapes into plain lines and styled ranges, carrying the console's state to the next chunk; bytes are decoded line by line with the encoding each line is valid in |
 | `outputEncoding.resolve` | List the encodings an output encoding policy tries, in order, and every encoding a setting may choose |

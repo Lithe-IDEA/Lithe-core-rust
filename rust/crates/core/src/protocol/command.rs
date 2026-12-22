@@ -174,6 +174,8 @@ pub enum CoreCommand {
     WorkbenchWorkspaceSessionPlanRestore,
     /// Resolves terminal link candidates into file or external targets (`terminal.parseLinkTarget`).
     TerminalParseLinkTarget,
+    /// Selects a complete terminal provider variant without activating it.
+    TerminalResolveProvider,
     /// Decodes one chunk of console output with ANSI escapes into plain lines and styled ranges
     /// (`outputStyle.decode`), from `lithe-terminal`.
     OutputStyleDecode,
@@ -2006,6 +2008,7 @@ impl CoreCommand {
             "workbench.workspaceSession.planRestore" => {
                 Some(Self::WorkbenchWorkspaceSessionPlanRestore)
             }
+            "terminal.resolveProvider" => Some(Self::TerminalResolveProvider),
             "terminal.parseLinkTarget" => Some(Self::TerminalParseLinkTarget),
             "outputStyle.decode" => Some(Self::OutputStyleDecode),
             "outputEncoding.resolve" => Some(Self::OutputEncodingResolve),
