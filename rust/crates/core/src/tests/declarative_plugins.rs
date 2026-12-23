@@ -3026,6 +3026,20 @@ fn terminal_provider_permission_is_not_an_owned_terminal_grant() {
 }
 
 #[test]
+fn terminal_provider_declares_no_native_dependencies() {
+    let mut manifest = fixture("native-terminal.plugin.json");
+    manifest["ui"]["terminalProviders"][0]["nativeView"]["dependencies"] = json!([
+        {"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}
+    ]);
+    let rejected = validate(manifest);
+    assert_eq!(rejected["error"]["code"], "plugin.manifest.invalid");
+    assert_eq!(
+        rejected["error"]["field"],
+        "ui.terminalProviders[0].nativeView.dependencies"
+    );
+}
+
+#[test]
 fn terminal_permission_grants_only_owned_terminal_methods() {
     let manifest: Value = serde_json::from_str(contract_file!(
         "fixtures/backend/terminal-backend.plugin.json"

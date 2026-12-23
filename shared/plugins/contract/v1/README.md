@@ -10221,7 +10221,9 @@ unknown fields; `nativeUI` alone does not promise a terminal adapter.
 - `id` follows the shared UI namespace and uniqueness rules above, with a nonempty
   suffix and at most 128 bytes. `title` is nonblank, at most 256 UTF-8 bytes.
   `nativeView` is the required [library pin](#native-library-views), subject to
-  the same package restrictions, review and explicit per-load consent.
+  the same package restrictions, review and explicit per-load consent. A
+  terminal provider declares no `dependencies`; Core refuses the field there
+  with `plugin.manifest.invalid`.
 - `variants` has 1–16 complete `{id,session,surface,authority,features}` rows.
   Variant IDs are unique per provider. `session` is `stream` (host transport) or
   `managed` (provider owns session; no second host PTY). `surface` is `canvas`,
@@ -10290,7 +10292,12 @@ preserves the existing body and keyword rules.
   `sha256` and the same portable-path and digest rules as the entry library.
   A dependency is never the view's own library, no two dependencies may name
   the same file on any platform (file names are compared without case on
-  Windows), and the list is never empty or null: omit the field instead.
+  Windows), and the list is never empty or null: omit the field instead. A
+  dependency may share the entry library's file name from another directory,
+  because the host stages the entry under a unique loader name while each
+  dependency keeps the file name the entry imports. Only tool windows and
+  settings regions declare `dependencies`; a terminal provider refuses the
+  field.
   Omitting it keeps the previous behavior, in which the host loads the entry
   library alone. Both projections keep the declared entries in the declared
   order, and install review pins them, so changing any digest is a new program
@@ -10321,12 +10328,17 @@ preserves the existing body and keyword rules.
   owner and every path component without following links, and verify the
   digest of the file it will load and of every declared dependency. Reject
   missing, changed or incompatible files. When a host resolves declared
-  dependencies it stages each verified file beside the entry library in the
-  same private directory and resolves nothing else from the package, the
-  current directory or a search path; a dependency that is not declared is
-  never loaded. Neither the manifest, a digest match, a signature nor install
-  review grants load permission. Core only validates metadata and never opens
-  a library.
+  dependencies it stages the entry library under a unique loader name and
+  each verified dependency beside it under the file name the entry imports,
+  in one private directory, and itself resolves nothing further from the
+  package, the current directory or a search path; a dependency that is not
+  declared is never staged. The platform loader's own defaults still apply
+  to the staged libraries: on Linux, `ld.so` may resolve an unqualified
+  `DT_NEEDED` through `LD_LIBRARY_PATH` or its cache and reuse an already
+  loaded object of the same name. The host neither widens that search nor
+  treats it as approval. Neither the manifest, a digest match, a signature
+  nor install review grants load permission. Core only validates metadata
+  and never opens a library.
 - The desktop adapter uses Viva's `viva_plugin_open` and may adapt
   `lithe_native_bind_v1`. Backend functions still use the existing same-plugin
   protocol. No raw Core handle, new RPC or SDK view event is exposed.

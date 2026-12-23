@@ -9,6 +9,7 @@
     {"name":"terminal variants cannot repeat identity","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/1/id","value":"A"}],"expectedCode":"plugin.manifest.invalid","coreOnly":"unique"},
     {"name":"terminal variant rejects repeated features","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/features","value":["interactive","interactive"]}],"expectedCode":"plugin.manifest.invalid"},
     {"name":"terminal provider requires a pin","base":"native-terminal.plugin.json","edits":[{"op":"remove","path":"/ui/terminalProviders/0/nativeView"}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"terminal provider declares no native dependencies","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/nativeView/dependencies","value":[{"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}]}],"expectedCode":"plugin.manifest.invalid","expectedField":"ui.terminalProviders[0].nativeView.dependencies"},
     {"name":"terminal variant does not own plugin identity","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/pluginID","value":"foreign"}],"expectedCode":"plugin.manifest.invalid"},
     {"name":"no external terminal surface","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/surface","value":"external"}],"expectedCode":"plugin.manifest.invalid"},
     {
