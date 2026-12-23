@@ -126,7 +126,8 @@ pub fn match_rewritten_lines(removed: &[&str], added: &[&str]) -> Vec<RewrittenL
         .iter()
         .map(|left| new.iter().map(|right| affinity(left, right)).collect())
         .collect();
-    let floor = if old.len() == 1 && new.len() == 1 {
+    let lone = old.len() == 1 && new.len() == 1;
+    let floor = if lone {
         MIN_LONE_SIMILARITY
     } else {
         MIN_BLOCK_SIMILARITY
@@ -137,7 +138,9 @@ pub fn match_rewritten_lines(removed: &[&str], added: &[&str]) -> Vec<RewrittenL
             let i = (0..old.len())
                 .max_by(|a, b| table[*a][j].similarity.total_cmp(&table[*b][j].similarity))?;
             let best = table[i][j].similarity;
-            if best < floor {
+            // A lone line grown or cut in place, as a call that gains its
+            // arguments, holds the other whole however little they share.
+            if best < floor && !(lone && table[i][j].fragment) {
                 return None;
             }
             let rivals = |other: &Affinity| {
@@ -182,15 +185,36 @@ pub fn match_rewritten_lines(removed: &[&str], added: &[&str]) -> Vec<RewrittenL
         .collect()
 }
 
+/// The index of the line most like `target`, the first of equals. `None` when
+/// nothing resembles it at all.
+pub fn closest_line(lines: &[&str], target: &str) -> Option<usize> {
+    let bounded = |line: &str| line.chars().count() <= MAX_INLINE_CHARS;
+    if !bounded(target) {
+        return None;
+    }
+    let target = Candidate::new(target);
+    let mut best = (0.0, None);
+    for (index, line) in lines.iter().enumerate() {
+        if bounded(line) {
+            let similarity = affinity(&Candidate::new(line), &target).similarity;
+            if similarity > best.0 {
+                best = (similarity, Some(index));
+            }
+        }
+    }
+    best.1
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{match_rewritten_lines, RewrittenLine::*};
+    use super::{closest_line, match_rewritten_lines, RewrittenLine::*};
 
     #[test]
     fn pairs_a_small_edit_of_a_lone_line() {
         for (before, after) in [
             ("int timeout = 30;", "int timeout = 31;"),
             ("x=1", "x=2"),
+            ("connect();", "connect(host, port, timeout);"),
             ("    return value", "\t\treturn value"),
         ] {
             assert_eq!(
@@ -203,6 +227,14 @@ mod tests {
             match_rewritten_lines(&["int timeout = 30;"], &["client.open();"]),
             vec![Dissimilar]
         );
+    }
+
+    #[test]
+    fn finds_the_line_most_like_a_target() {
+        let lines = ["int a = 1;", "int b = 1;", "int b = 1;"];
+        assert_eq!(closest_line(&lines, "int b = 2;"), Some(1));
+        assert_eq!(closest_line(&lines, "zzz"), None);
+        assert_eq!(closest_line(&[], "int b = 2;"), None);
     }
 
     #[test]

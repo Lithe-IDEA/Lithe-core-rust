@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::diff::{aligned_row, parse_diff, DiffEntry};
-use lithe_diff::{match_rewritten_lines, RewrittenLine};
+use lithe_diff::{closest_line, match_rewritten_lines, RewrittenLine};
 
 /// Largest editor snapshot accepted by `git.lineHistory`; larger documents must
 /// use committed state instead of an unsaved buffer.
@@ -330,7 +330,41 @@ fn line_history_changes(rows: Vec<GitDiffRowResponse>) -> GitLineHistoryChanges 
         .collect::<Vec<_>>();
     let truncated = rows.len() > LINE_HISTORY_MAX_CHANGE_ROWS;
     rows.truncate(LINE_HISTORY_MAX_CHANGE_ROWS);
-    GitLineHistoryChanges { rows, truncated }
+    GitLineHistoryChanges {
+        rows,
+        truncated,
+        primary_row: None,
+    }
+}
+
+/// The changed lines of one entry of a single line's history. `text` is that
+/// line as the newer entries left it; it becomes the line this entry replaced,
+/// so the walk keeps naming the same line inside a block Git traces as a whole.
+fn single_line_changes(
+    mut rows: Vec<GitDiffRowResponse>,
+    text: &mut String,
+) -> GitLineHistoryChanges {
+    rows.retain(|row| row.kind != "context" && row.kind != "information");
+    let side = |row: &GitDiffRowResponse| row.right.clone().or_else(|| row.left.clone());
+    let texts: Vec<String> = rows
+        .iter()
+        .map(|row| side(row).unwrap_or_default())
+        .collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let primary = closest_line(&texts, text).unwrap_or(0);
+    if let Some(row) = rows.get(primary).filter(|row| row.kind == "changed") {
+        *text = row.left.clone().unwrap_or_default();
+    }
+    // A long block keeps the lines around the traced one.
+    let skipped = if primary < LINE_HISTORY_MAX_CHANGE_ROWS {
+        0
+    } else {
+        primary - LINE_HISTORY_MAX_CHANGE_ROWS / 2
+    };
+    let mut changes = line_history_changes(rows.split_off(skipped));
+    changes.truncated |= skipped > 0;
+    changes.primary_row = (!changes.rows.is_empty()).then_some(primary - skipped);
+    changes
 }
 
 /// Recovers merge relevance from the ordinary first-parent diff, keeping only
@@ -387,12 +421,12 @@ fn line_history_translate_lines(
 }
 
 /// The ranges a merge touched, the path at the merge, the path it was renamed
-/// from, and the changed lines of those ranges.
+/// from, and the diff rows of those ranges.
 type MergeRanges = (
     Vec<GitLineHistoryRange>,
     String,
     Option<String>,
-    GitLineHistoryChanges,
+    Vec<GitDiffRowResponse>,
 );
 
 /// Recovers merge relevance by replaying the first-parent chain between the
@@ -513,12 +547,7 @@ fn line_history_merge_ranges(
         }
     }
     if lines.is_empty() {
-        return Ok(Some((
-            Vec::new(),
-            path,
-            None,
-            GitLineHistoryChanges::default(),
-        )));
+        return Ok(Some((Vec::new(), path, None, Vec::new())));
     }
     // The supplement diff runs without a pathspec, exactly like the replay:
     // restricting it to the walked path would clip a rename committed by the
@@ -581,8 +610,8 @@ fn line_history_merge_ranges(
             patch.push('\n');
         }
     }
-    let changes = line_history_changes(parse_diff(&patch).0);
-    Ok(Some((ranges, path, previous_path, changes)))
+    let rows = parse_diff(&patch).0;
+    Ok(Some((ranges, path, previous_path, rows)))
 }
 
 /// Traces which commits touched one one-based line range of an editor
@@ -802,6 +831,11 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
         );
     }
 
+    // The one traced line, followed from entry to entry; none for several lines.
+    let mut single_line = match intervals.as_slice() {
+        [(start, end)] if start == end => head_content.lines().nth(start - 1).map(str::to_string),
+        _ => None,
+    };
     let mut commits: Vec<GitLineHistoryCommit> = Vec::new();
     for record in log.output.split('\x1e') {
         let record = record.trim_start_matches('\n');
@@ -844,7 +878,7 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
                 });
             }
         }
-        let mut changes = line_history_changes(parse_diff(body).0);
+        let mut rows = parse_diff(body).0;
         if is_merge && !compare_base.is_empty() {
             // `-L` emits merge headers without hunks, so neither the path nor
             // the ranges come from the log output. Replay the first-parent
@@ -862,7 +896,7 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
                 )?
             {
                 ranges = supplement;
-                changes = merged;
+                rows = merged;
                 if resolved_path != path_at_commit {
                     path_at_commit = resolved_path;
                     previous_path = renamed_from;
@@ -873,6 +907,10 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
                 }
             }
         }
+        let changes = match &mut single_line {
+            Some(text) => single_line_changes(rows, text),
+            None => line_history_changes(rows),
+        };
         commits.push(GitLineHistoryCommit {
             hash,
             kind: if is_merge {

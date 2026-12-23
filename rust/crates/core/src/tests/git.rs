@@ -6495,6 +6495,45 @@ fn git_line_history_reports_the_changed_lines_of_every_commit() {
 }
 
 #[test]
+fn git_line_history_names_the_traced_line_inside_a_block_rewritten_at_once() {
+    let root = line_history_repository("line-history-primary-row");
+    let body = |value: usize| {
+        (b'a'..=b'z')
+            .cycle()
+            .take(60)
+            .enumerate()
+            .map(|(index, name)| format!("int {}{index} = {value};\n", name as char))
+            .collect::<String>()
+    };
+    for value in [1, 2, 3] {
+        fs::write(root.join("doc.txt"), body(value)).expect("file should be writable");
+        line_history_commit(&root, &format!("set all to {value}"));
+    }
+    // Line 50 lies past the row budget of the block.
+    for line in [2, 50] {
+        let response = line_history_query(&root, "doc.txt", &body(3), line, line);
+        let commits = response["data"]["commits"].as_array().expect("commits");
+        assert_eq!(commits.len(), 3, "{response:?}");
+        let name = body(3)
+            .lines()
+            .nth(line - 1)
+            .and_then(|text| text.split(" =").next().map(str::to_string))
+            .expect("the traced line should exist");
+        for commit in commits {
+            let changes = &commit["changes"];
+            let primary = changes["primaryRow"].as_u64().expect("primary row") as usize;
+            let row = &changes["rows"][primary];
+            assert!(
+                row["right"].as_str().unwrap_or_default().starts_with(&name),
+                "{name}: {commit:?}"
+            );
+        }
+    }
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
 fn git_line_history_keeps_reliable_lines_of_a_mixed_selection() {
     let root = line_history_timeout_repository("line-history-mixed");
     // Line 3 is edited, line 4 rewritten beyond recognition, line 5 inserted
