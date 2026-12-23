@@ -106,7 +106,13 @@ impl NativeView {
             let entry = format!("{field}.dependencies[{index}]");
             check_library(&dependency.library, &format!("{entry}.library"))?;
             check_digest(&dependency.sha256, &format!("{entry}.sha256"))?;
-            if dependency.library == self.library {
+            // Compare the full package-relative path with each platform's rules:
+            // on Windows `Lib/Panel.dll` is the entry `lib/panel.dll` itself, while
+            // a same-named file in another directory stays a distinct dependency.
+            let self_reference = lithe_platform::Platform::ALL.into_iter().any(|platform| {
+                lithe_platform::names::same_path(&dependency.library, &self.library, platform)
+            });
+            if self_reference {
                 return Err(invalid(
                     format!("{entry}.library"),
                     "A dependency is another package library, not the view's own library.",
@@ -293,6 +299,9 @@ mod tests {
             (0, "lib/panel.dll"),
             (1, "lib/helper.dll"),
             (1, "vendor/Helper.dll"),
+            (0, "Lib/Panel.dll"),
+            (0, "lib/PANEL.dll"),
+            (0, "LIB/panel.dll"),
         ] {
             let mut invalid = valid();
             invalid["dependencies"][index]["library"] = json!(library);
@@ -306,5 +315,16 @@ mod tests {
                 "{library}"
             );
         }
+    }
+
+    #[test]
+    fn same_file_name_in_another_directory_is_not_the_entry_library() {
+        let field = "ui.toolWindows[0].nativeView";
+        let mut value = valid();
+        value["dependencies"][0]["library"] = json!("other/panel.dll");
+        declaration(value)
+            .expect("declaration")
+            .validate(field)
+            .expect("a same-named file in another directory is a distinct dependency");
     }
 }

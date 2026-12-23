@@ -57,6 +57,27 @@ pub fn same_file_name(left: &str, right: &str, platform: Platform) -> bool {
     }
 }
 
+/// Whether two portable `/`-separated package-relative paths address the same
+/// file on `platform`, comparing every component (directories included) with
+/// the platform's file-name rule. `Lib/Panel.dll` and `lib/panel.dll` are one
+/// file on Windows but two on Unix; `lib/panel.dll` and `other/panel.dll` stay
+/// two files everywhere.
+pub fn same_path(left: &str, right: &str, platform: Platform) -> bool {
+    let mut left = left.split('/');
+    let mut right = right.split('/');
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) => {
+                if !same_file_name(a, b, platform) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_portable_windows_component, is_reserved_device_name, same_file_name};
