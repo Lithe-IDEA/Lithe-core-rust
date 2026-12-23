@@ -7,22 +7,12 @@ const TerminalProviderPermission = "terminal.provide"
 type TerminalProvider struct {
 	ID         string             `json:"id"`
 	Title      string             `json:"title"`
-	Icon       *TerminalIcon      `json:"icon,omitempty"`
 	NativeView TerminalNativeView `json:"nativeView"`
 	Variants   []TerminalVariant  `json:"variants"`
 }
 
 // ActivationEvent returns the required on-demand activation event.
 func (p TerminalProvider) ActivationEvent() string { return "onTerminalProvider:" + p.ID }
-
-// TerminalIcon is a host icon ID in Host, or an SVG or PNG in the package in Path.
-// Mode is "template" (tinted, the default) or "original".
-type TerminalIcon struct {
-	Host     string `json:"host,omitempty"`
-	Path     string `json:"path,omitempty"`
-	DarkPath string `json:"darkPath,omitempty"`
-	Mode     string `json:"mode,omitempty"`
-}
 
 // TerminalNativeView pins the package library without granting load consent.
 type TerminalNativeView struct {

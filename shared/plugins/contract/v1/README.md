@@ -10211,7 +10211,7 @@ that presentation behavior does not grant additional plugin execution capabiliti
 
 [Complete manifest](fixtures/ui/native-terminal.plugin.json) (API-13 / API-24).
 `ui.terminalProviders` is optional; omission registers nothing. When present it is
-an array of 1–16 `{id,title,icon?,nativeView,variants}` objects. No tool window or backend
+an array of 1–16 `{id,title,nativeView,variants}` objects. No tool window or backend
 is needed. Use `requires.ui: 0`, `requires.nativeUI: 0`, `ui.contribute` and
 `terminal.provide`. Declare `onTerminalProvider:<id>` for each provider, not
 `onView`. Only an authorized open dispatches this event. An optional same-plugin
@@ -10224,9 +10224,6 @@ unknown fields; `nativeUI` alone does not promise a terminal adapter.
   the same package restrictions, review and explicit per-load consent. A
   terminal provider declares no `dependencies`; Core refuses the field there
   with `plugin.manifest.invalid`.
-- `icon` is an optional [UI icon](#ui-icons) shown beside the title where the user
-  picks a provider. It is display only and not part of the selected row. Without it
-  the host uses its generic terminal icon.
 - `variants` has 1–16 complete `{id,session,surface,authority,features}` rows.
   Variant IDs are unique per provider. `session` is `stream` (host transport) or
   `managed` (provider owns session; no second host PTY). `surface` is `canvas`,
@@ -10235,7 +10232,7 @@ unknown fields; `nativeUI` alone does not promise a terminal adapter.
   IDs of variants and feature names are case-sensitive `[A-Za-z0-9._-]{1,128}`.
   Unrecognized well-formed feature names are preserved, never implicit grants.
   `interactive` denotes interactive I/O and `hiddenStart` startup before display.
-  All fields but `icon` are required; no unknown keys or null values.
+  All fields are required; no unknown keys or null values.
 - Missing permission: `plugin.permission.undeclared`; `terminal.provide` without a
   provider, malformed rows, pins or IDs: `plugin.manifest.invalid`; mismatched
   events: `plugin.activation.invalid`. The provider permission grants **no**
@@ -10470,7 +10467,7 @@ references to your own namespace before using it in Lithe Store.
 
 ### UI icons
 
-Tool windows, commands and terminal providers accept an optional `icon`. Prefer a stable
+Tool windows and commands accept an optional `icon`. Prefer a stable
 host icon ID; it resolves through Lithe's existing icon library, not SF Symbols:
 
 ```json

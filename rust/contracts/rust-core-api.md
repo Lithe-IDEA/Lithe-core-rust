@@ -6270,8 +6270,7 @@ vcsProviders?, outputLinkMatchers?, terminalProviders?, functions?, identity?, h
 activationEvents?, languageServers?, requiresTools?, toolchainProviderIDs?,
 hasManagedRuntimes?, agentTools? }`.
 
-- `terminalProviders[]` in manifest order contains `{id,title,icon?,nativeView,candidates}`.
-  `icon` is the declared UI icon and is absent when the manifest has none.
+- `terminalProviders[]` in manifest order contains `{id,title,nativeView,candidates}`.
   Each variant becomes one exact `terminal.resolveProvider` input row, with its ID
   as `variantID` and the provider and installed IDs as `providerID` and `pluginID`.
   A provider manifest whose ID differs from the installed key is rejected at `id`.

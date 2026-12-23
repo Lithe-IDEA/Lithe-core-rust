@@ -287,7 +287,6 @@
             "properties": {
               "id": {"type": "string", "pattern": "^[a-z0-9.-]+$", "maxLength": 128},
               "title": {"type": "string", "pattern": "\\S", "maxLength": 256},
-              "icon": {"$ref": "#/$defs/uiIcon"},
               "nativeView": {"allOf": [{"$ref": "#/$defs/nativeView"}], "not": {"required": ["dependencies"]}},
               "variants": {
                 "type": "array", "minItems": 1, "maxItems": 16,
