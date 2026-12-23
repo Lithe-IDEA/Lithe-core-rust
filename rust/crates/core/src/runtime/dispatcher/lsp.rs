@@ -196,6 +196,9 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
         LspCommand::DocumentUri => {
             plugin_response(id, payload, lithe_document_uri::document_uri_command)
         }
+        LspCommand::DocumentPath => {
+            plugin_response(id, payload, lithe_document_uri::document_path_command)
+        }
         LspCommand::SyncDocument => {
             let uri = payload
                 .get("uri")
