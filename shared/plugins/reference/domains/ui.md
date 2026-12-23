@@ -18,7 +18,7 @@
 
 ### 规则
 
-- **[原生终端提供者](../../contract/v1/README.md#native-terminal-providers)**：`ui.terminalProviders[]` 另需 `nativeUI` 0、`terminal.provide` 和 `onTerminalProvider:<id>`。按完整组合选择，逐次授权；不授予 `terminal.create`。见[清单](../../contract/v1/fixtures/ui/native-terminal.plugin.json)。
+- **[原生终端提供者](../../contract/v1/README.md#native-terminal-providers)**：`ui.terminalProviders[]` 另需 `nativeUI` 0、`terminal.provide` 和 `onTerminalProvider:<id>`。按完整组合选择，逐次授权；不授予 `terminal.create`。可选 `icon` 只用于选择列表中的显示。见[清单](../../contract/v1/fixtures/ui/native-terminal.plugin.json)。
 
 - **工具窗口**：1–64 个。每个窗口有稳定的 `id`、`title`、初始 `placement`（`left`、`bottom` 或 `right`）、整数 `order`（默认 0），以及且只能有一种内容：`text`（纯文本）、`web`（包内网页）、`view`（插件视图）或 `nativeView`（原生库视图）。
 - **[原生库视图](../../contract/v1/README.md#native-library-views)**：`nativeView: {library, sha256, maxPending?, dependencies?}` 也可放进设置区域。另需 `nativeUI` 0，后端可选。必须逐次明确同意，加载前排除链接并核验文件摘要；不能用安装批准代替。可选的 `dependencies` 声明入口库导入的包内库（每项 `{library, sha256}`，1–32 项，文件名在所有平台互不相同，且不得是入口库自身路径；不同目录的同名文件允许，入口库以唯一加载器名暂存）；终端提供者不接受该字段。省略时宿主仍只加载入口库，宿主加载时逐个核验摘要，自身只解析这些已声明的文件（平台加载器固有的默认搜索不受此改变）。
@@ -78,7 +78,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 
 ### Rules
 
-- **[Native terminal providers](../../contract/v1/README.md#native-terminal-providers)**: `ui.terminalProviders[]` also requires `nativeUI` 0, `terminal.provide` and `onTerminalProvider:<id>`. Select whole variants, authorize each load; no `terminal.create` grant. See the [manifest](../../contract/v1/fixtures/ui/native-terminal.plugin.json).
+- **[Native terminal providers](../../contract/v1/README.md#native-terminal-providers)**: `ui.terminalProviders[]` also requires `nativeUI` 0, `terminal.provide` and `onTerminalProvider:<id>`. Select whole variants, authorize each load; no `terminal.create` grant. The optional `icon` is only shown where the user picks a provider. See the [manifest](../../contract/v1/fixtures/ui/native-terminal.plugin.json).
 
 - **Tool windows**: 1–64. Each has a stable `id`, `title`, initial `placement` (`left`, `bottom`, or `right`), integer `order` (default 0), and exactly one kind of content: `text` (plain text), `web` (a packaged page), `view` (a plugin view), or `nativeView` (a native library).
 - **[Native library views](../../contract/v1/README.md#native-library-views)**: `nativeView: {library, sha256, maxPending?, dependencies?}` also works in settings regions. Requires `nativeUI` 0 in addition to `ui` 0. A backend is optional. Check consent, reject links and verify the file digest before every load, independently of install approval. The optional `dependencies` declares the package libraries the entry library imports (each `{library, sha256}`, 1–32 entries, file names distinct on every platform and never the entry library's own path; a same-named file in another directory is allowed, as the entry is staged under a unique loader name). Terminal providers refuse the field. Omitting it keeps the host loading the entry library alone, and a host that resolves dependencies verifies each digest and itself resolves only those declared files (the platform loader's own defaults are unchanged).

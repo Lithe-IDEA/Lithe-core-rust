@@ -10,6 +10,7 @@ public final class TerminalProvider {
     public static final String PERMISSION = "terminal.provide";
     private final String id;
     private final String title;
+    private Map<String, Object> icon;
     private final Map<String, Object> nativeView = new LinkedHashMap<>();
     private final List<Map<String, Object>> variants = new ArrayList<>();
 
@@ -22,6 +23,12 @@ public final class TerminalProvider {
 
     public TerminalProvider maxPending(int limit) {
         nativeView.put("maxPending", limit);
+        return this;
+    }
+
+    /** A UI icon: {@code host}, or {@code path} with optional {@code darkPath} and {@code mode}. */
+    public TerminalProvider icon(Map<String, Object> declaration) {
+        icon = new LinkedHashMap<>(declaration);
         return this;
     }
 
@@ -43,6 +50,9 @@ public final class TerminalProvider {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("id", id);
         entry.put("title", title);
+        if (icon != null) {
+            entry.put("icon", new LinkedHashMap<>(icon));
+        }
         entry.put("nativeView", new LinkedHashMap<>(nativeView));
         entry.put("variants", new ArrayList<>(variants));
         return entry;
