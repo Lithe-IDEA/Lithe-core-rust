@@ -9,24 +9,21 @@ const WAIT_EVENTS_CANCEL_POLL_SLICE: Duration = Duration::from_millis(100);
 
 pub(crate) const STDERR_FLUSH_GRACE: Duration = Duration::from_millis(50);
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum ShutdownDelivery {
-    Immediate,
-    DeferToMaintenance,
-}
-
 impl RuntimeSession {
     #[cfg(test)]
-    pub(crate) fn stop(&self) -> Result<StopServerResponse, CoreError> {
+    pub(crate) fn stop(self: &Arc<Self>) -> Result<StopServerResponse, CoreError> {
         self.stop_and_wait(None)
     }
 
     pub(crate) fn stop_and_wait(
-        &self,
+        self: &Arc<Self>,
         wait_milliseconds: Option<u64>,
     ) -> Result<StopServerResponse, CoreError> {
-        self.initiate_stop()?;
+        // The bound starts at entry: queueing the shutdown frame never waits on the
+        // outbound writer, so the whole call stays within waitMilliseconds.
         let wait_ms = wait_milliseconds.unwrap_or(0).min(MAX_STOP_WAIT_MS);
+        let deadline = Instant::now().checked_add(Duration::from_millis(wait_ms));
+        self.initiate_stop()?;
         let mut state = self.lock_state()?;
         if wait_ms == 0 || state.lifecycle.is_disposable() {
             return Ok(StopServerResponse {
@@ -34,7 +31,6 @@ impl RuntimeSession {
                 disposable: state.lifecycle.is_disposable(),
             });
         }
-        let deadline = Instant::now().checked_add(Duration::from_millis(wait_ms));
         loop {
             lithe_protocol::cancellation::check()?;
             if state.lifecycle.is_disposable() {
@@ -70,48 +66,29 @@ impl RuntimeSession {
         }
     }
 
-    fn initiate_stop(&self) -> Result<(), CoreError> {
-        match self.outbound_order.try_lock() {
-            Ok(outbound_order) => {
-                let (messages, force_kill) = {
-                    let mut state = self.lock_state()?;
-                    self.prepare_stop_locked(&mut state, ShutdownDelivery::Immediate)?
-                };
-                if let Err(error) = self.send_messages(&outbound_order, messages) {
-                    self.kill_process();
-                    if !matches!(error.code, ErrorCode::ProcessFailed) {
-                        return Err(error);
-                    }
-                }
-                if force_kill {
-                    self.kill_process();
-                }
-                Ok(())
-            }
-            Err(TryLockError::WouldBlock) => {
-                let (_, force_kill) = {
-                    let mut state = self.lock_state()?;
-                    self.prepare_stop_locked(&mut state, ShutdownDelivery::DeferToMaintenance)?
-                };
-                if force_kill {
-                    self.kill_process();
-                }
-                Ok(())
-            }
-            Err(TryLockError::Poisoned(_)) => Err(CoreError::new(
-                ErrorCode::Unknown,
-                "Language-server outbound ordering lock was poisoned.",
-            )),
+    /// Queues the shutdown frame for the session's outbound maintenance writer. Stop never
+    /// writes on the caller's thread: a stdin write can block until the process drains it, and
+    /// that must not hold a bounded `stopServer` past its wait. The monitor's shutdown and
+    /// maintenance-write deadlines terminate a process that cannot drain its queue.
+    ///
+    /// A session that has not initialized yet is terminated instead of shut down, and that
+    /// termination runs on a session-owned thread as well: terminating a remote process is a
+    /// bounded but blocking round trip, and the stop receipt must not wait for it.
+    fn initiate_stop(self: &Arc<Self>) -> Result<(), CoreError> {
+        let force_kill = {
+            let mut state = self.lock_state()?;
+            self.prepare_stop_locked(&mut state)?
+        };
+        if force_kill {
+            let session = Arc::clone(self);
+            thread::spawn(move || session.kill_process());
         }
+        Ok(())
     }
 
-    fn prepare_stop_locked(
-        &self,
-        state: &mut SessionState,
-        delivery: ShutdownDelivery,
-    ) -> Result<(Vec<String>, bool), CoreError> {
+    fn prepare_stop_locked(&self, state: &mut SessionState) -> Result<bool, CoreError> {
         if state.lifecycle.is_disposable() || state.lifecycle == LspLifecycleState::Stopping {
-            return Ok((Vec::new(), false));
+            return Ok(false);
         }
         let shutdown = if state.client.initialized {
             Some(client_shutdown(ClientShutdownRequest {
@@ -120,10 +97,7 @@ impl RuntimeSession {
         } else {
             None
         };
-        let mut messages = match delivery {
-            ShutdownDelivery::DeferToMaintenance => Vec::new(),
-            ShutdownDelivery::Immediate => std::mem::take(&mut state.deadline_messages),
-        };
+        let mut messages = Vec::new();
         let shutdown_messages = if let Some(response) = shutdown {
             let request_id = (response.state.next_request_id - 1).to_string();
             let now = Instant::now();
@@ -163,17 +137,12 @@ impl RuntimeSession {
         state.shutdown_deadline = Some(Instant::now() + state.shutdown_timeout);
         if let Some(shutdown_messages) = shutdown_messages {
             messages.extend(shutdown_messages);
-            match delivery {
-                ShutdownDelivery::DeferToMaintenance => {
-                    state.deadline_messages.extend(messages);
-                    Ok((Vec::new(), false))
-                }
-                ShutdownDelivery::Immediate => Ok((messages, false)),
-            }
+            state.deadline_messages.extend(messages);
+            Ok(false)
         } else {
             state.client.pending_requests.clear();
             state.pending.clear();
-            Ok((Vec::new(), true))
+            Ok(true)
         }
     }
 

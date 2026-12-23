@@ -4066,7 +4066,12 @@ even when startup returns an error and retry `lsp.destroyServer` themselves.
 fields) and returns `{ state, disposable }`, where `disposable` is `true` only
 when `state` is a terminal state (`stopped` or `failed`). Omitted, `null`, or
 `0` `waitMilliseconds` initiates shutdown and returns the current lifecycle
-receipt immediately without blocking. Positive `waitMilliseconds` values are
+receipt immediately without blocking. The shutdown frame is queued for the
+session's outbound writer instead of written on the caller's thread, and a
+session that has not initialized yet is terminated by a session-owned worker
+rather than on the caller's thread, so a stalled stdin or a slow remote
+PROCESS_KILL never extends the wait; the shutdown deadline still terminates
+the process. Positive `waitMilliseconds` values are
 clamped to 60000 milliseconds, block until the session reaches a disposable
 terminal state or the bound elapses, honor cooperative cancellation, and never
 drain the session's event queue. Lifecycle transitions are monotonic: `stopped`

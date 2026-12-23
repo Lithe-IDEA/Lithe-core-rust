@@ -7169,6 +7169,294 @@ fn stop_server_does_not_deadlock_when_frozen_stdin_holds_outbound_order() {
 }
 
 #[test]
+fn stop_server_bounded_wait_is_not_held_by_a_blocked_shutdown_write() {
+    let harness = Harness::start(|request| {
+        request.shutdown_timeout_milliseconds = 60_000;
+    });
+    harness.server.complete_initialize(ready_capabilities());
+    wait_for_lifecycle_event(&harness.session(), LspLifecycleState::Ready);
+    let session = harness.session();
+
+    // Pause the next stdin write with no competing writer: the shutdown frame itself blocks.
+    harness.server.pause_input();
+
+    // Zero-wait stop queues shutdown and returns without waiting on that write.
+    let started = Instant::now();
+    let receipt = session.stop_and_wait(None).unwrap();
+    assert_eq!(
+        receipt,
+        StopServerResponse {
+            state: LspLifecycleState::Stopping,
+            disposable: false,
+        }
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "zero-wait stop must return before the blocked write: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        harness.server.await_input_pause(),
+        "the outbound writer should hold the shutdown frame at the paused stdin"
+    );
+
+    // A short bounded wait returns at its own deadline while the write is still blocked.
+    let started = Instant::now();
+    let receipt = session.stop_and_wait(Some(120)).unwrap();
+    assert_eq!(
+        receipt,
+        StopServerResponse {
+            state: LspLifecycleState::Stopping,
+            disposable: false,
+        }
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(100),
+        "a bounded wait must wait out its bound: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "a blocked shutdown write must not extend the bounded wait: {elapsed:?}"
+    );
+
+    // Cooperative cancellation wakes a bounded wait promptly.
+    let op_id = "stop-blocked-write-cancel".to_string();
+    let waiter = thread::spawn({
+        let session = Arc::clone(&session);
+        let op_id = op_id.clone();
+        move || {
+            let _scope = lithe_protocol::cancellation::Scope::begin(Some(op_id), None);
+            session.stop_and_wait(Some(60_000))
+        }
+    });
+    let registered = Instant::now() + Duration::from_secs(2);
+    while !lithe_protocol::cancellation::cancel(&op_id) {
+        assert!(
+            Instant::now() < registered,
+            "the stop waiter never registered its cancellation scope"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let error = waiter
+        .join()
+        .unwrap()
+        .expect_err("cancelled stop wait should fail with Cancelled");
+    assert!(matches!(error.code, ErrorCode::Cancelled));
+
+    // The shutdown deadline terminates the process, which releases the blocked write.
+    session.expire_deadlines_at(Instant::now() + Duration::from_secs(120));
+    assert!(
+        harness.server.await_input_resumed(),
+        "forced termination must release the blocked shutdown write"
+    );
+    let final_receipt = session.stop_and_wait(Some(5_000)).unwrap();
+    assert_eq!(
+        final_receipt,
+        StopServerResponse {
+            state: LspLifecycleState::Stopped,
+            disposable: true,
+        }
+    );
+    let destroyed = harness.engine.destroy(&harness.session_id).unwrap();
+    assert!(destroyed.destroyed);
+    assert_eq!(destroyed.state, LspLifecycleState::Stopped);
+    assert!(!destroyed
+        .events
+        .iter()
+        .any(|event| event.state == Some(LspLifecycleState::Failed)));
+}
+
+struct BlockingTerminateShared {
+    state: Mutex<BlockingTerminateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct BlockingTerminateState {
+    terminating: bool,
+    released: bool,
+    exit: Option<Option<i32>>,
+}
+
+impl BlockingTerminateShared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(BlockingTerminateState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn await_terminating(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = self.state.lock().unwrap();
+        while !state.terminating {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, timeout) = self.changed.wait_timeout(state, remaining).unwrap();
+            state = guard;
+            if timeout.timed_out() && !state.terminating {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn release_termination(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.released = true;
+        self.changed.notify_all();
+    }
+}
+
+struct BlockingTerminateLauncher {
+    shared: Arc<BlockingTerminateShared>,
+}
+
+impl LspProcessLauncher for BlockingTerminateLauncher {
+    fn launch(
+        &self,
+        _spec: LspProcessSpec,
+    ) -> Result<lithe_lsp_transport::process::LspProcessStreams, CoreError> {
+        Ok(lithe_lsp_transport::process::LspProcessStreams {
+            handle: Arc::new(BlockingTerminateProcess {
+                shared: Arc::clone(&self.shared),
+            }),
+            output: Box::new(BlockingTerminateOutput {
+                shared: Arc::clone(&self.shared),
+            }),
+            errors: Box::new(BlockingTerminateErrors),
+        })
+    }
+}
+
+struct BlockingTerminateProcess {
+    shared: Arc<BlockingTerminateShared>,
+}
+
+impl LspProcessHandle for BlockingTerminateProcess {
+    fn write_input(&self, _frame: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn close_input(&self) {}
+
+    fn exit_status(&self) -> Option<Option<i32>> {
+        self.shared.state.lock().unwrap().exit
+    }
+
+    fn terminate(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.terminating = true;
+        self.shared.changed.notify_all();
+        while !state.released {
+            state = self.shared.changed.wait(state).unwrap();
+        }
+        if state.exit.is_none() {
+            state.exit = Some(Some(9));
+        }
+        self.shared.changed.notify_all();
+    }
+}
+
+struct BlockingTerminateOutput {
+    shared: Arc<BlockingTerminateShared>,
+}
+
+impl Read for BlockingTerminateOutput {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut state = self.shared.state.lock().unwrap();
+        while state.exit.is_none() {
+            state = self.shared.changed.wait(state).unwrap();
+        }
+        Ok(0)
+    }
+}
+
+struct BlockingTerminateErrors;
+
+impl Read for BlockingTerminateErrors {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn stop_server_does_not_wait_for_an_uninitialized_termination_that_blocks() {
+    let shared = BlockingTerminateShared::new();
+    let engine = LspEngine::with_launcher(Arc::new(BlockingTerminateLauncher {
+        shared: Arc::clone(&shared),
+    }));
+    let started = engine
+        .start_server(start_request(&ScriptedServer::new()))
+        .expect("the blocking-terminate server should start");
+    let session = engine
+        .session(&started.session_id)
+        .expect("the session should be registered");
+
+    // An uninitialized session is terminated rather than shut down. Termination can block
+    // (a remote PROCESS_KILL round trip), so zero-wait stop must return before it finishes.
+    let started_at = Instant::now();
+    let receipt = session.stop_and_wait(None).unwrap();
+    assert_eq!(
+        receipt,
+        StopServerResponse {
+            state: LspLifecycleState::Stopping,
+            disposable: false,
+        }
+    );
+    assert!(
+        started_at.elapsed() < Duration::from_secs(1),
+        "zero-wait stop must not wait for termination: {:?}",
+        started_at.elapsed()
+    );
+    assert!(
+        shared.await_terminating(),
+        "the session-owned termination should reach the blocking terminate"
+    );
+
+    // A short bounded wait returns at its own deadline while termination is still blocked.
+    let started_at = Instant::now();
+    let receipt = session.stop_and_wait(Some(120)).unwrap();
+    assert_eq!(
+        receipt,
+        StopServerResponse {
+            state: LspLifecycleState::Stopping,
+            disposable: false,
+        }
+    );
+    let elapsed = started_at.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(100),
+        "a bounded wait must wait out its bound: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "a blocked termination must not extend the bounded wait: {elapsed:?}"
+    );
+
+    // Releasing termination lets the process exit and the session reach its terminal state.
+    shared.release_termination();
+    let final_receipt = session.stop_and_wait(Some(5_000)).unwrap();
+    assert_eq!(
+        final_receipt,
+        StopServerResponse {
+            state: LspLifecycleState::Stopped,
+            disposable: true,
+        }
+    );
+    let destroyed = engine.destroy(&started.session_id).unwrap();
+    assert!(destroyed.destroyed);
+    assert_eq!(destroyed.state, LspLifecycleState::Stopped);
+    assert!(!destroyed
+        .events
+        .iter()
+        .any(|event| event.state == Some(LspLifecycleState::Failed)));
+}
+
+#[test]
 fn late_initialize_reply_after_stopping_or_terminal_never_resurrects_ready() {
     // Subcase A: stop interleaves inside handle_server_message before state update (TOCTOU window).
     {
