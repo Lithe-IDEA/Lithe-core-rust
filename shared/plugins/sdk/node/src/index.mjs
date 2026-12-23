@@ -11,8 +11,8 @@ export { themeDefinition, themeContributions } from './theme.mjs';
 
 // Manifest authoring only. Core validates the package; this is not a host service.
 export const TERMINAL_PROVIDER_PERMISSION = 'terminal.provide';
-export function terminalProvider(id, title, nativeView, variants, icon) {
-  return { id, title, ...(icon && { icon }), nativeView, variants };
+export function terminalProvider(id, title, nativeView, variants) {
+  return { id, title, nativeView, variants };
 }
 export function terminalProviderEvent(provider) {
   return 'onTerminalProvider:' + provider.id;

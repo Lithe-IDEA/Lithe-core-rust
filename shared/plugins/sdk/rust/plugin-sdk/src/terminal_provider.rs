@@ -13,9 +13,6 @@ pub struct TerminalProvider {
     pub id: String,
     /// Label for the host's picker.
     pub title: String,
-    /// Shown beside the title in the host's picker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<Icon>,
     /// Package-relative library pin, not consent to load.
     pub native_view: NativeView,
     /// Whole rows; only one can be bound at a time per session.
@@ -27,24 +24,6 @@ impl TerminalProvider {
     pub fn activation_event(&self) -> String {
         format!("onTerminalProvider:{}", self.id)
     }
-}
-
-/// A host icon ID in `host`, or a package SVG or PNG in `path`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Icon {
-    /// Host icon ID; excludes the other fields.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-    /// Package-relative SVG or PNG.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Resource for dark themes; `path` serves both when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dark_path: Option<String>,
-    /// template (tinted, the default) or original.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
 }
 
 /// Native library declaration.
@@ -92,9 +71,5 @@ mod tests {
         assert_eq!(provider.activation_event(), manifest["activationEvents"][0]);
         assert_eq!(PERMISSION, manifest["permissions"][1]);
         assert_eq!(serde_json::to_value(provider).unwrap(), *entry);
-        let mut entry = entry.clone();
-        entry["icon"] = serde_json::json!({"path": "icons/terminal.svg", "mode": "original"});
-        let provider: TerminalProvider = serde_json::from_value(entry.clone()).unwrap();
-        assert_eq!(serde_json::to_value(provider).unwrap(), entry);
     }
 }
