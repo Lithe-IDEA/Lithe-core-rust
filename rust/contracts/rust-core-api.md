@@ -6333,8 +6333,12 @@ once, and each agent icon that names a package file, by agent ID. `summaries[]`
 has one entry per request entry for the Installed tab, ordered by name
 compared after lowercasing, then by plugin ID, where a plugin without a valid
 manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
-permissions?, settings?, capabilities? }`. `settings` counts settings and
-setting actions. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
+permissions?, settings?, capabilities?, interfaces? }`. `settings` counts settings and
+setting actions. `interfaces` names the ways the plugin draws its own interface,
+each once and in this order: `nativeView` when a tool window, a settings region
+or a terminal provider has a native library body, `web` when a tool window has a
+page, and `view` when a tool window or a settings region has a plugin view. Text
+windows, keyword-only regions and commands add nothing to it. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
 packaged?, tasks?, description? }` in this order: each `language` with its
 `extensions`; each `languageServer`, titled by its language's display name,
 with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
