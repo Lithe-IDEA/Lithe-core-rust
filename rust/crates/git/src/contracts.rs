@@ -562,6 +562,10 @@ pub struct GitLineHistoryChanges {
     pub rows: Vec<GitDiffRowResponse>,
     /// True when rows beyond the fixed budget were left out.
     pub truncated: bool,
+    /// Index of the row that holds the traced line, when a single line was
+    /// traced: Git widens the range to a whole block that was rewritten at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_row: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]

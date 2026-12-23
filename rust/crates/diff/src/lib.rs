@@ -15,7 +15,7 @@ pub mod merge;
 mod rewritten;
 
 pub use merge::merge_layout_command;
-pub use rewritten::{match_rewritten_lines, RewrittenLine};
+pub use rewritten::{closest_line, match_rewritten_lines, RewrittenLine};
 
 /// Largest UTF-8 size accepted for each compared side. Local History snapshots
 /// are capped at 2 MiB, but the current buffer and agent proposals are not, so

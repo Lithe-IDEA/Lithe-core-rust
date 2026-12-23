@@ -3136,7 +3136,9 @@ newest first with `hash`, `kind` (`commit` or `merge-first-parent`), `authorName
 the metadata diff was taken against; empty for the root commit whose base is
 the empty tree), `relevantRanges` hunks intersecting the traced lines, and
 `changes`, the changed lines of those hunks in the shape of `localChanges`. Each
-`rows` list holds at most 40 rows.
+`rows` list holds at most 40 rows. When one line was traced, `changes` also has
+`primaryRow`, the index of the row that holds it: Git traces a block that was
+rewritten at once as a whole, so the other rows may be its neighbours.
 Queries walk the first-parent chain only: branch-internal commits of a merge
 are not listed separately, pure renames are not listed as content changes,
 and `truncated` reports entries beyond the limit. Pure-deletion sides report
