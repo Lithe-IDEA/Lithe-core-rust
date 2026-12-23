@@ -6367,7 +6367,7 @@ fn git_line_history_classifies_unmapped_lines_as_new_or_unreliable() {
     assert_eq!(rewritten["ok"], true, "{rewritten:?}");
     assert_eq!(
         rewritten["data"]["unmappedLines"],
-        serde_json::json!([{ "line": 2, "kind": "unreliable" }]),
+        serde_json::json!([{ "line": 2, "kind": "unreliable", "reason": "dissimilar" }]),
         "{rewritten:?}"
     );
 
@@ -6386,6 +6386,189 @@ fn git_line_history_classifies_unmapped_lines_as_new_or_unreliable() {
         Some(0)
     );
     assert_eq!(line_history_subjects(&mapped["data"]), vec!["initial"]);
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+/// A file whose line 3 was committed as 10, 15 and 30, beside a neighbour that
+/// has a commit of its own and must never show up in the answer.
+fn line_history_timeout_repository(label: &str) -> std::path::PathBuf {
+    let root = line_history_repository(label);
+    for (timeout, open, message) in [
+        (10, "open", "add timeout"),
+        (15, "open", "raise timeout"),
+        (15, "openAll", "reword neighbour"),
+        (30, "openAll", "raise timeout again"),
+    ] {
+        fs::write(
+            root.join("Client.java"),
+            format!(
+                "class Client {{\n  void connect() {{\n    int timeout = {timeout};\n    client.{open}(timeout);\n  }}\n}}\n"
+            ),
+        )
+        .expect("line-history file should be writable");
+        line_history_commit(&root, message);
+    }
+    root
+}
+
+const TIMEOUT_SUBJECTS: [&str; 3] = ["raise timeout again", "raise timeout", "add timeout"];
+
+#[test]
+fn git_line_history_traces_an_uncommitted_edit_through_the_line_it_replaced() {
+    let root = line_history_timeout_repository("line-history-local-edit");
+    let committed =
+        fs::read_to_string(root.join("Client.java")).expect("committed file should be readable");
+    let edited = committed.replace("= 30;", "= 31;");
+
+    let clean = line_history_query(&root, "Client.java", &committed, 3, 3);
+    assert_eq!(line_history_subjects(&clean["data"]), TIMEOUT_SUBJECTS);
+    assert_eq!(clean["data"]["rewrittenLines"], serde_json::json!([]));
+    assert_eq!(
+        clean["data"]["localChanges"],
+        serde_json::json!({ "rows": [], "truncated": false })
+    );
+
+    // Unsaved, then saved without a commit: the snapshot decides, so both agree.
+    for saved in [false, true] {
+        if saved {
+            fs::write(root.join("Client.java"), &edited).expect("edit should be saved");
+        }
+        let response = line_history_query(&root, "Client.java", &edited, 3, 3);
+        let data = &response["data"];
+        assert_eq!(data["commits"], clean["data"]["commits"], "{response:?}");
+        assert_eq!(data["unmappedLines"], serde_json::json!([]));
+        assert_eq!(
+            data["rewrittenLines"],
+            serde_json::json!([{ "line": 3, "revisionLine": 3 }])
+        );
+        let rows = data["localChanges"]["rows"].as_array().expect("local rows");
+        assert_eq!(rows.len(), 1, "{response:?}");
+        assert_eq!(rows[0]["kind"], "changed");
+        assert_eq!(rows[0]["left"], "    int timeout = 30;");
+        assert_eq!(rows[0]["right"], "    int timeout = 31;");
+        assert_eq!(rows[0]["leftChanges"], serde_json::json!([[18, 20]]));
+        assert_eq!(rows[0]["rightChanges"], serde_json::json!([[18, 20]]));
+    }
+
+    // Lines inserted above move the edit, both apart from it and touching it.
+    for (snapshot, line) in [
+        (format!("// header\n{edited}"), 4),
+        (
+            edited.replace("    int timeout", "    // seconds\n    int timeout"),
+            4,
+        ),
+    ] {
+        let response = line_history_query(&root, "Client.java", &snapshot, line, line);
+        assert_eq!(
+            line_history_subjects(&response["data"]),
+            TIMEOUT_SUBJECTS,
+            "{response:?}"
+        );
+        assert_eq!(
+            response["data"]["rewrittenLines"],
+            serde_json::json!([{ "line": line, "revisionLine": 3 }])
+        );
+    }
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_reports_the_changed_lines_of_every_commit() {
+    let root = line_history_timeout_repository("line-history-changes");
+    let committed =
+        fs::read_to_string(root.join("Client.java")).expect("committed file should be readable");
+    let response = line_history_query(&root, "Client.java", &committed, 3, 3);
+    let commits = response["data"]["commits"].as_array().expect("commits");
+    let row = |index: usize| {
+        let rows = commits[index]["changes"]["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{response:?}");
+        rows[0].clone()
+    };
+    assert_eq!(row(0)["left"], "    int timeout = 15;");
+    assert_eq!(row(0)["right"], "    int timeout = 30;");
+    assert_eq!(row(2)["kind"], "addition");
+    assert_eq!(row(2)["newLine"], 3);
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_keeps_reliable_lines_of_a_mixed_selection() {
+    let root = line_history_timeout_repository("line-history-mixed");
+    // Line 3 is edited, line 4 rewritten beyond recognition, line 5 inserted
+    // after an unchanged brace.
+    let snapshot = "class Client {\n  void connect() {\n    int timeout = 31;\n    while (pending) {\n  }\n  // done\n}\n";
+    let response = line_history_query(&root, "Client.java", snapshot, 3, 6);
+    let data = &response["data"];
+    assert_eq!(
+        data["rewrittenLines"],
+        serde_json::json!([{ "line": 3, "revisionLine": 3 }]),
+        "{response:?}"
+    );
+    assert_eq!(
+        data["unmappedLines"],
+        serde_json::json!([
+            { "line": 4, "kind": "unreliable", "reason": "dissimilar" },
+            { "line": 6, "kind": "new" }
+        ])
+    );
+    // The neighbour's own commit belongs to the line that was not matched.
+    assert_eq!(line_history_subjects(data), TIMEOUT_SUBJECTS);
+    // The replaced line stays readable beside the one nothing matched.
+    let removal = data["localChanges"]["rows"]
+        .as_array()
+        .expect("local rows")
+        .iter()
+        .find(|row| row["kind"] == "removal")
+        .expect("the unmatched original should be listed");
+    assert_eq!(removal["left"], "    client.openAll(timeout);");
+    assert_eq!(removal["oldLine"], 4);
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_does_not_guess_for_split_or_duplicate_lines() {
+    let root = line_history_repository("line-history-ambiguous");
+    fs::write(
+        root.join("doc.txt"),
+        "connect(primary, port);\nx = 1;\nx = 1;\n",
+    )
+    .expect("line-history file should be writable");
+    line_history_commit(&root, "initial");
+
+    let split = "connect(primary,\n    port);\nx = 1;\nx = 1;\n";
+    let duplicates = "connect(primary, port);\nx = 2;\nx = 2;\n";
+    for (snapshot, start) in [(split, 1), (duplicates, 2)] {
+        let response = line_history_query(&root, "doc.txt", snapshot, start, start + 1);
+        let data = &response["data"];
+        assert_eq!(
+            data["unmappedLines"],
+            serde_json::json!([
+                { "line": start, "kind": "unreliable", "reason": "ambiguous" },
+                { "line": start + 1, "kind": "unreliable", "reason": "ambiguous" }
+            ]),
+            "{response:?}"
+        );
+        assert_eq!(data["commits"], serde_json::json!([]));
+        assert_eq!(data["localChanges"]["rows"][0]["kind"], "removal");
+    }
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_bounds_the_changed_lines_of_an_entry() {
+    let root = line_history_repository("line-history-change-budget");
+    write_numbered_lines(&root.join("doc.txt"), 1, 60);
+    line_history_commit(&root, "initial");
+    let content = fs::read_to_string(root.join("doc.txt")).expect("file should be readable");
+    let response = line_history_query(&root, "doc.txt", &content, 1, 60);
+    let changes = &response["data"]["commits"][0]["changes"];
+    assert_eq!(changes["rows"].as_array().map(Vec::len), Some(40));
+    assert_eq!(changes["truncated"], true);
 
     fs::remove_dir_all(&root).expect("line-history repository should be removable");
 }

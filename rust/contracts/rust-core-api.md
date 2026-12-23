@@ -3121,13 +3121,22 @@ snapshot `content`, a one-based inclusive `startLine`/`endLine` range
 addressing that snapshot, and an optional `limit` (default 50, capped at 200;
 snapshots above 8 MiB are rejected). The snapshot is mapped onto the pinned
 `baseCommit` through an isolated platform-temp comparison, so unsaved edits
-stay answerable; the response echoes `baseCommit`, lists `unmappedLines`
-(`kind` `new` for provably inserted lines, `unreliable` for rewritten ones),
-and returns `commits` newest first with `hash`, `kind` (`commit` or
-`merge-first-parent`), `authorName`, `authorTime` (Unix seconds), `subject`,
+stay answerable. A line edited but not committed is traced through the committed
+line it replaced when each is clearly the other's best match; duplicates and
+split or joined statements are never matched by position. The response echoes
+`baseCommit`, lists these edits as `rewrittenLines` (`line` in the snapshot,
+`revisionLine` in `baseCommit`) and every line without a history as
+`unmappedLines` (`kind` `new` for provably inserted lines, `unreliable` for
+rewritten ones, whose `reason` is `ambiguous` or `dissimilar`). `localChanges`
+holds the uncommitted changes of the queried lines as `rows` (the `git.diff` row
+shape without context rows) and `truncated`; beside an `unreliable` line it also
+lists the replaced lines nothing matched, as removals. It then returns `commits`
+newest first with `hash`, `kind` (`commit` or `merge-first-parent`), `authorName`, `authorTime` (Unix seconds), `subject`,
 `pathAtCommit`, optional `previousPath` on renames, `compareBase` (the parent
 the metadata diff was taken against; empty for the root commit whose base is
-the empty tree), and `relevantRanges` hunks intersecting the traced lines.
+the empty tree), `relevantRanges` hunks intersecting the traced lines, and
+`changes`, the changed lines of those hunks in the shape of `localChanges`. Each
+`rows` list holds at most 40 rows.
 Queries walk the first-parent chain only: branch-internal commits of a merge
 are not listed separately, pure renames are not listed as content changes,
 and `truncated` reports entries beyond the limit. Pure-deletion sides report

@@ -536,6 +536,32 @@ pub struct GitLineHistoryUnmappedLine {
     /// `new` when the mapping proves the line was inserted; `unreliable` when a
     /// rewrite prevents a trustworthy correspondence to any committed line.
     pub kind: String,
+    /// Why an `unreliable` line has no counterpart: `ambiguous` when several
+    /// lines fit equally well, `dissimilar` when no replaced line resembles it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// One queried snapshot line with an uncommitted edit whose history is that of
+/// the committed line it replaced.
+pub struct GitLineHistoryRewrittenLine {
+    /// One-based line number in the submitted snapshot.
+    pub line: usize,
+    /// One-based line number of the replaced line in the pinned revision.
+    pub revision_line: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// A bounded list of changed lines, without context rows.
+pub struct GitLineHistoryChanges {
+    /// `changed`, `addition` and `removal` rows in file order; within one
+    /// replaced block of the local edits, removals come first.
+    pub rows: Vec<GitDiffRowResponse>,
+    /// True when rows beyond the fixed budget were left out.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -573,6 +599,8 @@ pub struct GitLineHistoryCommit {
     pub compare_base: String,
     /// Hunks of this entry's comparison that intersect the traced lines.
     pub relevant_ranges: Vec<GitLineHistoryRange>,
+    /// The changed lines of those hunks.
+    pub changes: GitLineHistoryChanges,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -583,6 +611,12 @@ pub struct GitLineHistoryResponse {
     pub base_commit: String,
     /// Queried lines absent from the pinned revision, in snapshot order.
     pub unmapped_lines: Vec<GitLineHistoryUnmappedLine>,
+    /// Queried lines traced through the committed line they edit, in snapshot order.
+    pub rewritten_lines: Vec<GitLineHistoryRewrittenLine>,
+    /// Uncommitted changes of the queried lines: `oldLine` addresses the pinned
+    /// revision and `newLine` the snapshot. Beside an `unreliable` line, the
+    /// replaced lines without a counterpart are listed as removals.
+    pub local_changes: GitLineHistoryChanges,
     /// Touching entries, newest first, deduplicated across traced intervals.
     pub commits: Vec<GitLineHistoryCommit>,
     /// True when more entries exist beyond the effective limit.

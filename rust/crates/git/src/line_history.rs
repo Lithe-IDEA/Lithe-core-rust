@@ -2,6 +2,8 @@
 //! through earlier revisions.
 
 use super::*;
+use crate::diff::{aligned_row, parse_diff, DiffEntry};
+use lithe_diff::{match_rewritten_lines, RewrittenLine};
 
 /// Largest editor snapshot accepted by `git.lineHistory`; larger documents must
 /// use committed state instead of an unsaved buffer.
@@ -12,6 +14,10 @@ const LINE_HISTORY_DEFAULT_LIMIT: usize = 50;
 
 /// Hard ceiling for a client-requested `git.lineHistory` limit.
 const LINE_HISTORY_MAX_LIMIT: usize = 200;
+
+/// Most changed lines returned with one entry, and with the local edits. A
+/// longer rewrite is read through the file's own diff.
+const LINE_HISTORY_MAX_CHANGE_ROWS: usize = 40;
 
 /// Returns line attribution parsed from Git's machine-readable porcelain form.
 pub fn blame(request: GitBlameRequest) -> Result<GitBlameResponse, CoreError> {
@@ -172,20 +178,29 @@ fn line_history_endpoint(start: usize, count: usize) -> usize {
     }
 }
 
-/// Maps snapshot lines onto pinned-revision lines through `-U0` hunks, using
-/// the unified-format rule that a zero-count side starts between lines.
-/// Returns matched `(snapshot_line, revision_line)` pairs plus unmapped lines
-/// flagged as provably inserted (`true`) or unreliably rewritten (`false`).
-/// Matched `(snapshot_line, revision_line)` pairs, and the unmapped snapshot
-/// lines flagged as inserted (`true`) or rewritten (`false`).
-type SnapshotLineMap = (Vec<(usize, usize)>, Vec<(usize, bool)>);
+/// Where the queried snapshot lines come from in the pinned revision.
+#[derive(Default)]
+struct SnapshotLineMap {
+    /// Revision lines to trace, in snapshot order.
+    traced: Vec<usize>,
+    /// The traced lines that carry an uncommitted edit.
+    rewritten: Vec<GitLineHistoryRewrittenLine>,
+    unmapped: Vec<GitLineHistoryUnmappedLine>,
+    /// Local changes of the queried lines.
+    rows: Vec<GitDiffRowResponse>,
+}
 
+/// Maps the queried snapshot lines onto pinned-revision lines through `-U0`
+/// hunks, using the unified-format rule that a zero-count side starts between
+/// lines. Lines outside every hunk are unchanged; a line inside a replaced
+/// block is traced only when it is clearly the edited form of one old line.
 fn map_snapshot_lines(
-    snapshot_line_count: usize,
+    snapshot: &[&str],
+    revision: &[&str],
     hunks: &[(usize, usize, usize, usize)],
+    requested: &std::ops::RangeInclusive<usize>,
 ) -> SnapshotLineMap {
-    let mut mapped = Vec::new();
-    let mut unmapped = Vec::new();
+    let mut map = SnapshotLineMap::default();
     let mut snapshot_line = 1usize;
     let mut revision_line = 1usize;
     for &(old_start, old_count, new_start, new_count) in hunks {
@@ -194,17 +209,25 @@ fn map_snapshot_lines(
         } else {
             new_start
         };
-        while snapshot_line < first_new && snapshot_line <= snapshot_line_count {
-            mapped.push((snapshot_line, revision_line));
+        while snapshot_line < first_new && snapshot_line <= snapshot.len() {
+            if requested.contains(&snapshot_line) {
+                map.traced.push(revision_line);
+            }
             snapshot_line += 1;
             revision_line += 1;
         }
         if new_count > 0 {
-            let replaced_end = new_start + new_count - 1;
-            while snapshot_line <= replaced_end && snapshot_line <= snapshot_line_count {
-                unmapped.push((snapshot_line, old_count == 0));
-                snapshot_line += 1;
+            let next = new_start + new_count;
+            if new_start <= *requested.end() && next > *requested.start() {
+                map_replaced_block(
+                    &mut map,
+                    snapshot,
+                    revision,
+                    (old_start, old_count, new_start, new_count),
+                    requested,
+                );
             }
+            snapshot_line = next;
         }
         if old_count > 0 {
             // Jump to the first revision line after the replaced block; pure
@@ -212,12 +235,102 @@ fn map_snapshot_lines(
             revision_line = old_start + old_count;
         }
     }
-    while snapshot_line <= snapshot_line_count {
-        mapped.push((snapshot_line, revision_line));
+    while snapshot_line <= snapshot.len() {
+        if requested.contains(&snapshot_line) {
+            map.traced.push(revision_line);
+        }
         snapshot_line += 1;
         revision_line += 1;
     }
-    (mapped, unmapped)
+    map
+}
+
+/// Classifies the queried lines of one hunk that adds lines.
+fn map_replaced_block(
+    map: &mut SnapshotLineMap,
+    snapshot: &[&str],
+    revision: &[&str],
+    (old_start, old_count, new_start, new_count): (usize, usize, usize, usize),
+    requested: &std::ops::RangeInclusive<usize>,
+) {
+    let side = |lines: &[&str], start: usize, count: usize| -> Vec<DiffEntry> {
+        (start..start + count)
+            .filter_map(|number| {
+                let text = lines.get(number.checked_sub(1)?)?.to_string();
+                Some(DiffEntry { number, text })
+            })
+            .collect()
+    };
+    let removed = side(revision, old_start, old_count);
+    let added = side(snapshot, new_start, new_count);
+    let matches = match_rewritten_lines(
+        &removed
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        &added
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+    );
+    let mut rows = Vec::new();
+    let mut unexplained = false;
+    for (entry, matched) in added.iter().zip(&matches) {
+        if !requested.contains(&entry.number) {
+            continue;
+        }
+        let line = entry.number;
+        let mut before = None;
+        let (kind, reason) = match *matched {
+            RewrittenLine::Paired(index) => {
+                let source = &removed[index];
+                map.traced.push(source.number);
+                map.rewritten.push(GitLineHistoryRewrittenLine {
+                    line,
+                    revision_line: source.number,
+                });
+                before = Some(source);
+                ("", None)
+            }
+            RewrittenLine::Inserted => ("new", None),
+            RewrittenLine::Ambiguous => ("unreliable", Some("ambiguous")),
+            RewrittenLine::Dissimilar => ("unreliable", Some("dissimilar")),
+        };
+        if before.is_none() {
+            unexplained |= reason.is_some();
+            map.unmapped.push(GitLineHistoryUnmappedLine {
+                line,
+                kind: kind.to_string(),
+                reason: reason.map(String::from),
+            });
+        }
+        rows.extend(aligned_row(before, Some(entry), None));
+    }
+    if unexplained {
+        // The original block answers what the unmatched lines replaced.
+        let orphans = removed
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !matches.contains(&RewrittenLine::Paired(*index)))
+            .filter_map(|(_, entry)| aligned_row(Some(entry), None, None));
+        map.rows.extend(orphans);
+    }
+    map.rows.append(&mut rows);
+}
+
+/// Keeps the changed lines of `rows` within the fixed budget.
+fn line_history_changes(rows: Vec<GitDiffRowResponse>) -> GitLineHistoryChanges {
+    let mut rows = rows
+        .into_iter()
+        .filter(|row| matches!(row.kind.as_str(), "changed" | "addition" | "removal"))
+        .map(|row| GitDiffRowResponse {
+            hunk_id: None,
+            ..row
+        })
+        .collect::<Vec<_>>();
+    let truncated = rows.len() > LINE_HISTORY_MAX_CHANGE_ROWS;
+    rows.truncate(LINE_HISTORY_MAX_CHANGE_ROWS);
+    GitLineHistoryChanges { rows, truncated }
 }
 
 /// Recovers merge relevance from the ordinary first-parent diff, keeping only
@@ -273,9 +386,14 @@ fn line_history_translate_lines(
     translated
 }
 
-/// The ranges a merge touched, the path at the merge, and the path it was
-/// renamed from.
-type MergeRanges = (Vec<GitLineHistoryRange>, String, Option<String>);
+/// The ranges a merge touched, the path at the merge, the path it was renamed
+/// from, and the changed lines of those ranges.
+type MergeRanges = (
+    Vec<GitLineHistoryRange>,
+    String,
+    Option<String>,
+    GitLineHistoryChanges,
+);
 
 /// Recovers merge relevance by replaying the first-parent chain between the
 /// pinned base and the merge's first parent. Text anchoring cannot disambiguate
@@ -395,7 +513,12 @@ fn line_history_merge_ranges(
         }
     }
     if lines.is_empty() {
-        return Ok(Some((Vec::new(), path, None)));
+        return Ok(Some((
+            Vec::new(),
+            path,
+            None,
+            GitLineHistoryChanges::default(),
+        )));
     }
     // The supplement diff runs without a pathspec, exactly like the replay:
     // restricting it to the walked path would clip a rename committed by the
@@ -420,8 +543,11 @@ fn line_history_merge_ranges(
     let mut ranges = Vec::new();
     let mut previous_path: Option<String> = None;
     let mut segment_matches = false;
-    for line in diff.output.lines() {
+    let mut patch = String::new();
+    let mut keep_hunk = false;
+    for line in diff.output.split('\n') {
         if let Some(rest) = line.strip_prefix("diff --git a/") {
+            keep_hunk = false;
             if let Some((old, new)) = rest.split_once(" b/") {
                 segment_matches = new == path;
                 if segment_matches && old != path {
@@ -440,6 +566,7 @@ fn line_history_merge_ranges(
             let intersects = lines
                 .iter()
                 .any(|line| *line >= new_start && *line <= new_end);
+            keep_hunk = intersects;
             if intersects {
                 ranges.push(GitLineHistoryRange {
                     old_start,
@@ -449,8 +576,13 @@ fn line_history_merge_ranges(
                 });
             }
         }
+        if keep_hunk {
+            patch.push_str(line);
+            patch.push('\n');
+        }
     }
-    Ok(Some((ranges, path, previous_path)))
+    let changes = line_history_changes(parse_diff(&patch).0);
+    Ok(Some((ranges, path, previous_path, changes)))
 }
 
 /// Traces which commits touched one one-based line range of an editor
@@ -519,6 +651,7 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
             .map(|line| GitLineHistoryUnmappedLine {
                 line,
                 kind: "new".to_string(),
+                reason: None,
             })
             .collect::<Vec<_>>()
     };
@@ -527,6 +660,8 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
         return Ok(GitLineHistoryResponse {
             base_commit,
             unmapped_lines: unmapped_new_lines(),
+            rewritten_lines: Vec::new(),
+            local_changes: GitLineHistoryChanges::default(),
             commits: Vec::new(),
             truncated: false,
         });
@@ -548,6 +683,8 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
             return Ok(GitLineHistoryResponse {
                 base_commit,
                 unmapped_lines: unmapped_new_lines(),
+                rewritten_lines: Vec::new(),
+                local_changes: GitLineHistoryChanges::default(),
                 commits: Vec::new(),
                 truncated: false,
             })
@@ -592,14 +729,21 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
         );
     }
     let hunks = parse_line_history_hunks(&diff.output);
-    let (mapped, unmapped) = map_snapshot_lines(snapshot_line_count, &hunks);
-
     let requested = request.start_line..=request.end_line;
+    let SnapshotLineMap {
+        traced,
+        rewritten: rewritten_lines,
+        unmapped: mut unmapped_lines,
+        rows,
+    } = map_snapshot_lines(
+        &snapshot.lines().collect::<Vec<_>>(),
+        &head_content.lines().collect::<Vec<_>>(),
+        &hunks,
+        &requested,
+    );
+    let local_changes = line_history_changes(rows);
     let mut intervals: Vec<(usize, usize)> = Vec::new();
-    for (snapshot_line, revision_line) in mapped {
-        if !requested.contains(&snapshot_line) {
-            continue;
-        }
+    for revision_line in traced {
         match intervals.last_mut() {
             // Split whenever revision lines are not strictly consecutive, so a
             // line deleted between two queried lines never widens the range.
@@ -607,20 +751,13 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
             _ => intervals.push((revision_line, revision_line)),
         }
     }
-    let mut unmapped_lines = unmapped
-        .into_iter()
-        .filter(|(line, _)| requested.contains(line))
-        .map(|(line, inserted)| GitLineHistoryUnmappedLine {
-            line,
-            kind: if inserted { "new" } else { "unreliable" }.to_string(),
-        })
-        .collect::<Vec<_>>();
     // The editor's trailing virtual line exists only for display; it never
     // maps onto committed content and is reported as newly added.
     for line in requested.clone().filter(|line| *line > snapshot_line_count) {
         unmapped_lines.push(GitLineHistoryUnmappedLine {
             line,
             kind: "new".to_string(),
+            reason: None,
         });
     }
     unmapped_lines.sort_unstable_by_key(|entry| entry.line);
@@ -628,6 +765,8 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
         return Ok(GitLineHistoryResponse {
             base_commit,
             unmapped_lines,
+            rewritten_lines,
+            local_changes,
             commits: Vec::new(),
             truncated: false,
         });
@@ -705,21 +844,25 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
                 });
             }
         }
+        let mut changes = line_history_changes(parse_diff(body).0);
         if is_merge && !compare_base.is_empty() {
             // `-L` emits merge headers without hunks, so neither the path nor
             // the ranges come from the log output. Replay the first-parent
             // chain from the pinned base to the merge's parent, translating
             // the base intervals and path through every touched commit's diff;
             // text matching could not disambiguate duplicate or blank lines.
-            if let Some((supplement, resolved_path, renamed_from)) = line_history_merge_ranges(
-                &request.root,
-                &base_commit,
-                &intervals,
-                &request.path,
-                &compare_base,
-                &hash,
-            )? {
+            if let Some((supplement, resolved_path, renamed_from, merged)) =
+                line_history_merge_ranges(
+                    &request.root,
+                    &base_commit,
+                    &intervals,
+                    &request.path,
+                    &compare_base,
+                    &hash,
+                )?
+            {
                 ranges = supplement;
+                changes = merged;
                 if resolved_path != path_at_commit {
                     path_at_commit = resolved_path;
                     previous_path = renamed_from;
@@ -745,6 +888,7 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
             previous_path,
             compare_base,
             relevant_ranges: ranges,
+            changes,
         });
     }
     let truncated = commits.len() > limit;
@@ -752,6 +896,8 @@ pub fn line_history(request: GitLineHistoryRequest) -> Result<GitLineHistoryResp
     Ok(GitLineHistoryResponse {
         base_commit,
         unmapped_lines,
+        rewritten_lines,
+        local_changes,
         commits,
         truncated,
     })
