@@ -76,29 +76,37 @@ pub fn executable_layout_home(
         if !declared_layout_path(&layout.path) {
             continue;
         }
-        let suffix = format!("/{}", layout.path);
-        if normalized.len() <= suffix.len() {
+        // Match complete `/`-separated components from the end so byte-length
+        // differences under case folding or multi-byte characters never slice
+        // mid-character.
+        let mut home = normalized.as_str();
+        let mut matched = true;
+        for part in layout.path.rsplit('/') {
+            let Some((before, segment)) = home.rsplit_once('/') else {
+                matched = false;
+                break;
+            };
+            if !same_text(segment, part, case_sensitive) {
+                matched = false;
+                break;
+            }
+            home = before;
+        }
+        if !matched || home.is_empty() {
             continue;
         }
-        // The cut point is a byte offset; on a non-ASCII directory it can fall
-        // inside a multi-byte character. Skip the layout instead of panicking.
-        let start = normalized.len() - suffix.len();
-        let (home, tail) = match (normalized.get(..start), normalized.get(start..)) {
-            (Some(home), Some(tail)) => (home, tail),
-            _ => continue,
+        // A drive or UNC share that is the whole home keeps its root separator;
+        // a bare UNC server (`//server`) has no share and is not a valid home.
+        let candidate = if windows && home.len() == 2 && home.ends_with(':') {
+            format!("{home}/")
+        } else {
+            home.to_owned()
         };
-        if !same_text(tail, &suffix, case_sensitive) {
+        // Always pass `case_sensitive = true` to preserve the executable's own case.
+        let Some(root) = paths::normalize(&candidate, platform, true) else {
             continue;
-        }
-        if home.is_empty() {
-            continue;
-        }
-        // A drive that is the whole home keeps its root separator, as a native
-        // root path does.
-        if windows && home.len() == 2 && home.ends_with(':') {
-            return Some(format!("{home}/"));
-        }
-        return Some(home.to_owned());
+        };
+        return Some(root);
     }
     None
 }
@@ -221,6 +229,20 @@ mod tests {
         assert_eq!(
             executable_layout_home(r"C:\bin\cc.exe", &layouts, "windows", false).as_deref(),
             Some("C:/")
+        );
+    }
+
+    #[test]
+    fn a_unc_share_root_keeps_its_separator_and_rejects_a_bare_server() {
+        let layouts = [layout("bin/cc.exe", &["windows"])];
+        assert_eq!(
+            executable_layout_home(r"\\server\share\bin\cc.exe", &layouts, "windows", false)
+                .as_deref(),
+            Some("//server/share/")
+        );
+        assert_eq!(
+            executable_layout_home(r"\\server\bin\cc.exe", &layouts, "windows", false),
+            None
         );
     }
 

@@ -171,6 +171,26 @@
       "home": "//server/share/jdk"
     },
     {
+      "name": "windows a share that is the whole home keeps its separator",
+      "request": {
+        "executable": "//server/share/bin/cc.exe",
+        "layouts": [{"path": "bin/cc.exe", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": "//server/share/"
+    },
+    {
+      "name": "windows a share name matching the layout does not name a bare server",
+      "request": {
+        "executable": "//server/bin/cc.exe",
+        "layouts": [{"path": "bin/cc.exe", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": null
+    },
+    {
       "name": "windows a layout of another platform is not read",
       "request": {
         "executable": "C:\\Tools\\jdk\\bin\\tool",
