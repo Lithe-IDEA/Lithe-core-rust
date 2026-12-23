@@ -2161,7 +2161,7 @@ the plugin, sorted by `kind`, language, and tool:
 
 | `kind` | Fields | Meaning |
 | --- | --- | --- |
-| `nativeView` | `library`, `sha256` | One entry per distinct native library and digest, including settings regions and terminal providers. Changing either triggers fresh review; this is not load consent. |
+| `nativeView` | `library`, `sha256`, `dependencies`? | One entry per distinct native library and digest, including settings regions and terminal providers; a terminal provider declares no `dependencies`. `dependencies` lists the declared package libraries the entry library imports, each with its own `library` and `sha256`; omitting it leaves the entry as before. Changing any of them triggers fresh review; this is not load consent. |
 | `packagedLanguageServer` | `languageID`, `path`, `arguments`, `validationArguments` | Executable inside the package, with its launch arguments and validation probe |
 | `systemLanguageServer` | `languageID`, `commands`, `arguments`, `validationArguments` | Command resolved by host tool discovery |
 | `runtimeLanguageServer` | `languageID`, `tool`, `packagedRuntime`, `entry`, `runtimeArguments`, `arguments`, `validationArguments` | Package entry started by a runtime; `packagedRuntime` is `null` for a discovered runtime |
@@ -10221,7 +10221,9 @@ unknown fields; `nativeUI` alone does not promise a terminal adapter.
 - `id` follows the shared UI namespace and uniqueness rules above, with a nonempty
   suffix and at most 128 bytes. `title` is nonblank, at most 256 UTF-8 bytes.
   `nativeView` is the required [library pin](#native-library-views), subject to
-  the same package restrictions, review and explicit per-load consent.
+  the same package restrictions, review and explicit per-load consent. A
+  terminal provider declares no `dependencies`; Core refuses the field there
+  with `plugin.manifest.invalid`.
 - `variants` has 1–16 complete `{id,session,surface,authority,features}` rows.
   Variant IDs are unique per provider. `session` is `stream` (host transport) or
   `managed` (provider owns session; no second host PTY). `surface` is `canvas`,
@@ -10255,8 +10257,9 @@ unknown fields; `nativeUI` alone does not promise a terminal adapter.
 ### Native library views
 
 A tool window or settings region can declare this body instead of a backend
-view. The object requires two strings and allows optional `maxPending`; null and unknown fields
-are invalid. Omitting it preserves the existing body and keyword rules.
+view. The object requires two strings and allows optional `maxPending` and
+optional `dependencies`; null and unknown fields are invalid. Omitting it
+preserves the existing body and keyword rules.
 
 ```json
 {
@@ -10267,6 +10270,39 @@ are invalid. Omitting it preserves the existing body and keyword rules.
 }
 ```
 
+- `dependencies` lists package libraries the entry library imports, each one an
+  object with its own `library` and `sha256`:
+
+  ```json
+  {
+    "nativeView": {
+      "library": "lib/panel.dll",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "dependencies": [
+        {
+          "library": "lib/helper.dll",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      ]
+    }
+  }
+  ```
+
+  It holds 1 to 32 entries, each a JSON object with exactly `library` and
+  `sha256` and the same portable-path and digest rules as the entry library.
+  A dependency is never the view's own library, no two dependencies may name
+  the same file on any platform (file names are compared without case on
+  Windows), and the list is never empty or null: omit the field instead. A
+  dependency may share the entry library's file name from another directory,
+  because the host stages the entry under a unique loader name while each
+  dependency keeps the file name the entry imports. Only tool windows and
+  settings regions declare `dependencies`; a terminal provider refuses the
+  field.
+  Omitting it keeps the previous behavior, in which the host loads the entry
+  library alone. Both projections keep the declared entries in the declared
+  order, and install review pins them, so changing any digest is a new program
+  to approve. A host that does not know this field refuses the manifest with
+  `plugin.manifest.invalid`, exactly as it refuses any other unknown field.
 - Declare `requires.nativeUI: 0` **if and only if** any body is native. Also
   declare `requires.ui: 0` and `ui.contribute`, plus `requires.settings: 0` for
   regions. A window still needs `onView:<window-id>`; a region adds no event.
@@ -10290,9 +10326,19 @@ are invalid. Omitting it preserves the existing body and keyword rules.
   a regular file inside the package. Before **each load**, the desktop host
   must obtain explicit consent for in-process code, recheck the installed
   owner and every path component without following links, and verify the
-  digest of the file it will load. Reject missing, changed or incompatible
-  files. Neither the manifest, a digest match, a signature nor install review
-  grants load permission. Core only validates metadata and never opens a library.
+  digest of the file it will load and of every declared dependency. Reject
+  missing, changed or incompatible files. When a host resolves declared
+  dependencies it stages the entry library under a unique loader name and
+  each verified dependency beside it under the file name the entry imports,
+  in one private directory, and itself resolves nothing further from the
+  package, the current directory or a search path; a dependency that is not
+  declared is never staged. The platform loader's own defaults still apply
+  to the staged libraries: on Linux, `ld.so` may resolve an unqualified
+  `DT_NEEDED` through `LD_LIBRARY_PATH` or its cache and reuse an already
+  loaded object of the same name. The host neither widens that search nor
+  treats it as approval. Neither the manifest, a digest match, a signature
+  nor install review grants load permission. Core only validates metadata
+  and never opens a library.
 - The desktop adapter uses Viva's `viva_plugin_open` and may adapt
   `lithe_native_bind_v1`. Backend functions still use the existing same-plugin
   protocol. No raw Core handle, new RPC or SDK view event is exposed.

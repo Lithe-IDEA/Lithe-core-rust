@@ -15,6 +15,7 @@
 ## 待合入
 
 - API-13、API-24：`ui` / `nativeUI` 0 新增可选 [原生终端提供者](../contract/v1/README.md#native-terminal-providers) `ui.terminalProviders[]`、独立权限 `terminal.provide`、按需事件 `onTerminalProvider:<id>` 和宿主观测 `terminalProvider/open`。复用整行解析，逐次核验授权；不增加后端方法或通知，不改变 `terminal.create`。
+- API-13、API-19（[#387](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/387)）：`nativeUI` 0 内的补充（无版本升版）：工具窗口与设置区域的 [`nativeView`](../contract/v1/README.md#native-library-views) 新增可选 `dependencies`：入口库导入的包内库，每项 `{library, sha256}`，路径与摘要规则同入口库，1–32 项，文件名在所有平台互不相同，且不得是入口库自身路径（不同目录的同名文件允许）；空数组与 `null` 无效；终端提供者不接受该字段。省略时行为不变，宿主仍只加载入口库；两处投影按声明顺序原样保留，安装审批把依赖纳入 `nativeView` 程序项，任一摘要变化都重新审批；解析依赖的宿主逐个核验摘要，入口库以唯一加载器名暂存、依赖按入口导入的文件名暂存在同一私有目录，宿主自身不从包内其余文件、当前目录或搜索路径解析（平台加载器固有的默认搜索不受此改变）。旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。`schemaVersion`、`pluginAPIVersion`、`nativeUI` 0、方法、通知与四语后端协议均不变；四个官方 SDK 无清单类型，只同步说明。
 
 
 ## 按协议查首次出现

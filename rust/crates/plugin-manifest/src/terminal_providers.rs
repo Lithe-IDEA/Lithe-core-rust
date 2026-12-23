@@ -66,6 +66,12 @@ impl UIContributions {
             provider
                 .native_view
                 .validate(&format!("{field}.nativeView"))?;
+            if !provider.native_view.dependencies.is_empty() {
+                return Err(invalid(
+                    format!("{field}.nativeView.dependencies"),
+                    "A terminal provider declares no native dependencies.",
+                ));
+            }
             let mut variants = BTreeSet::new();
             if !(1..=MAX_VARIANTS).contains(&provider.variants.len()) {
                 return Err(invalid(

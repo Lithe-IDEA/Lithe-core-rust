@@ -9,6 +9,7 @@
     {"name":"terminal variants cannot repeat identity","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/1/id","value":"A"}],"expectedCode":"plugin.manifest.invalid","coreOnly":"unique"},
     {"name":"terminal variant rejects repeated features","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/features","value":["interactive","interactive"]}],"expectedCode":"plugin.manifest.invalid"},
     {"name":"terminal provider requires a pin","base":"native-terminal.plugin.json","edits":[{"op":"remove","path":"/ui/terminalProviders/0/nativeView"}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"terminal provider declares no native dependencies","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/nativeView/dependencies","value":[{"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}]}],"expectedCode":"plugin.manifest.invalid","expectedField":"ui.terminalProviders[0].nativeView.dependencies"},
     {"name":"terminal variant does not own plugin identity","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/pluginID","value":"foreign"}],"expectedCode":"plugin.manifest.invalid"},
     {"name":"no external terminal surface","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/surface","value":"external"}],"expectedCode":"plugin.manifest.invalid"},
     {
@@ -947,6 +948,125 @@
       "base": "native-settings.plugin.json",
       "edits": [{"op":"set","path":"/settingRegions/1/nativeView","value":null}],
       "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency accepts no entry point override",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/entry","value":"other"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency requires an exact digest",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"remove","path":"/ui/toolWindows/0/nativeView/dependencies/0/sha256"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency refuses uppercase digests",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/1/sha256","value":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency rejects traversal",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/library","value":"lib/../helper.dll"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency has a dynamic library suffix",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/library","value":"lib/helper.exe"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies are not an empty list",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":[]}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies refuse null",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":null}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies are a list, not one object",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":{"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency must be an object, not a positional tuple",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0","value":["lib/helper.dll","1111111111111111111111111111111111111111111111111111111111111111"]}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies are bounded",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":[
+        {"library":"lib/helper01.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper02.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper03.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper04.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper05.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper06.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper07.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper08.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper09.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper10.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper11.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper12.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper13.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper14.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper15.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper16.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper17.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper18.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper19.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper20.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper21.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper22.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper23.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper24.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper25.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper26.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper27.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper28.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper29.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper30.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper31.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper32.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper33.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}
+      ]}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies"
+    },
+    {
+      "name": "a native dependency is not the view's own library",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/library","value":"lib/panel.dll"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies[0].library",
+      "coreOnly": "unique"
+    },
+    {
+      "name": "a native dependency is listed once",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/1","value":{"library":"lib/helper.dll","sha256":"2222222222222222222222222222222222222222222222222222222222222222"}}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies[1].library",
+      "coreOnly": "unique"
+    },
+    {
+      "name": "native dependency file names are distinct on every platform",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/1/library","value":"vendor/Helper.dll"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies[1].library",
+      "coreOnly": "unique"
     },
     {
       "name": "UI web content needs its permission",

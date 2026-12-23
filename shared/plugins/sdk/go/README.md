@@ -161,7 +161,7 @@ binding and `terminalProvider/open` diagnostics. This grants no `terminal.create
 methods and adds no SDK process protocol or binary ABI.
 
 A [native library view](../../contract/v1/README.md#native-library-views)
-uses `nativeView: {library, sha256, maxPending?}` **instead of** `view` in the manifest.
+uses `nativeView: {library, sha256, maxPending?, dependencies?}` **instead of** `view` in the manifest.
 It requires `nativeUI: 0`, `ui: 0` and `ui.contribute` (also `settings: 0` for
 regions). The desktop host verifies and opens the library with consent, not
 this backend SDK. Do not register a view handler for it. An optional backend
