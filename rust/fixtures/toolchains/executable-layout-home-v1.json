@@ -1,0 +1,204 @@
+{
+  "cases": [
+    {
+      "name": "linux declared layout names the home below it",
+      "request": {
+        "executable": "/opt/jdk/bin/cc",
+        "layouts": [{"path": "bin/cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": "/opt/jdk"
+    },
+    {
+      "name": "linux other executable below the same home matches nothing",
+      "request": {
+        "executable": "/opt/jdk/other/cc",
+        "layouts": [{"path": "bin/cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a name that only ends with the layout text matches nothing",
+      "request": {
+        "executable": "/opt/xbin/cc",
+        "layouts": [{"path": "bin/cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a layout below the root matches nothing",
+      "request": {
+        "executable": "/bin/cc",
+        "layouts": [{"path": "bin/cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a relative executable matches nothing",
+      "request": {
+        "executable": "bin/cc",
+        "layouts": [{"path": "bin/cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux an executable with traversal matches nothing",
+      "request": {
+        "executable": "/opt/jdk/../jdk/bin/cc",
+        "layouts": [{"path": "bin/cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a backslash in a layout is not a separator",
+      "request": {
+        "executable": "/opt/jdk/bin/cc",
+        "layouts": [{"path": "bin\\cc"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a case difference does not match",
+      "request": {
+        "executable": "/opt/jdk/bin/cc",
+        "layouts": [{"path": "bin/CC"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a non-ASCII directory names the home below it",
+      "request": {
+        "executable": "/opt/工具/bin/java",
+        "layouts": [{"path": "bin/java"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": "/opt/工具"
+    },
+    {
+      "name": "linux a cut inside a multi-byte character matches nothing",
+      "request": {
+        "executable": "/opt/工具/java",
+        "layouts": [{"path": "bin/java"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a non-ASCII layout names the home below it",
+      "request": {
+        "executable": "/opt/jdk/工具/java",
+        "layouts": [{"path": "工具/java"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": "/opt/jdk"
+    },
+    {
+      "name": "linux a layout of another platform is not read",
+      "request": {
+        "executable": "/opt/jdk/bin/tool",
+        "layouts": [{"path": "bin/tool", "platforms": ["windows"]}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "macos an application bundle names its home",
+      "request": {
+        "executable": "/Applications/Tool.app/Contents/MacOS/tool",
+        "layouts": [{"path": "Contents/MacOS/tool", "platforms": ["macos"]}],
+        "platform": "macos",
+        "caseSensitive": true
+      },
+      "home": "/Applications/Tool.app"
+    },
+    {
+      "name": "windows a shim names the home below it",
+      "request": {
+        "executable": "C:\\Tools\\jdk\\bin\\tool.cmd",
+        "layouts": [{"path": "bin/tool.cmd", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": "C:/Tools/jdk"
+    },
+    {
+      "name": "windows a drive that is the whole home keeps its separator",
+      "request": {
+        "executable": "C:\\bin\\cc.exe",
+        "layouts": [{"path": "bin/cc.exe", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": "C:/"
+    },
+    {
+      "name": "windows names compare without case",
+      "request": {
+        "executable": "C:\\Tools\\jdk\\BIN\\cc.exe",
+        "layouts": [{"path": "bin/CC.EXE", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": "C:/Tools/jdk"
+    },
+    {
+      "name": "windows a share names the home below it",
+      "request": {
+        "executable": "//server/share/jdk/bin/cc.exe",
+        "layouts": [{"path": "bin/cc.exe", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": "//server/share/jdk"
+    },
+    {
+      "name": "windows a share that is the whole home keeps its separator",
+      "request": {
+        "executable": "//server/share/bin/cc.exe",
+        "layouts": [{"path": "bin/cc.exe", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": "//server/share/"
+    },
+    {
+      "name": "windows a share name matching the layout does not name a bare server",
+      "request": {
+        "executable": "//server/bin/cc.exe",
+        "layouts": [{"path": "bin/cc.exe", "platforms": ["windows"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": null
+    },
+    {
+      "name": "windows a layout of another platform is not read",
+      "request": {
+        "executable": "C:\\Tools\\jdk\\bin\\tool",
+        "layouts": [{"path": "bin/tool", "platforms": ["macos", "linux"]}],
+        "platform": "windows",
+        "caseSensitive": false
+      },
+      "home": null
+    }
+  ]
+}

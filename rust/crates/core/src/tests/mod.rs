@@ -87,6 +87,7 @@ mod run_configuration_arrangement;
 pub(crate) mod support;
 mod synthetic_build_plugins;
 mod toolchain_definitions;
+mod toolchain_executable_layouts;
 mod toolchain_pins;
 mod toolchain_queries;
 mod toolchain_resolution;
