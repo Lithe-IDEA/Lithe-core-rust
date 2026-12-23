@@ -78,6 +78,7 @@ mod setup;
 mod shelf;
 mod stash;
 mod status;
+mod structure_watch;
 pub mod tracking;
 mod untracked_directories;
 mod update_plan;
@@ -142,6 +143,12 @@ pub use repository_colors::assign_command as repository_color_assignments_comman
 pub use rollback::{rollback_plan_command, rollback_prepare_command};
 pub use rollback_targets::command as rollback_targets_command;
 pub use shelf::shelf_command;
+pub use structure_watch::{
+    classify_workspace_path, metadata_effects_command, metadata_path_effects,
+    workspace_paths_command, GitMetadataEffectsContext, MetadataBase, MetadataBaseMatch,
+    MetadataPathEffects, MetadataWatchEntry, WatchPathPlatform, WorkspacePathClassification,
+    WorkspacePathEffect, MAX_WATCH_PATHS, MAX_WATCH_REPOSITORIES,
+};
 pub use update_plan::command as update_plan_command;
 pub use workspace_repositories::{
     branch_plan_command as workspace_branch_plan_command,

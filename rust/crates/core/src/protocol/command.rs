@@ -1184,6 +1184,10 @@ pub enum GitCommand {
     WorkspaceCommitStep,
     /// Classifies a bounded page of Git watcher paths (`git.classifyMetadataChanges`).
     ClassifyMetadataChanges,
+    /// Classifies what watched metadata paths can change (`git.classifyMetadataEffects`).
+    ClassifyMetadataEffects,
+    /// Classifies what watched workspace paths can change (`git.classifyWorkspacePaths`).
+    ClassifyWorkspacePaths,
     /// Resolves paths a Git-aware watcher must observe (`git.watchContext`).
     WatchContext,
     /// Lists worktrees registered for the repository (`git.worktrees`).
@@ -2183,6 +2187,8 @@ impl CoreCommand {
             "git.workspaceCommitPrepare" => Some(Self::Git(GitCommand::WorkspaceCommitPrepare)),
             "git.workspaceCommitStep" => Some(Self::Git(GitCommand::WorkspaceCommitStep)),
             "git.classifyMetadataChanges" => Some(Self::Git(GitCommand::ClassifyMetadataChanges)),
+            "git.classifyMetadataEffects" => Some(Self::Git(GitCommand::ClassifyMetadataEffects)),
+            "git.classifyWorkspacePaths" => Some(Self::Git(GitCommand::ClassifyWorkspacePaths)),
             "git.watchContext" => Some(Self::Git(GitCommand::WatchContext)),
             "git.worktrees" => Some(Self::Git(GitCommand::Worktrees)),
             "git.pullRequestContext" => Some(Self::Git(GitCommand::PullRequestContext)),

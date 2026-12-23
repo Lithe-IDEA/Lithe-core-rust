@@ -43,6 +43,7 @@ mod git_rollback_targets;
 mod git_tracking;
 mod git_untracked_directories;
 mod git_update_plan;
+mod git_watch_paths;
 mod git_workspace_commit;
 mod git_workspace_repositories;
 mod git_workspace_status;
