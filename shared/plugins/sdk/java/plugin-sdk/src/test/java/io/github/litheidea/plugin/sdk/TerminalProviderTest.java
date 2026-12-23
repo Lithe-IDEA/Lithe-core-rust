@@ -1,6 +1,7 @@
 package io.github.litheidea.plugin.sdk;
 
 import static java.util.Arrays.asList;
+import static java.util.Collections.singletonMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
@@ -22,5 +23,7 @@ class TerminalProviderTest {
         assertEquals(manifest.get("permissions"), asList("ui.contribute", TerminalProvider.PERMISSION));
         assertEquals(Json.object(manifest.get("ui")).get("terminalProviders"),
             Json.parse(Json.stringify(asList(provider.toMap()))));
+        Map<String, Object> icon = singletonMap("host", "terminal");
+        assertEquals(icon, provider.icon(icon).toMap().get("icon"));
     }
 }

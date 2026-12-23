@@ -41,4 +41,8 @@ func TestTerminalProviderManifest(t *testing.T) {
 	if !reflect.DeepEqual(actual, expected.UI.TerminalProviders[0]) {
 		t.Fatalf("unexpected provider: %s", encoded)
 	}
+	icon, err := json.Marshal(TerminalIcon{Path: "icons/terminal.svg", Mode: "original"})
+	if err != nil || string(icon) != `{"path":"icons/terminal.svg","mode":"original"}` {
+		t.Fatalf("icon = %s, %v", icon, err)
+	}
 }

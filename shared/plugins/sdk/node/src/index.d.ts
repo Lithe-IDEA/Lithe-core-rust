@@ -1351,13 +1351,15 @@ export interface TerminalVariant {
   authority: ('local' | 'remote')[];
   features: string[];
 }
+export type TerminalIcon = { host: string } | { path: string; darkPath?: string; mode?: 'template' | 'original' };
 export interface TerminalProvider {
   id: string;
   title: string;
+  icon?: TerminalIcon;
   nativeView: { library: string; sha256: string; maxPending?: number };
   variants: TerminalVariant[];
 }
-export function terminalProvider(id: string, title: string, nativeView: TerminalProvider['nativeView'], variants: TerminalVariant[]): TerminalProvider;
+export function terminalProvider(id: string, title: string, nativeView: TerminalProvider['nativeView'], variants: TerminalVariant[], icon?: TerminalIcon): TerminalProvider;
 export function terminalProviderEvent(provider: TerminalProvider): string;
 
 export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }

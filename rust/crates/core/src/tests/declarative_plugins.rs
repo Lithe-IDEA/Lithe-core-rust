@@ -3040,6 +3040,34 @@ fn terminal_provider_declares_no_native_dependencies() {
 }
 
 #[test]
+fn terminal_provider_icon_reaches_the_host_as_declared() {
+    let contributions = |icon: Option<Value>| {
+        let mut manifest = fixture("native-terminal.plugin.json");
+        if let Some(icon) = icon {
+            manifest["ui"]["terminalProviders"][0]["icon"] = icon;
+        }
+        let owner = manifest["id"].clone();
+        let catalog = lithe_plugin_manifest::installed_contributions_command(
+            json!({"plugins":[{"pluginID":owner,"manifest":manifest}]}),
+        )
+        .unwrap();
+        catalog["plugins"][0]["terminalProviders"][0].clone()
+    };
+    assert!(contributions(None).get("icon").is_none());
+    let provider = contributions(Some(
+        json!({"path":"icons/terminal.svg","darkPath":"icons/dark.svg","mode":"original"}),
+    ));
+    assert_eq!(
+        provider["icon"],
+        json!({"path":"icons/terminal.svg","darkPath":"icons/dark.svg","mode":"original"})
+    );
+    assert_eq!(
+        contributions(Some(json!({"host":"terminal"})))["icon"]["host"],
+        "terminal"
+    );
+}
+
+#[test]
 fn terminal_permission_grants_only_owned_terminal_methods() {
     let manifest: Value = serde_json::from_str(contract_file!(
         "fixtures/backend/terminal-backend.plugin.json"

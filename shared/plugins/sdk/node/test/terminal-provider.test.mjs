@@ -9,6 +9,8 @@ test('native terminal manifest has its own activation and permission', () => {
   const { id, title, nativeView, variants } = manifest.ui.terminalProviders[0];
   const entry = terminalProvider(id, title, nativeView, variants);
   assert.deepEqual(entry, manifest.ui.terminalProviders[0]);
+  const icon = { path: 'icons/terminal.svg', mode: 'original' };
+  assert.deepEqual(terminalProvider(id, title, nativeView, variants, icon).icon, icon);
   assert.equal(terminalProviderEvent(entry), manifest.activationEvents[0]);
   assert.equal(TERMINAL_PROVIDER_PERMISSION, manifest.permissions[1]);
 });

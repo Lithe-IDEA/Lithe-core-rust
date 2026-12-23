@@ -11,6 +11,12 @@ const MAX_VARIANTS: usize = 16;
 pub(crate) struct TerminalProvider {
     pub(crate) id: String,
     pub(crate) title: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    icon: Option<UIIcon>,
     native_view: NativeView,
     variants: Vec<ProviderVariant>,
 }
@@ -29,10 +35,14 @@ impl TerminalProvider {
     }
 
     pub(crate) fn presentation(&self, plugin: &str) -> Value {
-        json!({
+        let mut entry = json!({
             "id": self.id, "title": self.title, "nativeView": self.native_view,
             "candidates": self.candidates(plugin).collect::<Vec<_>>()
-        })
+        });
+        if let Some(icon) = &self.icon {
+            entry["icon"] = json!(icon);
+        }
+        entry
     }
 }
 
@@ -62,6 +72,9 @@ impl UIContributions {
                     field,
                     "Invalid or unowned terminal provider ID or title.",
                 ));
+            }
+            if let Some(icon) = &provider.icon {
+                icon.validate_at(&format!("{field}.icon"))?;
             }
             provider
                 .native_view
