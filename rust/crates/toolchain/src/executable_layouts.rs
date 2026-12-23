@@ -80,11 +80,16 @@ pub fn executable_layout_home(
         if normalized.len() <= suffix.len() {
             continue;
         }
-        let tail = &normalized[normalized.len() - suffix.len()..];
+        // The cut point is a byte offset; on a non-ASCII directory it can fall
+        // inside a multi-byte character. Skip the layout instead of panicking.
+        let start = normalized.len() - suffix.len();
+        let (home, tail) = match (normalized.get(..start), normalized.get(start..)) {
+            (Some(home), Some(tail)) => (home, tail),
+            _ => continue,
+        };
         if !same_text(tail, &suffix, case_sensitive) {
             continue;
         }
-        let home = &normalized[..normalized.len() - suffix.len()];
         if home.is_empty() {
             continue;
         }
@@ -216,6 +221,20 @@ mod tests {
         assert_eq!(
             executable_layout_home(r"C:\bin\cc.exe", &layouts, "windows", false).as_deref(),
             Some("C:/")
+        );
+    }
+
+    #[test]
+    fn a_non_ascii_directory_names_the_home_without_panicking() {
+        let layouts = [layout("bin/java", &[])];
+        assert_eq!(
+            executable_layout_home("/opt/工具/bin/java", &layouts, "linux", true).as_deref(),
+            Some("/opt/工具")
+        );
+        // The cut point falls inside a multi-byte character; the layout is skipped.
+        assert_eq!(
+            executable_layout_home("/opt/工具/java", &layouts, "linux", true),
+            None
         );
     }
 

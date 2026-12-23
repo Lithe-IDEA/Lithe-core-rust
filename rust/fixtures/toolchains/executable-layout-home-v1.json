@@ -81,6 +81,36 @@
       "home": null
     },
     {
+      "name": "linux a non-ASCII directory names the home below it",
+      "request": {
+        "executable": "/opt/工具/bin/java",
+        "layouts": [{"path": "bin/java"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": "/opt/工具"
+    },
+    {
+      "name": "linux a cut inside a multi-byte character matches nothing",
+      "request": {
+        "executable": "/opt/工具/java",
+        "layouts": [{"path": "bin/java"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": null
+    },
+    {
+      "name": "linux a non-ASCII layout names the home below it",
+      "request": {
+        "executable": "/opt/jdk/工具/java",
+        "layouts": [{"path": "工具/java"}],
+        "platform": "linux",
+        "caseSensitive": true
+      },
+      "home": "/opt/jdk"
+    },
+    {
       "name": "linux a layout of another platform is not read",
       "request": {
         "executable": "/opt/jdk/bin/tool",
