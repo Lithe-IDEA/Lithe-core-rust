@@ -476,8 +476,9 @@ fn describe_runtime(plugin: &mut Value, manifest: &DeclarativePluginManifest) {
     }
 }
 
-/// Fills the Installed tab summary: names, permissions, the settings count
-/// and the capabilities in the order the detail shows them.
+/// Fills the Installed tab summary: names, permissions, the settings count,
+/// the capabilities in the order the detail shows them and how the plugin
+/// draws its interface.
 fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
     summary["name"] = json!(manifest.display_name);
     summary["vendor"] = json!(manifest.vendor.display_name);
@@ -576,6 +577,40 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         capabilities.push(capability("agent", &agent.id, &agent.display_name));
     }
     put(summary, "capabilities", capabilities);
+    put(summary, "interfaces", interfaces(manifest));
+}
+
+/// The ways the plugin draws its own interface, each once and in this order:
+/// `nativeView` for a native library, `web` for a page and `view` for a node
+/// tree the host draws. Tool windows, settings regions and terminal providers
+/// count; a text window, a keyword-only region and a command draw nothing of
+/// the plugin's own.
+fn interfaces(manifest: &DeclarativePluginManifest) -> Vec<Value> {
+    let windows = || manifest.ui.iter().flat_map(|ui| &ui.tool_windows);
+    let regions = &manifest.setting_regions;
+    // A terminal provider always has a native library body.
+    let terminal = manifest
+        .ui
+        .as_ref()
+        .is_some_and(|ui| !ui.terminal_providers.is_empty());
+    [
+        (
+            "nativeView",
+            terminal
+                || windows().any(|window| window.native_view.is_some())
+                || regions.iter().any(|region| region.native_view.is_some()),
+        ),
+        ("web", windows().any(|window| window.web.is_some())),
+        (
+            "view",
+            windows().any(|window| window.view.is_some())
+                || regions.iter().any(|region| region.view.is_some()),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, declared)| *declared)
+    .map(|(kind, _)| json!(kind))
+    .collect()
 }
 
 #[cfg(test)]
