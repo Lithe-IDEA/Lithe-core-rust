@@ -70,7 +70,7 @@ pub fn document_path_command(payload: Value) -> Result<Value, CoreError> {
 /// Only a `file:` URI with an empty or `localhost` authority, no userinfo and
 /// no port resolves; percent escapes are decoded first, so `file:///D%3A/x`
 /// is the drive path `D:\x`. A malformed escape, bytes that are not UTF-8 and
-/// a NUL in the decoded path name nothing. `?query` and `#fragment` are not
+/// a NUL in the decoded host or path name nothing. `?query` and `#fragment` are not
 /// part of a path and are ignored, as the file a link target names is the one
 /// before them. POSIX answers keep `/` and refuse every other authority.
 /// Windows answers turn `/` into `\`: a drive path keeps its letter and loses
@@ -104,7 +104,7 @@ pub fn native_path_for_uri(uri: &str, platform: Platform) -> Option<String> {
         None => String::new(),
     };
     let path = decode_component(raw_path)?;
-    if path.contains('\0') {
+    if host.contains('\0') || path.contains('\0') {
         return None;
     }
     let local = host.is_empty() || host.eq_ignore_ascii_case("localhost");

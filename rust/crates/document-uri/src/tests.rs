@@ -105,6 +105,7 @@ fn a_uri_that_names_no_local_file_resolves_to_nothing() {
         "file:///a%2",
         "file:///a/%FF%FE/b",
         "file:///a%00b",
+        "file://fileserver%00/share/a.xml",
         "file:///a\nb",
     ] {
         for platform in Platform::ALL {

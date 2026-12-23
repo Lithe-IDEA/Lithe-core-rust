@@ -20,6 +20,7 @@
     {"name": "windows rejects unc empty share segment", "request": {"uris": ["file://fileserver//share/a.xml"], "platform": "windows"}, "response": {"paths": [null]}},
     {"name": "windows rejects unc dotdot share", "request": {"uris": ["file://fileserver/../a.xml"], "platform": "windows"}, "response": {"paths": [null]}},
     {"name": "windows rejects unc drive colon in share", "request": {"uris": ["file://fileserver/C:/a.xml"], "platform": "windows"}, "response": {"paths": [null]}},
+    {"name": "windows rejects encoded nul in unc host", "request": {"uris": ["file://fileserver%00/share/a.xml"], "platform": "windows"}, "response": {"paths": [null]}},
     {"name": "windows rejects drive in host", "request": {"uris": ["file://C:/work/bad.xml"], "platform": "windows"}, "response": {"paths": [null]}},
     {"name": "windows rejects userinfo", "request": {"uris": ["file://user@localhost/D:/a.xml"], "platform": "windows"}, "response": {"paths": [null]}},
     {"name": "windows rejects opaque file uri", "request": {"uris": ["file:relative/a.xml"], "platform": "windows"}, "response": {"paths": [null]}},

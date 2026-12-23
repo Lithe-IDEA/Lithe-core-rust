@@ -4133,7 +4133,7 @@ there. A request carries at most 1024 URIs; more, an unknown platform or an
 unknown field return `invalid_request`. Only a `file:` URI with an empty or
 `localhost` authority, no userinfo and no port resolves. Percent escapes are
 decoded before the path is read, so `file:///D%3A/x` is `D:\x` on Windows; a
-malformed escape, bytes that are not UTF-8 and a NUL in the decoded path resolve
+malformed escape, bytes that are not UTF-8 and a NUL in the decoded host or path resolve
 to `null`. A `?query` or `#fragment` is not part of a path and is ignored.
 POSIX answers keep `/` and refuse every other authority. Windows answers write
 `\` for `/`: a drive path keeps its letter and loses the leading slash of
