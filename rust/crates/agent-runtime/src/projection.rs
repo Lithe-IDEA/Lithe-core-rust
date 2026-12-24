@@ -276,7 +276,9 @@ impl Projection {
     }
 
     /// A restarted CLI starts numbering turns at one again. Keep the source window's
-    /// row identities and page boundaries, and give its finished turns historical IDs.
+    /// row identities and page boundaries, and give its finished turns historical IDs. A last
+    /// prompt sent here can still be sent again, as the CLI goes on with its session; one read
+    /// from the agent's record may not be what the user typed.
     pub(crate) fn resume_rows(&mut self, source: &Self, include_history: bool) {
         self.rows.extend(
             source
@@ -301,7 +303,7 @@ impl Projection {
                     self.high
                 });
             }
-            row.retryable = false;
+            row.retryable &= !row.recorded;
         }
         self.trimmed = source.trimmed;
         self.lost_output = source.lost_output;
@@ -313,7 +315,7 @@ impl Projection {
         };
         self.reindex();
         self.trim();
-        self.opening = None;
+        self.opening = self.opening.filter(|&at| self.rows[at].retryable);
         self.changed_files();
     }
 
