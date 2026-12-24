@@ -95,6 +95,14 @@ pub enum ChannelAction {
         /// The channel's ID.
         channel_id: String,
     },
+    /// Report the open channels of a session to the host, which must not stop
+    /// a backend that holds one for being idle. The engine reads the number
+    /// from [`ChannelTable::open_channels`] when it gets here, so the last
+    /// report is right even when two threads changed the table at once.
+    ReportOpen {
+        /// The session.
+        session_id: String,
+    },
     /// Tell every running backend of a plugin that the plugins at the other
     /// side of an extension point changed.
     PeersChanged {

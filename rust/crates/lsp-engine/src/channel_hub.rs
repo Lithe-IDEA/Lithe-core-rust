@@ -145,6 +145,12 @@ impl RelayHub {
                 lanes.post(sessions, &receiver, LaneWork::Channel(work));
             }
             ChannelAction::Connect { channel_id } => self.connect(sessions, &channel_id),
+            ChannelAction::ReportOpen { session_id } => {
+                let open = self.channels().open_channels(&session_id);
+                if let Some(session) = find_session(sessions, &session_id) {
+                    session.announce_open_channels(open);
+                }
+            }
             ChannelAction::PeersChanged { plugin_id, point } => {
                 for session in channel_backends(sessions, &plugin_id) {
                     let work = ChannelWork::Notify {

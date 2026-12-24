@@ -144,6 +144,7 @@ Core 把中转的调用以 `lithe/function/invoke` 转给被调方。和任何�
 - `channels/send` 在对方标准输入收下文本后回答，等回答再发下一条就不会超过对方的处理速度。
 - 两端各收到恰好一次 `channels/didClose`，包括主动关闭的一端，它是该通道的最后一条消息；关闭前已接受的文本先送达。
 - 通道属于两个后端，不属于某个工作区或某次调用；任一进程结束就结束，Core 不会自己重新打开。
+- 开着通道的后端算在使用中，宿主不会因闲置停掉它，所以用完要关闭通道。Core 用运行时事件 `pluginChannelsChanged` 告诉宿主每个后端开着几个通道。
 
 | 错误码 | 何时（同时是 `didClose` 的原因） |
 | --- | --- |
@@ -386,6 +387,7 @@ The backends of two plugins at the two sides of an extension point can open chan
 - `channels/send` is answered once the other backend's standard input took the text, so a sender that waits for the answer never outruns its receiver.
 - Each end receives exactly one `channels/didClose`, the end that closed the channel included, as the last message about the channel; text accepted before arrives first.
 - A channel belongs to the two backends, not to a workspace or a call. It ends with either process, and Core never opens it again on its own.
+- A backend with an open channel is in use: the host does not stop it for being idle, so close a channel both ends are done with. Core tells the host how many channels each backend has open with the runtime event `pluginChannelsChanged`.
 
 | Code | When (also the reason in `didClose`) |
 | --- | --- |

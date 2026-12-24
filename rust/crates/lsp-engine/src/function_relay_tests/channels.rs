@@ -185,6 +185,21 @@ fn opening_starts_the_other_plugins_backend() {
 }
 
 #[test]
+fn the_host_learns_which_backends_hold_a_channel() {
+    let (_fixture, mut charts, mut themes, channel) = connected();
+    let open = |backend: &mut Backend, open: usize| {
+        backend.await_event("the number of open channels", |event| {
+            event.kind == "pluginChannelsChanged" && event.result == Some(json!({ "open": open }))
+        });
+    };
+    open(&mut charts, 1);
+    open(&mut themes, 1);
+    themes.ask("close-1", CLOSE, json!({ "channelID": channel }));
+    open(&mut charts, 0);
+    open(&mut themes, 0);
+}
+
+#[test]
 fn an_open_request_can_be_withdrawn_while_it_waits() {
     let (_fixture, mut charts) = charts_alone();
     charts.ask_to_open("open-1");

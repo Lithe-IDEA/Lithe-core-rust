@@ -750,6 +750,14 @@ impl RuntimeSession {
             push_provider_start_event(self, &mut state, plugin_id);
         }
     }
+
+    /// Tells the host how many channels to other plugins this session has open.
+    pub(super) fn announce_open_channels(&self, open: usize) {
+        if let Ok(mut state) = self.lock_state() {
+            let result = json!({ "open": open });
+            push_negotiated_provider_event(self, &mut state, result, "pluginChannelsChanged");
+        }
+    }
 }
 
 /// The `functionProviderStartRequired` event: a call or a channel waits for the

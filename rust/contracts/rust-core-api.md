@@ -4436,6 +4436,10 @@ text; the host sees none of it. A channel the new view forbids ends with
   a callee whose backend is not running. The host starts that backend as plain
   I/O; Core ends the call with `plugin.function.providerUnavailable` if the
   callee does not register the function within 30 seconds.
+- Core publishes the runtime event `pluginChannelsChanged` with
+  `result: { open }` on a plugin session when a channel to another plugin opened
+  or ended there. `open` is how many it has open now. A host that stops idle
+  backends keeps a session whose last event says more than 0.
 
 `lsp.request` accepts a semantic `operation` plus
 the operation-specific URI, position, range, diagnostics, item, action, hint, or
