@@ -218,6 +218,14 @@
 | API-35 | `functions/providers` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-35 | `functions/invoke` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-35 | `functions/invoke` | 0（转发远程工作区上下文的调用） | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
+| API-35 | `channels/peers` | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/open` | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/send` | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/close` | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/didOpen`（通知） | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/didReceive`（通知） | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/didClose`（通知） | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
+| API-35 | `channels/didChangePeers`（通知） | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
 | API-38 | `network/request` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-40 | `workspace/getHostPaths` | 0 | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-45 | `agents/write` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
@@ -252,6 +260,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-35 | `litheFunctions` 0、`pluginExtensions` 0 内的补充 | 声明了 `pluginExtensions` 的插件后端获得宿主服务 `channels`，可以沿着已声明的扩展点与对方后端打开[双向文本通道](../contract/v1/README.md#plugin-channels)：新增 `channels/peers`、`open`、`send`、`close` 和通知 `didOpen`、`didReceive`、`didClose`、`didChangePeers`。两端都要启用且扩展点版本一致；对方后端没运行时由 Core 请宿主启动，`pluginExtensions` 因此也算后端的一种启动方式。`send` 在对方输入收下后才应答，`open`、`send`、`close` 不计入 16 个未应答请求；每端恰好收到一次 `didClose`。`extensions` 新增可选 `data`（对象，最多 16 KiB），由 `peers` 返回。新增错误码 `plugin.channel.notDeclared`、`peerDisabled`、`versionMismatch`、`peerUnavailable`、`closed`（-32084 至 -32088）。Core 只转发，不解析内容。四语 SDK 新增 `channels`、`onChannel` 和 `onChannelPeersChanged`。不声明 `pluginExtensions` 时行为不变。 |
 | [#401](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/401) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-35 | **`pluginExtensions` 0** | 清单新增 [`pluginExtensions`](../contract/v1/README.md#extension-points)：`points` 声明本插件提供的扩展点，`extensions` 声明它扩展的其他插件的扩展点，扩展就是运行依赖；任何已启用、提供同一版本扩展点的插件都能满足，`provider` 只说明该装哪个插件。宿主命令 `plugins.installed.contributions` 返回声明的 `pluginExtensions`，`plugins.installed.select` 的每一项新增同名可选输入：缺依赖的已启用插件不再被选中运行，原因列在新增的 `unmetDependencies` 里。新增错误码 `plugin.dependency.missing`、`disabled`、`versionMismatch`、`blocked`。省略时行为不变；没有新增宿主方法、通知或权限，四语 SDK 不变。 |
 | [#400](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/400) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-45 | `agents` 0 内的补充 | 宿主命令 `agents.close` 新增可选 `idleMilliseconds`：只结束已经安静这么久、之后可以续接、并且结束后不会丢东西的会话，回答 `{closed, reason?, retryAfterMilliseconds?}`；不能结束时会话继续，`reason` 为 `working`、`waitingForUser`、`notResumable`、`recentlyActive`、`commandsRunning` 或 `processesUnknown`。这样结束的会话 `exited` 的 `reason` 为新取值 `idle`。省略时行为和回答不变；没有新增插件可用的宿主方法、通知、错误码或能力版本，四语 SDK 不变。 |
 | [#399](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/399) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | 市场索引 `schemaVersion` 0 内的补充 | 市场来源可以在索引旁边附带[未审核列表](../contract/v1/README.md#unreviewed-plugins) `lithe-plugin-unreviewed.json`，格式与索引相同，索引 schema 不变。`plugins.marketplace.resolveSource` 新增 `unreviewedURL`（`pinned` 里也有）；`plugins.marketplace.validateIndex` 新增可选输入 `unreviewed`，输出的每个插件新增 `unreviewed`。索引里出现过的 ID 始终归索引；未审核插件的 ID 必须是 `io.github.<仓库所有者>.*`，否则以新错误码 `plugin.index.ownerNamespace` 拒绝；列表损坏不影响索引；工作区推荐不读这份列表。 |
