@@ -953,6 +953,25 @@ fn markdown_render_command_returns_sanitized_html() {
 }
 
 #[test]
+fn markdown_edit_plan_matches_the_desktop_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/markdown-edit-plan-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let request = serde_json::json!({
+            "id":"markdown-edit", "command":"markdown.editPlan", "payload":case["request"]
+        });
+        let response: Value = serde_json::from_str(&execute_json(&request.to_string())).unwrap();
+        assert_eq!(
+            response["data"], case["expected"],
+            "{}: {response}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
 fn markdown_outline_command_answers_the_shared_fixture() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../fixtures/editor/markdown-outline-v1.json"

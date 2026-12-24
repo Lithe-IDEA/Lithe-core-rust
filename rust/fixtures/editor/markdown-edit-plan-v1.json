@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "bold with surrogate pair",
+      "request": {
+        "source": "中文🙂",
+        "selectionStart": 0,
+        "selectionLength": 4,
+        "action": "bold"
+      },
+      "expected": [
+        {
+          "action": "bold",
+          "replacedStart": 0,
+          "replacedLength": 4,
+          "text": "**中文🙂**",
+          "selectionStart": 2,
+          "selectionLength": 4
+        }
+      ]
+    },
+    {
+      "name": "toggle just the surrounding pair",
+      "request": {
+        "source": "**word**",
+        "selectionStart": 2,
+        "selectionLength": 4,
+        "action": "bold"
+      },
+      "expected": [
+        {
+          "action": "bold",
+          "replacedStart": 0,
+          "replacedLength": 8,
+          "text": "word",
+          "selectionStart": 0,
+          "selectionLength": 4
+        }
+      ]
+    },
+    {
+      "name": "heading prefix",
+      "request": {
+        "source": "  /h2",
+        "selectionStart": 5,
+        "selectionLength": 0,
+        "action": "slash"
+      },
+      "expected": [
+        {
+          "action": "h2",
+          "replacedStart": 2,
+          "replacedLength": 3,
+          "text": "## ",
+          "selectionStart": 5,
+          "selectionLength": 0
+        }
+      ]
+    },
+    {
+      "name": "table with indentation and CRLF",
+      "request": {
+        "source": " /表",
+        "selectionStart": 3,
+        "selectionLength": 0,
+        "action": "slash",
+        "crlf": true
+      },
+      "expected": [
+        {
+          "action": "table",
+          "replacedStart": 1,
+          "replacedLength": 2,
+          "text": "|  |  |\r\n | --- | --- |\r\n |  |  |",
+          "selectionStart": 3,
+          "selectionLength": 0
+        }
+      ]
+    },
+    {
+      "name": "fence outside the line window",
+      "request": {
+        "prefix": "~~~go\n",
+        "source": "x\n/h2",
+        "selectionStart": 5,
+        "selectionLength": 0,
+        "action": "slash"
+      },
+      "expected": []
+    },
+    {
+      "name": "absolute path",
+      "request": {
+        "source": "/usr/bin",
+        "selectionStart": 8,
+        "selectionLength": 0,
+        "action": "slash"
+      },
+      "expected": []
+    }
+  ]
+}

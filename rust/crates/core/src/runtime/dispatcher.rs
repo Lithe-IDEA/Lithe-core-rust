@@ -668,6 +668,17 @@ fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        CoreCommand::MarkdownEditPlan => {
+            match serde_json::from_value::<project::MarkdownEditRequest>(parsed.payload) {
+                Ok(request) => {
+                    CoreResponse::success(id, json!(project::markdown_edit_plan(request)))
+                }
+                Err(_) => CoreResponse::failure(
+                    id,
+                    CoreError::new(ErrorCode::InvalidRequest, "Invalid Markdown edit request"),
+                ),
+            }
+        }
         CoreCommand::MarkdownOutline => {
             match serde_json::from_value::<MarkdownOutlineRequest>(parsed.payload).map_err(
                 |error| {
