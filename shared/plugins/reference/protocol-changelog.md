@@ -159,6 +159,7 @@
 | API-12 | `editor/showDiff` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-12 | `documents/registerContentProvider` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-13 | `views/refresh` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
+| API-13 | `window/showView` | 0 | 2026-12-24 | [#406](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/406) |
 | API-14 | `ui.themeChanged`（网页桥事件，无 `lithe/host/` 前缀） | `ui` 0（同模式更新和失效变量清理） | 2026-12-20 | [#378](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/378) |
 | API-15 | `editor/open` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-15 | `editor/reveal` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -264,6 +265,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#406](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/406) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-13 | `ui` 0、`litheFunctions` 0 内的补充 | 工具窗口新增第五种内容 [`processView: {function, protocol}`](../contract/v1/README.md#process-views)：插件在自己的后端进程里排版和绘制，把画面发给宿主。窗口打开时宿主经 `lithe/function/invoke` 调用 `function`，参数是 `{event: "open", instance, surface, language, endpoint}`，`endpoint` 是本机套接字的路径；每个窗口一条连接，断开就是关闭。清单新增 [`ui.windows`](../contract/v1/README.md#application-windows)，声明不属于任何工作区的独立窗口（最多 16 个，内容必须是 `processView`，可选 `size`、`minimumSize`），`ui.commands[]` 新增可选 `windowID` 打开它。两者都要声明 `onView:<id>`，也算后端的一种启动方式。新增宿主方法 [`window/showView`](../contract/v1/README.md#showing-a-window) 和权限 `window.show`：后端打开自己的工具窗口（带 `context`）或独立窗口（不带），不是本插件声明的 ID 为 `plugin.host.invalidParams`。`plugins.installed.contributions` 返回 `processView`、`windows` 和命令的 `windowID`，`interfaces` 新增取值 `processView`。没有新增错误码或能力版本。四语 SDK 各新增一个方法。 |
 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-05、API-23 | `litheFunctions` 0、`pluginAPIVersion` 0 内的补充 | 新增宿主方法 `tools/resolve`：清单 `requiresTools` 里某个工具的安装位置、版本和需要的环境变量，供后端[自己启动它](../contract/v1/README.md#resolving-a-tool)。可以带 `context`，用该工作区的选择。不需要权限，没列出的工具是 `plugin.host.permissionDenied`。工作区上下文新增可选 `trusted`，表示用户是否信任这个工作区，没有时按不信任处理；改变决定时 `revision` 增长，`generation` 不变。没有新增错误码或能力版本。四语 SDK 各新增一个方法。 |
 | [#404](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/404) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | `backend` 0 内的修正 | [插件后端](../contract/v1/README.md#plugin-backend)启动的程序随后端一起结束，不管是宿主结束后端，还是后端自己退出或崩溃；程序自成进程组时也一样。自己新开系统会话（`setsid`）的程序和脱离作业的 Windows 程序除外。以前 macOS 和 Linux 上只结束后端最初的进程组。Node 和 Java SDK 删掉没有宿主会设置的进程标记（`LITHE_PROCESS_SCOPE`、`LITHE_PLUGIN_BACKEND_SCOPE`）。没有新增方法、通知、错误码或能力版本。 |
 | [#403](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/403) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-35 | `litheFunctions` 0 内的补充 | 开着[通道](../contract/v1/README.md#plugin-channels)的后端算在使用中，宿主不会因闲置停掉它：通道打开或结束时，Core 在两端的会话上向宿主发出运行时事件 `pluginChannelsChanged`，`result` 为 `{open}`，即该后端现在开着的通道数。没有新增插件可见的方法、通知、错误码或能力版本，四语 SDK 不变。 |
