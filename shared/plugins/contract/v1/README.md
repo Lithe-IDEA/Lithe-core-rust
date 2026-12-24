@@ -2050,6 +2050,35 @@ grants no extra permission or right to change marketplace source.
 - Hosts cache fetched indexes in platform cache or application-support
   storage, never inside the installation.
 
+### Unreviewed plugins
+
+A source may publish a second list, `lithe-plugin-unreviewed.json`, beside its
+index and in the same format (`plugin-index.schema.json`, `schemaVersion: 0`).
+It holds plugins that were collected automatically and that nobody reviewed, so
+the index itself stays the list the source's maintainers accepted. Lithe Store
+collects repositories tagged with the `lithe-idea` GitHub topic.
+`resolveSource` returns its address as `unreviewedURL`, also in `pinned`; the
+address is empty for an index URL with a query. A source without the file
+simply has no unreviewed plugins.
+
+The host passes the parsed file as `unreviewed` to `validateIndex`, which adds
+its plugins after the index's own, each with `unreviewed: true`:
+
+- An ID the index names stays the index's, even when Core refuses that index
+  entry; the unreviewed one is refused with `plugin.index.duplicate`.
+- An ID must be `io.github.<owner>.<name>`, with the owner of the entry's
+  `repository` in lowercase; any other is refused with
+  `plugin.index.ownerNamespace`. The repository proves the owner, so an
+  unreviewed plugin cannot claim another author's ID.
+- `dev.lithe` IDs are refused whatever the source.
+- A malformed list is reported in `rejected` and never hides the index.
+
+A checksum in this list only proves that the archive is the one the collector
+saw. A host labels these plugins as unreviewed in its lists, in the listing and
+in the install confirmation, records `unreviewedURL` rather than `indexURL` as
+the source of an installed one, never updates one without the user, and never
+recommends one: `recommendForWorkspace` takes only the index.
+
 ### Workspace recommendations
 
 A marketplace source may publish a companion recommendations file
@@ -2105,15 +2134,18 @@ below).
 ### Validation and availability
 
 `plugins.marketplace.validateIndex` accepts
-`{ "index": object, "sourceKind": "official" | "thirdParty", "platform": string, "hostCapabilities"?: object }`.
+`{ "index": object, "unreviewed"?: object, "sourceKind": "official" | "thirdParty", "platform": string, "hostCapabilities"?: object }`,
+where `unreviewed` is the source's [unreviewed list](#unreviewed-plugins).
 A malformed index root or a `schemaVersion` other than `0` rejects the whole
 index. Otherwise it returns `{ "status": "ok", "index": { "plugins", "rejected" } }`:
 
-- `rejected` lists refused entries in index order with their `error`.
+- `rejected` lists refused entries in index order with their `error`, then
+  those of `unreviewed`, whose `field` starts with `unreviewed.`.
   A third-party source listing an official-namespace ID is refused with
   `plugin.index.officialNamespace`; a repeated ID keeps the first listing and
   refuses later ones with `plugin.index.duplicate`.
-- `plugins` is sorted by ID. Each accepted entry is normalized, lists
+- `plugins` lists the index's plugins sorted by ID, then the unreviewed ones
+  sorted by ID; `unreviewed` tells them apart. Each accepted entry is normalized, lists
   `versions` newest first (each with its `requires`), reports
   `platforms`, `latestVersion`, and `latestReleaseDate` of the newest
   version, a `releaseTagPrefix`, and an `availability`.
@@ -10067,7 +10099,8 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.index.invalid` | Core | Malformed index root or entry, or an invalid URL, checksum, platform, version, or date |
 | `plugin.index.schemaUnsupported` | Core | The index `schemaVersion` is not `0` |
 | `plugin.index.officialNamespace` | Core | A third-party source lists a `dev.lithe` ID |
-| `plugin.index.duplicate` | Core | An index lists the same plugin ID more than once |
+| `plugin.index.duplicate` | Core | An index lists the same plugin ID more than once, or an unreviewed list names an ID of the index |
+| `plugin.index.ownerNamespace` | Core | An unreviewed list names an ID outside `io.github.<repository owner>` |
 | `plugin.index.platformUnsupported` | Core | No version has an archive for this platform (availability, not a rejection) |
 | `plugin.index.apiUnsupported` | Core | Only versions needing a plugin API or a capability version the host does not run list this platform (availability, not a rejection) |
 | `plugin.recommendations.invalid` | Core | Malformed companion recommendation catalog root or entry (`pluginID`, `markers`, `extensions`, or `coveredBy`) |

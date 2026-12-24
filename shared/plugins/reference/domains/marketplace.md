@@ -46,6 +46,21 @@ raw.githubusercontent.com 会把分支地址缓存几分钟，刚合入的索引
 
 获取到的索引缓存在平台缓存或 Application Support，不写进安装目录。
 
+#### 未审核列表
+
+来源可以在索引旁边再放一份 `lithe-plugin-unreviewed.json`，格式与索引相同，列出自动收集、没有人审核过的插件；索引本身仍然只列维护者审核过的插件。Lithe Store 收集带 GitHub topic `lithe-idea` 的仓库。没有这个文件就表示没有未审核插件。
+
+| 项目 | 规则 |
+| --- | --- |
+| 地址 | `resolveSource` 返回 `unreviewedURL`，`pinned` 里也有；索引地址带查询参数时为空字符串 |
+| 合并 | 宿主把解析后的文件作为 `unreviewed` 传给 `validateIndex`，这些插件排在索引自己的插件之后，带 `unreviewed: true` |
+| 与索引重复的 ID | 始终归索引，即使索引里的那个条目被拒绝；未审核的条目返回 `plugin.index.duplicate` |
+| ID 命名空间 | 必须是 `io.github.<仓库所有者小写>.<名称>`，否则返回 `plugin.index.ownerNamespace`，所以不能冒用别人的 ID；`dev.lithe` ID 一律拒绝 |
+| 列表损坏 | 只记入 `rejected`，不影响索引 |
+| 宿主义务 | 在列表、详情和安装确认里标明未审核；已安装插件的来源记录 `unreviewedURL` 而不是 `indexURL`；没有用户操作不更新；不参与工作区推荐 |
+
+这份列表里的校验和只证明下载的包就是收集时的那一个，不代表有人看过它。
+
 ### 索引条目
 
 | 字段 | 规则 |
@@ -70,12 +85,12 @@ raw.githubusercontent.com 会把分支地址缓存几分钟，刚合入的索引
 
 ### 校验与可用性
 
-`validateIndex` 的输入是 `{index, sourceKind: "official" | "thirdParty", platform, hostCapabilities?}`。索引根对象格式错误或 `schemaVersion` 不是 `0` 时整份拒绝；否则返回 `{plugins, rejected}`：
+`validateIndex` 的输入是 `{index, unreviewed?, sourceKind: "official" | "thirdParty", platform, hostCapabilities?}`，`unreviewed` 是[未审核列表](#未审核列表)。索引根对象格式错误或 `schemaVersion` 不是 `0` 时整份拒绝；否则返回 `{plugins, rejected}`：
 
 | 输出 | 内容 |
 | --- | --- |
-| `rejected` | 按索引顺序列出被拒绝的条目和错误：格式错误 `plugin.index.invalid`；第三方来源列出官方命名空间 ID `plugin.index.officialNamespace`；重复 ID 保留第一个，之后的 `plugin.index.duplicate` |
-| `plugins` | 按 ID 排序；每个条目规范化，`versions` 从新到旧（各带自己的 `requires`），带 `platforms`、`latestVersion`、`latestReleaseDate`、`releaseTagPrefix`（见[一个仓库发布多个插件](#一个仓库发布多个插件)）和 `availability` |
+| `rejected` | 按索引顺序列出被拒绝的条目和错误：格式错误 `plugin.index.invalid`；第三方来源列出官方命名空间 ID `plugin.index.officialNamespace`；重复 ID 保留第一个，之后的 `plugin.index.duplicate`。未审核列表的错误排在后面，`field` 以 `unreviewed.` 开头 |
+| `plugins` | 先列索引的插件，再列未审核的插件，各自按 ID 排序，用 `unreviewed` 区分；每个条目规范化，`versions` 从新到旧（各带自己的 `requires`），带 `platforms`、`latestVersion`、`latestReleaseDate`、`releaseTagPrefix`（见[一个仓库发布多个插件](#一个仓库发布多个插件)）和 `availability` |
 
 | `availability` | 条件 |
 | --- | --- |
@@ -138,6 +153,7 @@ raw.githubusercontent.com 会把分支地址缓存几分钟，刚合入的索引
 | [`marketplace/index.json`](../../contract/v1/fixtures/marketplace/index.json) | 5 个条目：两个版本的 Zig 插件、官方命名空间的插件（含 `pluginAPIVersion` 为 99 的版本）、只有 `pluginAPIVersion` 99 的插件、三个版本的 Elixir 插件、重复的 Zig 条目 |
 | [`marketplace/index-cases.json`](../../contract/v1/fixtures/marketplace/index-cases.json) | 7 个 `validateIndex` 用例：没有宿主能力表的官方来源、第三方来源不能列官方命名空间、Windows 平台选自己的压缩包、宿主能运行语言服务器但不能运行构建系统、有构建系统但没有构建提供者时保留只含语言的版本、没有语言服务器时不提供语言插件、Core 无法校验的能力永远不可用 |
 | [`marketplace/invalid-index-entries.json`](../../contract/v1/fixtures/marketplace/invalid-index-entries.json) | 26 个条目错误用例：25 个 `plugin.index.invalid`，1 个 `plugin.index.officialNamespace` |
+| [`marketplace/unreviewed-cases.json`](../../contract/v1/fixtures/marketplace/unreviewed-cases.json) | 8 个未审核列表用例：所有者命名空间内的 ID、所有者大小写、冒用他人或官方命名空间、列表内重复、列表格式错误时索引不受影响 |
 | [`marketplace/install-reviews.json`](../../contract/v1/fixtures/marketplace/install-reviews.json) | 19 个 `installReview` 用例：首次安装、无变化更新、改了参数或探针需要重新批准、包与条目不符、官方命名空间的未签名包、构建插件的能力要求 |
 | [`marketplace/source-urls.json`](../../contract/v1/fixtures/marketplace/source-urls.json) | 17 个 `resolveSource` 用例：10 个解析成功（其中 5 个带 `commit`），6 个 `plugin.source.invalid`，1 个 `plugin.source.commitInvalid` |
 
@@ -191,6 +207,21 @@ raw.githubusercontent.com caches a branch URL for minutes, so a just-merged inde
 
 Fetched indexes are cached in platform cache or Application Support storage, never inside the installation.
 
+#### Unreviewed list
+
+A source may place a second file, `lithe-plugin-unreviewed.json`, beside its index in the same format. It lists plugins that were collected automatically and that nobody reviewed, while the index keeps only what the maintainers accepted. Lithe Store collects repositories tagged with the `lithe-idea` GitHub topic. A source without the file has no unreviewed plugins.
+
+| Item | Rule |
+| --- | --- |
+| Address | `resolveSource` returns `unreviewedURL`, also in `pinned`; it is an empty string when the index URL has a query |
+| Merging | The host passes the parsed file as `unreviewed` to `validateIndex`; its plugins follow the index's own with `unreviewed: true` |
+| An ID the index names | Always the index's, even when that index entry is refused; the unreviewed entry returns `plugin.index.duplicate` |
+| ID namespace | Must be `io.github.<repository owner in lowercase>.<name>`, otherwise `plugin.index.ownerNamespace`, so nobody can claim another author's ID; `dev.lithe` IDs are always refused |
+| Malformed list | Reported in `rejected` only; the index is unaffected |
+| Host duties | Label the plugin as unreviewed in the list, the listing and the install confirmation; record `unreviewedURL`, not `indexURL`, as an installed plugin's source; never update it without the user; leave it out of workspace recommendations |
+
+A checksum in this list only proves that the archive is the one the collector saw, not that anyone looked at it.
+
 ### Index entries
 
 | Field | Rules |
@@ -215,12 +246,12 @@ The index has no prefix field (older hosts refuse unknown fields), so Core deriv
 
 ### Validation and availability
 
-`validateIndex` takes `{index, sourceKind: "official" | "thirdParty", platform, hostCapabilities?}`. A malformed index root or a `schemaVersion` other than `0` rejects the whole index; otherwise it returns `{plugins, rejected}`:
+`validateIndex` takes `{index, unreviewed?, sourceKind: "official" | "thirdParty", platform, hostCapabilities?}`, where `unreviewed` is the [unreviewed list](#unreviewed-list). A malformed index root or a `schemaVersion` other than `0` rejects the whole index; otherwise it returns `{plugins, rejected}`:
 
 | Output | Contents |
 | --- | --- |
-| `rejected` | Refused entries in index order with their error: malformed entries `plugin.index.invalid`; an official-namespace ID from a third-party source `plugin.index.officialNamespace`; a repeated ID keeps the first listing and refuses later ones with `plugin.index.duplicate` |
-| `plugins` | Sorted by ID; each entry is normalized, lists `versions` newest first (each with its own `requires`), and carries `platforms`, `latestVersion`, `latestReleaseDate`, `releaseTagPrefix` (see [Several plugins in one repository](#several-plugins-in-one-repository)), and `availability` |
+| `rejected` | Refused entries in index order with their error: malformed entries `plugin.index.invalid`; an official-namespace ID from a third-party source `plugin.index.officialNamespace`; a repeated ID keeps the first listing and refuses later ones with `plugin.index.duplicate`. Errors of the unreviewed list follow, with a `field` starting with `unreviewed.` |
+| `plugins` | The index's plugins, then the unreviewed ones, each group sorted by ID and told apart by `unreviewed`; each entry is normalized, lists `versions` newest first (each with its own `requires`), and carries `platforms`, `latestVersion`, `latestReleaseDate`, `releaseTagPrefix` (see [Several plugins in one repository](#several-plugins-in-one-repository)), and `availability` |
 
 | `availability` | When |
 | --- | --- |
@@ -283,6 +314,7 @@ When several sources list the same ID, the user chooses the source at install ti
 | [`marketplace/index.json`](../../contract/v1/fixtures/marketplace/index.json) | 5 entries: a Zig plugin with two versions, an official-namespace plugin (one version with `pluginAPIVersion` 99), a plugin with only `pluginAPIVersion` 99, an Elixir plugin with three versions, and a duplicate Zig entry |
 | [`marketplace/index-cases.json`](../../contract/v1/fixtures/marketplace/index-cases.json) | 7 `validateIndex` cases: the official source without a host capability table, a third-party source listing the official namespace, a Windows platform picking its own archive, a host that runs language servers but not build systems, a host with build systems but no build providers keeping the language-only version, a host without language servers offered no language plugin, and a capability Core cannot validate never being offered |
 | [`marketplace/invalid-index-entries.json`](../../contract/v1/fixtures/marketplace/invalid-index-entries.json) | 26 entry error cases: 25 `plugin.index.invalid` and 1 `plugin.index.officialNamespace` |
+| [`marketplace/unreviewed-cases.json`](../../contract/v1/fixtures/marketplace/unreviewed-cases.json) | 8 unreviewed-list cases: IDs in the owner's namespace, owner case, another author's or the official namespace, a duplicate within the list, and a malformed list leaving the index intact |
 | [`marketplace/install-reviews.json`](../../contract/v1/fixtures/marketplace/install-reviews.json) | 19 `installReview` cases: first install, an unchanged update, argument or probe changes needing new approval, a package that does not match its entry, an unsigned official-namespace package, and the capability requirements of build plugins |
 | [`marketplace/source-urls.json`](../../contract/v1/fixtures/marketplace/source-urls.json) | 17 `resolveSource` cases: 10 resolved (5 of them with a `commit`), 6 `plugin.source.invalid` and 1 `plugin.source.commitInvalid` |
 
