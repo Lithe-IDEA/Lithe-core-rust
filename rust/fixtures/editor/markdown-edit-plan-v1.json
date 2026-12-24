@@ -40,6 +40,64 @@
       ]
     },
     {
+      "name": "remove strikethrough around a surrogate pair",
+      "request": {
+        "source": "~~🙂~~",
+        "selectionStart": 2,
+        "selectionLength": 2,
+        "action": "strikethrough"
+      },
+      "expected": [
+        {
+          "action": "strikethrough",
+          "replacedStart": 0,
+          "replacedLength": 6,
+          "text": "🙂",
+          "selectionStart": 0,
+          "selectionLength": 2
+        }
+      ]
+    },
+    {
+      "name": "inline code with an embedded backtick",
+      "request": {
+        "source": "a`b",
+        "selectionStart": 0,
+        "selectionLength": 3,
+        "action": "inlineCode"
+      },
+      "expected": [
+        {
+          "action": "inlineCode",
+          "replacedStart": 0,
+          "replacedLength": 3,
+          "text": "``a`b``",
+          "selectionStart": 2,
+          "selectionLength": 3
+        }
+      ]
+    },
+    {
+      "name": "divider with indentation and CRLF",
+      "request": {
+        "source": "  /hr",
+        "selectionStart": 5,
+        "selectionLength": 0,
+        "action": "slash",
+        "crlf": true
+      },
+      "expected": [
+        {
+          "action": "divider",
+          "replacedStart": 2,
+          "replacedLength": 3,
+          "text": "***\r\n  ",
+          "selectionStart": 9,
+          "selectionLength": 0
+        }
+      ]
+    },
+    {
       "name": "heading prefix",
       "request": {
         "source": "  /h2",

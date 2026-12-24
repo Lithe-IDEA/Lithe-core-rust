@@ -9208,10 +9208,13 @@ Shared examples: `rust/fixtures/editor/markdown-render-v1.json`,
 `crlf` (default false), and `action`. Offsets count UTF-16 units in the window,
 excluding the prefix. The host supplies confirmed Markdown context and skips
 requests when the context cannot be established. `format` lists available
-action IDs only (ignore edit fields). `bold`, `italic` and `link` return one
-replacement, or `selectOnly: true` to select an existing destination without
-editing. `slash` returns ordered matching templates for a typed query on a
-blank line. The host owns the trigger, explicit selection and cancellation.
+action IDs only (ignore edit fields). `bold`, `italic`, `strikethrough`,
+`inlineCode` and `link` return one replacement. An existing link returns
+`selectOnly: true` to select its destination without editing. Only a complete
+single-line code span or its full literal can be unwrapped. `slash` returns
+ordered matches on a blank line for `h1`–`h6`, `table`, `code`, `quote`,
+`divider`, `bulletList`, `orderedList` and `taskList`. The host owns the
+trigger, explicit selection and cancellation.
 Each edit has `action`, `replacedStart`, `replacedLength`, `text`, and the
 resulting `selectionStart` and `selectionLength`. An empty array means no
 applicable action. See [examples](../fixtures/editor/markdown-edit-plan-v1.json).

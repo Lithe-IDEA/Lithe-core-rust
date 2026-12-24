@@ -26,6 +26,8 @@ enum Action {
     Format,
     Bold,
     Italic,
+    Strikethrough,
+    InlineCode,
     Link,
     Slash,
 }
@@ -120,7 +122,57 @@ fn slash(before: &str, after: &str, caret: usize, crlf: bool) -> Vec<MarkdownEdi
         3 + units(&newline),
     );
     add("quote", "quote blockquote 引用", "> ".into(), 2);
+    // Three dashes can turn the preceding paragraph into a setext heading.
+    add(
+        "divider",
+        "divider hr rule separator 分隔线 分割线 水平线",
+        format!("***{newline}"),
+        3 + units(&newline),
+    );
+    add(
+        "bulletList",
+        "bulletlist bulleted unorderedlist list ul 无序列表 列表 项目符号",
+        "- ".into(),
+        2,
+    );
+    add(
+        "orderedList",
+        "orderedlist numberedlist list ol 有序列表 编号列表 列表",
+        "1. ".into(),
+        3,
+    );
+    add(
+        "taskList",
+        "tasklist todo checklist list 任务列表 待办 清单 列表",
+        "- [ ] ".into(),
+        6,
+    );
     result
+}
+
+/// CommonMark trims one padding space on each side of a code span. Use it
+/// only when a backtick at the edge would otherwise merge with a delimiter.
+fn wrap_code(body: &str, edit: &mut MarkdownEdit, preview: bool) -> bool {
+    let longest = if body.contains('`') {
+        body.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+    } else {
+        0
+    };
+    // Comrak accepts delimiters of at most 80 backticks.
+    if longest >= 80 || body.contains(['\r', '\n']) {
+        return false;
+    }
+    let pad = if body.starts_with('`') || body.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    edit.selection_start += longest + 1 + pad.len();
+    if !preview {
+        let mark = "`".repeat(longest + 1);
+        edit.text = format!("{mark}{pad}{body}{pad}{mark}");
+    }
+    true
 }
 
 /// Plan a toolbar or slash action without changing the source. Empty means the
@@ -188,6 +240,7 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
     let mut link = None;
     let mut strong = false;
     let mut emph = false;
+    let mut strike = false;
     for node in doc.descendants() {
         let data = node.data();
         let pos = data.sourcepos;
@@ -202,8 +255,41 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
             continue;
         }
         match &data.value {
+            NodeValue::Code(code) => {
+                // Only the entire literal or the entire span can be unwrapped.
+                // A partial selection must stay protected like a fenced block.
+                if !matches!(req.action, Action::Format | Action::InlineCode)
+                    || a < req.prefix.len()
+                    || !((a == from && b == to) || (a < from && b > to && body == code.literal))
+                {
+                    return vec![];
+                }
+                let Some(span) = full.get(a..b) else {
+                    return vec![];
+                };
+                let mark = "`".repeat(code.num_backticks);
+                let Some(raw) = span.strip_prefix(&mark).and_then(|s| s.strip_suffix(&mark)) else {
+                    return vec![];
+                };
+                if raw.contains(['\r', '\n']) {
+                    return vec![];
+                }
+                let offset = units(&full[req.prefix.len()..a]);
+                return vec![MarkdownEdit {
+                    action: "inlineCode",
+                    replaced_start: offset,
+                    replaced_length: units(span),
+                    text: if req.action == Action::Format {
+                        String::new()
+                    } else {
+                        code.literal.to_string()
+                    },
+                    selection_start: offset,
+                    selection_length: units(&code.literal),
+                    select_only: false,
+                }];
+            }
             NodeValue::CodeBlock(_)
-            | NodeValue::Code(_)
             | NodeValue::HtmlBlock(_)
             | NodeValue::HtmlInline(_)
             | NodeValue::FrontMatter(_)
@@ -214,12 +300,14 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
                 }
                 link = Some((a - req.prefix.len(), b - req.prefix.len()));
             }
-            NodeValue::Strong | NodeValue::Emph => {
+            NodeValue::Strong | NodeValue::Emph | NodeValue::Strikethrough => {
                 // Do not take a delimiter from one side of an existing span.
                 if (a < from && from < b && b < to) || (from < a && a < to && to < b) {
                     return vec![];
                 }
-                if matches!(data.value, NodeValue::Strong) {
+                if matches!(data.value, NodeValue::Strikethrough) {
+                    strike |= a + 2 == from && b == to + 2;
+                } else if matches!(data.value, NodeValue::Strong) {
                     strong |= a + 2 == from && b == to + 2;
                 } else {
                     emph |= a + 1 == from && b == to + 1;
@@ -241,6 +329,8 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
     for (kind, action, mark, toggle) in [
         (Action::Bold, "bold", "**", strong),
         (Action::Italic, "italic", "*", emph),
+        (Action::Strikethrough, "strikethrough", "~~", strike),
+        (Action::InlineCode, "inlineCode", "", false),
         (Action::Link, "link", "", false),
     ] {
         if req.action != Action::Format && req.action != kind {
@@ -255,7 +345,14 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
             selection_length: len,
             select_only: false,
         };
-        if kind == Action::Link {
+        if kind == Action::InlineCode {
+            if before.ends_with('`')
+                || source[right..].starts_with('`')
+                || !wrap_code(body, &mut edit, req.action == Action::Format)
+            {
+                continue;
+            }
+        } else if kind == Action::Link {
             if let Some((a, b)) = link {
                 let Some(raw) = source.get(a..b) else {
                     continue;
@@ -283,10 +380,10 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
         } else if toggle {
             // A clipped window or source positions covering non-ASCII text
             // must never allow stripping an unrelated pair of characters.
-            let underscore = if kind == Action::Bold { "__" } else { "_" };
-            if ![mark, underscore]
-                .iter()
-                .any(|m| before.ends_with(m) && source[right..].starts_with(m))
+            let surrounds = |m: &str| before.ends_with(m) && source[right..].starts_with(m);
+            if !(surrounds(mark)
+                || (kind == Action::Bold && surrounds("__"))
+                || (kind == Action::Italic && surrounds("_")))
             {
                 continue;
             }
@@ -297,6 +394,14 @@ pub fn markdown_edit_plan(req: MarkdownEditRequest) -> Vec<MarkdownEdit> {
                 edit.text = body.to_string();
             }
         } else {
+            if kind == Action::Strikethrough
+                && (before.ends_with('~')
+                    || source[right..].starts_with('~')
+                    || body.starts_with('~')
+                    || body.ends_with('~'))
+            {
+                continue;
+            }
             edit.selection_start += mark.len();
             if req.action != Action::Format {
                 edit.text = format!("{mark}{body}{mark}");
@@ -343,6 +448,10 @@ mod tests {
             ("/code", "```\n\n```", 4),
             ("/引用", "> ", 2),
             ("/标题3", "### ", 4),
+            ("/分隔线", "***\n", 4),
+            ("/bulleted", "- ", 2),
+            ("/有序", "1. ", 3),
+            ("/todo", "- [ ] ", 6),
         ] {
             let edits = markdown_edit_plan(MarkdownEditRequest {
                 source: query.into(),
@@ -356,6 +465,27 @@ mod tests {
             assert_eq!(edits[0].text, expected);
             assert_eq!(edits[0].selection_start, caret);
         }
+    }
+
+    #[test]
+    fn inline_code_preserves_backticks_and_protects_partial_selections() {
+        let plan = |s: &str, start, len| {
+            markdown_edit_plan(MarkdownEditRequest {
+                source: s.into(),
+                prefix: String::new(),
+                action: Action::InlineCode,
+                selection_start: start,
+                selection_length: len,
+                crlf: false,
+            })
+        };
+        let wrapped = &plan("`🙂", 0, 3)[0];
+        assert_eq!(wrapped.text, "`` `🙂 ``");
+        assert_eq!(wrapped.selection_start, 3);
+        assert_eq!(plan(&wrapped.text, 3, 3)[0].text, "`🙂");
+        assert_eq!(plan("`abc`", 0, 5)[0].text, "abc");
+        assert!(plan("`abc`", 1, 2).is_empty());
+        assert!(plan("a\nb", 0, 3).is_empty());
     }
 
     #[test]
