@@ -283,7 +283,22 @@ impl ChannelTable {
                     "version": channel.version,
                 }),
             },
+            ChannelAction::ReportOpen {
+                session_id: channel.opener.session_id.clone(),
+            },
+            ChannelAction::ReportOpen {
+                session_id: peer_session.to_string(),
+            },
         ]
+    }
+
+    /// How many open channels end at a session.
+    pub fn open_channels(&self, session_id: &str) -> usize {
+        self.channels
+            .values()
+            .filter(|channel| matches!(channel.phase, Phase::Open { .. }))
+            .filter(|channel| channel.sessions().any(|held| held == session_id))
+            .count()
     }
 
     /// Takes text for the other end. The request is answered when that end's
@@ -452,9 +467,9 @@ impl ChannelTable {
         );
         let mut actions = self.end(channel_id, reason);
         actions.retain(|action| match action {
-            ChannelAction::Reply { session_id, .. } | ChannelAction::Notify { session_id, .. } => {
-                session_id != lost_session
-            }
+            ChannelAction::Reply { session_id, .. }
+            | ChannelAction::Notify { session_id, .. }
+            | ChannelAction::ReportOpen { session_id } => session_id != lost_session,
             _ => true,
         });
         actions
@@ -474,17 +489,20 @@ impl ChannelTable {
                 outcome: Err(reason),
             }];
         }
-        channel
+        let closed = channel.sessions().map(|session_id| ChannelAction::Notify {
+            session_id: session_id.to_string(),
+            method: CHANNELS_DID_CLOSE,
+            params: json!({
+                "channelID": channel_id,
+                "code": reason.code,
+                "message": reason.message,
+            }),
+        });
+        let reports = channel
             .sessions()
-            .map(|session_id| ChannelAction::Notify {
+            .map(|session_id| ChannelAction::ReportOpen {
                 session_id: session_id.to_string(),
-                method: CHANNELS_DID_CLOSE,
-                params: json!({
-                    "channelID": channel_id,
-                    "code": reason.code,
-                    "message": reason.message,
-                }),
-            })
-            .collect()
+            });
+        closed.chain(reports).collect()
     }
 }

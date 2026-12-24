@@ -9822,6 +9822,11 @@ not connected with each other. Either side may open a channel.
   on its way when an end closes the channel still arrives before it.
 - A channel belongs to the two backends, not to a workspace or a call, and ends
   with either process. Core never opens one again on its own.
+- A host may stop a backend nobody uses. A backend with an open channel is in
+  use, so close a channel both ends are done with. Core tells the host with the
+  runtime event `pluginChannelsChanged` and `result: { "open": n }` on a
+  backend's session, whenever a channel of it opened or ended; `n` is the number
+  it has open.
 - One message is at most 16 MiB of text, and one serialized `send` request at
   most 32 MiB. One end has at most 16 MiB or 1024 messages on their way to the
   other; a message is always taken when none is. A backend holds at most 64

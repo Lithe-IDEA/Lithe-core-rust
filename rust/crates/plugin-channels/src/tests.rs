@@ -184,6 +184,12 @@ fn the_opener_is_answered_before_the_peer_can_send() {
                     "channelID": channel_id, "pluginID": CHARTS, "point": POINT, "version": 2,
                 }),
             },
+            ChannelAction::ReportOpen {
+                session_id: CHARTS_SESSION.to_string(),
+            },
+            ChannelAction::ReportOpen {
+                session_id: THEMES_SESSION.to_string(),
+            },
         ]
     );
     assert!(table.opening(&channel_id).is_none());
@@ -276,6 +282,33 @@ fn the_end_that_lives_learns_that_the_other_process_ended() {
         closed(&actions),
         [(CHARTS_SESSION, codes::CHANNEL_PEER_UNAVAILABLE)]
     );
+}
+
+#[test]
+fn the_host_learns_how_many_channels_each_session_holds() {
+    let reported = |actions: &[ChannelAction]| -> Vec<String> {
+        let sessions = actions.iter().filter_map(|action| match action {
+            ChannelAction::ReportOpen { session_id } => Some(session_id.clone()),
+            _ => None,
+        });
+        sessions.collect()
+    };
+    let mut table = table();
+    let first = opening(&mut table);
+    assert_eq!(table.open_channels(CHARTS_SESSION), 0, "nothing is open");
+    let actions = table.connect(&first, THEMES_SESSION);
+    assert_eq!(reported(&actions), [CHARTS_SESSION, THEMES_SESSION]);
+    open(&mut table);
+    assert_eq!(table.open_channels(CHARTS_SESSION), 2);
+    assert_eq!(table.open_channels(THEMES_SESSION), 2);
+
+    let actions = table.close(THEMES_SESSION, json!(2), &first).unwrap();
+    assert_eq!(reported(&actions), [CHARTS_SESSION, THEMES_SESSION]);
+    assert_eq!(table.open_channels(THEMES_SESSION), 1);
+    // A session that ended has nothing left to report.
+    let actions = table.session_ended(THEMES_SESSION);
+    assert_eq!(reported(&actions), [CHARTS_SESSION]);
+    assert_eq!(table.open_channels(CHARTS_SESSION), 0);
 }
 
 #[test]
