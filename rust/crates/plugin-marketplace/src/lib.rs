@@ -33,6 +33,8 @@ pub const REPOSITORY_INDEX_FILE_NAME: &str = "lithe-plugin-index.json";
 /// Companion workspace-recommendation file resolved beside a marketplace index.
 pub const REPOSITORY_RECOMMENDATIONS_FILE_NAME: &str = "lithe-plugin-recommendations.json";
 const DELTAS_FILE_NAME: &str = "lithe-plugin-deltas.json";
+/// Companion list of plugins nobody reviewed, resolved beside a marketplace index.
+const UNREVIEWED_FILE_NAME: &str = "lithe-plugin-unreviewed.json";
 
 /// Who maintains a marketplace source. Only the host's built-in default
 /// source is `official`; every user-added source is `thirdParty`.
@@ -41,6 +43,15 @@ const DELTAS_FILE_NAME: &str = "lithe-plugin-deltas.json";
 enum SourceKind {
     Official,
     ThirdParty,
+}
+
+/// Which of a source's two lists names an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    /// The index itself, whose entries the source's maintainers accepted.
+    Index,
+    /// The companion list, whose entries were collected without a review.
+    Unreviewed,
 }
 
 /// One plugin as listed by an index. Unknown fields are refused so an entry
@@ -120,8 +131,15 @@ impl GitHubRepository {
 
 /// Validates a whole index for one platform. Whole-index problems reject the
 /// index; a bad entry is reported in `rejected` without hiding the others.
+///
+/// `unreviewed` is the source's companion list in the same format. Its plugins
+/// follow the index's own and carry `unreviewed: true`. Nobody checked them, so
+/// they obey stricter rules: an ID the index names, even in an entry it had to
+/// reject, stays the index's, and an ID must belong to the repository's owner.
+/// A malformed companion is reported in `rejected` and never hides the index.
 fn validate_index(
     index: Value,
+    unreviewed: Option<Value>,
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
@@ -133,6 +151,59 @@ fn validate_index(
             "The host platform identifier is invalid.",
         ));
     }
+    let entries = index_entries(index)?;
+    let mut reserved: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    let mut rejected = Vec::new();
+    let mut plugins = validate_entries(
+        entries,
+        Listing::Index,
+        &mut BTreeSet::new(),
+        &mut rejected,
+        |entry, field| {
+            validate_entry(
+                entry,
+                Listing::Index,
+                source,
+                platform,
+                host_capabilities,
+                field,
+            )
+        },
+    );
+    match unreviewed.map(index_entries).transpose() {
+        Ok(entries) => plugins.extend(validate_entries(
+            entries.unwrap_or_default(),
+            Listing::Unreviewed,
+            &mut reserved,
+            &mut rejected,
+            |entry, field| {
+                validate_entry(
+                    entry,
+                    Listing::Unreviewed,
+                    SourceKind::ThirdParty,
+                    platform,
+                    host_capabilities,
+                    field,
+                )
+            },
+        )),
+        Err(mut error) => {
+            error.field = Some(match error.field.take() {
+                Some(field) => format!("unreviewed.{field}"),
+                None => "unreviewed".to_owned(),
+            });
+            rejected.push(json!({ "id": Value::Null, "error": error }));
+        }
+    }
+    Ok(json!({ "plugins": plugins, "rejected": rejected }))
+}
+
+/// Checks the root object of an index and returns its raw entries.
+fn index_entries(index: Value) -> Validation<Vec<Value>> {
     let Value::Object(mut root) = index else {
         return Err(PluginRejection::new(
             "plugin.index.invalid",
@@ -170,12 +241,27 @@ fn validate_index(
             format!("The plugin index has an unknown field: {unknown}."),
         ));
     }
+    Ok(entries)
+}
 
-    let mut seen = BTreeSet::new();
+/// Validates the entries of one list, sorted by ID, and reports the refused
+/// ones in list order. `taken` holds the IDs an entry may not claim: the first
+/// listing of an ID wins, so a later one cannot silently replace the download
+/// the user saw first.
+fn validate_entries(
+    entries: Vec<Value>,
+    listing: Listing,
+    taken: &mut BTreeSet<String>,
+    rejected: &mut Vec<Value>,
+    validate: impl Fn(IndexEntry, &str) -> Validation<Value>,
+) -> Vec<Value> {
+    let prefix = match listing {
+        Listing::Index => "",
+        Listing::Unreviewed => "unreviewed.",
+    };
     let mut plugins = Vec::new();
-    let mut rejected = Vec::new();
     for (position, raw) in entries.into_iter().enumerate() {
-        let field = format!("plugins[{position}]");
+        let field = format!("{prefix}plugins[{position}]");
         let raw_id = raw.get("id").and_then(Value::as_str).map(str::to_string);
         let result = serde_json::from_value::<IndexEntry>(raw)
             .map_err(|error| {
@@ -185,12 +271,10 @@ fn validate_index(
                     format!("The plugin entry is invalid: {error}"),
                 )
             })
-            .and_then(|entry| validate_entry(entry, source, platform, host_capabilities, &field))
+            .and_then(|entry| validate(entry, &field))
             .and_then(|plugin| {
-                // The first listing of an ID wins; a later duplicate cannot
-                // silently replace the download the user saw first.
                 let id = plugin["id"].as_str().unwrap_or_default().to_string();
-                if seen.insert(id) {
+                if taken.insert(id) {
                     Ok(plugin)
                 } else {
                     Err(PluginRejection::at(
@@ -206,11 +290,12 @@ fn validate_index(
         }
     }
     plugins.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
-    Ok(json!({ "plugins": plugins, "rejected": rejected }))
+    plugins
 }
 
 fn validate_entry(
     entry: IndexEntry,
+    listing: Listing,
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
@@ -258,6 +343,13 @@ fn validate_entry(
             "The repository must be https://github.com/<owner>/<repo>.",
         )
     })?;
+    if listing == Listing::Unreviewed && !is_owner_namespace(&entry.id, &repository) {
+        return Err(PluginRejection::at(
+            "plugin.index.ownerNamespace",
+            format!("{field}.id"),
+            "An unreviewed plugin ID must start with io.github.<repository owner>.",
+        ));
+    }
     if let Some(homepage) = &entry.homepage {
         if parse_https(homepage).is_none() {
             return Err(index_invalid(
@@ -379,6 +471,7 @@ fn validate_entry(
         "author": entry.author.trim(),
         "repository": repository.web_url(),
         "releaseTagPrefix": release_tag_prefix,
+        "unreviewed": listing == Listing::Unreviewed,
         "homepage": entry.homepage,
         "description": entry.description.trim(),
         "localizedDescriptions": localized_descriptions,
@@ -399,6 +492,17 @@ fn validate_entry(
             })
         }).collect::<Vec<_>>(),
     }))
+}
+
+/// Whether `id` is `io.github.<owner>.<name>` for the repository's owner. An
+/// owner proves control of the repository, so nobody can claim another
+/// author's plugin ID, or one published later, without a review.
+fn is_owner_namespace(id: &str, repository: &GitHubRepository) -> bool {
+    id.strip_prefix("io.github.")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(owner, name)| {
+            owner.eq_ignore_ascii_case(&repository.owner) && !name.is_empty()
+        })
 }
 
 /// The release tag prefix an entry's plugin publishes under, derived from
@@ -588,6 +692,7 @@ fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
                 "indexURL": index_url,
                 "recommendationsURL": sibling_url(&index_url, REPOSITORY_RECOMMENDATIONS_FILE_NAME),
                 "deltasURL": sibling_url(&index_url, DELTAS_FILE_NAME),
+                "unreviewedURL": sibling_url(&index_url, UNREVIEWED_FILE_NAME),
                 "repository": repository.web_url(),
                 "displayName": format!("{}/{}", repository.owner, repository.name),
             }),
@@ -606,11 +711,17 @@ fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
             .as_ref()
             .filter(|_| url.query().is_none())
             .and_then(|repository| github_file(repository, &segments[2..]));
+        // The query of a private index is not sent for these companions.
+        let companion = |name| match index_url.query() {
+            None => sibling_url(index_url.as_str(), name),
+            Some(_) => String::new(),
+        };
         (
             json!({
                 "indexURL": index_url.as_str(),
                 "recommendationsURL": sibling_url(index_url.as_str(), REPOSITORY_RECOMMENDATIONS_FILE_NAME),
-                "deltasURL": if index_url.query().is_none() { sibling_url(index_url.as_str(), DELTAS_FILE_NAME) } else { String::new() },
+                "deltasURL": companion(DELTAS_FILE_NAME),
+                "unreviewedURL": companion(UNREVIEWED_FILE_NAME),
                 "repository": repository.as_ref().map(GitHubRepository::web_url),
                 "displayName": repository
                     .map(|repository| format!("{}/{}", repository.owner, repository.name))
@@ -635,6 +746,7 @@ fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
                 "commit": commit,
                 "recommendationsURL": sibling_url(&index_url, REPOSITORY_RECOMMENDATIONS_FILE_NAME),
                 "deltasURL": sibling_url(&index_url, DELTAS_FILE_NAME),
+                "unreviewedURL": sibling_url(&index_url, UNREVIEWED_FILE_NAME),
                 "indexURL": index_url,
             })
         });
@@ -889,6 +1001,9 @@ fn is_path_component(value: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 struct ValidateIndexPayload {
     index: Value,
+    /// The source's companion list of plugins nobody reviewed.
+    #[serde(default)]
+    unreviewed: Option<Value>,
     source_kind: SourceKind,
     platform: String,
     /// Capability versions the host runs; without them no version is
@@ -1123,6 +1238,7 @@ fn recommend_for_workspace(payload: RecommendForWorkspacePayload) -> Validation<
         let catalog_prefix = format!("catalogs[{catalog_pos}].recommendations");
         let index_result = validate_index(
             catalog.index,
+            None,
             catalog.source_kind,
             &payload.platform,
             payload.host_capabilities.as_ref(),
@@ -1308,6 +1424,7 @@ pub fn validate_index_command(payload: Value) -> Result<Value, CoreError> {
         "index",
         validate_index(
             payload.index,
+            payload.unreviewed,
             payload.source_kind,
             &payload.platform,
             payload.host_capabilities.as_ref(),
@@ -1316,7 +1433,8 @@ pub fn validate_index_command(payload: Value) -> Result<Value, CoreError> {
 }
 
 /// `plugins.marketplace.resolveSource`: returns `{status: "ok", source:
-/// {indexURL, recommendationsURL, repository, displayName, revision}}`, plus
+/// {indexURL, recommendationsURL, deltasURL, unreviewedURL, repository,
+/// displayName, revision}}`, plus
 /// `pinned` when the payload carries a `commit`.
 pub fn resolve_source_command(payload: Value) -> Result<Value, CoreError> {
     let payload: ResolveSourcePayload =

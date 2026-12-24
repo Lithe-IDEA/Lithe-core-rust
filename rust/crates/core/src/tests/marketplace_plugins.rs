@@ -18,6 +18,7 @@ const INDEX: &str = contract_file!("fixtures/marketplace/index.json");
 const INDEX_CASES: &str = contract_file!("fixtures/marketplace/index-cases.json");
 const INVALID_ENTRIES: &str = contract_file!("fixtures/marketplace/invalid-index-entries.json");
 const SOURCE_URLS: &str = contract_file!("fixtures/marketplace/source-urls.json");
+const UNREVIEWED_CASES: &str = contract_file!("fixtures/marketplace/unreviewed-cases.json");
 const RECOMMENDATIONS: &str = contract_file!("fixtures/marketplace/recommendations.json");
 const RECOMMENDATION_CASES: &str =
     contract_file!("fixtures/marketplace/recommendations-cases.json");
@@ -201,6 +202,110 @@ fn invalid_index_entries_report_their_stable_codes() {
         assert_eq!(
             outcome["index"]["rejected"][0]["error"]["code"], case["expectedCode"],
             "{name}: {outcome}"
+        );
+    }
+}
+
+/// index.json's entry `io.example.zig-support` with `edits` laid over it.
+fn community_entry(edits: &Value) -> Value {
+    let index = json_file(INDEX);
+    let mut entry = index["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "io.example.zig-support")
+        .unwrap()
+        .clone();
+    for (field, value) in edits.as_object().unwrap() {
+        entry[field] = value.clone();
+    }
+    entry
+}
+
+#[test]
+fn unreviewed_fixture_cases_never_disturb_the_index() {
+    let index = json_file(INDEX);
+    let alone = validate(index.clone(), "thirdParty", "darwin-arm64");
+    let own_plugins = alone["index"]["plugins"].as_array().unwrap();
+    let own_rejected = alone["index"]["rejected"].as_array().unwrap();
+    assert!(own_plugins
+        .iter()
+        .all(|plugin| plugin["unreviewed"] == false));
+
+    let cases = json_file(UNREVIEWED_CASES);
+    for case in cases["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let unreviewed = case.get("unreviewed").cloned().unwrap_or_else(|| {
+            let entries = case["entries"].as_array().unwrap();
+            let plugins: Vec<Value> = entries.iter().map(community_entry).collect();
+            json!({ "schemaVersion": 0, "plugins": plugins })
+        });
+        let outcome = validate_index_command(json!({
+            "index": index,
+            "unreviewed": unreviewed,
+            "sourceKind": "thirdParty",
+            "platform": "darwin-arm64",
+        }))
+        .unwrap();
+        assert_eq!(outcome["status"], "ok", "{name}: {outcome}");
+        let plugins = outcome["index"]["plugins"].as_array().unwrap();
+        let (own, added) = plugins.split_at(own_plugins.len());
+        assert_eq!(own, own_plugins, "{name}");
+        assert!(
+            added.iter().all(|plugin| plugin["unreviewed"] == true),
+            "{name}: {outcome}"
+        );
+        let ids: Vec<&Value> = added.iter().map(|plugin| &plugin["id"]).collect();
+        let accepted: Vec<&Value> = case["accepted"].as_array().unwrap().iter().collect();
+        assert_eq!(ids, accepted, "{name}: {outcome}");
+
+        let rejected = outcome["index"]["rejected"].as_array().unwrap();
+        let (own, refused) = rejected.split_at(own_rejected.len());
+        assert_eq!(own, own_rejected, "{name}");
+        let refused: Vec<Value> = refused
+            .iter()
+            .map(|entry| {
+                json!({
+                    "id": entry["id"],
+                    "code": entry["error"]["code"],
+                    "field": entry["error"]["field"],
+                })
+            })
+            .collect();
+        assert_eq!(json!(refused), case["rejected"], "{name}: {outcome}");
+    }
+}
+
+#[test]
+fn an_unreviewed_entry_cannot_take_an_id_the_index_names() {
+    let id = "io.github.example.zig-extra";
+    let mut reviewed = community_entry(&json!({ "id": id }));
+    for broken in [false, true] {
+        if broken {
+            // The index's own entry is refused, and its ID stays reserved.
+            reviewed["license"] = json!("");
+        }
+        let outcome = validate_index_command(json!({
+            "index": { "schemaVersion": 0, "plugins": [reviewed.clone()] },
+            "unreviewed": {
+                "schemaVersion": 0,
+                "plugins": [community_entry(&json!({ "id": id, "name": "Impostor" }))],
+            },
+            "sourceKind": "thirdParty",
+            "platform": "darwin-arm64",
+        }))
+        .unwrap();
+        let plugins = outcome["index"]["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), usize::from(!broken), "{outcome}");
+        assert!(
+            plugins.iter().all(|plugin| plugin["name"] != "Impostor"),
+            "{outcome}"
+        );
+        let last = outcome["index"]["rejected"].as_array().unwrap().last();
+        assert_eq!(
+            last.unwrap()["error"]["code"],
+            "plugin.index.duplicate",
+            "{outcome}"
         );
     }
 }

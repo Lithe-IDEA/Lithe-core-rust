@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "description": "plugins.marketplace.validateIndex outcomes for a source's companion unreviewed list. `entries` are appended to an otherwise valid `unreviewed` document as edits of index.json's first community entry (io.example.zig-support, repository example/lithe-zig); `unreviewed`, when present, is sent as the whole document. `accepted` lists the unreviewed IDs in output order after the index's own plugins, `rejected` the refused ones after the index's own.",
+  "cases": [
+    {"name": "an ID under the repository owner is offered as unreviewed", "entries": [{"id": "io.github.example.zig-extra"}, {"id": "io.github.example.another"}], "accepted": ["io.github.example.another", "io.github.example.zig-extra"], "rejected": []},
+    {"name": "the owner is compared without case", "entries": [{"id": "io.github.example.zig-extra", "repository": "https://github.com/Example/lithe-zig"}], "accepted": ["io.github.example.zig-extra"], "rejected": []},
+    {"name": "another owner's namespace is refused", "entries": [{"id": "io.github.someone-else.zig"}], "accepted": [], "rejected": [{"id": "io.github.someone-else.zig", "code": "plugin.index.ownerNamespace", "field": "unreviewed.plugins[0].id"}]},
+    {"name": "a namespace that only starts with the owner is refused", "entries": [{"id": "io.github.example-fake.zig"}, {"id": "io.github.example"}], "accepted": [], "rejected": [{"id": "io.github.example-fake.zig", "code": "plugin.index.ownerNamespace", "field": "unreviewed.plugins[0].id"}, {"id": "io.github.example", "code": "plugin.index.ownerNamespace", "field": "unreviewed.plugins[1].id"}]},
+    {"name": "the official namespace is refused", "entries": [{"id": "dev.lithe.zig"}], "accepted": [], "rejected": [{"id": "dev.lithe.zig", "code": "plugin.index.officialNamespace", "field": "unreviewed.plugins[0].id"}]},
+    {"name": "a repeated ID keeps the first listing", "entries": [{"id": "io.github.example.zig-extra"}, {"id": "io.github.example.zig-extra"}], "accepted": ["io.github.example.zig-extra"], "rejected": [{"id": "io.github.example.zig-extra", "code": "plugin.index.duplicate", "field": "unreviewed.plugins[1].id"}]},
+    {"name": "an unsupported schema drops the list and keeps the index", "unreviewed": {"schemaVersion": 1, "plugins": []}, "accepted": [], "rejected": [{"id": null, "code": "plugin.index.schemaUnsupported", "field": "unreviewed.schemaVersion"}]},
+    {"name": "a list that is not an object is dropped and keeps the index", "unreviewed": [], "accepted": [], "rejected": [{"id": null, "code": "plugin.index.invalid", "field": "unreviewed"}]}
+  ]
+}
