@@ -231,6 +231,15 @@ async function tools(context: WorkspaceContext) {
 }
 void tools;
 
+async function windows(context: WorkspaceContext) {
+  const { shown }: { shown: true } = await backend.host.window.showView('dev.example.notes.manager');
+  await backend.host.window.showView('dev.example.notes.panel', context);
+  // @ts-expect-error A window is named by its declared ID.
+  await backend.host.window.showView();
+  return shown;
+}
+void windows;
+
 async function channels() {
   const [peer] = await backend.host.channels.peers('charts.themes');
   const version: number | undefined = peer?.version;

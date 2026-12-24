@@ -118,12 +118,16 @@ pub struct DeclarativePluginManifest {
 /// activity bar, order, visibility, layout and lifecycle. A window body is
 /// text, web content that the host loads from the package into a sandboxed
 /// web view inside that shell, or a plugin view the backend draws and the
-/// host renders natively (see `lithe_plugin_ui`), or a native library view.
+/// host renders natively (see `lithe_plugin_ui`), or a native library view,
+/// or a view the plugin's own process draws.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UIContributions {
     #[serde(default)]
     pub(crate) tool_windows: Vec<UIToolWindow>,
+    /// Windows of their own, outside every workspace window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) windows: Vec<UIWindow>,
     #[serde(default)]
     pub(crate) commands: Vec<UICommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -157,8 +161,37 @@ pub(crate) struct UIToolWindow {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) native_view: Option<NativeView>,
+    /// Body the plugin's own process draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process_view: Option<ProcessView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<UIIcon>,
+}
+
+/// A window of the application rather than of a workspace, such as a manager
+/// for things every project shares. The host creates it, shows at most one of
+/// each, and keeps where the user put it; the plugin's process draws the body.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UIWindow {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) process_view: ProcessView,
+    /// Size of the body when the window first opens; the host picks one when
+    /// absent and prefers the size the user last gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<UIWindowSize>,
+    /// Smallest size the user can give the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) minimum_size: Option<UIWindowSize>,
+}
+
+/// Size of a window body in points.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UIWindowSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 /// A page from the plugin package. The host serves only package files to it,
@@ -182,7 +215,7 @@ pub(crate) enum UIDock {
     Right,
 }
 
-/// The initial controlled action opens one of this plugin's own windows.
+/// Opens one of this plugin's own windows, or runs on its backend.
 /// Commands cannot invoke arbitrary host actions or execute a process.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -196,6 +229,9 @@ pub(crate) struct UICommand {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) tool_window_id: Option<String>,
+    /// The `ui.windows` entry the command opens, instead of a tool window.
+    #[serde(default, rename = "windowID", skip_serializing_if = "Option::is_none")]
+    pub(crate) window_id: Option<String>,
     #[serde(default)]
     pub(crate) order: i32,
     pub(crate) placements: Vec<UICommandPlacement>,

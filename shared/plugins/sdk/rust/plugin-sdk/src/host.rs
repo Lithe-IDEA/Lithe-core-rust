@@ -1754,6 +1754,23 @@ impl Window {
             .scoped(methods::WINDOW_SHOW_INPUT_BOX, context, params)
     }
 
+    /// Opens or raises one of this plugin's own windows (plan API-13): a tool
+    /// window of its manifest in the workspace of `context`, or an application
+    /// window of `ui.windows` without a context. Permission `window.show`.
+    pub fn show_view(
+        &self,
+        view_id: &str,
+        context: Option<&WorkspaceContext>,
+    ) -> Result<(), SdkError> {
+        let mut params = json!({ "viewID": view_id });
+        if let Some(context) = context {
+            params["context"] = context.to_value();
+        }
+        self.host
+            .request(methods::WINDOW_SHOW_VIEW, params)
+            .map(drop)
+    }
+
     pub fn show_information(
         &self,
         context: &WorkspaceContext,

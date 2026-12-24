@@ -58,7 +58,7 @@
 | 文件与搜索 | `workspace/readDirectory`、`stat`、`readFile`、`watch`、`findFiles`、`findText` | `workspace.files.read`、`workspace.files.watch`、`workspace.search` |
 | 文件变更 | `workspace/create`（文件、目录或符号链接）、`rename`、`copy`、`trash`：不覆盖已有项，删除只移到系统废纸篓，见[契约](../../contract/v1/README.md#saving-documents-and-changing-files) | `workspace.files.write` |
 | 文档与编辑器 | `documents/*`、`editor/*`，见[编辑器](editor.md) | `documents.read`、`documents.save`、`editor.edit`、`editor.open`、`editor.actions`、`editor.providers` |
-| 预览、浏览器、窗口消息 | `preview/openHTML`、`browser/openExternal`、`window/*` | `preview.open`、`browser.open`、`window.messages` |
+| 预览、浏览器、窗口消息 | `preview/openHTML`、`browser/openExternal`、`window/*` | `preview.open`、`browser.open`、`window.messages`；`window/showView` 打开插件自己的窗口，用 `window.show`，见[界面](ui.md) |
 | 原生终端 | `terminal/*` | `terminal.create` |
 | Run 与调试会话 | `run/start`、`run/stop`、`debug/start` | `run.start`、`debug.start` |
 | 要求的工具 | `tools/resolve` | 无清单权限，工具须列在 `requiresTools` 里，见[按工具定义 ID 启动进程](toolchains.md) |
@@ -303,7 +303,7 @@ A backend sends requests to the host with the prefix `lithe/host/`. Each service
 | Files and search | `workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, `findText` | `workspace.files.read`, `workspace.files.watch`, `workspace.search` |
 | File changes | `workspace/create` (a file, directory or symbolic link), `rename`, `copy`, `trash`: never over an existing item, and a delete only moves to the system trash; see the [contract](../../contract/v1/README.md#saving-documents-and-changing-files) | `workspace.files.write` |
 | Documents and editors | `documents/*`, `editor/*`; see [Editor](editor.md) | `documents.read`, `documents.save`, `editor.edit`, `editor.open`, `editor.actions`, `editor.providers` |
-| Preview, browser, window messages | `preview/openHTML`, `browser/openExternal`, `window/*` | `preview.open`, `browser.open`, `window.messages` |
+| Preview, browser, window messages | `preview/openHTML`, `browser/openExternal`, `window/*` | `preview.open`, `browser.open`, `window.messages`; `window/showView` opens the plugin's own windows and takes `window.show`, see [UI](ui.md) |
 | Native terminals | `terminal/*` | `terminal.create` |
 | Run and debug sessions | `run/start`, `run/stop`, `debug/start` | `run.start`, `debug.start` |
 | Required tools | `tools/resolve` | No manifest permission; `requiresTools` must list the tool; see [Toolchains](toolchains.md) |

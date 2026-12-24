@@ -2,6 +2,8 @@
   "authorization": [
     {"name":"window/showQuickPick requires its own grant","input":{"method":"lithe/host/window/showQuickPick","service":"window","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"window/showInputBox requires its own grant","input":{"method":"lithe/host/window/showInputBox","service":"window","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"window/showView requires its own grant","input":{"method":"lithe/host/window/showView","service":"window","grants":["lithe/host/window/showQuickPick"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the show-view grant admits window/showView","input":{"method":"lithe/host/window/showView","service":"window","grants":["lithe/host/window/showView"]},"expected":{"allowed":true}},
     {"name":"preview/openMarkdown requires its own grant","input":{"method":"lithe/host/preview/openMarkdown","service":"preview","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"editor/showDiff requires its own grant","input":{"method":"lithe/host/editor/showDiff","service":"editor","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"editor/openView requires its own grant","input":{"method":"lithe/host/editor/openView","service":"editor","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},

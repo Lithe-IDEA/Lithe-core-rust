@@ -192,6 +192,22 @@ test('a required tool resolves for a workspace or the machine', async () => {
   await host.close();
 });
 
+test('showView names a context only for a tool window', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  for (const [viewID, context, params] of [
+    ['dev.example.notes.panel', { ...CONTEXT, name: 'orders' }, { viewID: 'dev.example.notes.panel', context: CONTEXT }],
+    ['dev.example.notes.manager', undefined, { viewID: 'dev.example.notes.manager' }],
+  ]) {
+    const showing = backend.host.window.showView(viewID, context);
+    const request = await nextRequest(host, 'lithe/host/window/showView', taken);
+    assert.deepEqual(request.params, params);
+    host.send({ id: request.id, result: { shown: true } });
+    assert.deepEqual(await showing, { shown: true });
+  }
+  await host.close();
+});
+
 test('recent projects methods round-trip and keep their bounds', async () => {
   const { backend, host } = await session();
   const taken = new Set();
