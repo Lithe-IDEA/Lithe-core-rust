@@ -126,6 +126,7 @@
   "name": "orders",
   "authority": { "kind": "local" },
   "folders": [{ "rootID": "r0c1d2e3f4a5b6c7d", "name": "orders", "path": "/Users/me/orders" }],
+  "trusted": true,
   "stateDirectory": "/path/chosen/by/the/host/<digest>"
 }
 ```
@@ -136,6 +137,7 @@
 | `generation` | 从 1 起；同一工作区的根目录或来源变化时加一。请求里带旧的 `generation`，或上下文已关闭，会得到 `plugin.host.contextExpired`，重新 `listContexts` 即可 |
 | `rootID` | 同一位置跨重启稳定，不暴露路径；按插件加密派生，两个插件对同一目录看到的 ID 不同 |
 | `path` | 只有本地工作区有。远程工作区（`authority.kind` 为 `remote`，另有不透明的 `authority.id` 和远端主机的 `authority.platform`）没有 `path`，宿主在本地为它保留的目录只是空占位；根目录在远端主机上的路径另用 `getHostPaths` 获取，见[远程工作区](plugin-backend-remote-workspaces.md) |
+| `trusted` | 用户是否信任这个工作区，没有这个字段按不信任处理。后端自己启动会运行项目代码的程序之前先看它。用户改变决定时 `generation` 不变，会收到 `didChangeContexts` |
 | `stateDirectory` | 插件与工作区私有，在插件包和应用包之外，插件被禁用或更新后保留、卸载时删除。只有 `getContext` 返回它并在那时创建；`listContexts` 不创建目录 |
 
 常用请求：
@@ -146,6 +148,7 @@
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | 完整上下文 |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders }` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs? }` | `{ folders: [{ rootID, hostPath }] }`；只对远程上下文，单独授权 |
+| `lithe/host/tools/resolve` | `{ tool, context? }` | `{ executable, home?, version?, environment }`；清单 `requiresTools` 里某个工具的安装，供后端自己启动，每次启动前重新查询 |
 
 页面调用后端函数时，宿主会按页面所在窗口填好上下文：后端在 `lithe/function/invoke` 的
 `params.context` 里收到 `{ contextID, generation }`，直接拿它调 `getContext`。
@@ -456,6 +459,7 @@ A context is "one workspace open in one window":
   "name": "orders",
   "authority": { "kind": "local" },
   "folders": [{ "rootID": "r0c1d2e3f4a5b6c7d", "name": "orders", "path": "/Users/me/orders" }],
+  "trusted": true,
   "stateDirectory": "/path/chosen/by/the/host/<digest>"
 }
 ```
@@ -466,6 +470,7 @@ A context is "one workspace open in one window":
 | `generation` | Starts at 1 and increments when the same workspace's roots or authority change. A request with a stale `generation`, or for a closed context, gets `plugin.host.contextExpired`; call `listContexts` again |
 | `rootID` | Stable for the same location across restarts and does not reveal the path; derived cryptographically per plugin, so two plugins see different IDs for the same folder |
 | `path` | Present only for local workspaces. A remote workspace (`authority.kind` is `remote`, with an opaque `authority.id` and the remote host's `authority.platform`) has no `path`, and the local directory the host keeps for it is only an empty placeholder; the roots' paths on the remote host come from `getHostPaths`, see [remote workspaces](plugin-backend-remote-workspaces.md) |
+| `trusted` | Whether the user trusts this workspace; absent means no. Check it before the backend itself starts a program that can run the project's code. When the user changes the decision, `generation` stays and `didChangeContexts` arrives |
 | `stateDirectory` | Private to the plugin and the workspace, outside the plugin package and the app bundle; it survives disabling and updating the plugin and is deleted on uninstall. Only `getContext` returns it, creating it at that moment; `listContexts` creates no directory |
 
 Common requests:
@@ -476,6 +481,7 @@ Common requests:
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | The full context |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders }` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs? }` | `{ folders: [{ rootID, hostPath }] }`; remote contexts only, granted on its own |
+| `lithe/host/tools/resolve` | `{ tool, context? }` | `{ executable, home?, version?, environment }`; where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself; ask again before each start |
 
 When a page calls a backend function, the host fills in the context of the page's window: the backend receives `{ contextID, generation }`
 in `params.context` of `lithe/function/invoke` and can pass it straight to `getContext`.

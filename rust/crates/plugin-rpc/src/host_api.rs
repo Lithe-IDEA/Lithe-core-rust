@@ -107,6 +107,8 @@ mod tests {
         assert_eq!(method("lithe/host/agents/write")["coreServed"], true);
         assert_eq!(method("lithe/host/channels/open")["coreServed"], true);
         assert_eq!(method("lithe/host/channels/open")["grant"], "channels");
+        assert_eq!(method("lithe/host/tools/resolve")["grant"], "tools");
+        assert_eq!(method("lithe/host/tools/resolve")["coreServed"], false);
         assert_eq!(
             method("lithe/host/agents/write")["grant"],
             "lithe/host/agents/write"

@@ -320,7 +320,7 @@ backend.onCommand('db.refresh', async ({ workspaceContext }) => {
 | --- | --- |
 | `credentials.get(key)`, `.set(key, secret)`, `.delete(key)` | Secrets in the platform's store. `get` returns `null` when nothing is stored. A key is 1–128 of `[A-Za-z0-9._:-]`, a secret at most 16 KiB; others fail locally. |
 | `capabilities()`, `supports(method)` | What this session may call, from `lithe/host/getCapabilities` (asked once). |
-| `workspace.listContexts()`, `.getContext(context)`, `.getFolders(context)` | Workspace contexts; only `getContext` returns, and creates, the context's `stateDirectory`. |
+| `workspace.listContexts()`, `.getContext(context)`, `.getFolders(context)` | Workspace contexts; only `getContext` returns, and creates, the context's `stateDirectory`. `trusted` says whether the user trusts the workspace; check it before you start a program that can run the project's code. |
 | `workspace.getHostPaths(context, { rootIDs? })`, `.processRoots(context)` | The root folders of a remote context on the remote host, as `HostPath` values; `processRoots` gives the path a process uses for either authority. See [Remote workspaces](#remote-workspaces). |
 | `workspace.importRecentProjects(entries)` | Merges dated `{ path, lastOpenedAt }` entries into the host's recent projects list; answers `{ added, removed }`. Permission `workspace.recentProjects.import`; see [Recent projects import](../../reference/domains/recent-projects.md). |
 | `workspace.readDirectory`, `.stat`, `.readFile`, `.findFiles`, `.findText`, `.watch`, `.registerSearchProvider` | Files of a local context, addressed as `{ rootID, path }` from `getFolders`, and custom Search Everywhere providers. |
@@ -332,6 +332,7 @@ backend.onCommand('db.refresh', async ({ workspaceContext }) => {
 | `functions.providers(functionID)` | The enabled plugins that export a function: `{ providers: [{ pluginID, version }] }`. See [Calling other plugins](#calling-other-plugins). |
 | `agents.write(session, lines)`, `.report(session, events)`, `.usage(params)` | Native agent sessions and usage totals; see [Native agent sessions](#native-agent-sessions). |
 | `functions.invoke(context, call)` | Calls one provider's exported function in a workspace context: `{ value }`. `call` is `{ pluginID, functionID, params?, timeoutMilliseconds?, parentOperationID? }`. |
+| `tools.resolve(tool, context?)` | Where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself: `{ executable, home?, version?, environment }`. Without a context, this machine's choice. Resolve again before each start. |
 | `channels.peers(point)`, `channels.open(pluginID, point)` | The plugins an extension point connects this one with, and a channel to one of them; see [Channels to other plugins](#channels-to-other-plugins). |
 | `request(method, params?)`, `subscribe(method, params, onEvent?)` | Any `lithe/host/*` method, including ones a later host adds. |
 | `subscriptions.dispose(id)` | Ends a subscription; `Subscription.dispose()` does the same. |

@@ -337,7 +337,7 @@ must(backend.OnCommand("db.refresh", func(_ string, workspace *lithe.WorkspaceCo
 | --- | --- |
 | `Credentials().Get(key)`, `.Set(key, secret)`, `.Delete(key)` | Secrets in the platform's store; see [Credentials](#credentials). |
 | `Capabilities()`, `Supports(method)` | What this session may call, from `lithe/host/getCapabilities` (asked once). |
-| `Workspace().ListContexts()`, `.GetContext(context)`, `.GetFolders(context)` | Workspace contexts; only `GetContext` returns, and creates, the context's `stateDirectory`. |
+| `Workspace().ListContexts()`, `.GetContext(context)`, `.GetFolders(context)` | Workspace contexts; only `GetContext` returns, and creates, the context's `stateDirectory`. `trusted` says whether the user trusts the workspace; check it before you start a program that can run the project's code. |
 | `Workspace().GetHostPaths(context, rootIDs...)`, `.ProcessRoots(context)` | Root paths on the remote host of a remote context; see [Remote workspaces](#remote-workspaces). |
 | `Workspace().ImportRecentProjects(entries)` | Merges dated `RecentProjectEntry` values into the host's recent projects list; answers `RecentProjectsImport` (`Added`, `Removed`). Permission `workspace.recentProjects.import`; see [Recent projects import](../../reference/domains/recent-projects.md). |
 | `Workspace().ReadDirectory`, `.Stat`, `.ReadFile`, `.FindFiles`, `.FindText`, `.Watch`, `.RegisterSearchProvider` | Files of a local context, addressed as `{ rootID, path }` from `GetFolders`, and custom Search Everywhere providers. |
@@ -349,6 +349,7 @@ must(backend.OnCommand("db.refresh", func(_ string, workspace *lithe.WorkspaceCo
 | `Terminal().Create`, `.Show`, `.Close`, `.Reopen`, `.Dispose`, `.OnExit` | Native terminals; see [Native terminal API](#native-terminal-api). |
 | `Agents().Write(session, lines)`, `.Report(session, events)`, `.Usage(params)` | Native agent sessions and usage totals; see [Native agent sessions](#native-agent-sessions). |
 | `Functions().Providers(functionID)`, `.Invoke(context, call)` | The plugins that export a function, and a call to one of them; see [Calling other plugins](#calling-other-plugins). |
+| `Tools().Resolve(tool, context)` | Where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself: `Executable`, `Home`, `Version` and the `Environment` it needs. A nil context asks for this machine's choice. Resolve again before each start. |
 | `Channels().Peers(point)`, `.Open(pluginID, point)` | The plugins an extension point connects this one with, and a channel to one of them; see [Channels to other plugins](#channels-to-other-plugins). |
 | `Request(method, params)`, `Subscribe(method, params)` | Any `lithe/host/*` method, including ones a later host adds. |
 | `Subscriptions().Dispose(id)` | Ends a subscription; `Subscription.Dispose()` does the same. |

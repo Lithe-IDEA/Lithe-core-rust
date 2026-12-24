@@ -1341,6 +1341,94 @@ public final class Host {
         /** Write system clipboard text. Permission clipboard.write. */
         public CompletableFuture<Map<String,Object>> writeText(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_CLIPBOARD_WRITE_TEXT,context,params);}
     }
+    /** The installation of a tool the host would run. */
+    public static final class ResolvedTool {
+        private final String executable;
+        private final String home;
+        private final String version;
+        private final Map<String, String> environment;
+
+        ResolvedTool(String executable, String home, String version, Map<String, String> environment) {
+            this.executable = executable;
+            this.home = home;
+            this.version = version;
+            this.environment = environment;
+        }
+
+        /** Absolute path of the program to start. */
+        public String executable() {
+            return executable;
+        }
+
+        /** The installation's root directory, or null when it has none. */
+        public String home() {
+            return home;
+        }
+
+        /** The version, or null when the host does not know it. */
+        public String version() {
+            return version;
+        }
+
+        /**
+         * What the tool needs on top of this backend's own environment. It may
+         * replace {@code PATH}.
+         */
+        public Map<String, String> environment() {
+            return environment;
+        }
+    }
+
+    /** The tools the manifest lists in {@code requiresTools} (plan API-23). */
+    public Tools tools() {
+        return new Tools();
+    }
+
+    public final class Tools {
+        private Tools() {}
+
+        /** The installation the user chose for this machine; see {@link #resolve(String, Map)}. */
+        public CompletableFuture<ResolvedTool> resolve(String tool) {
+            return resolve(tool, null);
+        }
+
+        /**
+         * The installation of a required tool: the one the user chose for the
+         * workspace of {@code context}, or for this machine when it is null.
+         * Fails with {@code plugin.host.toolUnresolved} when the tool is not
+         * installed. The answer holds for one start; resolve again before the
+         * next.
+         */
+        public CompletableFuture<ResolvedTool> resolve(String tool, Map<String, ?> context) {
+            Map<String, Object> message = params("tool", tool);
+            if (context != null) {
+                try {
+                    message.put("context", contextReference(context));
+                } catch (PluginSdkError error) {
+                    return failed(error);
+                }
+            }
+            return channel.request(Protocol.HOST_TOOLS_RESOLVE, message, scope).thenApply(result -> {
+                Map<String, Object> answer = result instanceof Map ? Json.object(result) : Collections.<String, Object>emptyMap();
+                String executable = Json.string(answer, "executable");
+                if (executable == null || executable.isEmpty()) {
+                    throw new PluginSdkError("sdk.host.invalidResult",
+                            Protocol.HOST_TOOLS_RESOLVE + " answered without an executable.");
+                }
+                Map<String, String> environment = new LinkedHashMap<>();
+                if (answer.get("environment") instanceof Map) {
+                    for (Map.Entry<String, Object> entry : Json.object(answer.get("environment")).entrySet()) {
+                        if (entry.getValue() instanceof String) {
+                            environment.put(entry.getKey(), (String) entry.getValue());
+                        }
+                    }
+                }
+                return new ResolvedTool(executable, Json.string(answer, "home"), Json.string(answer, "version"),
+                        Collections.unmodifiableMap(environment));
+            });
+        }
+    }
+
     /** A plugin at the other side of an extension point. */
     public static final class ChannelPeer {
         private final String pluginId;

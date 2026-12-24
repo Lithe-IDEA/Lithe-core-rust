@@ -81,6 +81,9 @@ pub(crate) enum HostParams {
     /// `{ channelID }`, or `{ channelID, text }` when `with_text` (plan
     /// API-35).
     Channel { with_text: bool },
+    /// `{ tool, context? }`: a tool ID, and the workspace whose choice of the
+    /// tool counts (plan API-23).
+    ToolResolve,
     /// `{ context, documentID, expectedVersion? }` (plan API-11).
     DocumentSave,
     /// `{ context, documentID, target }`: a save to a new file of the same
@@ -351,6 +354,12 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: HOST_SERVICE_CHANNELS,
         permission: None,
         params: HostParams::Channel { with_text: false },
+    },
+    HostMethod {
+        method: TOOLS_RESOLVE,
+        service: HOST_SERVICE_TOOLS,
+        permission: None,
+        params: HostParams::ToolResolve,
     },
     HostMethod {
         method: "lithe/host/keymapImport/listInputs",

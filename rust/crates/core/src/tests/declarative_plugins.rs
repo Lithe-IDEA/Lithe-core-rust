@@ -1591,6 +1591,30 @@ fn a_backend_with_extension_points_is_granted_channels() {
     }
 }
 
+/// A backend of a plugin that requires tools may ask where they are, and needs
+/// no permission for it.
+#[test]
+fn a_backend_that_requires_tools_may_resolve_them() {
+    let services = |manifest: Value| {
+        let planned = language_server_launch_plan_command(json!({
+            "manifest": manifest,
+            "backend": true,
+            "request": {
+                "pluginDirectory": "/plugins/backend",
+                "stateDirectory": "/state/backend",
+                "architecture": "arm64"
+            },
+        }))
+        .expect("payload is well formed");
+        assert_eq!(planned["status"], "ok", "{planned}");
+        planned["plan"]["backend"]["hostServices"].clone()
+    };
+    let mut manifest = fixture("backend.plugin.json");
+    assert_eq!(services(manifest.clone()), json!(["credentials"]));
+    manifest["requiresTools"] = json!(["interpreter"]);
+    assert_eq!(services(manifest), json!(["credentials", "tools"]));
+}
+
 /// A host that does not know `pluginFunctions` never runs a plugin that uses
 /// it, so a plugin cannot export a function nobody will route.
 #[test]

@@ -110,8 +110,10 @@
 | API-04、API-05 | `workspace/didChangeContexts`（通知） | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-05 | `workspace/listContexts` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-05 | `workspace/listContexts` | 0（远程上下文的 `authority` 新增 `platform`） | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
+| API-05 | `workspace/listContexts` | 0（上下文新增可选 `trusted`） | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
 | API-05 | `workspace/getContext` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-05 | `workspace/getContext` | 0（远程上下文的 `authority` 新增 `platform`） | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
+| API-05 | `workspace/getContext` | 0（上下文新增可选 `trusted`） | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
 | API-05 | `workspace/getFolders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-05 | `workspace/setDirectoryTypes` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
 | API-05 | `workspace/setDirectoryMarks` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
@@ -188,6 +190,7 @@
 | API-22 | `progress/report` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-22 | `progress/end` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-22、API-25 | `languageServer/setStatus` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
+| API-23 | `tools/resolve` | 0 | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
 | API-23 | `run/start` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `run/start` | 0（`temporaryFiles` 增加 `{name, base64}` 字节文件） | 2026-11-13 | [#23](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/23) |
 | API-23 | `run/start` | 0（`process.outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |
@@ -261,6 +264,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-05、API-23 | `litheFunctions` 0、`pluginAPIVersion` 0 内的补充 | 新增宿主方法 `tools/resolve`：清单 `requiresTools` 里某个工具的安装位置、版本和需要的环境变量，供后端[自己启动它](../contract/v1/README.md#resolving-a-tool)。可以带 `context`，用该工作区的选择。不需要权限，没列出的工具是 `plugin.host.permissionDenied`。工作区上下文新增可选 `trusted`，表示用户是否信任这个工作区，没有时按不信任处理；改变决定时 `revision` 增长，`generation` 不变。没有新增错误码或能力版本。四语 SDK 各新增一个方法。 |
 | [#404](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/404) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | `backend` 0 内的修正 | [插件后端](../contract/v1/README.md#plugin-backend)启动的程序随后端一起结束，不管是宿主结束后端，还是后端自己退出或崩溃；程序自成进程组时也一样。自己新开系统会话（`setsid`）的程序和脱离作业的 Windows 程序除外。以前 macOS 和 Linux 上只结束后端最初的进程组。Node 和 Java SDK 删掉没有宿主会设置的进程标记（`LITHE_PROCESS_SCOPE`、`LITHE_PLUGIN_BACKEND_SCOPE`）。没有新增方法、通知、错误码或能力版本。 |
 | [#403](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/403) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-35 | `litheFunctions` 0 内的补充 | 开着[通道](../contract/v1/README.md#plugin-channels)的后端算在使用中，宿主不会因闲置停掉它：通道打开或结束时，Core 在两端的会话上向宿主发出运行时事件 `pluginChannelsChanged`，`result` 为 `{open}`，即该后端现在开着的通道数。没有新增插件可见的方法、通知、错误码或能力版本，四语 SDK 不变。 |
 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-35 | `litheFunctions` 0、`pluginExtensions` 0 内的补充 | 声明了 `pluginExtensions` 的插件后端获得宿主服务 `channels`，可以沿着已声明的扩展点与对方后端打开[双向文本通道](../contract/v1/README.md#plugin-channels)：新增 `channels/peers`、`open`、`send`、`close` 和通知 `didOpen`、`didReceive`、`didClose`、`didChangePeers`。两端都要启用且扩展点版本一致；对方后端没运行时由 Core 请宿主启动，`pluginExtensions` 因此也算后端的一种启动方式。`send` 在对方输入收下后才应答，`open`、`send`、`close` 不计入 16 个未应答请求；每端恰好收到一次 `didClose`。`extensions` 新增可选 `data`（对象，最多 16 KiB），由 `peers` 返回。新增错误码 `plugin.channel.notDeclared`、`peerDisabled`、`versionMismatch`、`peerUnavailable`、`closed`（-32084 至 -32088）。Core 只转发，不解析内容。四语 SDK 新增 `channels`、`onChannel` 和 `onChannelPeersChanged`。不声明 `pluginExtensions` 时行为不变。 |

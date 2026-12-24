@@ -417,6 +417,22 @@ export function createHost(channel, callSignal, parentOperationId) {
       invoke: async (context, call, options) =>
         request(HOST_METHODS.functionsInvoke, relayInvokeParams(context, call, parentOperationId), options),
     }),
+    /** The tools the manifest lists in `requiresTools` (plan API-23). */
+    tools: Object.freeze({
+      /**
+       * `{ executable, home?, version?, environment }`: the installation of a
+       * required tool that the user chose for the workspace of `context`, or
+       * for this machine without one. The answer holds for one start.
+       */
+      resolve: async (tool, context, options) => {
+        const params = context == null ? { tool } : { tool, context: contextReference(context) };
+        const result = await request(HOST_METHODS.toolsResolve, params, options);
+        if (typeof result?.executable !== 'string' || result.executable === '') {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.toolsResolve} answered without an executable.`);
+        }
+        return { ...result, environment: result.environment ?? {} };
+      },
+    }),
     /**
      * Channels to the plugins that an extension point connects this one with
      * (plan API-35). Needs `pluginExtensions` in the manifest.
