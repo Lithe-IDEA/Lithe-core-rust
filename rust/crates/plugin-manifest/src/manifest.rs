@@ -496,21 +496,7 @@ impl DeclarativePluginManifest {
 impl DeclarativePluginManifest {
     /// All native contributions use the same package resource and review contract.
     pub(crate) fn native_views(&self) -> impl Iterator<Item = &NativeView> {
-        self.ui
-            .iter()
-            .flat_map(|ui| &ui.tool_windows)
-            .filter_map(|window| window.native_view.as_ref())
-            .chain(
-                self.ui
-                    .iter()
-                    .flat_map(|ui| &ui.terminal_providers)
-                    .map(TerminalProvider::native_view),
-            )
-            .chain(
-                self.setting_regions
-                    .iter()
-                    .filter_map(|region| region.native_view.as_ref()),
-            )
+        self.native_surfaces().map(|(_, _, view)| view)
     }
 
     /// Every program the host may start on this plugin's behalf, in a stable

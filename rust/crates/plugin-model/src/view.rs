@@ -91,6 +91,15 @@ impl NativeView {
             .map_err(serde::de::Error::custom)
     }
 
+    /// The digest of every library this view loads.
+    pub fn digests(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.sha256.as_str()).chain(
+            self.dependencies
+                .iter()
+                .map(|dependency| dependency.sha256.as_str()),
+        )
+    }
+
     /// Checks syntax only. The host must reject links and verify the actual
     /// file and user consent before each load.
     pub fn validate(&self, field: &str) -> Validation<()> {

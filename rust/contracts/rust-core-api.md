@@ -659,6 +659,8 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.installed.select` | Select numeric installed versions from native facts without reading paths |
 | `plugins.installed.lifecycle` | Report installed plugins' enablement and plan confirming an install, enabling, disabling or uninstalling one |
 | `plugins.installed.contributions` | Project the contribution catalog of installed plugins from their manifests |
+| `plugins.nativeExecution.resolve` | Decide whether a plugin's native library runs in the host's process or in a helper process (internal) |
+| `plugins.nativeExecution.options` | List the modes a user can choose for a plugin's native libraries (internal) |
 | `plugins.declarative.editSettings` | Validate one atomic setting edit batch and return replacement text while preserving unrelated plugins and dormant values |
 | `plugins.declarative.workspaceConfiguration` | Expand a language server's `workspaceConfiguration` with the merged setting values |
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
@@ -6277,6 +6279,49 @@ what settles two plugins that choices made before the rule both enable. A
 order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in
 `rust/fixtures/plugins/installed-lifecycle.json`.
+
+`plugins.nativeExecution.resolve` is a pure host command, not a plugin API. It
+decides where the library behind one native surface runs and accepts
+`{ manifest, surface: { kind, id }, isolable, trial?, preferences?: { plugin?,
+default? } }`. `kind` is `toolWindow`, `terminalProvider` (its sessions and its
+settings page) or `settingRegion`, and `id` the identifier the manifest declares.
+`isolable` lists the kinds this host can run in a helper process on this
+platform, `[]` for none. A preference is `auto`, `inProcess` or `isolated`. The
+manifest only says which surfaces share a library, never which mode the plugin
+wants, so a plugin cannot ask to be isolated less.
+
+It returns `{ status: "ok", execution: { mode, reason } }` with `mode`
+`inProcess` or `isolated`. The first of these that applies decides, and `reason`
+names it:
+
+1. `pluginPreference`: the user's choice for the plugin, unless it is `auto`;
+2. `defaultPreference`: the user's choice for plugins without one, unless it is
+   `auto`. A plugin whose own choice is `auto` skips it;
+3. `trial`: `trial` lists the kind of a surface that loads the library, so it is
+   isolated;
+4. `automatic`: the library runs in the host's process.
+
+The mode belongs to the library. Surfaces of the manifest that pin the same
+digest, as their library or as a dependency, directly or through a third surface,
+all get one answer, so a library that is isolated for one of them is never mapped
+into the host by another.
+
+A mode that cannot be honoured is never replaced by the other one. An isolated
+library whose surface kind is not in `isolable` returns
+`{ status: "rejected", error: { code: "plugin.host.unavailable", field:
+"surface", message } }`, and a surface the manifest does not declare
+`plugin.host.permissionDenied`. The host loads nothing then and tells the user
+why. The answer is not a grant: the host still checks identity, signature,
+permissions and consent, and asks again before every load.
+
+`plugins.nativeExecution.options` tells a host what to offer the user for a whole
+plugin. It accepts `{ manifest, isolable, trial? }` with the meanings above and
+returns `{ status: "ok", options: { modes, automatic? } }`. `modes` is `[]` for a
+plugin without a native surface, `["inProcess"]` when at least one of its surfaces
+cannot run in a helper process here, and otherwise `["inProcess", "isolated"]`. A
+host offers a choice only for two modes. `automatic` is the mode `auto` gives
+every library of the plugin; it is absent when they differ or there is none.
+Shared cases for both commands are in `rust/fixtures/plugins/native-execution.json`.
 
 `plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
 with at most 4096 plugins. `pluginID` is the installed identity the host keys
