@@ -89,6 +89,8 @@ enum EndReason {
     Exited,
     /// The user closed the session.
     Closed,
+    /// The host ended it because nobody used it ([`crate::idle`]).
+    Idle,
     /// The plugin backend stopped.
     BackendEnded,
     /// Core could not reach the backend or the CLI.
@@ -100,6 +102,7 @@ impl EndReason {
         match self {
             EndReason::Exited => "exited",
             EndReason::Closed => "closed",
+            EndReason::Idle => "idle",
             EndReason::BackendEnded => "backendEnded",
             EndReason::Failed => "failed",
         }
@@ -115,6 +118,9 @@ pub(crate) struct LiveSession {
     pub backend: String,
     /// The image types the agent declared when the session started.
     image_types: Vec<String>,
+    /// Whether the session goes on with one the agent recorded.
+    pub resumed: bool,
+    pub activity: crate::idle::Activity,
     started: Instant,
     handle: Arc<dyn LspProcessHandle>,
     input: SyncSender<Vec<String>>,
@@ -159,6 +165,15 @@ impl LiveSession {
 
     pub(crate) fn lock_turns(&self) -> std::sync::MutexGuard<'_, TurnState> {
         self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn cli_process_id(&self) -> Option<u32> {
+        self.handle.process_id()
+    }
+
+    /// Whether ending the CLI would end the process too.
+    pub(crate) fn owns_process(&self, process_id: u32) -> bool {
+        self.handle.owns_process(process_id)
     }
 
     fn stderr_tail(&self) -> String {
@@ -318,6 +333,7 @@ impl Live {
                 "A write carries 1 to 256 lines of at most 16 MiB in total, without line breaks.",
             ));
         }
+        session.activity.touch();
         match session.input.try_send(params.lines) {
             Ok(()) => Ok(json!({})),
             Err(TrySendError::Full(_)) => Err(AgentHostFailure::new(
@@ -405,6 +421,9 @@ impl Live {
                         input.code.as_deref().unwrap_or("agents.inputRejected"),
                     );
                 }
+            }
+            if matches!(event, SessionEvent::ToolCall(_)) {
+                session.activity.used_tool(crate::now_ms());
             }
             if let SessionEvent::RateLimits(limits) = event {
                 runtime.records.note_rate_limits(
@@ -661,6 +680,8 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         agent_id: request.agent_id.clone(),
         backend: backend.clone(),
         image_types: native.image_types.clone(),
+        resumed: request.resume.is_some(),
+        activity: crate::idle::Activity::new(),
         started: Instant::now(),
         handle: streams.handle.clone(),
         input,
@@ -934,6 +955,7 @@ fn read_output(runtime: &Arc<Runtime>, session: &Arc<LiveSession>, output: Box<d
             || batch_bytes >= MAX_OUTPUT_BATCH_BYTES
             || reader.buffer().is_empty();
         if flush && !batch.is_empty() {
+            session.activity.touch();
             let lines = std::mem::take(&mut batch);
             batch_bytes = 0;
             let params = json!({ "session": session.id, "lines": lines });
@@ -1439,10 +1461,34 @@ pub(crate) fn set_config_option(
 }
 
 /// `agents.close`: closes the CLI's input, then ends it if it does not exit.
+/// With `idleMilliseconds` it ends only a session nobody has used for that
+/// long and that loses nothing by it ([`crate::idle`]), and answers whether
+/// it did.
 pub(crate) fn close(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
-    let request: SessionRequest = crate::decode(payload)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct CloseRequest {
+        session: String,
+        #[serde(default)]
+        idle_milliseconds: Option<u64>,
+    }
+    let request: CloseRequest = crate::decode(payload)?;
     let session = runtime.live.session(&request.session)?;
-    session.mark_end(EndReason::Closed, &runtime.live.queue);
+    let Some(idle) = request.idle_milliseconds else {
+        end(runtime, &session, EndReason::Closed);
+        return Ok(json!({}));
+    };
+    match crate::idle::reserve(runtime, &session, Duration::from_millis(idle)) {
+        Ok(()) => {
+            end(runtime, &session, EndReason::Idle);
+            Ok(json!({ "closed": true }))
+        }
+        Err(kept) => Ok(kept.answer()),
+    }
+}
+
+fn end(runtime: &Runtime, session: &LiveSession, reason: EndReason) {
+    session.mark_end(reason, &runtime.live.queue);
     session.handle.close_input();
     let handle = session.handle.clone();
     let waiting = spawn("agent-close", move || {
@@ -1458,7 +1504,6 @@ pub(crate) fn close(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, Cor
         // Nothing can wait out the grace period, so end the CLI now.
         session.handle.terminate();
     }
-    Ok(json!({}))
 }
 
 /// `agents.waitEvents`: the next session events for the host.

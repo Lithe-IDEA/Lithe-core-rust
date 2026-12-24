@@ -2642,6 +2642,7 @@ fn chunk_lines_keep_byte_offsets_and_text_lines_drop_line_breaks() {
 
 mod composer;
 mod files;
+mod idle;
 mod library;
 mod providers;
 mod sessions;

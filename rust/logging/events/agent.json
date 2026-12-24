@@ -71,7 +71,7 @@
         "reason": {
           "type": "token",
           "required": true,
-          "description": "Why the session ended: exited, closed, backendEnded or failed"
+          "description": "Why the session ended: exited, closed, idle, backendEnded or failed"
         },
         "exit_code": {
           "type": "int",

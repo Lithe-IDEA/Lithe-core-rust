@@ -351,6 +351,13 @@ impl ProcessTree {
         self.group.kill()
     }
 
+    /// Whether ending the tree would end the running process `process_id`,
+    /// whether or not the process that started it still runs. A process that
+    /// left the tree, or that this account cannot look at, is not in it.
+    pub fn contains(&self, process_id: u32) -> bool {
+        self.group.contains(process_id)
+    }
+
     /// Ends every process of the tree and waits until none is left.
     ///
     /// Returns `ErrorKind::TimedOut` when processes are still alive after
@@ -695,6 +702,11 @@ mod platform {
                 Some(libc::EPERM) => Ok(()),
                 _ => Err(error),
             }
+        }
+        pub fn contains(&self, process_id: u32) -> bool {
+            // SAFETY: `getpgid` only reads the group of the process.
+            i32::try_from(process_id)
+                .is_ok_and(|id| id > 0 && unsafe { libc::getpgid(id) } == self.0)
         }
         pub fn has_live_processes(&self) -> io::Result<bool> {
             // SAFETY: signal 0 only checks whether the group still has members.
@@ -1561,6 +1573,24 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+        pub fn contains(&self, process_id: u32) -> bool {
+            // SAFETY: the opened process handle is owned here, and the job handle is
+            // open for the whole call.
+            unsafe {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+                if process.is_null() {
+                    return false;
+                }
+                let process = OwnedHandle::from_raw_handle(process);
+                let mut inside = FALSE;
+                IsProcessInJob(
+                    process.as_raw_handle(),
+                    self.job.as_raw_handle(),
+                    &mut inside,
+                ) != 0
+                    && inside != FALSE
+            }
         }
         pub fn has_live_processes(&self) -> io::Result<bool> {
             let mut stopping = self.stopping.lock().unwrap_or_else(|e| e.into_inner());

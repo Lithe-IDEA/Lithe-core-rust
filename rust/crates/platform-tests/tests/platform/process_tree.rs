@@ -70,6 +70,8 @@ fn nonzero_exit_retains_both_streams() {
 struct Tree {
     tree: ProcessTree,
     root: Child,
+    /// The process the fixture reported: its child for a parent fixture.
+    reported: u32,
     output: OutputWatch,
     // Dropped last: closing it lets a surviving fixture exit on its own.
     _input: ChildStdin,
@@ -92,6 +94,7 @@ fn spawn_tree(mode: Mode) -> Tree {
     Tree {
         tree,
         root,
+        reported: ready,
         output,
         _input: input,
     }
@@ -116,6 +119,7 @@ fn terminate_ends_the_root_and_its_descendants() {
         root,
         output,
         _input,
+        ..
     } = spawn_tree(Mode::Parent);
     let root_exit = reap_in_background(root);
 
@@ -129,6 +133,25 @@ fn terminate_ends_the_root_and_its_descendants() {
     tree.terminate(DEADLINE).expect("an empty tree terminates");
 }
 
+#[test]
+fn a_tree_contains_its_root_and_descendants_only() {
+    let parent = spawn_tree(Mode::Parent);
+    let other = spawn_tree(Mode::Hold);
+    let descendant = parent.reported;
+
+    assert!(parent.tree.contains(parent.root.id()));
+    assert!(parent.tree.contains(descendant));
+    assert!(!parent.tree.contains(other.root.id()));
+    assert!(!parent.tree.contains(std::process::id()));
+    assert!(!other.tree.contains(descendant));
+
+    for tree in [parent, other] {
+        let root_exit = reap_in_background(tree.root);
+        tree.tree.terminate(DEADLINE).expect("the tree ends");
+        root_exit.recv_timeout(DEADLINE).expect("root ended");
+    }
+}
+
 /// Why an owner reaps the root while it ends a tree: until then the root is a
 /// zombie that still belongs to its Unix process group.
 #[cfg(unix)]
@@ -139,6 +162,7 @@ fn a_unix_tree_ends_only_once_its_root_is_reaped() {
         root,
         output,
         _input,
+        ..
     } = spawn_tree(Mode::Hold);
 
     let unreaped = tree
@@ -169,6 +193,7 @@ fn a_unix_tree_of_exited_unreaped_processes_ends_without_error() {
         root,
         output: _output,
         _input,
+        ..
     } = spawn_tree(Mode::Hold);
 
     tree.kill().expect("a running tree is killed");
@@ -223,6 +248,7 @@ fn dropping_a_process_tree_ends_it_like_a_crashed_host() {
         root,
         output,
         _input,
+        ..
     } = spawn_tree(Mode::Parent);
     let root_exit = reap_in_background(root);
 

@@ -51,6 +51,7 @@ mod catalog;
 mod composer;
 mod events;
 mod files;
+mod idle;
 mod interaction;
 mod library;
 mod live;

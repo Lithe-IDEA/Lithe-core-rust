@@ -556,7 +556,7 @@ or removing a command fails until the table changes in the same commit.
 | `agents.respondQuestion` | Validate and reserve an answer or cancellation to a pending structured question |
 | `agents.respondPermission` | Answer a pending agent permission request |
 | `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
-| `agents.close` | End a live agent session |
+| `agents.close` | End a live agent session, or with `idleMilliseconds` only one that has been idle that long and loses nothing by it |
 | `agents.waitEvents` | Wait, bounded, for agent session events after a sequence |
 | `agents.projection` | Read a bounded conversation view or apply a loaded history page |
 | `agentSessions.configure` | Open the agent session record cache, and with `dataDirectory` the user's usage settings and rate-limit history in the platform's application data |
@@ -10057,6 +10057,7 @@ give `invalid_request`.
 | `terminalCursorShape` | `""` (block) | `bar`, `underline` |
 | `terminalCursorThickness` | `""` (normal) | `thin`, `thick` |
 | `agentAlertsMode` | `indicators` | `panel`, `toast` |
+| `agentIdleMinutes` | `15` | `off`, `5`, `30`, `60`; how long an agent session stays unused before the host asks `agents.close` with `idleMilliseconds` |
 
 Both Git limits share the ceiling of `git.historyPage`; its omitted `maxCommits`
 also shares the single-repository default. Hosts may cache the projection until

@@ -20,6 +20,7 @@ struct Stored {
     terminal_cursor_shape: Option<String>,
     terminal_cursor_thickness: Option<String>,
     agent_alerts_mode: Option<String>,
+    agent_idle_minutes: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -71,5 +72,6 @@ pub fn resolve_preferences_json(payload: Value) -> Result<Value, RuleError> {
         "terminalCursorShape": choice(stored.terminal_cursor_shape.as_deref(), "", &["bar", "underline"]),
         "terminalCursorThickness": choice(stored.terminal_cursor_thickness.as_deref(), "", &["thin", "thick"]),
         "agentAlertsMode": choice(stored.agent_alerts_mode.as_deref(), "indicators", &["panel", "toast"]),
+        "agentIdleMinutes": choice(stored.agent_idle_minutes.as_deref(), "15", &["off", "5", "30", "60"]),
     }))
 }
