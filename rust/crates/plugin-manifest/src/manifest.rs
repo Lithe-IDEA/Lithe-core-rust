@@ -441,6 +441,11 @@ impl DeclarativePluginManifest {
         {
             services.push(lithe_plugin_rpc::HOST_SERVICE_FUNCTIONS);
         }
+        // Channels take no permission either: both plugins name the extension
+        // point that connects them, and Core checks both declarations.
+        if self.plugin_extensions.is_some() {
+            services.push(lithe_plugin_rpc::HOST_SERVICE_CHANNELS);
+        }
         services.sort_unstable();
         services.dedup();
         services

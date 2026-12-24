@@ -221,4 +221,26 @@ async function fileChanges(context: WorkspaceContext) {
   void exists; void changed;
 }
 void fileChanges;
+
+async function channels() {
+  const [peer] = await backend.host.channels.peers('charts.themes');
+  const version: number | undefined = peer?.version;
+  const title: unknown = peer?.data?.title;
+  void version; void title;
+  const channel = await backend.host.channels.open('dev.lithe.fixture.chartthemes', 'charts.themes');
+  await channel.send('hello');
+  // @ts-expect-error A channel carries text.
+  await channel.send({ hello: 1 });
+  const next: string | null = await channel.receive({ signal: AbortSignal.timeout(1000) });
+  void next;
+  for await (const text of channel) text.toUpperCase();
+  const reason: string | undefined = channel.closed?.code;
+  void reason;
+  channel.close();
+  backend.onChannel(async (opened) => { await opened.send(opened.pluginID); });
+  backend.onChannelPeersChanged((point) => { point.toUpperCase(); });
+  const ended: -32088 = HOST_ERRORS['plugin.channel.closed'];
+  void ended;
+}
+void channels;
 void remoteRoots;

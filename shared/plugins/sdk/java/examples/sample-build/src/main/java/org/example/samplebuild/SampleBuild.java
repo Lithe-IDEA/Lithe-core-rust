@@ -2,7 +2,9 @@ package org.example.samplebuild;
 
 import io.github.litheidea.plugin.sdk.Backend;
 import io.github.litheidea.plugin.sdk.CallContext;
+import io.github.litheidea.plugin.sdk.Host;
 import io.github.litheidea.plugin.sdk.Json;
+import io.github.litheidea.plugin.sdk.PluginChannel;
 import io.github.litheidea.plugin.sdk.PluginError;
 import io.github.litheidea.plugin.sdk.Processes;
 import io.github.litheidea.plugin.sdk.StateStore;
@@ -73,6 +75,27 @@ public final class SampleBuild {
         }
         if (System.getenv("LITHE_SDK_TEST_LOCALE") != null) {
             backend.function("fixture.locale", (params, context) -> object("locale", backend.locale()));
+        }
+        if (System.getenv("LITHE_SDK_TEST_CHANNELS") != null) {
+            backend.onChannel(channel -> {
+                for (String text; (text = channel.receive().get()) != null;) {
+                    channel.send(channel.pluginId() + ": " + text).get();
+                }
+            });
+            backend.function("fixture.channel", (params, context) -> {
+                String point = (String) params.get("point");
+                Host.Channels channels = context.host().channels();
+                Host.ChannelPeer peer = channels.peers(point).get().get(0);
+                PluginChannel channel = channels.open(peer.pluginId(), point).get();
+                channel.send((String) params.get("text")).get();
+                String reply = channel.receive().get();
+                channel.close();
+                while (channel.receive().get() != null) {
+                    // Read what was on its way.
+                }
+                return object("peer", peer.pluginId(), "data", peer.data(), "reply", reply,
+                        "ended", channel.closed().code());
+            });
         }
         backend.onInitialize((params, negotiated) -> {
             // `Paths.get(URI)` accepts the trailing slash a directory URI may carry.

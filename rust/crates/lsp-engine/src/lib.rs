@@ -67,6 +67,7 @@ const MAX_PLUGIN_DIAGNOSTICS_PER_MINUTE: u16 = 600;
 
 static ENGINE: OnceLock<LspEngine> = OnceLock::new();
 
+mod channel_hub;
 mod relay_hub;
 use relay_hub::RelayHub;
 pub mod agent_host;
@@ -312,8 +313,8 @@ pub fn plugin_server_notify(
 }
 
 /// Replaces the host's view of the enabled plugins and live workspace
-/// contexts that the cross-plugin function relay checks calls against. Calls
-/// in flight that the new view forbids end with an error.
+/// contexts that calls and channels between plugins are checked against. Calls
+/// in flight and open channels that the new view forbids end with an error.
 pub fn configure_function_relay(
     snapshot: lithe_plugin_function_relay::RelaySnapshot,
 ) -> Result<(), CoreError> {

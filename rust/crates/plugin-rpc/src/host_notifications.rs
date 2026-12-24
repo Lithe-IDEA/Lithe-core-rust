@@ -35,6 +35,9 @@ pub(crate) enum NotificationParams {
     /// API-45). Only Core's agent runtime sends it, in session order; the
     /// host may not, so `host_notification` refuses it.
     Agent,
+    /// A notification about a channel to another plugin (plan API-35). Only
+    /// Core's relay sends it, in the channel's order; the host may not.
+    Channel,
 }
 
 /// One row of the host-notification table.
@@ -188,6 +191,30 @@ pub(crate) const HOST_NOTIFICATIONS: &[HostNotification] = &[
         grant: Some(AGENTS_WRITE),
         params: NotificationParams::Agent,
     },
+    HostNotification {
+        method: CHANNELS_DID_OPEN,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_RECEIVE,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_CLOSE,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_CHANGE_PEERS,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
 ];
 
 /// Whether `method` is one of the agent-session notifications only Core's
@@ -239,10 +266,13 @@ pub fn host_notification(
             codes::HOST_UNAVAILABLE,
         ));
     };
-    if entry.params == NotificationParams::Agent {
+    if matches!(
+        entry.params,
+        NotificationParams::Agent | NotificationParams::Channel
+    ) {
         return Err(refusal(
             ErrorCode::InvalidRequest,
-            "Only Core's agent runtime sends agent-session notifications.",
+            "Only Core sends agent-session and channel notifications.",
             codes::HOST_UNAVAILABLE,
         ));
     }
@@ -316,7 +346,7 @@ pub fn host_notification(
                     .is_some_and(is_language_server_state)
                 && positive("generation")
         }
-        NotificationParams::Agent => false,
+        NotificationParams::Agent | NotificationParams::Channel => false,
         NotificationParams::LanguageServerNotification => {
             let truncated = object.get("truncated");
             only(&[

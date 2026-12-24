@@ -1114,10 +1114,11 @@ func TestRelayRequestsCarryTheFixtureParamsAndOnlyTheFieldsTheMethodsDefine(t *t
 	s := startSession(t, backend, []any{0})
 	forwarded := 0
 	for _, c := range cases(t, fixture(t), "hostRequests") {
-		if at(c, "expected", "relay") != true {
+		method := c["method"].(string)
+		// Channels have tests of their own.
+		if at(c, "expected", "relay") != true || !strings.HasPrefix(method, "lithe/host/functions/") {
 			continue
 		}
-		method := c["method"].(string)
 		params := c["params"].(map[string]any)
 		providers := strings.HasSuffix(method, "/providers")
 		answer := j(t, `{"value": {"settings": []}}`)

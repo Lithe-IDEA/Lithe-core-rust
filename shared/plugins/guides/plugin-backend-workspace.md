@@ -49,7 +49,7 @@
 ```
 
 - `requires` 必须恰好列出清单用到的能力。启动进程（[Process start](../contract/v1/README.md#process-start)）属于基础契约，不是能力，不写进 `requires`。
-- `backend` 至少要有一种启动方式：网页工具窗口（首次页面调用）、`ui.commands[]` 里的命令（`onCommand:<id>` 也会启动后端）、`onWorkspaceOpen`，或宿主向它查询的提供者（工具链提供者、快捷键导入提供者，或 `launch.kind` 为 `backend` 的语言服务器，它们启动时向后端要命令行）。一种都没有是 `plugin.manifest.invalid`。
+- `backend` 至少要有一种启动方式：网页工具窗口（首次页面调用）、`ui.commands[]` 里的命令（`onCommand:<id>` 也会启动后端）、`onWorkspaceOpen`，或宿主向它查询的提供者（工具链提供者、快捷键导入提供者，或 `launch.kind` 为 `backend` 的语言服务器，它们启动时向后端要命令行），或另一个插件（调用本插件导出的函数，或经 `pluginExtensions` 的扩展点打开[通道](../contract/v1/README.md#plugin-channels)）。一种都没有是 `plugin.manifest.invalid`。
 - 只想要命令、不要工具窗口时，在 `requires` 里加 `ui: 0`：命令可以不写 `toolWindowID`，`toolWindows` 可以为空或省略，见第 7 节。
 - `workspace.metadata` 只让后端知道打开的工作区名字、根目录、ID、来源（本地或远程）和每个工作区的私有状态目录，
   不读任何文件内容。不需要这些信息就不要声明，安装审查会把它列给用户。
@@ -258,7 +258,7 @@
 | `plugin.host.alreadyExists` | `-32080` | 新建、复制、重命名或另存为的目标已存在，宿主不会覆盖；换一个目标，或先问用户 |
 | `plugin.host.diskChanged` | `-32081` | 文件在文档读入后被磁盘上的改动修改或删除，什么都没写；由用户在编辑器里选择保留哪一版，不要重试保存 |
 
-`-32000` 到 `-32009` 留给后端自己的失败，宿主号码从 `-32010` 起。跨插件调用另有 `plugin.function.failed`（`-32070`）和 `plugin.function.invalidResult`（`-32071`），见第 11 节。
+`-32000` 到 `-32009` 留给后端自己的失败，宿主号码从 `-32010` 起。跨插件调用另有 `plugin.function.failed`（`-32070`）和 `plugin.function.invalidResult`（`-32071`），见第 11 节；插件间通道另有 `plugin.channel.*`（`-32084` 到 `-32088`）。
 
 一个会话最多同时有 16 个未应答的宿主请求，第 17 个得到 `plugin.host.limitExceeded`。后端可以用 `$/cancelRequest` 取消自己挂起的宿主请求，Core 立刻回 `-32800`。
 
@@ -321,7 +321,7 @@ backend.function('document.format', async (params, context) => {
 
 - 用契约里的 [`fixtures/backend/function-protocol.json`](../contract/v1/fixtures/backend/function-protocol.json) 核对你的实现：
   `hostRequests` 有不认识的选项等请求用例，`invocationContexts` 有调用上下文，`invocationCallers` 有被中转调用的 `caller`，
-  `hostFailures` 有失败码映射，`relayErrors` 有中转失败码，`hostNotifications` 有通知用例。
+  `hostFailures` 有失败码映射，`relayErrors` 有中转失败码，`channelErrors` 有通道失败码，`hostNotifications` 有通知用例。
 - 清单示例是 [`fixtures/backend/backend-workspace.plugin.json`](../contract/v1/fixtures/backend/backend-workspace.plugin.json)；
   纯后端命令的示例是 [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json)；
   跨插件调用的示例是 [`fixtures/backend/plugin-functions-exporter.plugin.json`](../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) 和
@@ -379,7 +379,7 @@ The manifest only declares. The host reads it to decide whether to install and w
 ```
 
 - `requires` must list exactly the capabilities the manifest uses. Starting a process ([Process start](../contract/v1/README.md#process-start)) is part of the base contract, not a capability, and is not written in `requires`.
-- A `backend` needs at least one way to start: a web tool window (the first page call), a command in `ui.commands[]` (`onCommand:<id>` also starts the backend), `onWorkspaceOpen`, or a provider the host queries (a toolchain provider, a keymap import provider, or a language server whose `launch.kind` is `backend`, which asks the backend for its command line when it starts). Having none is `plugin.manifest.invalid`.
+- A `backend` needs at least one way to start: a web tool window (the first page call), a command in `ui.commands[]` (`onCommand:<id>` also starts the backend), `onWorkspaceOpen`, or a provider the host queries (a toolchain provider, a keymap import provider, or a language server whose `launch.kind` is `backend`, which asks the backend for its command line when it starts), or another plugin (one that calls an exported function, or opens a [channel](../contract/v1/README.md#plugin-channels) of a point in `pluginExtensions`). Having none is `plugin.manifest.invalid`.
 - For commands without a tool window, add `ui: 0` to `requires`: commands may omit `toolWindowID`, and `toolWindows` may be empty or omitted; see section 7.
 - `workspace.metadata` only tells the backend the open workspaces' names, roots, IDs, authority (local or remote), and each workspace's private state directory;
   it reads no file contents. Do not declare it unless you need this information; installation review lists it to the user.
@@ -588,7 +588,7 @@ Host failures are typed: each JSON-RPC number maps one-to-one to an `error.data.
 | `plugin.host.alreadyExists` | `-32080` | The target of a create, copy, rename, or save-as already exists, and the host never overwrites it; pick another target or ask the user first |
 | `plugin.host.diskChanged` | `-32081` | The file changed or was deleted on disk after the document read it, and nothing was written; the user chooses in the editor which version to keep, so do not retry the save |
 
-`-32000` through `-32009` are reserved for the backend's own failures; host numbers start at `-32010`. Cross-plugin calls add `plugin.function.failed` (`-32070`) and `plugin.function.invalidResult` (`-32071`); see section 11.
+`-32000` through `-32009` are reserved for the backend's own failures; host numbers start at `-32010`. Cross-plugin calls add `plugin.function.failed` (`-32070`) and `plugin.function.invalidResult` (`-32071`); see section 11. Plugin channels add `plugin.channel.*` (`-32084` through `-32088`).
 
 A session has at most 16 unanswered host requests, and the 17th gets `plugin.host.limitExceeded`. A backend can cancel its own pending host request with `$/cancelRequest`, and Core answers it at once with `-32800`.
 
@@ -651,7 +651,7 @@ backend.function('document.format', async (params, context) => {
 
 - Check your implementation against the contract's [`fixtures/backend/function-protocol.json`](../contract/v1/fixtures/backend/function-protocol.json):
   `hostRequests` has request cases such as unknown options, `invocationContexts` has invocation contexts, `invocationCallers` has the `caller` of a relayed call,
-  `hostFailures` has the failure code mapping, `relayErrors` has the relay failure codes, and `hostNotifications` has notification cases.
+  `hostFailures` has the failure code mapping, `relayErrors` has the relay failure codes, `channelErrors` has the channel failure codes, and `hostNotifications` has notification cases.
 - The manifest example is [`fixtures/backend/backend-workspace.plugin.json`](../contract/v1/fixtures/backend/backend-workspace.plugin.json);
   the backend-only command example is [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json);
   the cross-plugin call examples are [`fixtures/backend/plugin-functions-exporter.plugin.json`](../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) and

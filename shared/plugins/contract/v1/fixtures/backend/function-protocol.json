@@ -615,7 +615,19 @@
     {"name": "recent projects setCapacity forwards with its write grant", "version": 0, "hostServices": ["lithe/host/workspace/recentProjects.setCapacity"], "method": "lithe/host/workspace/recentProjects.setCapacity", "params": {"capacity": 50, "dryRun": true}, "expected": {"forward": "workspace"}},
     {"name": "recent projects setCapacity is at least one", "version": 0, "hostServices": ["lithe/host/workspace/recentProjects.setCapacity"], "method": "lithe/host/workspace/recentProjects.setCapacity", "params": {"capacity": 0}, "expected": {"rpcCode": -32602, "code": "plugin.host.invalidParams"}},
     {"name": "recent projects setCapacity is at most 200", "version": 0, "hostServices": ["lithe/host/workspace/recentProjects.setCapacity"], "method": "lithe/host/workspace/recentProjects.setCapacity", "params": {"capacity": 201}, "expected": {"rpcCode": -32602, "code": "plugin.host.invalidParams"}},
-    {"name": "the workspace service alone does not grant setCapacity", "version": 0, "hostServices": ["workspace"], "method": "lithe/host/workspace/recentProjects.setCapacity", "params": {"capacity": 50}, "expected": {"rpcCode": -32010, "code": "plugin.host.permissionDenied"}}
+    {"name": "the workspace service alone does not grant setCapacity", "version": 0, "hostServices": ["workspace"], "method": "lithe/host/workspace/recentProjects.setCapacity", "params": {"capacity": 50}, "expected": {"rpcCode": -32010, "code": "plugin.host.permissionDenied"}},
+    {"name": "a plugin with extension points lists the plugins at the other side", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/peers", "params": {"point": "charts.themes"}, "expected": {"relay": true}},
+    {"name": "a channel names a plugin and the extension point that connects them", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/open", "params": {"pluginID": "dev.lithe.fixture.chartthemes", "point": "charts.themes"}, "expected": {"relay": true}},
+    {"name": "a channel carries text", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/send", "params": {"channelID": "channel-1", "text": "{\"hello\":1}"}, "expected": {"relay": true}},
+    {"name": "a channel message may be empty text", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/send", "params": {"channelID": "channel-1", "text": ""}, "expected": {"relay": true}},
+    {"name": "a channel is closed by its ID", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/close", "params": {"channelID": "channel-1"}, "expected": {"relay": true}},
+    {"name": "channels need pluginExtensions in the manifest", "version": 0, "hostServices": [], "method": "lithe/host/channels/open", "params": {"pluginID": "dev.lithe.fixture.chartthemes", "point": "charts.themes"}, "expected": {"rpcCode": -32010, "code": "plugin.host.permissionDenied"}},
+    {"name": "a declared function call does not grant channels", "version": 0, "hostServices": ["functions"], "method": "lithe/host/channels/open", "params": {"pluginID": "dev.lithe.fixture.chartthemes", "point": "charts.themes"}, "expected": {"rpcCode": -32010, "code": "plugin.host.permissionDenied"}},
+    {"name": "an extension point ID is well formed", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/peers", "params": {"point": "Charts-Themes"}, "expected": {"rpcCode": -32602, "code": "plugin.host.invalidParams"}},
+    {"name": "a channel names the other plugin by its ID", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/open", "params": {"pluginID": "Chart Themes", "point": "charts.themes"}, "expected": {"rpcCode": -32602, "code": "plugin.host.invalidParams"}},
+    {"name": "a channel message is text, not JSON", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/send", "params": {"channelID": "channel-1", "text": {"hello": 1}}, "expected": {"rpcCode": -32602, "code": "plugin.host.invalidParams"}},
+    {"name": "a message names its channel", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/send", "params": {"text": "x"}, "expected": {"rpcCode": -32602, "code": "plugin.host.invalidParams"}},
+    {"name": "a backend cannot choose who the other plugin thinks opened the channel", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/open", "params": {"pluginID": "dev.lithe.fixture.chartthemes", "point": "charts.themes", "caller": "dev.lithe.fixture.other"}, "expected": {"rpcCode": -32018, "code": "plugin.host.unsupportedOption", "details": {"option": "caller"}}}
   ],
   "invocationCallers": [
     {
@@ -668,6 +680,13 @@
     { "name": "the relay's own deadline passed", "code": "plugin.host.timeout", "rpcCode": -32015 },
     { "name": "the caller or an upstream caller cancelled", "code": "plugin.host.cancelled", "rpcCode": -32800 },
     { "name": "the workspace context is unknown or replaced", "code": "plugin.host.contextExpired", "rpcCode": -32011 }
+  ],
+  "channelErrors": [
+    {"name": "the point does not connect the two plugins", "code": "plugin.channel.notDeclared", "rpcCode": -32084},
+    {"name": "the other plugin is not enabled", "code": "plugin.channel.peerDisabled", "rpcCode": -32085},
+    {"name": "the two plugins declare different versions of the point", "code": "plugin.channel.versionMismatch", "rpcCode": -32086},
+    {"name": "the other plugin's backend did not start, or its process ended", "code": "plugin.channel.peerUnavailable", "rpcCode": -32087},
+    {"name": "one of the ends closed the channel", "code": "plugin.channel.closed", "rpcCode": -32088}
   ],
   "invocationContexts": [
     {
@@ -749,6 +768,10 @@
     {"name": "a truncated server notification drops its params", "version": 0, "hostServices": ["lithe/host/languageServer/request"], "method": "lithe/host/languageServer/didReceiveNotification", "params": {"context": {"contextID": "w1", "generation": 1}, "serverID": "metals", "generation": 2, "method": "metals/status", "params": {}, "truncated": true}, "expected": {"code": "plugin.host.invalidParams"}},
     {"name": "a server notification names its method", "version": 0, "hostServices": ["lithe/host/languageServer/request"], "method": "lithe/host/languageServer/didReceiveNotification", "params": {"context": {"contextID": "w1", "generation": 1}, "serverID": "metals", "generation": 2}, "expected": {"code": "plugin.host.invalidParams"}},
     {"name": "a server notification names its generation", "version": 0, "hostServices": ["lithe/host/languageServer/request"], "method": "lithe/host/languageServer/didReceiveNotification", "params": {"context": {"contextID": "w1", "generation": 1}, "serverID": "metals", "method": "metals/status", "params": {}}, "expected": {"code": "plugin.host.invalidParams"}},
-    {"name": "a server notification needs the languageServer.request grant", "version": 0, "hostServices": [], "method": "lithe/host/languageServer/didReceiveNotification", "params": {"context": {"contextID": "w1", "generation": 1}, "serverID": "metals", "generation": 2, "method": "metals/status", "params": {}}, "expected": {"code": "plugin.host.permissionDenied"}}
+    {"name": "a server notification needs the languageServer.request grant", "version": 0, "hostServices": [], "method": "lithe/host/languageServer/didReceiveNotification", "params": {"context": {"contextID": "w1", "generation": 1}, "serverID": "metals", "generation": 2, "method": "metals/status", "params": {}}, "expected": {"code": "plugin.host.permissionDenied"}},
+    {"name": "only Core sends didOpen", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/didOpen", "params": {}, "expected": {"code": "plugin.host.unavailable"}},
+    {"name": "only Core sends didReceive", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/didReceive", "params": {}, "expected": {"code": "plugin.host.unavailable"}},
+    {"name": "only Core sends didClose", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/didClose", "params": {}, "expected": {"code": "plugin.host.unavailable"}},
+    {"name": "only Core sends didChangePeers", "version": 0, "hostServices": ["channels"], "method": "lithe/host/channels/didChangePeers", "params": {}, "expected": {"code": "plugin.host.unavailable"}}
   ]
 }

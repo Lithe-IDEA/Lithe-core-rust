@@ -19,7 +19,7 @@
 | 协议 | `litheFunctions` `0`（版本就是 `backend` 的版本）、`litheLogging` `0`，见[进程协议版本](../capabilities-and-versions.md#进程协议版本) |
 | API 编号 | API-01、04、05、06、07、08、11、20、21、22、23、24、35、37、40、41，见 [API 总表](../api-catalog.md#现在能用的-api) |
 | 权限 | `backend.launch`；宿主服务按方法另加权限（`credentials.store`、`workspace.metadata`、`workspace.files.read`、`workspace.files.watch`、`workspace.files.write`、`workspace.search`、`terminal.create`、`run.start` 等），见[已公开的宿主方法](../api-catalog.md#已公开的宿主方法)。跨插件调用没有清单权限：调用方的 `calls` 和被调方的 `exports` 就是双方的同意 |
-| 激活事件 | 至少要有一种启动方式：网页工具窗口第一次调用 `functions.*`；`ui.commands[]` 的命令（`onCommand:<id>`）；可选的 `onWorkspaceOpen`；声明了构建系统时的 `onBuildSystem:<id>`（在受信任的本地非独立工作区检测到该构建系统胜出实例时按需启动；不支持此特性的旧版宿主会以 `plugin.manifest.invalid` 拒绝仅依赖该事件的 `backend`）；或宿主查询的提供者（工具链或快捷键导入提供者，以及 `launch.kind: "backend"` 的语言服务器）。都没有是 `plugin.manifest.invalid`。只导出函数的插件不需要网页、命令或 `onWorkspaceOpen`，被调用时启动后端；只调用的插件仍要有其中一种 |
+| 激活事件 | 至少要有一种启动方式：网页工具窗口第一次调用 `functions.*`；`ui.commands[]` 的命令（`onCommand:<id>`）；可选的 `onWorkspaceOpen`；声明了构建系统时的 `onBuildSystem:<id>`（在受信任的本地非独立工作区检测到该构建系统胜出实例时按需启动；不支持此特性的旧版宿主会以 `plugin.manifest.invalid` 拒绝仅依赖该事件的 `backend`）；或宿主查询的提供者（工具链或快捷键导入提供者，以及 `launch.kind: "backend"` 的语言服务器）。都没有是 `plugin.manifest.invalid`。只导出函数的插件不需要网页、命令或 `onWorkspaceOpen`，被调用时启动后端；声明了 `pluginExtensions` 的插件也不需要，对方打开[通道](#插件间通道)时启动；只调用的插件仍要有其中一种 |
 | 官方 SDK | [Node.js 0.5.0](../../sdk/node/README.md)、[Java 0.5.0](../../sdk/java/README.md)、[Rust 0.4.0](../../sdk/rust/README.md)、[Go](../../sdk/go/README.md) v0.1.0，Node.js 和 Rust 的发布标签为 `sdk-node-v0.5.0`、`sdk-rust-v0.4.0`；Java 按[获取说明](../../sdk/java/README.md#getting-the-sdk)固定 Core commit 引入源码，Go 用模块标签 `shared/plugins/sdk/go/v<版本>`，见[官方 SDK](../capabilities-and-versions.md#官方-sdk)。四个 SDK 都实现函数协议，封装凭据、工作区、文档与编辑器（含 `editor/registerActions`）、预览、浏览器、窗口消息、`functions/providers` 和 `functions/invoke`，被调函数能读到 `caller`，用法见各 SDK 的 README；`parentOperationID` 不传时，SDK 取正在处理的 `lithe/function/invoke` 的 `operationID`。`run/*`、`debug/start`、`languageServer/*`、`documents/registerContentProvider` 和 `editor/registerProviders` 没有专门的封装，用 SDK 的通用宿主请求（`request`，Go 是 `Request`）调用。原生终端有封装，见[从插件打开原生终端](../../guides/native-terminals.md) |
 
 ### 后端的启动与工作区
@@ -63,8 +63,9 @@
 | 语言服务器 | `languageServer/request`、`notify`、`setStatus` | `languageServer.request` |
 | 内容提供者 | `documents/registerContentProvider` | `documents.contentProvider` |
 | 跨插件调用 | `functions/providers`、`functions/invoke` | 无清单权限，见下文 |
+| 插件间通道 | `channels/peers`、`open`、`send`、`close` | 无清单权限，见[插件间通道](#插件间通道) |
 
-- 每个会话最多 16 个未回答的宿主请求；超出的请求以 `plugin.host.failed` 拒绝。Core 按固定顺序拒绝：协议没有定义的方法（`-32601`、`plugin.host.unavailable`）、没有授予的服务（`-32010`、`plugin.host.permissionDenied`）、参数格式错误（`-32602`、`plugin.host.invalidParams`），错误码在 `error.data.code`。宿主自己的失败是 `-32603`、`plugin.host.failed`。
+- 每个会话最多 16 个未回答的宿主请求；超出的请求以 `plugin.host.failed` 拒绝；`channels/open`、`send`、`close` 不计。Core 按固定顺序拒绝：协议没有定义的方法（`-32601`、`plugin.host.unavailable`）、没有授予的服务（`-32010`、`plugin.host.permissionDenied`）、参数格式错误（`-32602`、`plugin.host.invalidParams`），错误码在 `error.data.code`。宿主自己的失败是 `-32603`、`plugin.host.failed`。
 - 新增宿主服务、方法、通知、可选的请求字段、结果或 `limits` 里的字段、失败码，都不需要新版本；只有现有后端会误读的改动才给 `backend` 版本 `1`，协议随之变化。
 - 为了在每个宿主上都能工作，后端要遵守四条：只调用 `getCapabilities.services` 列出的方法（其他返回 `-32601`、`plugin.host.unavailable`）；忽略不认识的结果、通知、`details`、`limits` 字段和不认识的 `lithe/host/*` 通知；Core 对方法没有定义的字段返回 `-32018`、`plugin.host.unsupportedOption`，`details.option` 指明字段名，后端可以去掉该选项重试；把不认识的 JSON-RPC 号当作宿主失败，认识 `error.data.code` 时按它分支。
 - 后端需要新的服务就声明新的权限；不认识这个权限的宿主在安装时拒绝这个包（`plugin.permission.unknown`），权限不会被悄悄授予或忽略。
@@ -132,6 +133,25 @@ Core 把中转的调用以 `lithe/function/invoke` 转给被调方。和任何�
 | `plugin.function.providerUnavailable` | 被调方的后端 30 秒内没有就绪；或调用期间后端退出、撤回了该函数 |
 
 被调方自己的失败保留原意：函数回答了错误时是 `plugin.function.failed`（`-32070`），消息截到 1024 字节，`details.pluginErrorCode` 是被调方的 `error.data.code`；没有 `result`，或结果序列化后超过 1 MiB，是 `plugin.function.invalidResult`（`-32071`）。这两个号都不是 `-32603`，后者仍是 Core 内部失败 `plugin.host.failed`。工作区上下文被关闭或换代是 `plugin.host.contextExpired`，截止时间到了是 `plugin.host.timeout`；被调方在截止时间后 2 秒仍未回答时，中转自己以 `plugin.host.timeout` 结束调用并取消被调方的操作。Core 不重启后端，也不重试调用。
+
+### 插件间通道
+
+扩展点两侧的两个插件，后端可以互相打开通道：一条经 Core 的长连接，双向传文本，按发送顺序到达，两端想用多久就用多久。文本的含义由扩展点的契约决定，Core 只搬运、不解释。一问一答用[跨插件调用](#跨插件调用)，对话、流式内容和大消息用通道。完整规则见契约 [Plugin channels](../../contract/v1/README.md#plugin-channels)。
+
+- 一侧在 `points` 里提供扩展点，另一侧在 `extensions` 里以同一版本扩展它，双方的清单都已同意，所以不需要权限；声明了 `backend` 和 `pluginExtensions` 就有 `channels` 服务。扩展同一个扩展点的两个插件之间不连通。两侧都可以先打开。
+- `channels/peers` 列出另一侧的插件和扩展声明的 `data`，不启动它们；名单变化时收到 `channels/didChangePeers`。
+- `channels/open` 在对方后端拿到通道后回答；对方没运行时由宿主启动，30 秒内没有就绪是 `plugin.channel.peerUnavailable`。可以用 `$/cancelRequest` 放弃；如果当时已经接通，请求照常以通道回答，由打开方关闭它。
+- `channels/send` 在对方标准输入收下文本后回答，等回答再发下一条就不会超过对方的处理速度。
+- 两端各收到恰好一次 `channels/didClose`，包括主动关闭的一端，它是该通道的最后一条消息；关闭前已接受的文本先送达。
+- 通道属于两个后端，不属于某个工作区或某次调用；任一进程结束就结束，Core 不会自己重新打开。
+
+| 错误码 | 何时（同时是 `didClose` 的原因） |
+| --- | --- |
+| `plugin.channel.notDeclared` | 本插件没有声明该扩展点，或对方不在它的另一侧 |
+| `plugin.channel.peerDisabled` | 对方没有安装或未启用；作为原因时，两者之一被停用、移除，或不再声明该扩展点 |
+| `plugin.channel.versionMismatch` | 两个插件声明的扩展点版本不同 |
+| `plugin.channel.peerUnavailable` | 对方后端没有及时启动；作为原因时，对方进程已结束 |
+| `plugin.channel.closed` | 通道没有打开；作为原因时，有一端关闭了它 |
 
 ### Run 与调试会话
 
@@ -204,7 +224,7 @@ Core 把中转的调用以 `lithe/function/invoke` 转给被调方。和任何�
 | [`backend/backend-workspace.plugin.json`](../../contract/v1/fixtures/backend/backend-workspace.plugin.json) | `onWorkspaceOpen` 启动，`workspace.metadata` |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | 后端加 `ui`：不打开工具窗口的命令，读文档并编辑 |
 | [`backend/terminal-backend.plugin.json`](../../contract/v1/fixtures/backend/terminal-backend.plugin.json) | 插件自有原生终端的最小清单 |
-| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | 插件函数协议的标准报文：协商、注册、调用、结果、进度、宿主请求（`hostRequests`）、调用上下文（`invocationContexts`）、被中转调用的 `caller`（`invocationCallers`）、宿主失败码（`hostFailures`）、中转失败码（`relayErrors`）和宿主通知（`hostNotifications`） |
+| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | 插件函数协议的标准报文：协商、注册、调用、结果、进度、宿主请求（`hostRequests`）、调用上下文（`invocationContexts`）、被中转调用的 `caller`（`invocationCallers`）、宿主失败码（`hostFailures`）、中转失败码（`relayErrors`）、通道失败码（`channelErrors`）和宿主通知（`hostNotifications`） |
 | [`backend/plugin-functions-exporter.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) | 只导出两个函数（`document.format` 版本 1、`symbols.list` 版本 2，`context` 为 `workspace`），没有网页、命令或 `onWorkspaceOpen` |
 | [`backend/plugin-functions-caller.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-caller.plugin.json) | 声明调用 `document.format` 版本 1，`onWorkspaceOpen` 启动 |
 | [`backend/plugin-logging.json`](../../contract/v1/fixtures/backend/plugin-logging.json) | `litheLogging`：提供与回答、通知、拒绝用例、级别 |
@@ -241,7 +261,7 @@ A plugin backend is the plugin's own long-lived process. It runs what a web page
 | Protocols | `litheFunctions` `0` (the version is the version of `backend`), `litheLogging` `0`; see [process protocol versions](../capabilities-and-versions.md#process-protocol-versions) |
 | API IDs | API-01, 04, 05, 06, 07, 08, 11, 20, 21, 22, 23, 24, 35, 37, 40, 41; see the [API catalog](../api-catalog.md#apis-usable-now) |
 | Permissions | `backend.launch`; host services need their own permission per method (`credentials.store`, `workspace.metadata`, `workspace.files.read`, `workspace.files.watch`, `workspace.files.write`, `workspace.search`, `terminal.create`, `run.start`, …); see [public host methods](../api-catalog.md#public-host-methods). Cross-plugin calls have no manifest permission: the caller's `calls` and the provider's `exports` are the consent of the two sides |
-| Activation | At least one way to start is required: a web tool window's first `functions.*` call; a `ui.commands[]` command (`onCommand:<id>`); the optional `onWorkspaceOpen`; a declared build system's `onBuildSystem:<id>` (started on demand in a trusted local non-standalone workspace once detection matches a winning instance; pre-feature hosts reject a `backend` relying solely on this event with `plugin.manifest.invalid`); or a provider the host queries (a toolchain or keymap import provider, or a language server with `launch.kind: "backend"`). None of them is `plugin.manifest.invalid`. A plugin that only exports functions needs no page, command, or `onWorkspaceOpen`: a call starts its backend; a plugin that only calls still needs one of them |
+| Activation | At least one way to start is required: a web tool window's first `functions.*` call; a `ui.commands[]` command (`onCommand:<id>`); the optional `onWorkspaceOpen`; a declared build system's `onBuildSystem:<id>` (started on demand in a trusted local non-standalone workspace once detection matches a winning instance; pre-feature hosts reject a `backend` relying solely on this event with `plugin.manifest.invalid`); or a provider the host queries (a toolchain or keymap import provider, or a language server with `launch.kind: "backend"`). None of them is `plugin.manifest.invalid`. A plugin that only exports functions needs no page, command, or `onWorkspaceOpen`: a call starts its backend; neither does one that declares `pluginExtensions`: the other plugin starts it by opening a [channel](#plugin-channels); a plugin that only calls still needs one of them |
 | Official SDKs | [Node.js 0.5.0](../../sdk/node/README.md), [Java 0.5.0](../../sdk/java/README.md), [Rust 0.4.0](../../sdk/rust/README.md), [Go](../../sdk/go/README.md) v0.1.0. Node.js and Rust use release tags `sdk-node-v0.5.0` and `sdk-rust-v0.4.0`; Java uses [sources from a pinned Core commit](../../sdk/java/README.md#getting-the-sdk); Go uses module tags `shared/plugins/sdk/go/v<version>`; see [official SDKs](../capabilities-and-versions.md#official-sdks). All four implement the function protocol and wrap credentials, workspaces, documents and editors (including `editor/registerActions`), preview, browser, window messages, `functions/providers`, and `functions/invoke`; a called function can read `caller`; see each SDK's README for usage. When `parentOperationID` is omitted, the SDK uses the `operationID` of the `lithe/function/invoke` being handled. `run/*`, `debug/start`, `languageServer/*`, `documents/registerContentProvider`, and `editor/registerProviders` have no dedicated wrappers; call them through the SDK's generic host request (`request`, `Request` in Go). Native terminals are wrapped; see [Open a native Lithe terminal from a plugin](../../guides/native-terminals.md) |
 
 ### Backend start and workspaces
@@ -285,8 +305,9 @@ A backend sends requests to the host with the prefix `lithe/host/`. Each service
 | Language servers | `languageServer/request`, `notify`, `setStatus` | `languageServer.request` |
 | Content providers | `documents/registerContentProvider` | `documents.contentProvider` |
 | Cross-plugin calls | `functions/providers`, `functions/invoke` | No manifest permission; see below |
+| Plugin channels | `channels/peers`, `open`, `send`, `close` | No manifest permission; see [Plugin channels](#plugin-channels) |
 
-- A session holds at most 16 unanswered host requests; a further one is refused with `plugin.host.failed`. Core refuses in this order: a method the protocol does not define (`-32601`, `plugin.host.unavailable`), a service the plugin is not granted (`-32010`, `plugin.host.permissionDenied`), and malformed params (`-32602`, `plugin.host.invalidParams`); the code is in `error.data.code`. A failure of the host itself is `-32603`, `plugin.host.failed`.
+- A session holds at most 16 unanswered host requests; a further one is refused with `plugin.host.failed`; `channels/open`, `send` and `close` do not count. Core refuses in this order: a method the protocol does not define (`-32601`, `plugin.host.unavailable`), a service the plugin is not granted (`-32010`, `plugin.host.permissionDenied`), and malformed params (`-32602`, `plugin.host.invalidParams`); the code is in `error.data.code`. A failure of the host itself is `-32603`, `plugin.host.failed`.
 - A later host adds a service, a method, a notification, an optional request field, a field of a result or of `limits`, or a failure code without a new version; only a change an existing backend would misread gives `backend` version `1`, and the protocol moves with it.
 - To work with every host, a backend follows four rules: it calls a method only when `getCapabilities.services` lists it (another is `-32601`, `plugin.host.unavailable`); it ignores result, notification, `details`, and `limits` fields it does not know, and any `lithe/host/*` notification it does not know; Core refuses a field the method does not define with `-32018`, `plugin.host.unsupportedOption`, and `details.option` names it, so the backend may retry without that option; and it treats a JSON-RPC number it does not know as a host failure, branching on `error.data.code` when it knows that code.
 - A backend that needs a new service declares the new permission; a host that does not know the permission refuses the package at install (`plugin.permission.unknown`), so a permission is never granted or ignored silently.
@@ -354,6 +375,25 @@ Core forwards a relayed call to the provider as `lithe/function/invoke`. As for 
 | `plugin.function.providerUnavailable` | The provider's backend was not ready within 30 seconds, or it exited or withdrew the function while the call ran |
 
 A provider's own failure keeps its meaning: when its function answered with an error, the code is `plugin.function.failed` (`-32070`), the message is cut to 1024 bytes, and `details.pluginErrorCode` is the provider's own `error.data.code`; a reply with no `result`, or a result over 1 MiB serialized, is `plugin.function.invalidResult` (`-32071`). Neither number is `-32603`, which stays `plugin.host.failed`, a failure inside Core. A workspace context that is closed or replaced by a newer generation is `plugin.host.contextExpired`, and the deadline passing is `plugin.host.timeout`; if the provider has still not answered 2 seconds after the deadline, the relay ends the call with `plugin.host.timeout` itself and cancels the provider's operation. Core never restarts a backend or retries a call.
+
+### Plugin channels
+
+The backends of two plugins at the two sides of an extension point can open channels to each other: a lasting connection through Core that carries text both ways, in the order it was sent, for as long as both ends want it. The point's contract says what the text means; Core carries it and never reads it. Use a [cross-plugin call](#cross-plugin-calls) for one question with one answer, and a channel for a conversation, a stream or a large message. The full rules are in the contract, [Plugin channels](../../contract/v1/README.md#plugin-channels).
+
+- One side offers the point in `points` and the other extends it in the same version in `extensions`, so both manifests have agreed and no permission is involved: a plugin with `backend` and `pluginExtensions` has the `channels` service. Two extensions of the same point are not connected with each other. Either side may open a channel.
+- `channels/peers` lists the plugins at the other side with the `data` an extension declares, without starting them; `channels/didChangePeers` says when the list changed.
+- `channels/open` is answered once the other backend has the channel. The host starts that backend when it does not run; one that is not ready within 30 seconds is `plugin.channel.peerUnavailable`. The opener can give up with `$/cancelRequest`; if the channel had connected by then, the request is answered with it, and the opener closes it.
+- `channels/send` is answered once the other backend's standard input took the text, so a sender that waits for the answer never outruns its receiver.
+- Each end receives exactly one `channels/didClose`, the end that closed the channel included, as the last message about the channel; text accepted before arrives first.
+- A channel belongs to the two backends, not to a workspace or a call. It ends with either process, and Core never opens it again on its own.
+
+| Code | When (also the reason in `didClose`) |
+| --- | --- |
+| `plugin.channel.notDeclared` | This plugin does not declare the point, or the other plugin is not at its other side |
+| `plugin.channel.peerDisabled` | The other plugin is not installed or not enabled; as a reason, one of the two was disabled, removed, or stopped declaring the point |
+| `plugin.channel.versionMismatch` | The two plugins declare the point in different versions |
+| `plugin.channel.peerUnavailable` | The other backend did not start in time; as a reason, its process ended |
+| `plugin.channel.closed` | The channel is not open; as a reason, one of the ends closed it |
 
 ### Run and debug sessions
 
@@ -426,7 +466,7 @@ Other rules:
 | [`backend/backend-workspace.plugin.json`](../../contract/v1/fixtures/backend/backend-workspace.plugin.json) | Starts on `onWorkspaceOpen`, uses `workspace.metadata` |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | A backend with `ui`: a command without a tool window that reads and edits documents |
 | [`backend/terminal-backend.plugin.json`](../../contract/v1/fixtures/backend/terminal-backend.plugin.json) | The smallest manifest for plugin-owned native terminals |
-| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | Canonical plugin-function messages: negotiation, registration, invocation, results, progress, host requests (`hostRequests`), call contexts (`invocationContexts`), the `caller` of a relayed call (`invocationCallers`), host failure codes (`hostFailures`), relay failure codes (`relayErrors`), and host notifications (`hostNotifications`) |
+| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | Canonical plugin-function messages: negotiation, registration, invocation, results, progress, host requests (`hostRequests`), call contexts (`invocationContexts`), the `caller` of a relayed call (`invocationCallers`), host failure codes (`hostFailures`), relay failure codes (`relayErrors`), channel failure codes (`channelErrors`), and host notifications (`hostNotifications`) |
 | [`backend/plugin-functions-exporter.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) | Only exports two functions (`document.format` version 1, `symbols.list` version 2, `context` `workspace`), with no page, command, or `onWorkspaceOpen` |
 | [`backend/plugin-functions-caller.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-caller.plugin.json) | Declares a call to `document.format` version 1, starts on `onWorkspaceOpen` |
 | [`backend/plugin-logging.json`](../../contract/v1/fixtures/backend/plugin-logging.json) | `litheLogging`: offer and answer, notifications, rejections, levels |

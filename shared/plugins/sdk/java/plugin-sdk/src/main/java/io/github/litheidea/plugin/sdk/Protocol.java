@@ -127,6 +127,16 @@ public final class Protocol {
     public static final String HOST_FUNCTIONS_PROVIDERS = "lithe/host/functions/providers";
     public static final String HOST_FUNCTIONS_INVOKE = "lithe/host/functions/invoke";
 
+    /** Channels to other plugins (plan API-35), which Core answers. */
+    public static final String HOST_CHANNELS_PEERS = "lithe/host/channels/peers";
+    public static final String HOST_CHANNELS_OPEN = "lithe/host/channels/open";
+    public static final String HOST_CHANNELS_SEND = "lithe/host/channels/send";
+    public static final String HOST_CHANNELS_CLOSE = "lithe/host/channels/close";
+    public static final String HOST_CHANNELS_DID_OPEN = "lithe/host/channels/didOpen";
+    public static final String HOST_CHANNELS_DID_RECEIVE = "lithe/host/channels/didReceive";
+    public static final String HOST_CHANNELS_DID_CLOSE = "lithe/host/channels/didClose";
+    public static final String HOST_CHANNELS_DID_CHANGE_PEERS = "lithe/host/channels/didChangePeers";
+
     /** Native agent sessions and agent usage totals (plan API-45), which Core answers. */
     public static final String HOST_AGENTS_WRITE = "lithe/host/agents/write";
     public static final String HOST_AGENTS_REPORT = "lithe/host/agents/report";

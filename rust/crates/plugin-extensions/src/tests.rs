@@ -111,6 +111,10 @@ fn a_section_that_breaks_a_rule_names_the_field() {
             extension(json!({ "provider": { "id": "dev.lithe.fixture.charts", "name": "  " } })),
             "pluginExtensions.extensions[0].provider.name",
         ),
+        (
+            extension(json!({ "data": { "text": "x".repeat(MAX_DATA_BYTES) } })),
+            "pluginExtensions.extensions[0].data",
+        ),
     ] {
         let rejection = validate(&mut section(value)).expect_err(field);
         assert_eq!(rejection.code, "plugin.manifest.invalid");

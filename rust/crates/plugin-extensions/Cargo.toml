@@ -3,11 +3,9 @@ name = "lithe-plugin-extensions"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "pluginExtensions of a plugin manifest: extension points a plugin offers, its extensions of other plugins' points, and which plugins lack the plugin they depend on"
+description = "pluginExtensions of a plugin manifest: extension points a plugin offers, its extensions of other plugins' points, which plugins lack the plugin they depend on, and which plugins a point connects"
 
 [dependencies]
 lithe-plugin-model = { path = "../plugin-model" }
 serde = { version = "1.0", features = ["derive"] }
-
-[dev-dependencies]
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["preserve_order"] }

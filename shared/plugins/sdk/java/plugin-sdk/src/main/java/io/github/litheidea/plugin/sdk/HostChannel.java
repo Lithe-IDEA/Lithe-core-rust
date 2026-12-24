@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 
 /**
  * The session's host-request state. The backend owns the wire; this class
@@ -61,6 +62,14 @@ final class HostChannel {
     private static final class Entry {
         final String method;
         final Object params;
+        /**
+         * Whether it counts towards the 16. A channel request does not: Core
+         * answers it itself, and it can stay unanswered for as long as another
+         * plugin is slow.
+         */
+        final boolean slot;
+        /** Gets a result that arrives after the caller was cancelled, if not null. */
+        final Consumer<Object> abandoned;
         final CompletableFuture<Object> future = new CompletableFuture<>();
         final List<Cancellation.Registration> registrations = new ArrayList<>();
         State state = State.QUEUED;
@@ -69,9 +78,11 @@ final class HostChannel {
         boolean cancelAfterWrite;
         String id;
 
-        Entry(String method, Object params) {
+        Entry(String method, Object params, boolean slot, Consumer<Object> abandoned) {
             this.method = method;
             this.params = params;
+            this.slot = slot;
+            this.abandoned = abandoned;
         }
     }
 
@@ -116,9 +127,27 @@ final class HostChannel {
     private int subscribing;
     private CompletableFuture<Map<String, Object>> capabilities;
     private boolean closed;
+    /** Channels to other plugins. */
+    final PluginChannel.Registry channels;
 
     HostChannel(Transport transport) {
         this.transport = transport;
+        this.channels = new PluginChannel.Registry(new PluginChannel.Transport() {
+            @Override
+            public CompletableFuture<Object> request(String method, Object params) {
+                return requestUnslotted(method, params, Collections.<Cancellation>emptyList(), null);
+            }
+
+            @Override
+            public void post(String method, Object params) {
+                transport.send(method, params);
+            }
+
+            @Override
+            public void execute(Runnable task) {
+                transport.execute(task);
+            }
+        });
     }
 
     boolean negotiated() {
@@ -132,6 +161,17 @@ final class HostChannel {
      * because a cancelled mutation may already have taken effect.
      */
     CompletableFuture<Object> request(String method, Object params, List<Cancellation> scope) {
+        return request(method, params, scope, true, null);
+    }
+
+    /** A request that takes no slot; {@code abandoned} gets a result its cancelled caller does not. */
+    CompletableFuture<Object> requestUnslotted(String method, Object params, List<Cancellation> scope,
+            Consumer<Object> abandoned) {
+        return request(method, params, scope, false, abandoned);
+    }
+
+    private CompletableFuture<Object> request(String method, Object params, List<Cancellation> scope, boolean slot,
+            Consumer<Object> abandoned) {
         if (method == null || !method.startsWith(Protocol.HOST_PREFIX)) {
             return failed(new PluginSdkError("sdk.host.method",
                     method + " is not a host method; host requests are lithe/host/*."));
@@ -151,12 +191,14 @@ final class HostChannel {
                 return failed(error);
             }
         }
-        Entry entry = new Entry(method, params);
+        Entry entry = new Entry(method, params, slot, abandoned);
         synchronized (lock) {
             if (closed || !transport.ready()) {
                 return failed(notReady());
             }
-            queue.add(entry);
+            if (slot) {
+                queue.add(entry);
+            }
         }
         for (Cancellation cancellation : scope) {
             Cancellation.Registration registration = cancellation.onCancel(() -> cancel(entry, cancellation));
@@ -171,7 +213,18 @@ final class HostChannel {
                 registration.remove();
             }
         }
-        drain();
+        if (slot) {
+            drain();
+        } else {
+            boolean cancelled;
+            synchronized (lock) {
+                cancelled = entry.settled;
+                entry.state = State.SENDING;
+            }
+            if (!cancelled) {
+                start(entry);
+            }
+        }
         return entry.future;
     }
 
@@ -332,6 +385,7 @@ final class HostChannel {
             early.clear();
             capabilities = null;
         }
+        channels.close();
         for (Entry entry : queued) {
             settle(entry, null, new PluginSdkError("sdk.session.closed", "The session ended."));
         }
@@ -359,9 +413,7 @@ final class HostChannel {
             sent = transport.send(entry.method, entry.params);
         } catch (RuntimeException error) {
             // Params JSON cannot encode never reached the wire.
-            synchronized (lock) {
-                inFlight--;
-            }
+            free(entry);
             settle(entry, null, error);
             drain();
             return;
@@ -376,14 +428,23 @@ final class HostChannel {
             transport.notify(Protocol.CANCEL_REQUEST, Collections.singletonMap("id", sent.id));
         }
         sent.response.whenComplete((result, error) -> {
-            synchronized (lock) {
-                // The slot frees when Core answers, also after a cancellation:
-                // Core answers a cancelled request at once.
-                inFlight--;
+            // The slot frees when Core answers, also after a cancellation:
+            // Core answers a cancelled request at once.
+            free(entry);
+            boolean settled = settle(entry, result, error == null ? null : Backend.unwrap(error));
+            if (!settled && error == null && entry.abandoned != null) {
+                entry.abandoned.accept(result);
             }
-            settle(entry, result, error == null ? null : Backend.unwrap(error));
             drain();
         });
+    }
+
+    private void free(Entry entry) {
+        synchronized (lock) {
+            if (entry.slot) {
+                inFlight--;
+            }
+        }
     }
 
     private void cancel(Entry entry, Cancellation cancellation) {
@@ -406,12 +467,12 @@ final class HostChannel {
         settle(entry, null, new CancelledException(cancellation.reason()));
     }
 
-    /** Completes the caller's future once, on a handler thread. */
-    private void settle(Entry entry, Object result, Throwable error) {
+    /** Completes the caller's future once, on a handler thread; false when it was settled before. */
+    private boolean settle(Entry entry, Object result, Throwable error) {
         List<Cancellation.Registration> registrations;
         synchronized (lock) {
             if (entry.settled) {
-                return;
+                return false;
             }
             entry.settled = true;
             registrations = new ArrayList<>(entry.registrations);
@@ -432,6 +493,7 @@ final class HostChannel {
         } catch (RejectedExecutionException ended) {
             complete.run();
         }
+        return true;
     }
 
     /** Queues one event; called with the lock held. */

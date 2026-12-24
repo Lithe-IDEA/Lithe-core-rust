@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -154,6 +155,18 @@ public final class Backend {
         AgentSession start(AgentSessionStart start, AgentSessionHandle session) throws Exception;
     }
 
+    /** Serves a channel another plugin opened, on a thread of its own. */
+    @FunctionalInterface
+    public interface ChannelHandler {
+        void handle(PluginChannel channel) throws Exception;
+    }
+
+    /** Learns that the plugins at the other side of an extension point changed. */
+    @FunctionalInterface
+    public interface ChannelPeersHandler {
+        void handle(String point) throws Exception;
+    }
+
     /** Runs before the {@code initialize} answer. */
     @FunctionalInterface
     public interface InitializeHook {
@@ -216,6 +229,11 @@ public final class Backend {
         BUILD_FORMATS = Collections.unmodifiableMap(formats);
     }
 
+    /** Notifications of channels to other plugins, which the SDK routes. */
+    private static final Set<String> CHANNEL_NOTIFICATIONS = Collections.unmodifiableSet(new TreeSet<>(Arrays.asList(
+            Protocol.HOST_CHANNELS_DID_OPEN, Protocol.HOST_CHANNELS_DID_RECEIVE,
+            Protocol.HOST_CHANNELS_DID_CLOSE, Protocol.HOST_CHANNELS_DID_CHANGE_PEERS)));
+
     private volatile boolean logging;
     /** The negotiated build protocol version, the newest the host offered; -1 before. */
     private volatile int buildVersion = -1;
@@ -236,6 +254,8 @@ public final class Backend {
     private final Map<String, CommandHandler> commandHandlers = new HashMap<>();
     private final Map<String, NotificationHandler> hostNotificationHandlers = new HashMap<>();
     private final AgentSessions agentSessions = new AgentSessions(this);
+    private volatile ChannelHandler channelHandler;
+    private volatile ChannelPeersHandler peersHandler;
     private NotificationHandler contextsHandler;
     private final List<ReadyHook> readyHooks = new ArrayList<>();
     private final List<InitializeHook> initializeHooks = new ArrayList<>();
@@ -470,8 +490,8 @@ public final class Backend {
 
     /**
      * Handles a {@code lithe/host/*} notification a later host adds. Commands,
-     * context changes, subscription events, and agent sessions have their own
-     * APIs.
+     * context changes, subscription events, agent sessions, and channels have
+     * their own APIs.
      */
     public Backend onHostNotification(String method, NotificationHandler handler) {
         if (method == null || !method.startsWith(Protocol.HOST_PREFIX)) {
@@ -484,6 +504,10 @@ public final class Backend {
         }
         if (AgentSessions.NOTIFICATIONS.contains(method)) {
             throw new PluginSdkError("sdk.method.reserved", method + " is routed by the SDK; use onAgentSessions.");
+        }
+        if (CHANNEL_NOTIFICATIONS.contains(method)) {
+            throw new PluginSdkError("sdk.method.reserved",
+                    method + " is routed by the SDK; use onChannel or onChannelPeersChanged.");
         }
         if (handler == null) {
             throw new IllegalArgumentException("A handler must not be null.");
@@ -511,6 +535,31 @@ public final class Backend {
             throw new IllegalArgumentException("A starter must not be null.");
         }
         agentSessions.starter(starter);
+        return this;
+    }
+
+    /**
+     * Serves the channels other plugins open to this one (plan API-35). Each
+     * runs {@code handler} on a thread of its own, and closes when the handler
+     * returns. Without a handler the SDK closes every channel at once.
+     */
+    public Backend onChannel(ChannelHandler handler) {
+        if (handler == null) {
+            throw new IllegalArgumentException("A handler must not be null.");
+        }
+        channelHandler = handler;
+        return this;
+    }
+
+    /**
+     * Runs {@code handler} when the plugins at the other side of one of this
+     * plugin's extension points changed; {@link Host.Channels#peers} lists them.
+     */
+    public Backend onChannelPeersChanged(ChannelPeersHandler handler) {
+        if (handler == null) {
+            throw new IllegalArgumentException("A handler must not be null.");
+        }
+        peersHandler = handler;
         return this;
     }
 
@@ -855,12 +904,51 @@ public final class Backend {
             agentSessions.route(method, params, executor);
             return;
         }
+        if (CHANNEL_NOTIFICATIONS.contains(method)) {
+            channelNotification(method, params);
+            return;
+        }
         NotificationHandler handler;
         synchronized (lock) {
             handler = method.equals(Protocol.HOST_DID_CHANGE_CONTEXTS) ? contextsHandler : hostNotificationHandlers.get(method);
         }
         if (handler != null) {
             notifyHandler(method, () -> handler.handle(params));
+        }
+    }
+
+    /** Takes a channel's notifications on the reader thread, which keeps the order of its text. */
+    private void channelNotification(String method, Map<String, Object> params) {
+        String channelId = Json.string(params, "channelID");
+        switch (method) {
+            case Protocol.HOST_CHANNELS_DID_RECEIVE:
+                channel.channels.receive(channelId, Json.string(params, "text"));
+                return;
+            case Protocol.HOST_CHANNELS_DID_CLOSE:
+                channel.channels.end(channelId, Json.string(params, "code"), Json.string(params, "message"));
+                return;
+            case Protocol.HOST_CHANNELS_DID_CHANGE_PEERS:
+                ChannelPeersHandler changed = peersHandler;
+                if (changed != null) {
+                    notifyHandler(method, () -> changed.handle(Json.string(params, "point")));
+                }
+                return;
+            default:
+                PluginChannel opened = channel.channels.claim(channelId, Json.string(params, "pluginID"),
+                        Json.string(params, "point"), Host.contractVersion(params));
+                ChannelHandler handler = channelHandler;
+                if (handler == null) {
+                    diagnostics().failed("notification", "channel_unhandled");
+                    opened.close();
+                    return;
+                }
+                notifyHandler(method, () -> {
+                    try {
+                        handler.handle(opened);
+                    } finally {
+                        opened.close();
+                    }
+                });
         }
     }
 

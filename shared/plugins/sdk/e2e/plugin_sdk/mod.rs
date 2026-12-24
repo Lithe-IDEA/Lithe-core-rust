@@ -20,6 +20,7 @@
 #![allow(dead_code)]
 
 pub mod backend;
+pub mod channels;
 pub mod colors;
 pub mod keymap;
 pub mod locale;

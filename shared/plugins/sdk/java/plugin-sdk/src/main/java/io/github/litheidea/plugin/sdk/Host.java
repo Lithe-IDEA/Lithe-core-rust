@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * Host services ({@code lithe/host/*}): credentials; workspace contexts,
@@ -22,7 +23,7 @@ import java.util.function.BooleanSupplier;
  * {@link CallContext#host()} belongs to its call: requests still unanswered
  * when the call is cancelled or ends fail with {@link CancelledException} and
  * are cancelled on the wire. At most 16 requests are on the wire at once; the
- * rest wait their turn.
+ * rest wait their turn. Channel requests do not count.
  *
  * <p>Contract: {@code contract/v1/README.md}, "Host services".
  */
@@ -1340,6 +1341,99 @@ public final class Host {
         /** Write system clipboard text. Permission clipboard.write. */
         public CompletableFuture<Map<String,Object>> writeText(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_CLIPBOARD_WRITE_TEXT,context,params);}
     }
+    /** A plugin at the other side of an extension point. */
+    public static final class ChannelPeer {
+        private final String pluginId;
+        private final long version;
+        private final Map<String, Object> data;
+
+        ChannelPeer(String pluginId, long version, Map<String, Object> data) {
+            this.pluginId = pluginId;
+            this.version = version;
+            this.data = data;
+        }
+
+        public String pluginId() {
+            return pluginId;
+        }
+
+        /** Version of the point's contract the two plugins share. */
+        public long version() {
+            return version;
+        }
+
+        /**
+         * The {@code data} the peer declares for its extension of the point,
+         * or null. A plugin that offers the point has none.
+         */
+        public Map<String, Object> data() {
+            return data;
+        }
+    }
+
+    /**
+     * Channels to the plugins that an extension point connects this one with
+     * (plan API-35). Needs {@code pluginExtensions} in the manifest.
+     */
+    public Channels channels() {
+        return new Channels();
+    }
+
+    public final class Channels {
+        private Channels() {}
+
+        /**
+         * The enabled plugins at the other side of {@code point}, sorted by
+         * plugin ID: its extensions for the plugin that offers it, and the
+         * plugins that offer it for an extension. Their backends need not run.
+         */
+        public CompletableFuture<List<ChannelPeer>> peers(String point) {
+            return channel.request(Protocol.HOST_CHANNELS_PEERS, params("point", point), scope).thenApply(result -> {
+                Object listed = result instanceof Map ? ((Map<?, ?>) result).get("peers") : null;
+                if (!(listed instanceof List)) {
+                    throw new PluginSdkError("sdk.host.invalidResult",
+                            Protocol.HOST_CHANNELS_PEERS + " answered without its peers.");
+                }
+                List<ChannelPeer> peers = new ArrayList<>();
+                for (Object value : (List<?>) listed) {
+                    Map<String, Object> peer = Json.object(value);
+                    Object data = peer.get("data");
+                    peers.add(new ChannelPeer(Json.string(peer, "pluginID"), contractVersion(peer),
+                            data instanceof Map ? Collections.unmodifiableMap(Json.object(data)) : null));
+                }
+                return Collections.unmodifiableList(peers);
+            });
+        }
+
+        /**
+         * Opens a channel to the backend of {@code pluginId}, which Lithe
+         * starts if it does not run. Fails with a {@code plugin.channel.*}
+         * code when the point does not connect the two plugins or the backend
+         * does not start. The caller closes the channel, which outlives the
+         * call it was opened in.
+         */
+        public CompletableFuture<PluginChannel> open(String pluginId, String point) {
+            Function<Object, PluginChannel> claim = result -> {
+                Map<String, Object> opened = result instanceof Map ? Json.object(result) : Collections.<String, Object>emptyMap();
+                String channelId = Json.string(opened, "channelID");
+                if (channelId == null) {
+                    throw new PluginSdkError("sdk.host.invalidResult",
+                            Protocol.HOST_CHANNELS_OPEN + " answered without a channelID.");
+                }
+                return channel.channels.claim(channelId, pluginId, point, contractVersion(opened));
+            };
+            Map<String, Object> message = params("pluginID", pluginId);
+            message.put("point", point);
+            return channel.requestUnslotted(Protocol.HOST_CHANNELS_OPEN, message, scope,
+                    late -> claim.apply(late).close()).thenApply(claim);
+        }
+    }
+
+    static long contractVersion(Map<String, Object> value) {
+        Object version = value.get("version");
+        return version instanceof Number ? ((Number) version).longValue() : 0;
+    }
+
     /**
      * Native agent sessions and agent usage totals (plan API-45). Core answers
      * them; {@code write} and {@code report} need {@code agents.native},

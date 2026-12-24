@@ -64,7 +64,8 @@ pub struct DeclarationContext<'a> {
     /// Whether the manifest declares a build system whose `onBuildSystem:<id>`
     /// event activates the backend on demand when detected in a workspace.
     pub activates_on_build_system: bool,
-    /// A provider capability may start this backend for a host-owned query.
+    /// A provider capability may start this backend for a host-owned query, or
+    /// another plugin for a call or a channel.
     pub provider_query_trigger: bool,
     /// The tool-definition IDs from `requiresTools`.
     pub runtime_tools: lithe_plugin_model::process::RuntimeTools<'a>,

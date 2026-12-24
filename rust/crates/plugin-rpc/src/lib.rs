@@ -9,7 +9,8 @@
 //! workspace contexts with a workspace context on invocations, typed host
 //! failure codes and details, host notifications), and the cross-plugin
 //! function relay (`lithe/host/functions/*`) with the Core-written `caller`
-//! of an invocation. Functions never replace a domain
+//! of an invocation, and the channels between two plugins
+//! (`lithe/host/channels/*`). Functions never replace a domain
 //! operation: a build model, dependency tree, or task still travels over its
 //! typed `lithe/build/*` method and Core's plan and decode commands. This
 //! crate holds the deterministic rules (identifiers, registration, invocation
@@ -33,12 +34,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+mod channels;
 mod failures;
 mod functions;
 mod host_notifications;
 mod host_params;
 mod host_requests;
 
+pub use channels::*;
 pub use failures::*;
 pub use functions::*;
 pub use host_notifications::*;
@@ -126,6 +129,7 @@ pub(crate) const GRANTABLE_HOST_SERVICES: &[&str] = &[
     HOST_SERVICE_CREDENTIALS,
     HOST_SERVICE_WORKSPACE,
     HOST_SERVICE_FUNCTIONS,
+    HOST_SERVICE_CHANNELS,
 ];
 
 /// Whether a launch grant names a service granted as a whole or an implemented
@@ -460,6 +464,23 @@ pub mod codes {
     /// The provider's backend could not serve the call: it did not start in
     /// time, exited, or withdrew the function while the call ran.
     pub const PROVIDER_UNAVAILABLE: &str = "plugin.function.providerUnavailable";
+
+    // Channels between two plugins (`lithe/host/channels/*`). `didClose`
+    // carries the same codes as the reason a channel ended.
+
+    /// The calling plugin, or the plugin it names, neither offers nor extends
+    /// the extension point, or both are on the same side of it.
+    pub const CHANNEL_NOT_DECLARED: &str = "plugin.channel.notDeclared";
+    /// The other plugin is not installed or not enabled, or stopped being so
+    /// while the channel was open.
+    pub const CHANNEL_PEER_DISABLED: &str = "plugin.channel.peerDisabled";
+    /// One plugin extends the point in a version the other does not offer.
+    pub const CHANNEL_VERSION_MISMATCH: &str = "plugin.channel.versionMismatch";
+    /// The other plugin's backend did not start in time, or its process ended.
+    pub const CHANNEL_PEER_UNAVAILABLE: &str = "plugin.channel.peerUnavailable";
+    /// The channel is not open: one of its ends closed it, or this backend
+    /// never had it.
+    pub const CHANNEL_CLOSED: &str = "plugin.channel.closed";
 }
 
 #[cfg(test)]
@@ -730,7 +751,10 @@ mod tests {
 
     #[test]
     fn relay_errors_follow_the_fixture() {
-        for case in cases("relayErrors") {
+        for case in cases("relayErrors")
+            .into_iter()
+            .chain(cases("channelErrors"))
+        {
             let code = case["code"].as_str().unwrap();
             assert_eq!(host_rpc_code(code), case["rpcCode"], "{}", name(&case));
         }
@@ -752,6 +776,11 @@ mod tests {
             codes::TOO_MANY_CALLS,
             codes::PAYLOAD_TOO_LARGE,
             codes::PROVIDER_UNAVAILABLE,
+            codes::CHANNEL_NOT_DECLARED,
+            codes::CHANNEL_PEER_DISABLED,
+            codes::CHANNEL_VERSION_MISMATCH,
+            codes::CHANNEL_PEER_UNAVAILABLE,
+            codes::CHANNEL_CLOSED,
         ];
         let numbers: BTreeSet<i64> = relay_codes.iter().map(|code| host_rpc_code(code)).collect();
         assert_eq!(numbers.len(), relay_codes.len());

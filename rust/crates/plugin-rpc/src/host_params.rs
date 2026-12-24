@@ -67,6 +67,10 @@ pub(crate) fn check_host_params(
             "timeoutMilliseconds",
             "parentOperationID",
         ],
+        HostParams::ChannelPeers => &["point"],
+        HostParams::ChannelOpen => &["pluginID", "point"],
+        HostParams::Channel { with_text: false } => &["channelID"],
+        HostParams::Channel { with_text: true } => &["channelID", "text"],
         HostParams::KeymapSnapshot { chunk: false } => &["snapshotID", "providerID"],
         HostParams::RecentProjectsEdit => &["operations", "dryRun"],
         HostParams::RecentProjectsSetCapacity => &["capacity", "dryRun"],
@@ -304,6 +308,31 @@ pub(crate) fn check_host_params(
             }
         }
         HostParams::FunctionInvoke => check_function_invoke_params(params)?,
+        HostParams::ChannelPeers => {
+            if !names_extension_point(params) {
+                return Err(invalid(EXTENSION_POINT_MESSAGE));
+            }
+        }
+        HostParams::ChannelOpen => {
+            if !names_plugin(params) {
+                return Err(invalid(PLUGIN_ID_MESSAGE));
+            }
+            if !names_extension_point(params) {
+                return Err(invalid(EXTENSION_POINT_MESSAGE));
+            }
+        }
+        HostParams::Channel { with_text } => {
+            let names_channel = params
+                .get("channelID")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.len() <= MAX_CHANNEL_ID_BYTES && is_credential_key(id));
+            if !names_channel {
+                return Err(invalid("A channel is named by the ID it was opened with."));
+            }
+            if with_text {
+                check_channel_text(params.get("text"))?;
+            }
+        }
         HostParams::KeymapSnapshot { chunk } => {
             let opaque_id = |key: &str| {
                 params.get(key).and_then(Value::as_str).is_some_and(|id| {
@@ -660,6 +689,41 @@ const FUNCTION_ID_MESSAGE: &str =
 /// The shape of a `lithe/host/functions/invoke` request. Whether the caller
 /// declared the call and the provider exports it is the relay's check, which
 /// needs the plugin snapshot.
+const PLUGIN_ID_MESSAGE: &str = "A plugin ID is lowercase letters, digits, '.' and '-'.";
+
+const EXTENSION_POINT_MESSAGE: &str =
+    "An extension point ID is dot-separated lowerCamelCase segments.";
+
+fn names_plugin(params: &serde_json::Map<String, Value>) -> bool {
+    let id = params.get("pluginID").and_then(Value::as_str);
+    id.is_some_and(is_plugin_id)
+}
+
+/// Whether `point` is an extension point ID, which is formed like a function
+/// ID.
+fn names_extension_point(params: &serde_json::Map<String, Value>) -> bool {
+    let id = params.get("point").and_then(Value::as_str);
+    id.is_some_and(is_function_id)
+}
+
+fn check_channel_text(text: Option<&Value>) -> Result<(), HostRequestRefusal> {
+    match text.and_then(Value::as_str) {
+        None => Err(HostRequestRefusal {
+            rpc_code: -32602,
+            code: codes::HOST_INVALID_PARAMS,
+            message: "A channel message is text.",
+            details: None,
+        }),
+        Some(text) if text.len() > MAX_CHANNEL_MESSAGE_BYTES => Err(HostRequestRefusal {
+            rpc_code: host_rpc_code(codes::HOST_LIMIT_EXCEEDED),
+            code: codes::HOST_LIMIT_EXCEEDED,
+            message: "A channel message is at most 16 MiB of text.",
+            details: None,
+        }),
+        Some(_) => Ok(()),
+    }
+}
+
 fn check_function_invoke_params(
     params: &serde_json::Map<String, Value>,
 ) -> Result<(), HostRequestRefusal> {
@@ -669,14 +733,8 @@ fn check_function_invoke_params(
         message,
         details: None,
     };
-    if !params
-        .get("pluginID")
-        .and_then(Value::as_str)
-        .is_some_and(is_plugin_id)
-    {
-        return Err(invalid(
-            "A plugin ID is lowercase letters, digits, '.' and '-'.",
-        ));
+    if !names_plugin(params) {
+        return Err(invalid(PLUGIN_ID_MESSAGE));
     }
     if !params
         .get("functionID")

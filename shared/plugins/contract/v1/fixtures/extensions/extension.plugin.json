@@ -8,6 +8,6 @@
   "vendor": {"id": "org.example", "displayName": "Fixture publisher", "signatureRequirement": "publisherPackage"},
   "permissions": ["ui.contribute"],
   "activationEvents": ["onView:dev.lithe.fixture.chartthemes.window"],
-  "pluginExtensions": {"extensions": [{"point": "charts.themes", "version": 2, "provider": {"id": "dev.lithe.fixture.charts", "name": "Charts"}}]},
+  "pluginExtensions": {"extensions": [{"point": "charts.themes", "version": 2, "provider": {"id": "dev.lithe.fixture.charts", "name": "Charts"}, "data": {"title": "Nord", "colors": 8}}]},
   "ui": {"toolWindows": [{"id": "dev.lithe.fixture.chartthemes.window", "title": "Chart Themes", "placement": "right", "text": "Example"}]}
 }

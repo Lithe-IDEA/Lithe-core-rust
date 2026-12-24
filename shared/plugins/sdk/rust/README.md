@@ -431,6 +431,7 @@ fallback and no plugin-owned file writer.
 | `backend.on_command(id, handler)` | Runs `Fn(&str, Option<WorkspaceContext>)` when the user runs one of the plugin's commands. |
 | `backend.on_contexts_changed(handler)`, `backend.on_host_notification(method, handler)` | Handle `lithe/host/workspace/didChangeContexts` and any other `lithe/host/*` notification a later host adds. |
 | `backend.on_agent_sessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |
+| `backend.on_channel(handler)`, `backend.on_channel_peers_changed(handler)` | Serve the channels other plugins open, and learn that the plugins at the other side of an extension point changed; see [Channels to other plugins](#channels-to-other-plugins). |
 | `handle.host()`, `context.host()` | The [host services](#host-services). `handle.host()` is bound to no call. |
 | `handle.credentials()`, `context.credentials()` | Shorthand for `host().credentials()`. |
 | `backend.build_model(handler)` and the other `build_*` methods | Declare the typed build requests; see [Build providers](#build-providers). |
@@ -716,6 +717,49 @@ backend
 | `plugin.function.failed` | The provider's function returned an error. The `pluginErrorCode` entry of `details()` is the provider's own `PluginError` code, and `message()` is its message. |
 | `plugin.host.contextExpired`, `plugin.host.timeout`, `plugin.host.cancelled` | The context was closed or replaced, the deadline passed, or the call (or its parent) was cancelled. A remote workspace's context is relayed like a local one. |
 | `sdk.host.invalidResult` | The host answered with something other than an object. |
+
+### Channels to other plugins
+
+An extension point connects two plugins: one offers it in
+`pluginExtensions.points` and the other extends it in
+`pluginExtensions.extensions`. Their backends can then open channels to each
+other, which carry text both ways and in order; the point's contract says what
+the text means. No permission is involved. The rules are in the contract,
+[Plugin channels](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#plugin-channels).
+
+```rust
+// The plugin that offers `charts.themes` asks each of its extensions.
+backend.function("themes.load", |_params, context| {
+    let channels = context.host().channels();
+    let mut themes = Vec::new();
+    for peer in channels.peers("charts.themes")? {
+        let channel = channels.open(peer.plugin_id(), "charts.themes")?;
+        channel.send("list")?;
+        themes.extend(channel.recv());
+    }
+    Ok(json!(themes))
+})?;
+
+// An extension answers.
+backend.on_channel(|channel| {
+    while let Some(_request) = channel.recv() {
+        channel.send("[\"Nord\"]")?;
+    }
+    Ok(())
+});
+```
+
+- `channels().peers(point)` lists the plugins at the other side with the `data` an extension
+  declares, without starting them. `on_channel_peers_changed` runs when that list changed.
+- `channels().open(plugin_id, point)` starts the other backend when it does not run, and fails with a
+  `plugin.channel.*` code when it cannot.
+- `on_channel` serves the channels others open. Each
+  runs on a thread of its own. A channel closes when its last clone is dropped,
+  so a handler that returns has closed it unless it kept a clone.
+- `send` returns once the other backend's input took the text, so a sender never
+  outruns its receiver.
+- `recv` returns `None` once the channel ended and everything sent before that was
+  read; `closed()` then says why.
 
 ## Results and errors
 

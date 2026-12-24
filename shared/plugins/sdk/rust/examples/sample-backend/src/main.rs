@@ -67,6 +67,34 @@ fn main() {
             .expect("valid locale fixture function");
     }
 
+    if std::env::var_os("LITHE_SDK_TEST_CHANNELS").is_some() {
+        backend.on_channel(|channel| {
+            while let Some(text) = channel.recv() {
+                channel.send(&format!("{}: {text}", channel.plugin_id()))?;
+            }
+            Ok(())
+        });
+        backend
+            .function("fixture.channel", |params, context| {
+                let channels = context.host().channels();
+                let text = |key: &str| params[key].as_str().unwrap_or_default();
+                let peers = channels.peers(text("point"))?;
+                let peer = peers
+                    .first()
+                    .ok_or_else(|| FunctionError::internal("The point has no peers"))?;
+                let channel = channels.open(peer.plugin_id(), text("point"))?;
+                channel.send(text("text"))?;
+                let reply = channel.recv();
+                channel.close();
+                while channel.recv().is_some() {}
+                Ok(json!({
+                    "peer": peer.plugin_id(), "data": peer.data(), "reply": reply,
+                    "ended": channel.closed().map(|reason| reason.code().to_string()),
+                }))
+            })
+            .expect("valid channel fixture function");
+    }
+
     // Exercised only when the Core end-to-end harness offers this provider.
     backend.keymap_import_provider("fixture", |snapshot, context| {
         let files = snapshot.list_inputs(context.host())?;

@@ -1562,6 +1562,35 @@ fn plugin_functions_are_normalized_and_granted_only_to_callers() {
     );
 }
 
+/// A backend of a plugin with extension points may open channels, whichever
+/// side of a point the plugin is on, and needs no permission for it.
+#[test]
+fn a_backend_with_extension_points_is_granted_channels() {
+    let functions = fixture("plugin-functions-caller.plugin.json");
+    for name in ["extension-point.plugin.json", "extension.plugin.json"] {
+        let mut manifest = fixture(name);
+        manifest["backend"] = functions["backend"].clone();
+        manifest["requires"]["backend"] = json!(0);
+        let permissions = manifest["permissions"].as_array_mut().unwrap();
+        permissions.push(json!("backend.launch"));
+        let planned = language_server_launch_plan_command(json!({
+            "manifest": manifest,
+            "backend": true,
+            "request": {
+                "pluginDirectory": "/plugins/charts",
+                "stateDirectory": "/state/charts",
+                "architecture": "arm64"
+            },
+        }))
+        .expect("payload is well formed");
+        assert_eq!(planned["status"], "ok", "{planned}");
+        assert_eq!(
+            planned["plan"]["backend"],
+            json!({ "hostServices": ["channels"], "version": 0 })
+        );
+    }
+}
+
 /// A host that does not know `pluginFunctions` never runs a plugin that uses
 /// it, so a plugin cannot export a function nobody will route.
 #[test]

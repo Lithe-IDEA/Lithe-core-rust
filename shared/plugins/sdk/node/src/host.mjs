@@ -7,6 +7,7 @@
 //
 // Contract: contract/v1/README.md, "Plugin functions" and "Host services".
 
+import { ChannelRegistry } from './channels.mjs';
 import { HostError, PluginSdkError } from './errors.mjs';
 import {
   HOST_METHODS,
@@ -36,9 +37,17 @@ export class HostChannel {
   #early = [];
   #capabilities = null;
   #closed = false;
+  /** Channels to other plugins. */
+  channels;
 
   constructor(transport) {
     this.#transport = transport;
+    this.channels = new ChannelRegistry({
+      request: (method, params) => this.request(method, params, { slot: false }),
+      post: (method, params) => {
+        transport.send(method, params).response.catch(() => {});
+      },
+    });
   }
 
   /** Whether the host negotiated plugin functions, and with them host services, in this session. */
@@ -46,7 +55,13 @@ export class HostChannel {
     return this.#transport.negotiated();
   }
 
-  request(method, params, { signal } = {}) {
+  /**
+   * Sends a host request. One without a `slot` does not count towards the 16:
+   * Core answers it itself, and it can stay unanswered for as long as another
+   * plugin is slow. `onAbandoned` gets a result that arrives after `signal`
+   * gave the request up.
+   */
+  request(method, params, { signal, slot = true, onAbandoned } = {}) {
     if (typeof method !== 'string' || !method.startsWith('lithe/host/')) {
       return Promise.reject(new PluginSdkError('sdk.host.method', `${method} is not a host method; host requests are lithe/host/*.`));
     }
@@ -73,13 +88,16 @@ export class HostChannel {
       const entry = {
         start: () => {
           state = 'sent';
-          this.#inFlight += 1;
+          if (slot) this.#inFlight += 1;
           const sent = this.#transport.send(method, params);
           id = sent.id;
           sent.response
             .then(
               (result) => {
-                if (state === 'done') return;
+                if (state === 'done') {
+                  onAbandoned?.(result);
+                  return;
+                }
                 done();
                 resolve(result);
               },
@@ -92,6 +110,7 @@ export class HostChannel {
             .finally(() => {
               // The slot frees when Core answers, also after a cancellation:
               // Core answers a cancelled request at once.
+              if (!slot) return;
               this.#inFlight -= 1;
               this.#drain();
             });
@@ -115,6 +134,10 @@ export class HostChannel {
         reject(signal.reason);
       };
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (!slot) {
+        entry.start();
+        return;
+      }
       this.#queue.push(entry);
       this.#drain();
     });
@@ -202,6 +225,7 @@ export class HostChannel {
     }
     for (const subscription of this.#subscriptions.values()) subscription.live = false;
     this.#subscriptions.clear();
+    this.channels.close();
     this.#early = [];
     this.#capabilities = null;
   }
@@ -392,6 +416,37 @@ export function createHost(channel, callSignal, parentOperationId) {
       },
       invoke: async (context, call, options) =>
         request(HOST_METHODS.functionsInvoke, relayInvokeParams(context, call, parentOperationId), options),
+    }),
+    /**
+     * Channels to the plugins that an extension point connects this one with
+     * (plan API-35). Needs `pluginExtensions` in the manifest.
+     */
+    channels: Object.freeze({
+      /**
+       * `[{ pluginID, version, data? }]`: the enabled plugins at the other side
+       * of `point`, sorted by plugin ID. Their backends need not run.
+       */
+      peers: async (point, options) => {
+        const result = await request(HOST_METHODS.channelsPeers, { point }, options);
+        if (!Array.isArray(result?.peers)) {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.channelsPeers} answered without its peers.`);
+        }
+        return result.peers;
+      },
+      /**
+       * Opens a channel to the backend of `pluginID`, which Lithe starts if it
+       * does not run. The caller closes the channel, which outlives the call it
+       * was opened in.
+       */
+      open: async (pluginID, point, options) => {
+        const claim = (result) => channel.channels.claim({ ...result, pluginID, point });
+        const onAbandoned = (result) => claim(result).close();
+        const result = await request(HOST_METHODS.channelsOpen, { pluginID, point }, { ...options, slot: false, onAbandoned });
+        if (typeof result?.channelID !== 'string') {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.channelsOpen} answered without a channelID.`);
+        }
+        return claim(result);
+      },
     }),
     documents: Object.freeze({
       list: scoped(HOST_METHODS.documentsList),

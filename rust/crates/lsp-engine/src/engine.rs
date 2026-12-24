@@ -217,7 +217,8 @@ impl LspEngine {
                             request.function_relay_enabled
                                 || !matches!(
                                     service.as_str(),
-                                    lithe_plugin_rpc::HOST_SERVICE_FUNCTIONS
+                                    lithe_plugin_rpc::HOST_SERVICE_CHANNELS
+                                        | lithe_plugin_rpc::HOST_SERVICE_FUNCTIONS
                                         | lithe_plugin_rpc::FUNCTIONS_PROVIDERS
                                         | lithe_plugin_rpc::FUNCTIONS_INVOKE
                                 )

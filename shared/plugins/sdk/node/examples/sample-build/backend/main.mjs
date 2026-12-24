@@ -49,6 +49,21 @@ if (process.env.LITHE_SDK_TEST_LOCALE) {
   backend.function('fixture.locale', () => ({ locale: backend.locale }));
 }
 
+if (process.env.LITHE_SDK_TEST_CHANNELS) {
+  backend.onChannel(async (channel) => {
+    for await (const text of channel) await channel.send(`${channel.pluginID}: ${text}`);
+  });
+  backend.function('fixture.channel', async ({ point, text }, { host }) => {
+    const [peer] = await host.channels.peers(point);
+    const channel = await host.channels.open(peer.pluginID, point);
+    await channel.send(text);
+    const reply = await channel.receive();
+    channel.close();
+    while ((await channel.receive()) !== null);
+    return { peer: peer.pluginID, data: peer.data ?? null, reply, ended: channel.closed.code };
+  });
+}
+
 backend.onInitialize(async ({ params }) => {
   // Hosts may send a directory URI with a trailing slash (macOS does);
   // `resolve` drops it so `inside` compares like paths.
