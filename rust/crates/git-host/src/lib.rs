@@ -319,8 +319,11 @@ fn discard_unowned_child(child: &mut Child) -> io::Result<()> {
 /// that explicitly asks to leave (`CREATE_BREAKAWAY_FROM_JOB`) is allowed to,
 /// matching a Unix process that starts its own session.
 ///
-/// On Unix the child leads a new process group. Only [`ProcessTree::kill`]
-/// and [`ProcessTree::terminate`] end it; crash cleanup belongs to the host.
+/// On Unix the child leads a new session. The tree is that whole session, so
+/// a descendant that was given a process group of its own, as job control and
+/// the plugin SDKs do to stop one program alone, still belongs to it. Only
+/// [`ProcessTree::kill`] and [`ProcessTree::terminate`] end it; crash cleanup
+/// belongs to the host.
 pub struct ProcessTree {
     group: platform::Group,
 }
@@ -365,8 +368,10 @@ impl ProcessTree {
     /// counts, so the owner must keep waiting on its `Child` concurrently.
     pub fn terminate(&self, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
-        self.group.kill()?;
         loop {
+            // Asked again each time: a Unix member can start a process while
+            // the session is being read.
+            self.group.kill()?;
             if !self.group.has_live_processes()? {
                 return Ok(());
             }
@@ -687,7 +692,22 @@ mod platform {
                 libc::kill(-self.0, if force { libc::SIGKILL } else { libc::SIGTERM });
             }
         }
+        /// Members of the session the child leads, in any process group.
+        fn session(&self) -> Vec<i32> {
+            let members = lithe_platform::processes::session_members(self.0 as u32);
+            members.into_iter().map(|id| id as i32).collect()
+        }
         pub fn kill(&self) -> io::Result<()> {
+            let group = self.kill_group();
+            for member in self.session() {
+                // A member that ended meanwhile, or that belongs to another
+                // user, is left to `has_live_processes`.
+                // SAFETY: a positive PID names one process of our session.
+                unsafe { libc::kill(member, libc::SIGKILL) };
+            }
+            group
+        }
+        fn kill_group(&self) -> io::Result<()> {
             // SAFETY: a negative PID addresses only the process group we created.
             if unsafe { libc::kill(-self.0, libc::SIGKILL) } == 0 {
                 return Ok(());
@@ -704,9 +724,9 @@ mod platform {
             }
         }
         pub fn contains(&self, process_id: u32) -> bool {
-            // SAFETY: `getpgid` only reads the group of the process.
+            // SAFETY: `getsid` only reads the session of the process.
             i32::try_from(process_id)
-                .is_ok_and(|id| id > 0 && unsafe { libc::getpgid(id) } == self.0)
+                .is_ok_and(|id| id > 0 && unsafe { libc::getsid(id) } == self.0)
         }
         pub fn has_live_processes(&self) -> io::Result<bool> {
             // SAFETY: signal 0 only checks whether the group still has members.
@@ -715,7 +735,8 @@ mod platform {
             }
             let error = io::Error::last_os_error();
             match error.raw_os_error() {
-                Some(libc::ESRCH) => Ok(false),
+                // The group is empty; other groups of the session may not be.
+                Some(libc::ESRCH) => Ok(!self.session().is_empty()),
                 // A member exists that refuses signals: an unreaped zombie on
                 // macOS or another user's process. It counts until it is gone.
                 Some(libc::EPERM) => Ok(true),

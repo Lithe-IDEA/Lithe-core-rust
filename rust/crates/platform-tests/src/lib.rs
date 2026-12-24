@@ -30,6 +30,10 @@ pub enum Mode {
     /// Writes [`STREAM_LINE`] lines until writing fails or
     /// [`STREAM_DURATION`] passes.
     Stream,
+    /// Like [`Mode::Parent`], but the child is a [`Mode::Linger`] in a
+    /// process group of its own, as a plugin backend starts a program it may
+    /// stop alone. The child ends only when it is ended.
+    Regroup,
     /// Writes its remaining arguments, one per line, to the file named by
     /// [`ECHO_FILE_ENV`], exactly as the platform passed them.
     EchoArguments,
@@ -124,11 +128,12 @@ pub fn parse_process_mark(mark: &str) -> Option<(u32, u64)> {
 
 impl Mode {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Hold,
         Self::Parent,
         Self::Failure,
         Self::Stream,
+        Self::Regroup,
         Self::EchoArguments,
         Self::AskPass,
         Self::McpServer,
@@ -148,6 +153,7 @@ impl Mode {
             Self::Parent => "parent",
             Self::Failure => "failure",
             Self::Stream => "stream",
+            Self::Regroup => "regroup",
             Self::EchoArguments => "echo-arguments",
             Self::AskPass => "askpass",
             Self::McpServer => "mcp-server",

@@ -3766,6 +3766,11 @@ language, or workspace:
   and ends it when the plugin is disabled, updated, or uninstalled, and when the
   host quits.
   Its consent is the install review: it needs no per-workspace prompt.
+- The programs a backend starts end with it, whether the host ends the backend
+  or it exits or crashes on its own. A backend may give a program a process
+  group of its own, to stop it alone. On macOS and Linux a program that starts
+  a session of its own (`setsid`), and on Windows one that leaves the backend's
+  job, is not ended.
 - The backend speaks the [plugin-function protocol](#plugin-functions) and may
   ask the host for the [host services](#host-services) its permissions grant.
   It owns no domain contract: it never answers `lithe/build/*` or VCS
@@ -10158,8 +10163,8 @@ started through a `java` runtime launch. It implements this protocol with
 its host services and `litheBuild`, but not VCS providers. It needs Java 8 or
 newer, has no runtime dependencies, and is released as a JAR with its SHA-256
 for plugins to shade into their backend. It enforces the same rules with the same error
-mapping, with one difference: on Java 8 it stops only a cancelled tool's
-direct child, and the host's process scope ends the rest.
+mapping, with one difference: on Java 8 without process groups it stops only a
+cancelled tool's direct child, and the rest ends with the backend.
 
 [`sdk/rust`](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/sdk/rust/README.md) is the SDK for
 [plugin backends](#plugin-backend) and own-process

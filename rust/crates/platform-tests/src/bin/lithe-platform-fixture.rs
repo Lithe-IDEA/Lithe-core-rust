@@ -37,6 +37,7 @@ fn main() -> ExitCode {
             stream();
             Ok(())
         }
+        Mode::Regroup => regroup(),
         Mode::EchoArguments => echo(arguments),
         Mode::AskPass => askpass(arguments),
         Mode::McpServer => mcp_server(arguments),
@@ -77,6 +78,20 @@ fn parent() -> io::Result<()> {
     } else {
         Err(io::Error::other(format!("the child ended with {status}")))
     }
+}
+
+fn regroup() -> io::Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg(Mode::Linger.name());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP,
+    );
+    command.status()?;
+    Ok(())
 }
 
 fn fail() -> ! {

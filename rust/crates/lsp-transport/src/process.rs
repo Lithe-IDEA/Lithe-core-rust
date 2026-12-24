@@ -8,7 +8,7 @@
 //! A local server and everything it starts form one
 //! [`lithe_git_host::ProcessTree`], so ending the server also ends a runtime
 //! that its launcher script started. On Windows the tree is a Job Object,
-//! which also ends it when the host crashes; on Unix it is a process group.
+//! which also ends it when the host crashes; on Unix it is a session.
 
 use lithe_git_host::ProcessTree;
 use lithe_platform::Platform;
@@ -62,7 +62,7 @@ pub trait LspProcessHandle: Send + Sync {
     fn terminate(&self);
 
     /// Whether ending this process would also end the running process
-    /// `process_id`: a member of its process group on Unix, of its job on
+    /// `process_id`: a member of its session on Unix, of its job on
     /// Windows. A handle that owns no process of this machine answers false.
     fn owns_process(&self, _process_id: u32) -> bool {
         false
@@ -385,7 +385,7 @@ impl LspProcessHandle for SystemProcess {
                 None => error,
             });
         }
-        // The root is reaped now, so a Unix process group counts only the
+        // The root is reaped now, so a Unix session counts only the
         // descendants that are still alive.
         self.tree
             .terminate(deadline.saturating_duration_since(Instant::now()))
