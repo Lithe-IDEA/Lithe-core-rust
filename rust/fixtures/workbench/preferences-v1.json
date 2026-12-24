@@ -11,19 +11,21 @@
         "terminalScrollback": {"value": 2000, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "15", "default": "15"}
       }
     },
     {
       "name": "null",
-      "payload": {"gitLogLimit": null, "gitLogMergedLimit": null, "terminalScrollback": null, "terminalCursorShape": null, "terminalCursorThickness": null, "agentAlertsMode": null},
+      "payload": {"gitLogLimit": null, "gitLogMergedLimit": null, "terminalScrollback": null, "terminalCursorShape": null, "terminalCursorThickness": null, "agentAlertsMode": null, "agentIdleMinutes": null},
       "expected": {
         "gitLogLimit": {"value": 5000, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 20000, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 2000, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "15", "default": "15"}
       }
     },
     {
@@ -35,79 +37,86 @@
         "terminalScrollback": {"value": 2000, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "15", "default": "15"}
       }
     },
     {
       "name": "negative-and-unknown",
-      "payload": {"gitLogLimit": -1, "gitLogMergedLimit": -10, "terminalScrollback": -2147483648, "terminalCursorShape": "beam", "terminalCursorThickness": "bold", "agentAlertsMode": "all"},
+      "payload": {"gitLogLimit": -1, "gitLogMergedLimit": -10, "terminalScrollback": -2147483648, "terminalCursorShape": "beam", "terminalCursorThickness": "bold", "agentAlertsMode": "all", "agentIdleMinutes": "7"},
       "expected": {
         "gitLogLimit": {"value": 100, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 100, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 100, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "15", "default": "15"}
       }
     },
     {
       "name": "below-minimum",
-      "payload": {"gitLogLimit": 99, "gitLogMergedLimit": 1, "terminalScrollback": 99, "terminalCursorShape": "bar", "terminalCursorThickness": "thin", "agentAlertsMode": "panel"},
+      "payload": {"gitLogLimit": 99, "gitLogMergedLimit": 1, "terminalScrollback": 99, "terminalCursorShape": "bar", "terminalCursorThickness": "thin", "agentAlertsMode": "panel", "agentIdleMinutes": "off"},
       "expected": {
         "gitLogLimit": {"value": 100, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 100, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 100, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "bar", "default": ""},
         "terminalCursorThickness": {"value": "thin", "default": ""},
-        "agentAlertsMode": {"value": "panel", "default": "indicators"}
+        "agentAlertsMode": {"value": "panel", "default": "indicators"},
+        "agentIdleMinutes": {"value": "off", "default": "15"}
       }
     },
     {
       "name": "above-maximum",
-      "payload": {"gitLogLimit": 100001, "gitLogMergedLimit": 999999, "terminalScrollback": 50001, "terminalCursorShape": "underline", "terminalCursorThickness": "thick", "agentAlertsMode": "toast"},
+      "payload": {"gitLogLimit": 100001, "gitLogMergedLimit": 999999, "terminalScrollback": 50001, "terminalCursorShape": "underline", "terminalCursorThickness": "thick", "agentAlertsMode": "toast", "agentIdleMinutes": "60"},
       "expected": {
         "gitLogLimit": {"value": 100000, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 100000, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 50000, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "underline", "default": ""},
         "terminalCursorThickness": {"value": "thick", "default": ""},
-        "agentAlertsMode": {"value": "toast", "default": "indicators"}
+        "agentAlertsMode": {"value": "toast", "default": "indicators"},
+        "agentIdleMinutes": {"value": "60", "default": "15"}
       }
     },
     {
       "name": "inclusive-bounds",
-      "payload": {"gitLogLimit": 100, "gitLogMergedLimit": 100000, "terminalScrollback": 50000},
+      "payload": {"gitLogLimit": 100, "gitLogMergedLimit": 100000, "terminalScrollback": 50000, "agentIdleMinutes": "5"},
       "expected": {
         "gitLogLimit": {"value": 100, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 100000, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 50000, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "5", "default": "15"}
       }
     },
     {
       "name": "other-bounds",
-      "payload": {"gitLogLimit": 100000, "gitLogMergedLimit": 100, "terminalScrollback": 100},
+      "payload": {"gitLogLimit": 100000, "gitLogMergedLimit": 100, "terminalScrollback": 100, "agentIdleMinutes": "30"},
       "expected": {
         "gitLogLimit": {"value": 100000, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 100, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 100, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "30", "default": "15"}
       }
     },
     {
       "name": "independent-custom-values",
-      "payload": {"gitLogLimit": 1234, "gitLogMergedLimit": 5678, "terminalScrollback": 909, "terminalCursorShape": "BAR", "terminalCursorThickness": "thick", "agentAlertsMode": "indicators"},
+      "payload": {"gitLogLimit": 1234, "gitLogMergedLimit": 5678, "terminalScrollback": 909, "terminalCursorShape": "BAR", "terminalCursorThickness": "thick", "agentAlertsMode": "indicators", "agentIdleMinutes": "15"},
       "expected": {
         "gitLogLimit": {"value": 1234, "default": 5000, "min": 100, "max": 100000},
         "gitLogMergedLimit": {"value": 5678, "default": 20000, "min": 100, "max": 100000},
         "terminalScrollback": {"value": 909, "default": 2000, "min": 100, "max": 50000},
         "terminalCursorShape": {"value": "", "default": ""},
         "terminalCursorThickness": {"value": "thick", "default": ""},
-        "agentAlertsMode": {"value": "indicators", "default": "indicators"}
+        "agentAlertsMode": {"value": "indicators", "default": "indicators"},
+        "agentIdleMinutes": {"value": "15", "default": "15"}
       }
     },
     {"name": "non-integral", "payload": {"gitLogLimit": 1.5}, "error": "invalid_request"},

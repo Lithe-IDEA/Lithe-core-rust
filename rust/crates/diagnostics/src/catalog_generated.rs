@@ -653,7 +653,7 @@ pub static EVENTS: &[EventMetadata] = &[
         fields: &[
             FieldMetadata { name: "duration", field_type: FieldType::Duration, required: true, description: "Milliseconds the session ran", reason: None },
             FieldMetadata { name: "exit_code", field_type: FieldType::Int, required: false, description: "Exit code of the agent CLI; absent when a signal ended it", reason: None },
-            FieldMetadata { name: "reason", field_type: FieldType::Token, required: true, description: "Why the session ended: exited, closed, backendEnded or failed", reason: None },
+            FieldMetadata { name: "reason", field_type: FieldType::Token, required: true, description: "Why the session ended: exited, closed, idle, backendEnded or failed", reason: None },
             FieldMetadata { name: "session", field_type: FieldType::Id, required: true, description: "Opaque session ID Core assigned", reason: None },
         ],
         span: None,

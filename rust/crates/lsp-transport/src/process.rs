@@ -40,8 +40,8 @@ pub struct LspProcessSpec {
 /// Exit notification and verified disposal are separate: a dead root may
 /// still own descendants. Disposal must succeed before releasing resources.
 pub trait LspProcessHandle: Send + Sync {
-    /// OS process identifier when the platform exposes one. Scripted test
-    /// handles intentionally return no identifier.
+    /// OS process identifier when the platform exposes one. A scripted test
+    /// handle has one only when its test gave it one.
     fn process_id(&self) -> Option<u32> {
         None
     }
@@ -60,6 +60,13 @@ pub trait LspProcessHandle: Send + Sync {
 
     /// Ends the process without waiting for it to agree.
     fn terminate(&self);
+
+    /// Whether ending this process would also end the running process
+    /// `process_id`: a member of its process group on Unix, of its job on
+    /// Windows. A handle that owns no process of this machine answers false.
+    fn owns_process(&self, _process_id: u32) -> bool {
+        false
+    }
 
     /// Transfers a native cleanup failure to the engine that owns role routing.
     fn take_termination_failure(&self) -> Option<std::io::Error> {
@@ -342,6 +349,10 @@ impl LspProcessHandle for SystemProcess {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(error);
         }
+    }
+
+    fn owns_process(&self, process_id: u32) -> bool {
+        self.tree.contains(process_id)
     }
 
     fn take_termination_failure(&self) -> Option<std::io::Error> {

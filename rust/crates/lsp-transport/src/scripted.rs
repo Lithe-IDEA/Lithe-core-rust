@@ -41,6 +41,9 @@ struct ScriptedShared {
     input_pause_changed: Condvar,
     /// Set once the engine asked the launcher for a process.
     launched: AtomicBool,
+    /// The process ID the handle reports and the other processes of its tree,
+    /// when a test gives the server a place in a process table.
+    process: Mutex<Option<(u32, Vec<u32>)>>,
 }
 
 #[derive(Default)]
@@ -72,6 +75,7 @@ impl ScriptedServer {
                 input_pause: Mutex::new(ScriptedInputPause::default()),
                 input_pause_changed: Condvar::new(),
                 launched: AtomicBool::new(false),
+                process: Mutex::new(None),
             }),
         }
     }
@@ -256,6 +260,12 @@ impl ScriptedServer {
             .store(blocked, Ordering::Release);
     }
 
+    /// Gives the server a process ID, with the other processes that ending
+    /// it would end, for a process table the test writes.
+    pub fn place_in_process_table(&self, process_id: u32, owned: &[u32]) {
+        *self.shared.process.lock().unwrap() = Some((process_id, owned.to_vec()));
+    }
+
     /// Stops the next engine write before any bytes reach the scripted server.
     pub fn pause_input(&self) {
         let mut pause = self.shared.input_pause.lock().unwrap();
@@ -347,6 +357,18 @@ struct ScriptedProcess {
 }
 
 impl LspProcessHandle for ScriptedProcess {
+    fn process_id(&self) -> Option<u32> {
+        let process = self.shared.process.lock().unwrap();
+        process.as_ref().map(|(id, _)| *id)
+    }
+
+    fn owns_process(&self, process_id: u32) -> bool {
+        let process = self.shared.process.lock().unwrap();
+        process
+            .as_ref()
+            .is_some_and(|(id, owned)| *id == process_id || owned.contains(&process_id))
+    }
+
     fn write_input(&self, frame: &[u8]) -> Result<(), CoreError> {
         {
             let mut pause = self.shared.input_pause.lock().unwrap();

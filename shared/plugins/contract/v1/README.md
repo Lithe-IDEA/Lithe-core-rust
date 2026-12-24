@@ -3961,7 +3961,7 @@ feature, without the function IDs.
 | `agents.respondQuestion` | `{session, request, answers?, cancelled?}` | `{turn}` |
 | `agents.respondPermission` | `{session, permission, option}` | `{turn}` |
 | `agents.setConfigOption` | `{session, option, value}` | `{}` |
-| `agents.close` | `{session}` | `{}` |
+| `agents.close` | `{session, idleMilliseconds?}` | `{}`, or with `idleMilliseconds` `{closed, reason?, retryAfterMilliseconds?}` |
 | `agents.sessions` | `{}` | `{sessions}`: the live sessions |
 | `agents.cliVersions` | `{agents: [{agent, installedVersion?, toolPath?}], check?}` | `{agents, updates}`; see [CLI versions and installation](#cli-versions-and-installation) |
 | `agents.waitEvents` | `{after?, timeoutMilliseconds?, limit?, acknowledge?: [sequence]}` | `{events: [{sequence, session, event}], next, missed, recoveries: [{sequence, session, event}]}` |
@@ -4063,7 +4063,17 @@ feature, without the function IDs.
   visible in `answering` until `questionAnswered`: success removes it;
   failure releases the reservation and permits retry with the same draft.
 - `agents.close` closes the CLI's standard input and ends the process after
-  three seconds.
+  three seconds. With `idleMilliseconds` it ends only a session that nobody
+  has used for that long and that the user can go on with later, and answers
+  whether it did. Otherwise `closed` is `false`, the session goes on, and
+  `reason` is `working` (a turn, a queued input or one on its way),
+  `waitingForUser` (a permission request or a question), `notResumable` (the
+  agent has recorded no session to resume), `recentlyActive` (with how long
+  to wait in `retryAfterMilliseconds`), `commandsRunning` (a process of the
+  CLI's process tree started after the agent first used a tool, so it may be
+  the agent's work) or `processesUnknown` (the machine's processes could not
+  be read). A session ended this way takes no more input at once and exits
+  with the reason `idle`.
 - `agents.waitEvents` waits at most `timeoutMilliseconds` (default 0, at
   most 30000) for events after `after` and returns at most `limit` (default
   256, at most 512). Ordinary replay retains at most 8192 events and 16 MiB
@@ -4448,7 +4458,7 @@ Besides the backend's events, `agents.waitEvents` carries Core's own:
 `permissionDecided {turn, permission, option}`, `outputLineDropped`, a
 `turnEnded` with reason `failed` when `didPrompt` cannot be delivered, and
 `exited {reason, exitCode?, stderrTail?}`, where `reason` is `exited`,
-`closed`, `failed` or `backendEnded` and `stderrTail` is the last 8 KiB the
+`closed`, `idle`, `failed` or `backendEnded` and `stderrTail` is the last 8 KiB the
 CLI wrote to standard error.
 
 Valid `questionRequested` events for the active stopping turn are checked for
