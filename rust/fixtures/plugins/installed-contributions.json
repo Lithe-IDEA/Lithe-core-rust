@@ -6120,6 +6120,127 @@
       }
     },
     {
+      "name": "commit actions are listed on their own, ordered within their plugin",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.commit-actions",
+              "displayName": "Commit Convention",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "git.staged.read",
+                "ui.contribute",
+                "workspace.metadata"
+              ],
+              "activationEvents": [],
+              "languages": [],
+              "ui": {
+                "commitActions": [
+                  {
+                    "id": "dev.lithe.fixture.commit-actions.template",
+                    "title": "Start from the ticket",
+                    "function": "commit.template",
+                    "order": 10
+                  },
+                  {
+                    "id": "dev.lithe.fixture.commit-actions.scope",
+                    "title": "Fill in the scope",
+                    "function": "commit.scope",
+                    "order": 20,
+                    "needsStagedChanges": true
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "identity": {
+              "id": "dev.lithe.fixture.commit-actions",
+              "displayName": "Commit Convention",
+              "version": "1.0.0"
+            },
+            "hasBackend": true
+          }
+        ],
+        "toolWindows": [],
+        "toolCommands": [],
+        "commitActions": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "pluginName": "Commit Convention",
+            "id": "dev.lithe.fixture.commit-actions.template",
+            "title": "Start from the ticket",
+            "function": "commit.template",
+            "order": 10
+          },
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "pluginName": "Commit Convention",
+            "id": "dev.lithe.fixture.commit-actions.scope",
+            "title": "Fill in the scope",
+            "function": "commit.scope",
+            "order": 20,
+            "needsStagedChanges": true
+          }
+        ],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "name": "Commit Convention",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "git.staged.read",
+              "ui.contribute",
+              "workspace.metadata"
+            ],
+            "capabilities": [
+              {
+                "kind": "commitAction",
+                "id": "dev.lithe.fixture.commit-actions.template",
+                "title": "Start from the ticket"
+              },
+              {
+                "kind": "commitAction",
+                "id": "dev.lithe.fixture.commit-actions.scope",
+                "title": "Fill in the scope"
+              }
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
       "name": "vcs providers, output links, cross-plugin functions and agent plugins",
       "request": {
         "plugins": [
@@ -8394,6 +8515,197 @@
         ],
         "rejected": []
       }
+    },
+    {
+      "name": "process views name their function and protocol, and application windows are listed on their own",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.process-view",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.process-view",
+              "displayName": "Palette Lab",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "ui.contribute",
+                "window.show",
+                "workspace.metadata"
+              ],
+              "activationEvents": [
+                "onCommand:dev.lithe.fixture.process-view.manage",
+                "onView:dev.lithe.fixture.process-view.manager",
+                "onView:dev.lithe.fixture.process-view.palette"
+              ],
+              "languages": [],
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.process-view.palette",
+                    "title": "Palette",
+                    "placement": "right",
+                    "order": 400,
+                    "processView": {
+                      "function": "palette.open",
+                      "protocol": 1
+                    }
+                  }
+                ],
+                "windows": [
+                  {
+                    "id": "dev.lithe.fixture.process-view.manager",
+                    "title": "Palette Manager",
+                    "processView": {
+                      "function": "manager.open",
+                      "protocol": 1
+                    },
+                    "size": {
+                      "width": 960,
+                      "height": 640
+                    },
+                    "minimumSize": {
+                      "width": 640,
+                      "height": 420
+                    }
+                  }
+                ],
+                "commands": [
+                  {
+                    "id": "dev.lithe.fixture.process-view.manage",
+                    "title": "Manage Palettes…",
+                    "windowID": "dev.lithe.fixture.process-view.manager",
+                    "placements": [
+                      "commandPalette",
+                      "menu"
+                    ]
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.process-view",
+            "identity": {
+              "id": "dev.lithe.fixture.process-view",
+              "displayName": "Palette Lab",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.process-view.manage",
+              "onView:dev.lithe.fixture.process-view.manager",
+              "onView:dev.lithe.fixture.process-view.palette"
+            ]
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "pluginName": "Palette Lab",
+            "id": "dev.lithe.fixture.process-view.palette",
+            "title": "Palette",
+            "placement": "right",
+            "order": 400,
+            "processView": {
+              "function": "palette.open",
+              "protocol": 1
+            }
+          }
+        ],
+        "windows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "pluginName": "Palette Lab",
+            "id": "dev.lithe.fixture.process-view.manager",
+            "title": "Palette Manager",
+            "processView": {
+              "function": "manager.open",
+              "protocol": 1
+            },
+            "size": {
+              "width": 960,
+              "height": 640
+            },
+            "minimumSize": {
+              "width": 640,
+              "height": 420
+            }
+          }
+        ],
+        "toolCommands": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "id": "dev.lithe.fixture.process-view.manage",
+            "title": "Manage Palettes…",
+            "order": 0,
+            "placements": [
+              "commandPalette",
+              "menu"
+            ],
+            "windowID": "dev.lithe.fixture.process-view.manager"
+          }
+        ],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "name": "Palette Lab",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "ui.contribute",
+              "window.show",
+              "workspace.metadata"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.process-view.palette",
+                "title": "Palette"
+              },
+              {
+                "kind": "window",
+                "id": "dev.lithe.fixture.process-view.manager",
+                "title": "Palette Manager"
+              },
+              {
+                "kind": "command",
+                "id": "dev.lithe.fixture.process-view.manage",
+                "title": "Manage Palettes…"
+              }
+            ],
+            "interfaces": [
+              "processView"
+            ]
+          }
+        ],
+        "rejected": []
+      }
     }
   ],
   "invalid": [
@@ -8432,126 +8744,6 @@
             "pluginID": "dev.lithe.fixture.hello"
           }
         ]
-      }
-    },
-    {
-      "name": "commit actions are listed on their own, ordered within their plugin",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "dev.lithe.fixture.commit-actions",
-            "manifest": {
-              "schemaVersion": 0,
-              "id": "dev.lithe.fixture.commit-actions",
-              "displayName": "Commit Convention",
-              "version": "1.0.0",
-              "pluginAPIVersion": 0,
-              "requires": {
-                "backend": 0,
-                "ui": 0
-              },
-              "vendor": {
-                "id": "org.example",
-                "displayName": "Example",
-                "signatureRequirement": "publisherPackage"
-              },
-              "permissions": [
-                "backend.launch",
-                "git.staged.read",
-                "ui.contribute",
-                "workspace.metadata"
-              ],
-              "activationEvents": [],
-              "languages": [],
-              "ui": {
-                "commitActions": [
-                  {
-                    "id": "dev.lithe.fixture.commit-actions.template",
-                    "title": "Start from the ticket",
-                    "function": "commit.template",
-                    "order": 10
-                  },
-                  {
-                    "id": "dev.lithe.fixture.commit-actions.scope",
-                    "title": "Fill in the scope",
-                    "function": "commit.scope",
-                    "order": 20,
-                    "needsStagedChanges": true
-                  }
-                ]
-              },
-              "backend": {
-                "launch": {
-                  "kind": "packaged",
-                  "path": "bin/backend"
-                }
-              }
-            }
-          }
-        ]
-      },
-      "response": {
-        "plugins": [
-          {
-            "pluginID": "dev.lithe.fixture.commit-actions",
-            "identity": {
-              "id": "dev.lithe.fixture.commit-actions",
-              "displayName": "Commit Convention",
-              "version": "1.0.0"
-            }
-          }
-        ],
-        "toolWindows": [],
-        "toolCommands": [],
-        "commitActions": [
-          {
-            "pluginIndex": 0,
-            "pluginID": "dev.lithe.fixture.commit-actions",
-            "pluginName": "Commit Convention",
-            "id": "dev.lithe.fixture.commit-actions.template",
-            "title": "Start from the ticket",
-            "function": "commit.template",
-            "order": 10
-          },
-          {
-            "pluginIndex": 0,
-            "pluginID": "dev.lithe.fixture.commit-actions",
-            "pluginName": "Commit Convention",
-            "id": "dev.lithe.fixture.commit-actions.scope",
-            "title": "Fill in the scope",
-            "function": "commit.scope",
-            "order": 20,
-            "needsStagedChanges": true
-          }
-        ],
-        "agentPlugins": [],
-        "summaries": [
-          {
-            "pluginIndex": 0,
-            "pluginID": "dev.lithe.fixture.commit-actions",
-            "name": "Commit Convention",
-            "vendor": "Example",
-            "permissions": [
-              "backend.launch",
-              "git.staged.read",
-              "ui.contribute",
-              "workspace.metadata"
-            ],
-            "capabilities": [
-              {
-                "kind": "commitAction",
-                "id": "dev.lithe.fixture.commit-actions.template",
-                "title": "Start from the ticket"
-              },
-              {
-                "kind": "commitAction",
-                "id": "dev.lithe.fixture.commit-actions.scope",
-                "title": "Fill in the scope"
-              }
-            ]
-          }
-        ],
-        "rejected": []
       }
     }
   ]

@@ -6,12 +6,12 @@
 //! manifest, applies the contract defaults, filters and orders the entries,
 //! and returns what each workbench surface lists: languages, search language
 //! selectors, build systems, debug adapters, VCS providers, output link
-//! matchers, cross-plugin function declarations, tool windows, commands,
-//! commit actions, agent plugins and the Installed tab summaries. One manifest that fails
-//! validation is reported by its index and contributes nothing; the others
-//! are unaffected.
+//! matchers, cross-plugin function declarations, tool windows, application
+//! windows, commands, commit actions, agent plugins and the Installed tab
+//! summaries. One manifest that fails validation is reported by its index and
+//! contributes nothing; the others are unaffected.
 //!
-//! Lists whose order spans plugins (`toolWindows`, `toolCommands`,
+//! Lists whose order spans plugins (`toolWindows`, `windows`, `toolCommands`,
 //! `commitActions`, `agentPlugins`, `summaries`) are sorted here and name their plugin by
 //! `pluginIndex`. Per-plugin sections keep the order of the request, which is
 //! the host's installed-version selection order.
@@ -115,6 +115,7 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
 struct Catalog {
     plugins: Vec<Value>,
     tool_windows: Vec<Ranked>,
+    windows: Vec<Ranked>,
     tool_commands: Vec<Ranked>,
     commit_actions: Vec<Ranked>,
     agent_plugins: Vec<(String, Value)>,
@@ -235,12 +236,27 @@ impl Catalog {
             if let Some(native_view) = &window.native_view {
                 entry["nativeView"] = json!(native_view);
             }
+            if let Some(process_view) = &window.process_view {
+                entry["processView"] = json!(process_view);
+            }
             if let Some(icon) = &window.icon {
                 entry["icon"] = json!(icon);
             }
             self.tool_windows.push(Ranked {
                 plugin_id: plugin_id.to_string(),
                 order: window.order,
+                id: window.id.clone(),
+                entry,
+            });
+        }
+        for window in &ui.windows {
+            let mut entry = json!(window);
+            entry["pluginIndex"] = json!(index);
+            entry["pluginID"] = json!(plugin_id);
+            entry["pluginName"] = json!(manifest.display_name);
+            self.windows.push(Ranked {
+                plugin_id: plugin_id.to_string(),
+                order: 0,
                 id: window.id.clone(),
                 entry,
             });
@@ -256,6 +272,9 @@ impl Catalog {
             });
             if let Some(window) = &command.tool_window_id {
                 entry["toolWindowID"] = json!(window);
+            }
+            if let Some(window) = &command.window_id {
+                entry["windowID"] = json!(window);
             }
             self.tool_commands.push(Ranked {
                 plugin_id: plugin_id.to_string(),
@@ -283,6 +302,7 @@ impl Catalog {
         // depends only on the request.
         for list in [
             &mut self.tool_windows,
+            &mut self.windows,
             &mut self.tool_commands,
             &mut self.commit_actions,
         ] {
@@ -308,6 +328,14 @@ impl Catalog {
             "summaries": self.summaries.into_iter().map(|(_, _, entry)| entry).collect::<Vec<_>>(),
             "rejected": self.rejected,
         });
+        put(
+            &mut catalog,
+            "windows",
+            self.windows
+                .into_iter()
+                .map(|ranked| ranked.entry)
+                .collect(),
+        );
         put(
             &mut catalog,
             "commitActions",
@@ -591,6 +619,9 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         for window in &ui.tool_windows {
             capabilities.push(capability("toolWindow", &window.id, &window.title));
         }
+        for window in &ui.windows {
+            capabilities.push(capability("window", &window.id, &window.title));
+        }
         for command in &ui.commands {
             capabilities.push(capability("command", &command.id, &command.title));
         }
@@ -613,10 +644,11 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
 }
 
 /// The ways the plugin draws its own interface, each once and in this order:
-/// `nativeView` for a native library, `web` for a page and `view` for a node
-/// tree the host draws. Tool windows, settings regions and terminal providers
-/// count; a text window, a keyword-only region and a command draw nothing of
-/// the plugin's own.
+/// `nativeView` for a native library, `processView` for its own process, `web`
+/// for a page and `view` for a node tree the host draws. Tool windows,
+/// application windows, settings regions and terminal providers count; a text
+/// window, a keyword-only region and a command draw nothing of the plugin's
+/// own.
 fn interfaces(manifest: &DeclarativePluginManifest) -> Vec<Value> {
     let windows = || manifest.ui.iter().flat_map(|ui| &ui.tool_windows);
     let regions = &manifest.setting_regions;
@@ -631,6 +663,11 @@ fn interfaces(manifest: &DeclarativePluginManifest) -> Vec<Value> {
             terminal
                 || windows().any(|window| window.native_view.is_some())
                 || regions.iter().any(|region| region.native_view.is_some()),
+        ),
+        (
+            "processView",
+            windows().any(|window| window.process_view.is_some())
+                || manifest.ui.iter().any(|ui| !ui.windows.is_empty()),
         ),
         ("web", windows().any(|window| window.web.is_some())),
         (

@@ -157,6 +157,7 @@ pub fn methods_for_permission(permission: &str) -> Vec<&'static str> {
 /// Permissions for the additive host services.
 pub const HOST_PERMISSIONS: &[&str] = &[
     "window.input",
+    PERMISSION_WINDOW_SHOW,
     "views.refresh",
     "output.write",
     "window.progress",
@@ -210,6 +211,15 @@ pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
 /// same provider setup the host uses for commit messages and pull request
 /// descriptions. It grants nothing else and reads no other AI data.
 pub const PERMISSION_AI_GENERATE: &str = "ai.generate";
+
+/// Permission of `lithe/host/window/showView` (plan API-13): the backend
+/// brings one of its own windows to the user, never another plugin's or the
+/// host's.
+pub const PERMISSION_WINDOW_SHOW: &str = "window.show";
+
+/// Opens or raises one of the plugin's own tool windows or application
+/// windows (plan API-13).
+pub const WINDOW_SHOW_VIEW: &str = "lithe/host/window/showView";
 
 /// Opens one of the plugin's own tool window views in an editor tab of the
 /// host (plan API-28).

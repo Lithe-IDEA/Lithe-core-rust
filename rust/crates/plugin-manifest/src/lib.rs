@@ -24,7 +24,7 @@ use lithe_plugin_model::{
     decode_payload, invalid, invalid_template, is_bare_command, is_environment_name, is_identifier,
     is_official_namespace, is_plugin_id, is_safe_relative_path, is_semantic_version, outcome,
     parse_template_with, regex_literal, sorted_unique, validate_minimum_version, NativeView,
-    PluginRejection, TemplatePart, UIIcon, Validation, ViewDeclaration,
+    PluginRejection, ProcessView, TemplatePart, UIIcon, Validation, ViewDeclaration,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ mod installed_contributions;
 mod launch;
 mod managed_runtimes;
 mod manifest;
+mod native_execution;
 mod permissions;
 mod provider_launch;
 mod providers;
@@ -64,6 +65,7 @@ pub use installed_contributions::installed_contributions_command;
 pub use launch::*;
 pub use managed_runtimes::{managed_runtime_plan_command, managed_runtime_resolution_command};
 pub use manifest::*;
+pub use native_execution::{native_execution_options_command, resolve_native_execution_command};
 use permissions::*;
 pub use provider_launch::*;
 pub use run_plans::*;

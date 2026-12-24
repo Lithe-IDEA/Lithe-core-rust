@@ -158,6 +158,14 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some(PERMISSION_GIT_STAGED_READ),
         params: HostParams::Workflow,
     },
+    // Plan API-13: opens one of the plugin's own windows. Core checks that the
+    // manifest declares it before the host sees the request.
+    HostMethod {
+        method: WINDOW_SHOW_VIEW,
+        service: "window",
+        permission: Some(PERMISSION_WINDOW_SHOW),
+        params: HostParams::Workflow,
+    },
     HostMethod {
         method: "lithe/host/preview/openMarkdown",
         service: "preview",

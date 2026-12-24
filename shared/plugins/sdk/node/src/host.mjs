@@ -545,6 +545,13 @@ export function createHost(channel, callSignal, parentOperationId) {
     window: Object.freeze({
       showQuickPick: scoped(HOST_METHODS.windowShowQuickPick),
       showInputBox: scoped(HOST_METHODS.windowShowInputBox),
+      /** One of this plugin's own windows (plan API-13); a tool window needs the context of its workspace. */
+      showView: async (viewID, context, options) =>
+        request(
+          HOST_METHODS.windowShowView,
+          context == null ? { viewID } : { viewID, context: contextReference(context) },
+          options,
+        ),
 
       showInformation: scoped(HOST_METHODS.windowShowInformation),
       showWarning: scoped(HOST_METHODS.windowShowWarning),

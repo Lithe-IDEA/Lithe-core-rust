@@ -987,6 +987,29 @@ public final class Host {
         /** Request text or a masked password. Permission window.input. */
         public CompletableFuture<Map<String,Object>> showInputBox(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WINDOW_SHOW_INPUT_BOX,context,params);}
 
+        /** Opens or raises an application window of this plugin's {@code ui.windows}; see {@link #showView(String, Map)}. */
+        public CompletableFuture<Void> showView(String viewID) {
+            return showView(viewID, null);
+        }
+
+        /**
+         * Opens or raises one of this plugin's own windows (plan API-13): a
+         * tool window of its manifest in the workspace of {@code context}, or
+         * an application window of {@code ui.windows} when it is null.
+         * Permission window.show.
+         */
+        public CompletableFuture<Void> showView(String viewID, Map<String, ?> context) {
+            Map<String, Object> message = params("viewID", viewID);
+            if (context != null) {
+                try {
+                    message.put("context", contextReference(context));
+                } catch (PluginSdkError error) {
+                    return failed(error);
+                }
+            }
+            return channel.request(Protocol.HOST_WINDOW_SHOW_VIEW, message, scope).thenApply(result -> null);
+        }
+
         private Window() {}
 
         public CompletableFuture<Map<String, Object>> showInformation(Map<String, ?> context, Map<String, ?> params) {

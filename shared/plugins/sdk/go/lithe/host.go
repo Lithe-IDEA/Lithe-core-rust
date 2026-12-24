@@ -1531,6 +1531,18 @@ func (w *Window) ShowInputBox(context WorkspaceContext, params any) (json.RawMes
 	return w.host.scoped(methodWindowShowInputBox, context, params)
 }
 
+// ShowView opens or raises one of this plugin's own windows (plan API-13): a
+// tool window of its manifest in the workspace of context, or an application
+// window of ui.windows with a nil context. Permission window.show.
+func (w *Window) ShowView(viewID string, context *WorkspaceContext) error {
+	params := map[string]any{"viewID": viewID}
+	if context != nil {
+		params["context"] = context.toValue()
+	}
+	_, err := w.host.request(methodWindowShowView, params)
+	return err
+}
+
 // OpenMarkdown: Show a resource or read-only inline Markdown. Permission preview.open.
 func (w *Preview) OpenMarkdown(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return w.host.scoped(methodPreviewOpenMarkdown, context, params)

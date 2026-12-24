@@ -670,6 +670,12 @@ export interface Host {
   readonly window: {
     showQuickPick: Scoped<{title?:string;placeholder?:string;items:QuickPickItem[];canPickMany?:boolean},{selectedIDs:string[]}|null>;
     showInputBox: Scoped<{title?:string;prompt?:string;placeholder?:string;value?:string;password?:boolean},{value:string}|null>;
+    /**
+     * Opens or raises one of this plugin's own windows (plan API-13): a tool
+     * window of its manifest in the workspace of `context`, or an application
+     * window of `ui.windows` without a context. Permission `window.show`.
+     */
+    showView(viewID: string, context?: ContextReference | null, options?: HostRequestOptions): Promise<{ shown: true }>;
 
     showInformation: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
     showWarning: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
@@ -1415,7 +1421,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'
   | 'editorOpen' | 'editorReveal' | 'previewOpenHTML' | 'browserOpenExternal'
-  | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
+  | 'windowShowView' | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
   | 'agentsWrite' | 'agentsReport' | 'agentsUsage'

@@ -1,7 +1,13 @@
 //! Validation of UI contributions: tool windows, web content, plugin views,
-//! docks, commands and commit actions.
+//! docks, application windows, commands and commit actions.
 
 use super::*;
+
+/// Most application windows one plugin may declare.
+const MAX_WINDOWS: usize = 16;
+
+/// Points a side of an application window's body may measure.
+const WINDOW_SIDE: std::ops::RangeInclusive<u32> = 200..=4096;
 
 impl DeclarativePluginManifest {
     pub(crate) fn validate_ui(&mut self) -> Validation<()> {
@@ -9,21 +15,23 @@ impl DeclarativePluginManifest {
             return Ok(());
         };
         if (ui.tool_windows.is_empty()
+            && ui.windows.is_empty()
             && ui.commands.is_empty()
             && ui.commit_actions.is_empty()
             && ui.terminal_providers.is_empty())
             || ui.tool_windows.len() > 64
+            || ui.windows.len() > MAX_WINDOWS
             || ui.commands.len() > 128
         {
             return Err(invalid(
                 "ui",
-                "UI declares a terminal provider, tool window, command or commit action, with at most 64 tool windows and 128 commands.",
+                "UI declares a terminal provider, tool window, window, command or commit action, with at most 64 tool windows, 16 windows and 128 commands.",
             ));
         }
         let prefix = format!("{}.", self.id);
         let mut ids = BTreeSet::new();
         ui.validate_terminals(&self.id, &mut ids)?;
-        let mut windows = BTreeSet::new();
+        let mut tool_windows = BTreeSet::new();
         let mut action_ids = BTreeSet::new();
         for (index, window) in ui.tool_windows.iter().enumerate() {
             if let Some(icon) = &window.icon {
@@ -41,8 +49,24 @@ impl DeclarativePluginManifest {
                     "Invalid, duplicate or unowned tool-window ID, title or text.",
                 ));
             }
-            windows.insert(window.id.clone());
+            tool_windows.insert(window.id.clone());
             action_ids.insert(format!("{}.toggle", window.id));
+        }
+        let mut windows = BTreeSet::new();
+        for (index, window) in ui.windows.iter().enumerate() {
+            validate_window(window, index, self.backend.is_some())?;
+            if !is_plugin_id(&window.id)
+                || !window.id.starts_with(&prefix)
+                || window.title.trim().is_empty()
+                || window.title.len() > 256
+                || !ids.insert(window.id.clone())
+            {
+                return Err(invalid(
+                    "ui.windows",
+                    "Invalid, duplicate or unowned window ID, or an invalid title.",
+                ));
+            }
+            windows.insert(window.id.clone());
         }
         for command in &mut ui.commands {
             if let Some(icon) = &command.icon {
@@ -54,16 +78,18 @@ impl DeclarativePluginManifest {
                 || command.title.len() > 256
                 || !ids.insert(command.id.clone())
                 || !action_ids.insert(command.id.clone())
-                || match &command.tool_window_id {
-                    Some(id) => !windows.contains(id),
+                || match (&command.tool_window_id, &command.window_id) {
+                    (Some(id), None) => !tool_windows.contains(id),
+                    (None, Some(id)) => !windows.contains(id),
                     // A command without a window runs on the plugin backend.
-                    None => self.backend.is_none(),
+                    (None, None) => self.backend.is_none(),
+                    (Some(_), Some(_)) => true,
                 }
                 || command.placements.is_empty()
             {
                 return Err(invalid(
                     "ui.commands",
-                    "Invalid or duplicate command, placement or tool-window reference.",
+                    "Invalid or duplicate command, placement or window reference.",
                 ));
             }
             command.placements.sort();
@@ -94,6 +120,7 @@ impl DeclarativePluginManifest {
         }
         ui.tool_windows
             .sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
+        ui.windows.sort_by(|a, b| a.id.cmp(&b.id));
         ui.commands
             .sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
         Ok(())
@@ -104,13 +131,19 @@ impl DeclarativePluginManifest {
 /// without reading any file or loading native code.
 fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) -> Validation<()> {
     let field = format!("ui.toolWindows[{index}]");
-    match (&window.text, &window.web, &window.view, &window.native_view) {
-        (Some(text), None, None, None) if text.len() <= 65536 => Ok(()),
-        (Some(_), None, None, None) => Err(invalid(
+    match (
+        &window.text,
+        &window.web,
+        &window.view,
+        &window.native_view,
+        &window.process_view,
+    ) {
+        (Some(text), None, None, None, None) if text.len() <= 65536 => Ok(()),
+        (Some(_), None, None, None, None) => Err(invalid(
             format!("{field}.text"),
             "The window text is too long.",
         )),
-        (None, None, Some(view), None) => {
+        (None, None, Some(view), None, None) => {
             view.validate(&format!("{field}.view"))?;
             if !has_backend {
                 return Err(invalid(
@@ -120,7 +153,7 @@ fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) 
             }
             Ok(())
         }
-        (None, Some(web), None, None) => {
+        (None, Some(web), None, None, None) => {
             let entry = &web.entry;
             let valid = is_safe_relative_path(entry)
                 && entry.len() <= 256
@@ -137,10 +170,55 @@ fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) 
                 ))
             }
         }
-        (None, None, None, Some(native)) => native.validate(&format!("{field}.nativeView")),
+        (None, None, None, Some(native), None) => native.validate(&format!("{field}.nativeView")),
+        (None, None, None, None, Some(process)) => {
+            validate_process_view(process, &format!("{field}.processView"), has_backend)
+        }
         _ => Err(invalid(
             field,
-            "A tool window shows exactly one of text, web, view and nativeView.",
+            "A tool window shows exactly one of text, web, view, nativeView and processView.",
         )),
     }
+}
+
+/// An application window has a body its plugin draws, and a minimum size no
+/// larger than the size it first opens with.
+fn validate_window(window: &UIWindow, index: usize, has_backend: bool) -> Validation<()> {
+    let field = format!("ui.windows[{index}]");
+    validate_process_view(
+        &window.process_view,
+        &format!("{field}.processView"),
+        has_backend,
+    )?;
+    for (name, size) in [("size", window.size), ("minimumSize", window.minimum_size)] {
+        if size.is_some_and(|size| {
+            !WINDOW_SIDE.contains(&size.width) || !WINDOW_SIDE.contains(&size.height)
+        }) {
+            return Err(invalid(
+                format!("{field}.{name}"),
+                "A window side measures 200 to 4096 points.",
+            ));
+        }
+    }
+    if let (Some(size), Some(minimum)) = (window.size, window.minimum_size) {
+        if minimum.width > size.width || minimum.height > size.height {
+            return Err(invalid(
+                format!("{field}.minimumSize"),
+                "The minimum size is not larger than the size.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The backend is the process that draws, so a process view needs one.
+fn validate_process_view(view: &ProcessView, field: &str, has_backend: bool) -> Validation<()> {
+    view.validate(field)?;
+    if !has_backend {
+        return Err(invalid(
+            field,
+            "A process view is drawn by the plugin backend; declare one.",
+        ));
+    }
+    Ok(())
 }

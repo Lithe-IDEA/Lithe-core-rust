@@ -688,6 +688,25 @@ class HostTest {
     }
 
     @Test
+    void showViewNamesAContextOnlyForAToolWindow() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Set<Object> taken = new HashSet<>();
+
+        CompletableFuture<Void> showing = backend.host().window().showView("dev.example.notes.panel", CONTEXT);
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_WINDOW_SHOW_VIEW, taken);
+        assertEquals(map("viewID", "dev.example.notes.panel", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("shown", true)));
+        value(showing);
+
+        showing = backend.host().window().showView("dev.example.notes.manager");
+        request = nextRequest(host, Protocol.HOST_WINDOW_SHOW_VIEW, taken);
+        assertEquals(map("viewID", "dev.example.notes.manager"), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("shown", true)));
+        value(showing);
+    }
+
+    @Test
     void stagedChangesListTheNextCommit() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

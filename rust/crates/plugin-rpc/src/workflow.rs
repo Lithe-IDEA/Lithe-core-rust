@@ -130,6 +130,7 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "value",
             "password",
         ],
+        "window/showView" => &["context", "viewID"],
         "preview/openMarkdown" | "preview/openHTML" => &[
             "context",
             "resource",
@@ -177,7 +178,13 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
         _ => return Err(invalid()),
     };
     let p = object(params, fields)?;
-    if !p.get("context").is_some_and(is_context_reference) {
+    let context_valid = match p.get("context") {
+        Some(context) => is_context_reference(context),
+        // An application window belongs to no workspace. Which of the two the
+        // ID names is a manifest question, checked in `prepare`.
+        None => name == "window/showView",
+    };
+    if !context_valid {
         return Err(invalid());
     }
     let valid = match name {
@@ -270,6 +277,7 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             text(p, "prompt", AI_GENERATE_PROMPT_BYTES, true, false)
                 && text(p, "system", AI_GENERATE_SYSTEM_BYTES, false, false)
         }
+        "window/showView" => key(p, "viewID"),
         "git/stagedChanges" => p.get("maximumCharacters").is_none_or(|value| {
             value
                 .as_u64()
@@ -534,6 +542,17 @@ fn cut_tail(text: &str, limit: usize) -> &str {
     &text[start..]
 }
 
+/// Whether `params.viewID` names an entry of the manifest's `ui.<section>`.
+fn declares_view(manifest: Option<&Value>, section: &str, params: &Value) -> bool {
+    let Some(id) = params.get("viewID").and_then(Value::as_str) else {
+        return false;
+    };
+    manifest
+        .and_then(|manifest| manifest.pointer(&format!("/ui/{section}")))
+        .and_then(Value::as_array)
+        .is_some_and(|entries| entries.iter().any(|entry| entry["id"].as_str() == Some(id)))
+}
+
 /// Plans native requests, filters bounded quick-pick candidates, and splits one
 /// output increment. No full output history crosses the application boundary.
 pub fn command(payload: Value) -> Result<Value, CoreError> {
@@ -573,22 +592,27 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             // A view the plugin did not declare in its own manifest is refused
             // before the host sees the request, so no backend can open another
             // plugin's view or a window that is not a view at all.
-            if name == "editor/openView" {
-                let view_id = params.get("viewID").and_then(Value::as_str);
-                let declared = view_id.is_some_and(|id| {
-                    p.get("manifest")
-                        .and_then(|m| m.pointer("/ui/toolWindows"))
-                        .and_then(Value::as_array)
-                        .is_some_and(|windows| {
-                            windows
-                                .iter()
-                                .any(|window| window["id"].as_str() == Some(id))
-                        })
-                });
-                if !declared {
+            if name == "editor/openView"
+                && !declares_view(p.get("manifest"), "toolWindows", &params)
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "The view is not a tool window declared by this plugin.",
+                )
+                .with_details(codes::HOST_INVALID_PARAMS));
+            }
+            // A tool window is shown in the window of a workspace, so it takes
+            // that workspace's context; an application window takes none.
+            if name == "window/showView" {
+                let section = if params.get("context").is_some() {
+                    "toolWindows"
+                } else {
+                    "windows"
+                };
+                if !declares_view(p.get("manifest"), section, &params) {
                     return Err(CoreError::new(
                         ErrorCode::InvalidRequest,
-                        "The view is not a tool window declared by this plugin.",
+                        "The view is neither a tool window this plugin declares, given with a context, nor a window it declares, given without one.",
                     )
                     .with_details(codes::HOST_INVALID_PARAMS));
                 }
@@ -997,6 +1021,58 @@ mod tests {
             request(unknown, &manifest).unwrap_err().details.as_deref(),
             Some(codes::HOST_UNSUPPORTED_OPTION)
         );
+    }
+
+    #[test]
+    fn show_view_names_a_window_of_this_plugin_and_a_context_only_for_a_tool_window() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let manifest = json!({"ui":{
+            "toolWindows":[{"id":"com.example.notes.panel"}],
+            "windows":[{"id":"com.example.notes.manager"}]
+        }});
+        let request = |params: Value| {
+            command(json!({"operation":"prepare","method":"window/showView",
+                "params":params,"manifest":manifest.clone()}))
+        };
+        for valid in [
+            json!({"viewID":"com.example.notes.panel","context":context}),
+            json!({"viewID":"com.example.notes.manager"}),
+        ] {
+            assert_eq!(request(valid.clone()).unwrap()["params"], valid);
+        }
+        for (invalid, code) in [
+            // The workspace of a tool window is never guessed, and an
+            // application window has none.
+            (
+                json!({"viewID":"com.example.notes.panel"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"viewID":"com.example.notes.manager","context":context}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"viewID":"com.example.other.manager"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (json!({}), codes::HOST_INVALID_PARAMS),
+            (
+                json!({"viewID":"com.example.notes.panel","context":"workspace"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"viewID":"com.example.notes.manager","title":"Notes"}),
+                codes::HOST_UNSUPPORTED_OPTION,
+            ),
+        ] {
+            assert_eq!(
+                request(invalid.clone()).unwrap_err().details.as_deref(),
+                Some(code),
+                "{invalid}"
+            );
+        }
+        // Every other method still needs a context.
+        assert!(check_params("views/refresh", &json!({"instance":"1"})).is_err());
     }
 
     #[test]

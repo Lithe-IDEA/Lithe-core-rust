@@ -361,10 +361,12 @@ impl DeclarativePluginManifest {
                 // An interactive window can call its own backend once shown.
                 has_web_window: self.ui.as_ref().is_some_and(|ui| {
                     !ui.terminal_providers.is_empty()
+                        || !ui.windows.is_empty()
                         || ui.tool_windows.iter().any(|window| {
                             window.web.is_some()
                                 || window.view.is_some()
                                 || window.native_view.is_some()
+                                || window.process_view.is_some()
                         })
                 }) || self.setting_regions.iter().any(SettingRegion::has_view),
                 has_command: self.ui.as_ref().is_some_and(|ui| !ui.commands.is_empty()),
@@ -653,6 +655,9 @@ impl DeclarativePluginManifest {
                     .map(TerminalProvider::activation),
             );
             for window in &ui.tool_windows {
+                expected.insert(format!("onView:{}", window.id));
+            }
+            for window in &ui.windows {
                 expected.insert(format!("onView:{}", window.id));
             }
             for command in &ui.commands {

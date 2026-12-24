@@ -11,6 +11,16 @@
       "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel","title":"Notes"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
     },
     {
+      "name": "show view opens a tool window of the plugin in the context's workspace",
+      "request": {"operation":"prepare","method":"window/showView","params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel"},"manifest":{"ui":{"toolWindows":[{"id":"com.example.notes.panel"}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "show view opens an application window of the plugin without a context",
+      "request": {"operation":"prepare","method":"window/showView","params":{"viewID":"com.example.notes.manager"},"manifest":{"ui":{"windows":[{"id":"com.example.notes.manager"}]}}},
+      "result": {"params":{"viewID":"com.example.notes.manager"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
       "name": "ai generate forwards a bounded prompt with an optional system instruction",
       "request": {"operation":"prepare","method":"ai/generate","params":{"context":{"contextID":"workspace","generation":1},"prompt":"Summarize the selection.","system":"Be brief."}},
       "result": {"params":{"context":{"contextID":"workspace","generation":1},"prompt":"Summarize the selection.","system":"Be brief."},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}

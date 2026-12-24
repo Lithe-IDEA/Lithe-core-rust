@@ -206,10 +206,11 @@
 | `browser/openExternal` | `browser.open` | 用系统浏览器打开 HTTP(S) 链接或 HTML 文件 |
 | `git/stagedChanges` | `git.staged.read` | 下一次提交包含的文件和有上限的差异；可能含密钥的文件只列出、不给内容 |
 | `window/showInformation`、`window/showWarning`、`window/showError` | `window.messages` | 显示消息，可带最多 3 个按钮，返回用户选了哪个 |
+| `window/showView` | `window.show` | 打开插件自己的工具窗口（带 `context`）或独立窗口（不带 `context`） |
 
 参数、结果和上限的权威定义在[契约](../contract/v1/README.md#public-document-file-and-window-methods)。写后端时要注意：
 
-- 每个方法都要带 `context: { contextID, generation }`。文件用 `{ rootID, path }` 指明，`path` 用 `/`、相对于
+- 除了打开独立窗口的 `window/showView`，每个方法都要带 `context: { contextID, generation }`。文件用 `{ rootID, path }` 指明，`path` 用 `/`、相对于
   `getFolders` 返回的根目录。这组方法明确拒绝远程工作区（`authorityUnsupported`）。
 - `workspace.metadata` 只给工作区信息，**不授权读文件**；读文件要另外声明 `workspace.files.read`。
 - 位置 `{ line, column }` 从 1 开始、按 UTF-16 计；范围是半开区间。
@@ -540,10 +541,11 @@ The host opens a set of public methods, each group behind a permission. `getCapa
 | `browser/openExternal` | `browser.open` | Open an HTTP(S) link or HTML file in the system browser |
 | `git/stagedChanges` | `git.staged.read` | The files of the next commit with bounded diffs; files that may hold credentials are listed without their contents |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | Show a message with up to 3 buttons and return which one the user chose |
+| `window/showView` | `window.show` | Open one of the plugin's own tool windows (with a `context`) or application windows (without one) |
 
 The [contract](../contract/v1/README.md#public-document-file-and-window-methods) is normative for params, results, and limits. When writing a backend:
 
-- Every method takes `context: { contextID, generation }`. Files are named by `{ rootID, path }`, where `path` uses `/` and is relative to
+- Every method takes `context: { contextID, generation }`, except `window/showView` for an application window. Files are named by `{ rootID, path }`, where `path` uses `/` and is relative to
   a root returned by `getFolders`. These methods refuse remote workspaces explicitly (`authorityUnsupported`).
 - `workspace.metadata` only gives workspace information and **does not grant file reads**; declare `workspace.files.read` separately to read files.
 - Positions `{ line, column }` start at 1 and count UTF-16 units; ranges are half-open.
