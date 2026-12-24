@@ -8265,10 +8265,134 @@
             "index": 1,
             "error": {
               "code": "plugin.manifest.invalid",
-              "message": "The plugin manifest is invalid: unknown field `unexpected`, expected one of `schemaVersion`, `id`, `displayName`, `version`, `pluginAPIVersion`, `requires`, `vendor`, `repository`, `permissions`, `activationEvents`, `languages`, `ui`, `contributes`, `languageServers`, `executionProviders`, `settings`, `settingActions`, `settingRegions`, `buildSystems`, `vcsProviders`, `debugAdapters`, `commandInstallers`, `managedRuntimes`, `projectGenerators`, `backend`, `toolDefinitions`, `toolchainProviders`, `keymapImportProviders`, `requiresTools`, `outputLinkMatchers`, `pluginFunctions`, `agents`"
+              "message": "The plugin manifest is invalid: unknown field `unexpected`, expected one of `schemaVersion`, `id`, `displayName`, `version`, `pluginAPIVersion`, `requires`, `vendor`, `repository`, `permissions`, `activationEvents`, `languages`, `ui`, `contributes`, `languageServers`, `executionProviders`, `settings`, `settingActions`, `settingRegions`, `buildSystems`, `vcsProviders`, `debugAdapters`, `commandInstallers`, `managedRuntimes`, `projectGenerators`, `backend`, `toolDefinitions`, `toolchainProviders`, `keymapImportProviders`, `requiresTools`, `outputLinkMatchers`, `pluginFunctions`, `pluginExtensions`, `agents`"
             }
           }
         ]
+      }
+    },
+    {
+      "name": "extension points and extensions are reported as declared",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.chartthemes",
+              "displayName": "Chart Themes",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "pluginExtensions": 0,
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Fixture publisher",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.chartthemes.window"
+              ],
+              "pluginExtensions": {
+                "extensions": [
+                  {
+                    "point": "charts.themes",
+                    "version": 1,
+                    "provider": {
+                      "id": "dev.lithe.fixture.charts",
+                      "name": "Charts"
+                    }
+                  }
+                ]
+              },
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.chartthemes.window",
+                    "title": "Chart Themes",
+                    "placement": "right",
+                    "nativeView": {
+                      "library": "lib/panel.dylib",
+                      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "identity": {
+              "id": "dev.lithe.fixture.chartthemes",
+              "displayName": "Chart Themes",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onView:dev.lithe.fixture.chartthemes.window"
+            ],
+            "pluginExtensions": {
+              "extensions": [
+                {
+                  "point": "charts.themes",
+                  "version": 1,
+                  "provider": {
+                    "id": "dev.lithe.fixture.charts",
+                    "name": "Charts"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "pluginName": "Chart Themes",
+            "id": "dev.lithe.fixture.chartthemes.window",
+            "title": "Chart Themes",
+            "placement": "right",
+            "order": 0,
+            "nativeView": {
+              "library": "lib/panel.dylib",
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }
+          }
+        ],
+        "toolCommands": [],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "name": "Chart Themes",
+            "vendor": "Fixture publisher",
+            "permissions": [
+              "ui.contribute"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.chartthemes.window",
+                "title": "Chart Themes"
+              }
+            ],
+            "interfaces": [
+              "nativeView"
+            ]
+          }
+        ],
+        "rejected": []
       }
     }
   ],

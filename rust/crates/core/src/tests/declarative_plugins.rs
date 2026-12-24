@@ -47,6 +47,9 @@ const EDITOR_VIEW_AI_FIXTURE: &str =
     contract_file!("fixtures/backend/editor-view-ai-generate.plugin.json");
 const RECENT_PROJECTS_IMPORT_FIXTURE: &str =
     contract_file!("fixtures/backend/recent-projects-import.plugin.json");
+const EXTENSION_POINT_FIXTURE: &str =
+    contract_file!("fixtures/extensions/extension-point.plugin.json");
+const EXTENSION_FIXTURE: &str = contract_file!("fixtures/extensions/extension.plugin.json");
 const FUNCTION_EXPORTER_FIXTURE: &str =
     contract_file!("fixtures/backend/plugin-functions-exporter.plugin.json");
 const FUNCTION_CALLER_FIXTURE: &str =
@@ -121,6 +124,8 @@ fn fixture(name: &str) -> Value {
         "command-backend.plugin.json" => COMMAND_BACKEND_FIXTURE,
         "editor-view-ai-generate.plugin.json" => EDITOR_VIEW_AI_FIXTURE,
         "recent-projects-import.plugin.json" => RECENT_PROJECTS_IMPORT_FIXTURE,
+        "extension-point.plugin.json" => EXTENSION_POINT_FIXTURE,
+        "extension.plugin.json" => EXTENSION_FIXTURE,
         "plugin-functions-exporter.plugin.json" => FUNCTION_EXPORTER_FIXTURE,
         "plugin-functions-caller.plugin.json" => FUNCTION_CALLER_FIXTURE,
         "debug-adapter.plugin.json" => DEBUG_ADAPTER_FIXTURE,

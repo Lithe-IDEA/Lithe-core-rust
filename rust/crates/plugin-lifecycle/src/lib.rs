@@ -1,5 +1,6 @@
-//! Which installed plugins are enabled, and what a host does, in which order, when the user
-//! confirms an installation, enables, disables or uninstalls a plugin.
+//! Which installed plugins are enabled, which version of each runs ([`selection`]), and what a
+//! host does, in which order, when the user confirms an installation, enables, disables or
+//! uninstalls a plugin.
 //!
 //! The host keeps the packages, their approval records, the user's enablement choices and the
 //! plugins' programs; it hands their identities to `plugins.installed.lifecycle` and carries
@@ -24,6 +25,8 @@
 //! enablement then keeps the first by ID and reports the others disabled, without changing the
 //! choices, so enabling one of them later is what settles it. Fixtures live in
 //! `rust/fixtures/plugins/installed-lifecycle.json`.
+
+pub mod selection;
 
 use std::collections::{BTreeMap, BTreeSet};
 

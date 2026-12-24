@@ -115,6 +115,10 @@ pub const MANAGED_RUNTIMES: &str = "managedRuntimes";
 
 /// Independent providers that translate external shortcut settings.
 pub const KEYMAP_IMPORT_PROVIDERS: &str = "keymapImportProviders";
+/// `pluginExtensions`: extension points offered to other plugins, and the
+/// points of other plugins this one extends and therefore depends on; see
+/// `lithe_plugin_extensions`.
+pub const PLUGIN_EXTENSIONS: &str = "pluginExtensions";
 /// `pluginFunctions`: functions exported to, and called from, other plugins;
 /// see `lithe_plugin_functions`.
 pub const PLUGIN_FUNCTIONS: &str = "pluginFunctions";
@@ -154,6 +158,7 @@ pub const SUPPORTED_CAPABILITIES: &[(&str, &[u32])] = &[
     (NATIVE_UI, &[0]),
     (OUTPUT_LINK_MATCHERS, &[0]),
     (PACKAGE_TRUST, &[0]),
+    (PLUGIN_EXTENSIONS, &[0]),
     (PLUGIN_FUNCTIONS, &[0]),
     (PROJECT_GENERATORS, &[0]),
     (RUN_CONFIGURATION_TYPES, &[0]),

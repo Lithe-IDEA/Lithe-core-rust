@@ -13,6 +13,7 @@ lithe-debug = { path = "../debug" }
 lithe-platform = { path = "../platform" }
 lithe-plugin-agents = { path = "../plugin-agents" }
 lithe-plugin-backend = { path = "../plugin-backend" }
+lithe-plugin-extensions = { path = "../plugin-extensions" }
 lithe-plugin-functions = { path = "../plugin-functions" }
 lithe-plugin-grammar = { path = "../plugin-grammar" }
 lithe-plugin-keymap-import = { path = "../plugin-keymap-import" }

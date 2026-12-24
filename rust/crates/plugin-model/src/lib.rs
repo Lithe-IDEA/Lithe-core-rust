@@ -16,7 +16,6 @@
 pub mod capabilities;
 pub mod executables;
 mod icon;
-pub mod installed;
 mod manifest;
 mod names;
 pub mod process;

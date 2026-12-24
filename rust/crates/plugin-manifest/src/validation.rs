@@ -352,6 +352,9 @@ impl DeclarativePluginManifest {
             },
         )?;
         self.validate_plugin_functions()?;
+        if let Some(section) = &mut self.plugin_extensions {
+            lithe_plugin_extensions::validate(section)?;
+        }
         if let Some(backend) = &self.backend {
             backend.validate(&lithe_plugin_backend::DeclarationContext {
                 declared_settings: &declared_settings,
@@ -510,6 +513,10 @@ impl DeclarativePluginManifest {
             (
                 capabilities::PLUGIN_FUNCTIONS,
                 self.plugin_functions.is_some(),
+            ),
+            (
+                capabilities::PLUGIN_EXTENSIONS,
+                self.plugin_extensions.is_some(),
             ),
             (capabilities::AGENTS, !self.agents.is_empty()),
         ];

@@ -184,6 +184,9 @@ impl Catalog {
             if let Some(functions) = &manifest.plugin_functions {
                 plugin["functions"] = function_declarations(functions);
             }
+            if let Some(extensions) = &manifest.plugin_extensions {
+                plugin["pluginExtensions"] = json!(extensions);
+            }
             if let Some(ui) = &manifest.ui {
                 put(
                     &mut plugin,
