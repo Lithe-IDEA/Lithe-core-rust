@@ -381,8 +381,8 @@ impl DeclarativePluginManifest {
                 // A language server the backend launches starts the backend
                 // when the host asks it for the server's command line; an
                 // exported function starts it when another plugin calls it,
-                // and an extension point when another plugin opens a channel.
-                // None needs a page, command or workspace event.
+                // an extension point when another plugin opens a channel, and a
+                // commit action when the user presses its button. None needs a page, command or workspace event.
                 provider_query_trigger: self
                     .setting_actions
                     .iter()
@@ -398,6 +398,10 @@ impl DeclarativePluginManifest {
                         lithe_plugin_functions::PluginFunctionsDeclaration::exports_any,
                     )
                     || self.plugin_extensions.is_some()
+                    || self
+                        .ui
+                        .as_ref()
+                        .is_some_and(|ui| !ui.commit_actions.is_empty())
                     // Core starts the backend to launch a native session or
                     // index session files.
                     || lithe_plugin_agents::uses_backend(&self.agents),

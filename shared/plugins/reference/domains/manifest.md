@@ -71,7 +71,7 @@ Lithe 桌面端声明下列能力，版本都是 `0`：`backend`、`buildProvide
 | `debug.start` | 后端在自己的调试适配器上启动调试会话（`debug/start`）；需要 `backend` 和已声明的 `debugAdapters` | [插件后端](backend.md)、[调试适配器](debug-adapters.md) |
 | `languageServer.request` | `languageServers` 中有服务器列出 `requestMethods` 或 `forwardNotifications` 时才可声明；需要 `backend`。只授予对本插件自己服务器的 `languageServer/*` 宿主方法和两个通知 | [语言](languages.md) |
 | `documents.contentProvider` | 后端注册只读文档内容提供者；需要 `backend`。只授予 `documents/registerContentProvider`，不授予读取或编辑文档 | [语言](languages.md) |
-| `credentials.store`、`workspace.metadata`、`documents.read`、`editor.actions`、`editor.providers`、`preview.open`、`browser.open`、`window.messages`、`terminal.create` | 后端调用对应的宿主方法 | [API 总表](../api-catalog.md#已公开的宿主方法) |
+| `credentials.store`、`workspace.metadata`、`documents.read`、`editor.actions`、`editor.providers`、`preview.open`、`browser.open`、`window.messages`、`git.staged.read`、`terminal.create` | 后端调用对应的宿主方法 | [API 总表](../api-catalog.md#已公开的宿主方法) |
 
 | 激活事件 | 含义 |
 | --- | --- |
@@ -185,7 +185,7 @@ Declaring a capability does not mean every feature of it is visible. What the de
 | `debug.start` | the backend starts a debug session on one of its own adapters (`debug/start`); needs `backend` and a declared `debugAdapters` entry | [Plugin backend](backend.md), [Debug adapters](debug-adapters.md) |
 | `languageServer.request` | a `languageServers` server lists `requestMethods` or `forwardNotifications`, and only then; needs `backend`. Grants the `languageServer/*` host methods for the plugin's own servers and their two notifications, nothing else | [Languages](languages.md) |
 | `documents.contentProvider` | the backend registers a read-only document content provider; needs `backend`. Grants `documents/registerContentProvider` only, not reading or editing documents | [Languages](languages.md) |
-| `credentials.store`, `workspace.metadata`, `documents.read`, `editor.actions`, `editor.providers`, `preview.open`, `browser.open`, `window.messages`, `terminal.create` | the backend calls the matching host methods | [API catalog](../api-catalog.md#public-host-methods) |
+| `credentials.store`, `workspace.metadata`, `documents.read`, `editor.actions`, `editor.providers`, `preview.open`, `browser.open`, `window.messages`, `git.staged.read`, `terminal.create` | the backend calls the matching host methods | [API catalog](../api-catalog.md#public-host-methods) |
 
 | Activation event | Meaning |
 | --- | --- |

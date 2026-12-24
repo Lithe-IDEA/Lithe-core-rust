@@ -129,6 +129,7 @@ pub(crate) mod methods {
     pub const AGENTS_DID_SET_CONFIG_OPTION: &str = "lithe/host/agents/didSetConfigOption";
     pub const AGENTS_DID_EXIT: &str = "lithe/host/agents/didExit";
     pub const FUNCTIONS_INVOKE: &str = "lithe/host/functions/invoke";
+    pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
     pub const TOOLS_RESOLVE: &str = "lithe/host/tools/resolve";
     pub const CHANNELS_PEERS: &str = "lithe/host/channels/peers";
     pub const CHANNELS_OPEN: &str = "lithe/host/channels/open";

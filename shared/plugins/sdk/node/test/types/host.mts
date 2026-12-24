@@ -222,6 +222,16 @@ async function fileChanges(context: WorkspaceContext) {
 }
 void fileChanges;
 
+async function git(context: WorkspaceContext) {
+  const { repositories, token } = await backend.host.git.stagedChanges(context, { maximumCharacters: 60000 });
+  const [file] = repositories[0].files;
+  const diff: string | undefined = file.omitted === 'binary' ? undefined : file.diff;
+  // @ts-expect-error A path list is not the plugin's to choose.
+  await backend.host.git.stagedChanges(context, { paths: ['a.txt'] });
+  return { message: diff ?? '', token };
+}
+void git;
+
 async function tools(context: WorkspaceContext) {
   const tool = await backend.host.tools.resolve('interpreter', context.trusted ? context : null);
   const start: { executable: string; environment: Record<string, string>; version?: string } = tool;

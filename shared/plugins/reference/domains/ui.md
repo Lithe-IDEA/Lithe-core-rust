@@ -8,13 +8,13 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 清单字段 | `ui.terminalProviders`、`ui.toolWindows`、`ui.commands`（可选 `icon`） |
+| 清单字段 | `ui.terminalProviders`、`ui.toolWindows`、`ui.commands`（可选 `icon`）、`ui.commitActions` |
 | 能力版本 | `ui` 0；插件视图的结果形状见 [`plugin-ui.schema.json`](../../contract/v1/plugin-ui.schema.json)，不另带版本号。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | 协议 | 网页通过 `functions.*` 调用[插件后端](backend.md)；插件视图由宿主经 `lithe/function/invoke` 按事件调用视图函数，每个结果交给 Core 命令 `plugins.ui.applyResult` 校验；没有窗口的命令通过 `litheFunctions` 0 的 `lithe/host/commands/didRun` 通知后端 |
 | API 编号 | API-02、03、13、14、17、24，见 [API 总表](../api-catalog.md#现在能用的-api) |
-| 权限 | `ui.contribute`；终端提供者加 `terminal.provide`；网页加 `ui.web`；没有窗口的命令加 `backend.launch`；后端弹出消息用 `window.messages` |
+| 权限 | `ui.contribute`；终端提供者加 `terminal.provide`；网页加 `ui.web`；没有窗口的命令加 `backend.launch`；后端弹出消息用 `window.messages`；读取暂存改动用 `git.staged.read` |
 | 激活事件 | 每个终端提供者 `onTerminalProvider:<id>`，每个窗口 `onView:<window-id>`，每个命令 `onCommand:<command-id>` |
-| Lithe 桌面端 | 声明 `ui` 0，呈现文本、网页和插件视图工具窗口，以及打开工具窗口的命令；插件视图用 Viva 原生绘制宿主控件、树和画布。不呈现不属于任何工具窗口的命令：这类包照常安装，但这些命令没有入口 |
+| Lithe 桌面端 | 声明 `ui` 0，呈现文本、网页和插件视图工具窗口，以及打开工具窗口的命令；插件视图用 Viva 原生绘制宿主控件、树和画布。不呈现不属于任何工具窗口的命令：这类包照常安装，但这些命令没有入口。`ui.commitActions` 尚未接入 |
 
 ### 规则
 
@@ -23,6 +23,7 @@
 - **工具窗口**：1–64 个。每个窗口有稳定的 `id`、`title`、初始 `placement`（`left`、`bottom` 或 `right`）、整数 `order`（默认 0），以及且只能有一种内容：`text`（纯文本）、`web`（包内网页）、`view`（插件视图）或 `nativeView`（原生库视图）。
 - **[原生库视图](../../contract/v1/README.md#native-library-views)**：`nativeView: {library, sha256, maxPending?, dependencies?}` 也可放进设置区域。另需 `nativeUI` 0，后端可选。必须逐次明确同意，加载前排除链接并核验文件摘要；不能用安装批准代替。可选的 `dependencies` 声明入口库导入的包内库（每项 `{library, sha256}`，1–32 项，文件名在所有平台互不相同，且不得是入口库自身路径；不同目录的同名文件允许，入口库以唯一加载器名暂存）；终端提供者不接受该字段。省略时宿主仍只加载入口库，宿主加载时逐个核验摘要，自身只解析这些已声明的文件（平台加载器固有的默认搜索不受此改变）。
 - **命令**：最多 128 个，`placements` 非空，取值为 `commandPalette`、`toolbar`、`menu`。带 `toolWindowID` 的命令打开同一插件的一个窗口；省略 `toolWindowID` 的命令只通知后端，此时 `toolWindows` 可以为空或省略。
+- **[提交说明旁边的按钮](../../contract/v1/README.md#staged-changes-and-commit-actions)**：`ui.commitActions[]` 最多 8 个，每个指定一个后端函数。点击时宿主调用它，并给出当前的提交说明；函数返回 `message` 时，宿主把它填进输入框，已有文字则先问用户。函数可以用 `git/stagedChanges` 读取下一次提交的内容，并把它给的 `token` 一起返回，暂存改动变了宿主就不会使用这条说明。
 - **网页窗口**：`web.entry` 是包内 `.html` 文件的相对路径，需要 `ui.web` 权限。网页的桥接和生命周期见[网页内容](../../contract/v1/README.md#web-content)。
 - **插件视图**：`view.function` 是插件后端的私有函数，清单需要 `backend`、`ui` 0 和 `ui.contribute` 权限。宿主按事件（`open`、`click`、`change`、`select`、`viewport` 等）调用它，为某个工作区显示的视图调用时带着该窗口的工作区上下文，函数返回整个视图或按节点 ID 的补丁。一个视图最多 512 个界面节点、深度 16、2000 个树项和 8 个画布，每个画布最多 2000 个节点；超出预算或违反界面规则的结果整体拒绝，宿主保留上一版视图并显示错误和重试。工具窗口里不能绑定设置，设置区域里不能放树。设置区域里的工具行带 `choose` 时是该工具的[选择器](../../contract/v1/README.md#tool-rows-and-pickers)。官方 SDK 都用 `view(id, handler)`（Go 是 `View(id, handler)`）声明视图函数（[Node.js](../../sdk/node/README.md#plugin-views)、[Rust](../../sdk/rust/README.md#plugin-views)、[Go](../../sdk/go/README.md#plugin-views)、[Java](../../sdk/java/README.md#plugin-views)）。
 - **没有窗口的命令**：需要 `backend`（清单 `requires`）、`ui.contribute` 和 `backend.launch` 权限，以及 `onCommand:<command-id>` 激活事件。`commands/didRun` 只是事件，不代表命令的业务动作成功。
@@ -37,6 +38,7 @@
 | [插件视图](../../contract/v1/README.md#plugin-views) | 事件、结果与补丁、宿主控件、画布、预算、生命周期与失败 |
 | [设置区域](../../contract/v1/README.md#settings-regions) | 设置页上的插件视图和搜索关键词（`settingRegions`），见[设置](settings.md) |
 | [不打开窗口的命令](../../contract/v1/README.md#backend-only-commands) | 没有工具窗口的命令与 `commands/didRun` |
+| [暂存改动与提交按钮](../../contract/v1/README.md#staged-changes-and-commit-actions) | `ui.commitActions` 的声明、调用和结果，`git/stagedChanges` |
 | [UI 图标](../../contract/v1/README.md#ui-icons) | 宿主图标 ID（如 `{"host": "database"}`）与自带 SVG/PNG |
 | [公共文档、文件和窗口方法](../../contract/v1/README.md#public-document-file-and-window-methods) | 后端弹出的消息 `window/showInformation`、`showWarning`、`showError` |
 | [现有社区商店的窗口](../../contract/v1/README.md#existing-community-store) | 给已有社区包增加宿主绘制视图的步骤 |
@@ -49,6 +51,7 @@
 | [`ui/web-panel.plugin.json`](../../contract/v1/fixtures/ui/web-panel.plugin.json) | 两个网页窗口和一个命令 |
 | [`ui/native-panel.plugin.json`](../../contract/v1/fixtures/ui/native-panel.plugin.json) · [`ui/native-settings.plugin.json`](../../contract/v1/fixtures/ui/native-settings.plugin.json) · [`ui/native-dependencies.plugin.json`](../../contract/v1/fixtures/ui/native-dependencies.plugin.json) | `nativeUI` 0: `nativeView`，最后一个带 `dependencies` |
 | [`ui/view-panel.plugin.json`](../../contract/v1/fixtures/ui/view-panel.plugin.json) | 工具窗口和设置区域里的插件视图 |
+| [`ui/commit-actions.plugin.json`](../../contract/v1/fixtures/ui/commit-actions.plugin.json)、[`ui/commit-action-results.json`](../../contract/v1/fixtures/ui/commit-action-results.json) | 提交说明旁边的两个按钮，以及函数结果的接受和拒绝用例 |
 | [`ui/view-results.json`](../../contract/v1/fixtures/ui/view-results.json) | `plugins.ui.applyResult` 的接受与拒绝用例：整页视图、补丁、画布颜色、界面规则 |
 | [`backend/backend.plugin.json`](../../contract/v1/fixtures/backend/backend.plugin.json) | 网页窗口调用 `backend` 0 |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | 不打开窗口的后端命令 |
@@ -68,13 +71,13 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 
 | Item | Value |
 | --- | --- |
-| Manifest fields | `ui.terminalProviders`, `ui.toolWindows`, `ui.commands` (optional `icon`) |
+| Manifest fields | `ui.terminalProviders`, `ui.toolWindows`, `ui.commands` (optional `icon`), `ui.commitActions` |
 | Capability versions | `ui` 0; the shape of plugin view results is [`plugin-ui.schema.json`](../../contract/v1/plugin-ui.schema.json), which carries no version of its own. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | Protocols | Pages call the [plugin backend](backend.md) through `functions.*`; for a plugin view the host calls the view function through `lithe/function/invoke` once per event and passes each result to the Core command `plugins.ui.applyResult`; a command without a window notifies the backend with `lithe/host/commands/didRun` (`litheFunctions` 0) |
 | API IDs | API-02, 03, 13, 14, 17, 24; see the [API catalog](../api-catalog.md#apis-usable-now) |
-| Permissions | `ui.contribute`; `terminal.provide` for terminal providers; `ui.web` for web pages; `backend.launch` for a command without a window; `window.messages` for messages shown by the backend |
+| Permissions | `ui.contribute`; `terminal.provide` for terminal providers; `ui.web` for web pages; `backend.launch` for a command without a window; `window.messages` for messages shown by the backend; `git.staged.read` to read the staged changes |
 | Activation events | `onTerminalProvider:<id>` per provider, `onView:<window-id>` per window, `onCommand:<command-id>` per command |
-| Lithe desktop | Declares `ui` 0 and presents text, web, and plugin view tool windows, and commands that open a tool window; plugin views draw their host controls, trees, and canvases natively with Viva. It does not present commands that belong to no tool window: such packages install, but those commands have no entry point |
+| Lithe desktop | Declares `ui` 0 and presents text, web, and plugin view tool windows, and commands that open a tool window; plugin views draw their host controls, trees, and canvases natively with Viva. It does not present commands that belong to no tool window: such packages install, but those commands have no entry point. `ui.commitActions` is not wired up yet |
 
 ### Rules
 
@@ -83,6 +86,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 - **Tool windows**: 1–64. Each has a stable `id`, `title`, initial `placement` (`left`, `bottom`, or `right`), integer `order` (default 0), and exactly one kind of content: `text` (plain text), `web` (a packaged page), `view` (a plugin view), or `nativeView` (a native library).
 - **[Native library views](../../contract/v1/README.md#native-library-views)**: `nativeView: {library, sha256, maxPending?, dependencies?}` also works in settings regions. Requires `nativeUI` 0 in addition to `ui` 0. A backend is optional. Check consent, reject links and verify the file digest before every load, independently of install approval. The optional `dependencies` declares the package libraries the entry library imports (each `{library, sha256}`, 1–32 entries, file names distinct on every platform and never the entry library's own path; a same-named file in another directory is allowed, as the entry is staged under a unique loader name). Terminal providers refuse the field. Omitting it keeps the host loading the entry library alone, and a host that resolves dependencies verifies each digest and itself resolves only those declared files (the platform loader's own defaults are unchanged).
 - **Commands**: up to 128. `placements` is nonempty and takes `commandPalette`, `toolbar`, or `menu`. A command with `toolWindowID` opens one of the same plugin's windows. A command without `toolWindowID` only notifies the backend; `toolWindows` may then be empty or omitted.
+- **[Buttons beside the commit message](../../contract/v1/README.md#staged-changes-and-commit-actions)**: up to 8 `ui.commitActions[]`, each naming a backend function. Pressing one calls it with the current message. When it returns a `message`, the host puts it into the field, asking first if the field has text. The function can read what is about to be committed with `git/stagedChanges` and return its `token`; the host then does not use the message once the staged changes have changed.
 - **Web windows**: `web.entry` is a package-relative `.html` path and requires the `ui.web` permission. The bridge and lifecycle are in [Web content](../../contract/v1/README.md#web-content).
 - **Plugin views**: `view.function` is a private function of the plugin's backend; the manifest needs `backend`, `ui` 0, and the `ui.contribute` permission. The host calls it once per event (`open`, `click`, `change`, `select`, `viewport`, and so on), with the window's workspace context when the view is shown for a workspace, and it returns a whole view or patches by node ID. A view holds at most 512 UI nodes, depth 16, 2000 tree items and 8 canvases of at most 2000 nodes each; a result over budget or against a surface rule is refused whole, and the host keeps the last view with an error and Retry. A tool window cannot bind settings, and a settings region cannot show a tree. A tool row with `choose` in a settings region is the tool's [picker](../../contract/v1/README.md#tool-rows-and-pickers). All official SDKs declare a view function with `view(id, handler)` (`View(id, handler)` in Go) ([Node.js](../../sdk/node/README.md#plugin-views), [Rust](../../sdk/rust/README.md#plugin-views), [Go](../../sdk/go/README.md#plugin-views), [Java](../../sdk/java/README.md#plugin-views)).
 - **Commands without a window**: require `backend` (in `requires`), `ui.contribute`, and `backend.launch`, plus the `onCommand:<command-id>` activation event. `commands/didRun` is an event; it does not show that the command's business action succeeded.
@@ -97,6 +101,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | [Plugin views](../../contract/v1/README.md#plugin-views) | Events, results and patches, host controls, canvas, budgets, lifecycle and failure |
 | [Settings regions](../../contract/v1/README.md#settings-regions) | Plugin views and search keywords on settings pages (`settingRegions`); see [Settings](settings.md) |
 | [Backend-only commands](../../contract/v1/README.md#backend-only-commands) | Commands without a tool window, and `commands/didRun` |
+| [Staged changes and commit actions](../../contract/v1/README.md#staged-changes-and-commit-actions) | How `ui.commitActions` are declared, called and answered, and `git/stagedChanges` |
 | [UI icons](../../contract/v1/README.md#ui-icons) | Host icon IDs (such as `{"host": "database"}`) and packaged SVG/PNG |
 | [Public document, file and window methods](../../contract/v1/README.md#public-document-file-and-window-methods) | Backend messages `window/showInformation`, `showWarning`, `showError` |
 | [Existing community store](../../contract/v1/README.md#existing-community-store) | Steps for adding a host-rendered view to an existing community package |
@@ -109,6 +114,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | [`ui/web-panel.plugin.json`](../../contract/v1/fixtures/ui/web-panel.plugin.json) | Two web windows and a command |
 | [`ui/native-panel.plugin.json`](../../contract/v1/fixtures/ui/native-panel.plugin.json) · [`ui/native-settings.plugin.json`](../../contract/v1/fixtures/ui/native-settings.plugin.json) · [`ui/native-dependencies.plugin.json`](../../contract/v1/fixtures/ui/native-dependencies.plugin.json) | `nativeUI` 0: `nativeView`, the last one with `dependencies` |
 | [`ui/view-panel.plugin.json`](../../contract/v1/fixtures/ui/view-panel.plugin.json) | Plugin views in a tool window and a settings region |
+| [`ui/commit-actions.plugin.json`](../../contract/v1/fixtures/ui/commit-actions.plugin.json), [`ui/commit-action-results.json`](../../contract/v1/fixtures/ui/commit-action-results.json) | Two buttons beside the commit message, and accepted and refused function results |
 | [`ui/view-results.json`](../../contract/v1/fixtures/ui/view-results.json) | Accepted and refused `plugins.ui.applyResult` cases: whole views, patches, canvas colors, surface rules |
 | [`backend/backend.plugin.json`](../../contract/v1/fixtures/backend/backend.plugin.json) | A web window calling `backend` 0 |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | A backend command without a window |

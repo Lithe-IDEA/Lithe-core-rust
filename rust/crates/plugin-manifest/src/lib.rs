@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod archives;
 mod command_installers;
 mod commands;
+mod commit_actions;
 mod declarations;
 mod first_line;
 mod installed_contributions;
@@ -57,6 +58,7 @@ pub use command_installers::{
     command_installer_requirements_command,
 };
 pub use commands::*;
+pub use commit_actions::commit_action_decode_command;
 pub use first_line::match_first_line;
 pub use installed_contributions::installed_contributions_command;
 pub use launch::*;

@@ -7,12 +7,12 @@
 //! and returns what each workbench surface lists: languages, search language
 //! selectors, build systems, debug adapters, VCS providers, output link
 //! matchers, cross-plugin function declarations, tool windows, commands,
-//! agent plugins and the Installed tab summaries. One manifest that fails
+//! commit actions, agent plugins and the Installed tab summaries. One manifest that fails
 //! validation is reported by its index and contributes nothing; the others
 //! are unaffected.
 //!
 //! Lists whose order spans plugins (`toolWindows`, `toolCommands`,
-//! `agentPlugins`, `summaries`) are sorted here and name their plugin by
+//! `commitActions`, `agentPlugins`, `summaries`) are sorted here and name their plugin by
 //! `pluginIndex`. Per-plugin sections keep the order of the request, which is
 //! the host's installed-version selection order.
 
@@ -116,6 +116,7 @@ struct Catalog {
     plugins: Vec<Value>,
     tool_windows: Vec<Ranked>,
     tool_commands: Vec<Ranked>,
+    commit_actions: Vec<Ranked>,
     agent_plugins: Vec<(String, Value)>,
     summaries: Vec<(String, String, Value)>,
     rejected: Vec<Value>,
@@ -263,12 +264,28 @@ impl Catalog {
                 entry,
             });
         }
+        for action in &ui.commit_actions {
+            let mut entry = json!(action);
+            entry["pluginIndex"] = json!(index);
+            entry["pluginID"] = json!(plugin_id);
+            entry["pluginName"] = json!(manifest.display_name);
+            self.commit_actions.push(Ranked {
+                plugin_id: plugin_id.to_string(),
+                order: action.order,
+                id: action.id.clone(),
+                entry,
+            });
+        }
     }
 
     fn finish(mut self) -> Value {
         // Stable sorts: equal keys keep the request's order, so the result
         // depends only on the request.
-        for list in [&mut self.tool_windows, &mut self.tool_commands] {
+        for list in [
+            &mut self.tool_windows,
+            &mut self.tool_commands,
+            &mut self.commit_actions,
+        ] {
             list.sort_by(|left, right| {
                 (&left.plugin_id, left.order, &left.id).cmp(&(
                     &right.plugin_id,
@@ -283,14 +300,23 @@ impl Catalog {
         // ID; a plugin without a readable manifest is named by its ID.
         self.summaries
             .sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
-        json!({
+        let mut catalog = json!({
             "plugins": self.plugins,
             "toolWindows": self.tool_windows.into_iter().map(|ranked| ranked.entry).collect::<Vec<_>>(),
             "toolCommands": self.tool_commands.into_iter().map(|ranked| ranked.entry).collect::<Vec<_>>(),
             "agentPlugins": self.agent_plugins.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>(),
             "summaries": self.summaries.into_iter().map(|(_, _, entry)| entry).collect::<Vec<_>>(),
             "rejected": self.rejected,
-        })
+        });
+        put(
+            &mut catalog,
+            "commitActions",
+            self.commit_actions
+                .into_iter()
+                .map(|ranked| ranked.entry)
+                .collect(),
+        );
+        catalog
     }
 }
 
@@ -567,6 +593,9 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         }
         for command in &ui.commands {
             capabilities.push(capability("command", &command.id, &command.title));
+        }
+        for action in &ui.commit_actions {
+            capabilities.push(capability("commitAction", &action.id, &action.title));
         }
     }
     for provider in &manifest.vcs_providers {

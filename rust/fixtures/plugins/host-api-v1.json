@@ -9,6 +9,8 @@
     {"name":"ai/generate requires its own grant","input":{"method":"lithe/host/ai/generate","service":"ai","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"the ai generate grant admits ai/generate","input":{"method":"lithe/host/ai/generate","service":"ai","grants":["lithe/host/ai/generate"]},"expected":{"allowed":true}},
     {"name":"the ai service name alone grants no method","input":{"method":"lithe/host/ai/generate","service":"ai","grants":["ai"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"git/stagedChanges requires its own grant","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["git"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the staged-changes grant admits git/stagedChanges","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["lithe/host/git/stagedChanges"]},"expected":{"allowed":true}},
     {"name":"views/refresh requires its own grant","input":{"method":"lithe/host/views/refresh","service":"views","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"output/create requires its own grant","input":{"method":"lithe/host/output/create","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"output/append requires its own grant","input":{"method":"lithe/host/output/append","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},

@@ -126,6 +126,9 @@ pub(crate) struct UIContributions {
     pub(crate) tool_windows: Vec<UIToolWindow>,
     #[serde(default)]
     pub(crate) commands: Vec<UICommand>,
+    /// Buttons beside the commit message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) commit_actions: Vec<commit_actions::UICommitAction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) terminal_providers: Vec<TerminalProvider>,
 }

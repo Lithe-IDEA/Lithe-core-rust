@@ -76,6 +76,7 @@ mod rollback;
 mod rollback_targets;
 mod setup;
 mod shelf;
+mod staged_changes;
 mod stash;
 mod status;
 mod structure_watch;
@@ -143,6 +144,7 @@ pub use repository_colors::assign_command as repository_color_assignments_comman
 pub use rollback::{rollback_plan_command, rollback_prepare_command};
 pub use rollback_targets::command as rollback_targets_command;
 pub use shelf::shelf_command;
+pub use staged_changes::staged_changes_command;
 pub use structure_watch::{
     classify_workspace_path, metadata_effects_command, metadata_path_effects,
     workspace_paths_command, GitMetadataEffectsContext, MetadataBase, MetadataBaseMatch,

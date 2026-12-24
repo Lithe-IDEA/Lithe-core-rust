@@ -105,6 +105,7 @@ fn fixture(name: &str) -> Value {
         "web-panel.plugin.json" => WEB_PANEL_FIXTURE,
         "native-terminal.plugin.json" => contract_file!("fixtures/ui/native-terminal.plugin.json"),
         "native-panel.plugin.json" => contract_file!("fixtures/ui/native-panel.plugin.json"),
+        "commit-actions.plugin.json" => contract_file!("fixtures/ui/commit-actions.plugin.json"),
         "native-settings.plugin.json" => contract_file!("fixtures/ui/native-settings.plugin.json"),
         "native-dependencies.plugin.json" => {
             contract_file!("fixtures/ui/native-dependencies.plugin.json")

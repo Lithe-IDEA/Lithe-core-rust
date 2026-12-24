@@ -12,6 +12,7 @@ use crate::agents::Agents;
 use crate::backend::{lock, Cancellation, Phase, Shared, State};
 use crate::channels::Channels;
 use crate::error::{sdk_codes, SdkError};
+use crate::git::Git;
 use crate::protocol::{
     generation, is_credential_key, is_function_id, is_parent_operation_id, methods,
     MAX_CREDENTIAL_SECRET_BYTES, MAX_EARLY_EVENTS, MAX_HOST_PATH_ROOTS, MAX_PENDING_HOST_REQUESTS,
@@ -593,6 +594,11 @@ impl Host {
         Channels::new(self.clone())
     }
 
+    /// What the user's next commit contains (plan API-42).
+    pub fn git(&self) -> Git {
+        Git::new(self.clone())
+    }
+
     /// Where the tools the manifest requires are installed (plan API-23).
     pub fn tools(&self) -> Tools {
         Tools::new(self.clone())
@@ -631,7 +637,12 @@ impl Host {
 
     /// A method whose params name a workspace context; answers an object or
     /// `Value::Null`.
-    fn scoped(&self, method: &str, context: &WorkspaceContext, params: Value) -> Outcome {
+    pub(crate) fn scoped(
+        &self,
+        method: &str,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Outcome {
         let params = with_context(context, params)?;
         match self.request(method, params)? {
             result @ (Value::Null | Value::Object(_)) => Ok(result),

@@ -12,6 +12,7 @@
 
 pub mod action_search;
 pub mod cli;
+pub mod credential_files;
 mod dispatch;
 pub mod editor;
 mod error;

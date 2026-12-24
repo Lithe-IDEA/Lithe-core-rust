@@ -1632,3 +1632,58 @@ fn a_required_tool_resolves_for_a_workspace_or_the_machine() {
     assert_eq!(code(resolved), "sdk.host.invalidResult");
     session.close();
 }
+
+/// A commit action reads what is staged and says which state it read.
+#[test]
+fn staged_changes_list_the_next_commit() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let mut ask = |characters: Option<usize>, answer: Value| {
+        let asking = {
+            let host = host.clone();
+            background(move || host.git().staged_changes(&context(), characters))
+        };
+        let request = session.take("lithe/host/git/stagedChanges");
+        session.reply(&request, answer);
+        (request["params"].clone(), done(&asking))
+    };
+
+    let (params, changes) = ask(
+        Some(60_000),
+        json!({
+            "token": "token-1",
+            "repositories": [{ "root": "/work/orders", "branch": "main", "files": [
+                { "path": ".env", "changeKind": "added", "omitted": "sensitive" },
+                { "path": "b.txt", "originalPath": "a.txt", "changeKind": "renamed",
+                  "diff": "@@", "originalCharacters": 40, "truncated": true },
+            ] }],
+        }),
+    );
+    assert_eq!(
+        params,
+        json!({ "context": context().to_value(), "maximumCharacters": 60_000 })
+    );
+    let changes = changes.unwrap();
+    assert_eq!(changes.token, "token-1");
+    let repository = &changes.repositories[0];
+    assert_eq!(repository.branch.as_deref(), Some("main"));
+    let [secret, renamed] = &repository.files[..] else {
+        panic!("{repository:?}");
+    };
+    assert_eq!(
+        (secret.omitted.as_deref(), &secret.diff),
+        (Some("sensitive"), &None)
+    );
+    assert_eq!(renamed.original_path.as_deref(), Some("a.txt"));
+    assert_eq!(
+        (renamed.diff.as_deref(), renamed.truncated),
+        (Some("@@"), true)
+    );
+
+    // Without a bound the host picks one; an answer without a token is none.
+    let (params, changes) = ask(None, json!({ "repositories": [] }));
+    assert_eq!(params, json!({ "context": context().to_value() }));
+    assert_eq!(code(changes), "sdk.host.invalidResult");
+    session.close();
+}

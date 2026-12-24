@@ -531,6 +531,9 @@ pub(super) fn dispatch(
             plugin_response(id, payload, lithe_git::prepare_commit_selection_command)
         }
         GitCommand::Shelf => plugin_response(id, payload, lithe_git::shelf_command),
+        GitCommand::StagedChanges => {
+            plugin_response(id, payload, lithe_git::staged_changes_command)
+        }
         GitCommand::CommitMessageContext => {
             plugin_response(id, payload, lithe_git::commit_message_context_command)
         }

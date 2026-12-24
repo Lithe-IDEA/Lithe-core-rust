@@ -1294,6 +1294,7 @@ dependencies = [
 name = "lithe-ai"
 version = "0.1.0"
 dependencies = [
+ "lithe-core-rules",
  "serde",
  "serde_json",
  "toml",
