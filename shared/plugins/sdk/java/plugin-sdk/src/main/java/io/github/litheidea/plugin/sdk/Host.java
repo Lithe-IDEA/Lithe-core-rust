@@ -1402,6 +1402,29 @@ public final class Host {
         }
     }
 
+    /** The host's built-in Git, read-only (plan API-42). */
+    public Git git() {
+        return new Git();
+    }
+
+    public final class Git {
+        private Git() {}
+
+        /**
+         * What the next commit in the workspace of {@code context} contains:
+         * {@code { repositories: [{ root, branch?, files }], token }}. A file
+         * is {@code { path, originalPath?, changeKind, diff, originalCharacters,
+         * truncated }}, or has {@code omitted} ({@code binary} or
+         * {@code sensitive}) in place of the last three. Return the token with
+         * a commit message, so the host does not put it on other changes.
+         * {@code params} may hold {@code maximumCharacters}, 1000 to 120000 for
+         * the diffs together. Permission git.staged.read.
+         */
+        public CompletableFuture<Map<String, Object>> stagedChanges(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_GIT_STAGED_CHANGES, context, params);
+        }
+    }
+
     /** The tools the manifest lists in {@code requiresTools} (plan API-23). */
     public Tools tools() {
         return new Tools();

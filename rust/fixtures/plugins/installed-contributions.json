@@ -6120,6 +6120,127 @@
       }
     },
     {
+      "name": "commit actions are listed on their own, ordered within their plugin",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.commit-actions",
+              "displayName": "Commit Convention",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "git.staged.read",
+                "ui.contribute",
+                "workspace.metadata"
+              ],
+              "activationEvents": [],
+              "languages": [],
+              "ui": {
+                "commitActions": [
+                  {
+                    "id": "dev.lithe.fixture.commit-actions.template",
+                    "title": "Start from the ticket",
+                    "function": "commit.template",
+                    "order": 10
+                  },
+                  {
+                    "id": "dev.lithe.fixture.commit-actions.scope",
+                    "title": "Fill in the scope",
+                    "function": "commit.scope",
+                    "order": 20,
+                    "needsStagedChanges": true
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "identity": {
+              "id": "dev.lithe.fixture.commit-actions",
+              "displayName": "Commit Convention",
+              "version": "1.0.0"
+            },
+            "hasBackend": true
+          }
+        ],
+        "toolWindows": [],
+        "toolCommands": [],
+        "commitActions": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "pluginName": "Commit Convention",
+            "id": "dev.lithe.fixture.commit-actions.template",
+            "title": "Start from the ticket",
+            "function": "commit.template",
+            "order": 10
+          },
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "pluginName": "Commit Convention",
+            "id": "dev.lithe.fixture.commit-actions.scope",
+            "title": "Fill in the scope",
+            "function": "commit.scope",
+            "order": 20,
+            "needsStagedChanges": true
+          }
+        ],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "name": "Commit Convention",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "git.staged.read",
+              "ui.contribute",
+              "workspace.metadata"
+            ],
+            "capabilities": [
+              {
+                "kind": "commitAction",
+                "id": "dev.lithe.fixture.commit-actions.template",
+                "title": "Start from the ticket"
+              },
+              {
+                "kind": "commitAction",
+                "id": "dev.lithe.fixture.commit-actions.scope",
+                "title": "Fill in the scope"
+              }
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
       "name": "vcs providers, output links, cross-plugin functions and agent plugins",
       "request": {
         "plugins": [
@@ -8394,45 +8515,6 @@
         ],
         "rejected": []
       }
-    }
-  ],
-  "invalid": [
-    {
-      "name": "plugins is required",
-      "request": {}
-    },
-    {
-      "name": "a plugin ID is required",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "",
-            "manifest": null
-          }
-        ]
-      }
-    },
-    {
-      "name": "an entry carries only pluginID and manifest",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "dev.lithe.fixture.hello",
-            "manifest": null,
-            "path": "/opt/plugins/hello"
-          }
-        ]
-      }
-    },
-    {
-      "name": "manifest is required (explicit null marks an unreadable package)",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "dev.lithe.fixture.hello"
-          }
-        ]
-      }
     },
     {
       "name": "process views name their function and protocol, and application windows are listed on their own",
@@ -8529,6 +8611,7 @@
               "displayName": "Palette Lab",
               "version": "1.0.0"
             },
+            "hasBackend": true,
             "activationEvents": [
               "onCommand:dev.lithe.fixture.process-view.manage",
               "onView:dev.lithe.fixture.process-view.manager",
@@ -8622,6 +8705,45 @@
           }
         ],
         "rejected": []
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "plugins is required",
+      "request": {}
+    },
+    {
+      "name": "a plugin ID is required",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "",
+            "manifest": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "an entry carries only pluginID and manifest",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.hello",
+            "manifest": null,
+            "path": "/opt/plugins/hello"
+          }
+        ]
+      }
+    },
+    {
+      "name": "manifest is required (explicit null marks an unreadable package)",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.hello"
+          }
+        ]
       }
     }
   ]

@@ -333,6 +333,7 @@ backend.onCommand('db.refresh', async ({ workspaceContext }) => {
 | `agents.write(session, lines)`, `.report(session, events)`, `.usage(params)` | Native agent sessions and usage totals; see [Native agent sessions](#native-agent-sessions). |
 | `functions.invoke(context, call)` | Calls one provider's exported function in a workspace context: `{ value }`. `call` is `{ pluginID, functionID, params?, timeoutMilliseconds?, parentOperationID? }`. |
 | `window.showView(viewID, context?)` | Opens or raises one of this plugin's own windows: a `ui.toolWindows` entry in the workspace of the context, or a `ui.windows` entry without one. Permission `window.show`. |
+| `git.stagedChanges(context, { maximumCharacters? })` | What the next commit contains, for a [commit action](../../contract/v1/README.md#staged-changes-and-commit-actions) or a check: repositories with their branch and files, bounded diffs, and a token that names this state. Permission `git.staged.read`. |
 | `tools.resolve(tool, context?)` | Where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself: `{ executable, home?, version?, environment }`. Without a context, this machine's choice. Resolve again before each start. |
 | `channels.peers(point)`, `channels.open(pluginID, point)` | The plugins an extension point connects this one with, and a channel to one of them; see [Channels to other plugins](#channels-to-other-plugins). |
 | `request(method, params?)`, `subscribe(method, params, onEvent?)` | Any `lithe/host/*` method, including ones a later host adds. |

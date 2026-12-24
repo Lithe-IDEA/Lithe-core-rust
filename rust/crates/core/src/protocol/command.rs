@@ -604,6 +604,8 @@ pub enum PluginsCommand {
     DeclarativeDecodeGrammar,
     /// Validates independent editor action registration or results.
     EditorActionsDecode,
+    /// Reads what a plugin's commit panel button returned (`plugins.commitActions.decode`).
+    CommitActionsDecode,
     /// Validates editor provider registrations and provider results.
     EditorProvidersDecode,
     /// Validates and filters a marketplace index (`plugins.marketplace.validateIndex`).
@@ -1236,6 +1238,8 @@ pub enum GitCommand {
     Changelists,
     /// Captures or applies one guarded Shelf layer (`git.shelf`).
     Shelf,
+    /// Lists the staged changes with bounded diffs and rechecks a snapshot (`git.stagedChanges`).
+    StagedChanges,
     /// Captures and validates AI commit evidence (`git.commitMessageContext`).
     CommitMessageContext,
     /// Projects retained Git console records without executing Git (`git.consolePresentation`).
@@ -1772,6 +1776,9 @@ impl CoreCommand {
             "plugins.editorActions.decode" => {
                 Some(Self::Plugins(PluginsCommand::EditorActionsDecode))
             }
+            "plugins.commitActions.decode" => {
+                Some(Self::Plugins(PluginsCommand::CommitActionsDecode))
+            }
             "plugins.hostApi.describe" => Some(Self::Plugins(PluginsCommand::HostApiDescribe)),
             "plugins.hostApi.authorize" => Some(Self::Plugins(PluginsCommand::HostApiAuthorize)),
             "plugins.editorProviders.decode" => {
@@ -2225,6 +2232,7 @@ impl CoreCommand {
             }
             "git.changelists" => Some(Self::Git(GitCommand::Changelists)),
             "git.shelf" => Some(Self::Git(GitCommand::Shelf)),
+            "git.stagedChanges" => Some(Self::Git(GitCommand::StagedChanges)),
             "git.commitMessageContext" => Some(Self::Git(GitCommand::CommitMessageContext)),
             "git.consolePresentation" => Some(Self::Git(GitCommand::ConsolePresentation)),
             "git.remoteUrl" => Some(Self::Git(GitCommand::RemoteUrl)),

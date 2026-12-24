@@ -24,7 +24,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/languages/` | Language support: packaged, system-command, and host-integration language servers, `node-runtime` for a runtime launch, and `language-grammar` with `grammars/`; `command-plans.json` holds golden run/test command expansions and language-server launch plans; `language-server-backend-launch.plugin.json` is a language server whose backend resolves the launch and a session policy, and `language-server-launch-resolution.json` holds its golden first-step plans and decoded answers |
 | `fixtures/backend/` | Plugin backends (`backend`, `backend-workspace`, `command-backend`, `terminal-backend`); cross-plugin calls (`plugin-functions-exporter`, `plugin-functions-caller`); `function-protocol.json` holds golden plugin-function negotiation, registration, invocation, outcome, progress, and refusal cases, `plugin-logging.json` the golden `litheLogging` negotiation and notifications |
 | `fixtures/editor/` | Editor actions served by a backend: `editor-actions.plugin.json`, icons, alternatives and click results in `editor-actions.json`; editor providers in `editor-providers.plugin.json` with registration and result cases in `editor-providers.json` |
-| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter |
+| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter; `commit-actions.plugin.json`: [commit actions](#staged-changes-and-commit-actions), with result cases in `commit-action-results.json` |
 | `fixtures/settings/` | Plugin settings; `l10n/zh-Hans.json` translates `settings.plugin.json`, and `localization-cases.json` holds golden translation choices and rejections |
 | `fixtures/build-systems/` | Build systems (`build-*`: static file, command output, instance options, model producer and consumer, tool path, toolchains); `build-plans.json` holds golden build-system plans and decoded outputs |
 | `fixtures/run-configuration-types/` | `run-configuration-types.plugin.json`: Go Build and Go Test kinds of run configuration with choice, text, file, directory, arguments and checkbox fields, and `l10n/zh-Hans.json` translating them |
@@ -1969,6 +1969,7 @@ Older hosts that do not advertise this capability reject
 | `agents.usage.read` | the backend reads [usage totals](#native-sessions) with `lithe/host/agents/usage`; requires `backend`. Grants numbers and model names only, no conversation text, titles, session IDs or directories |
 | `agents.configuration` | an agent declares `configuration` (and only then); after the user consents, Core reads and changes the declared instruction file and skills directory, and the backend reads the declared configuration files and edits staged copies of them. See [Agent configuration](#agent-configuration) |
 | `ai.generate` | the backend generates text with the user's configured AI provider through `lithe/host/ai/generate`; requires `backend`. Grants one-shot text generation only: the plugin never learns the provider, model, endpoint or credential, and reads no other AI data |
+| `git.staged.read` | the backend reads what the next commit contains with [`git/stagedChanges`](#staged-changes-and-commit-actions); requires `backend`. Grants nothing else of the repository, and files that may hold credentials are listed without their contents |
 
 | Activation event | Meaning |
 | --- | --- |
@@ -3831,7 +3832,8 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
   tool window (first page call), a `view` or `nativeView` in a window or
   settings region (first backend call), a [`processView`](#process-views) in a
   tool window or an application window (opening it), a `ui.commands[]` entry
-  (its `onCommand:<id>` also starts the backend), the `onWorkspaceOpen`
+  (its `onCommand:<id>` also starts the backend), a
+  [commit action](#staged-changes-and-commit-actions) (pressing its button), the `onWorkspaceOpen`
   event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
   asks the backend for its command line, or an [agent](#agents) whose native
@@ -8922,6 +8924,7 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
 | `editor/openView` | `editor.open` | `viewID`, `title?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
 | `ai/generate` | `ai.generate` | `prompt`, `system?` | `{text}`; see [One-shot text generation](#one-shot-text-generation) |
+| `git/stagedChanges` | `git.staged.read` | `maximumCharacters?` | `{repositories,token}`; see [Staged changes and commit actions](#staged-changes-and-commit-actions) |
 | `views/refresh` | `views.refresh` | `instance` of an open view | `{refreshed:true}` |
 | `output/create` | `output.write` | `name` | `{channelID}` |
 | `output/append` | `output.write` | `channelID,text` | `null` |
@@ -9125,6 +9128,84 @@ stay with the host.
   AI deadline is `plugin.host.timeout` (-32015). Failures carry neither the
   prompt, the answer nor a credential, and nothing beyond the plugin, session and
   outcome is logged.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### Staged changes and commit actions
+
+A plugin can add buttons beside the commit message and read what is about to be
+committed: to start a message from a ticket or a template, to fill in a scope,
+to check a convention, or to write a summary (API-42).
+`fixtures/ui/commit-actions.plugin.json` is the example.
+
+```json
+"ui": { "commitActions": [{ "id": "…", "title": "Fill in the scope",
+  "function": "commit.scope", "needsStagedChanges": true }] }
+```
+
+- `ui.commitActions` has up to 8 entries with a stable `id` and `title` under
+  the rules of `ui.commands`, the [plugin function](#plugin-functions) to call,
+  and optionally `order` (default 0) and `icon`. The manifest also needs
+  `backend`, `requires.ui: 0` and `ui.contribute`, and no activation event:
+  pressing the button starts the backend.
+- `needsStagedChanges: true` keeps the button disabled, with the reason, while
+  nothing is staged.
+- The host shows the buttons where it lets the user write a commit message of
+  its built-in Git, in order of plugin ID, then `order`, then ID.
+
+**Pressing a button** calls `function` through `lithe/function/invoke` with the
+workspace as its context and the params `{actionID, message, language}`:
+`message` is what the field holds, `language` the interface language tag. While
+it runs, the button turns into one that cancels the call. One action runs at a
+time in a workspace. The function answers `{message?, token?}`, or nothing:
+
+- `message` is the new content of the field, up to 64 KiB of text. Without one
+  the field stays as it is, which suits a check that reports in a message of its
+  own (`window.messages`). A plugin never writes into the field otherwise.
+- `token` is the token of the staged changes the message was written for. The
+  host then uses the message only while those changes are still the staged ones,
+  and otherwise tells the user to try again.
+- The host puts the message into an empty field at once. It asks before it
+  replaces what the user wrote, including what they typed while the function
+  ran.
+- A failed function shows its message to the user. The host reads the answer
+  with the Core command `plugins.commitActions.decode`; a refused answer is
+  `plugin.ui.invalidCommitResult` and changes nothing. The cases are in
+  `fixtures/ui/commit-action-results.json`.
+
+**`git/stagedChanges`** answers what the next commit of the workspace contains:
+
+```json
+{
+  "repositories": [{ "root": "/work/orders", "branch": "main", "files": [
+    { "path": "src/cart.ts", "changeKind": "modified", "diff": "diff --git …",
+      "originalCharacters": 812, "truncated": false },
+    { "path": ".env", "changeKind": "added", "omitted": "sensitive" }] }],
+  "token": "9f2c…"
+}
+```
+
+- It covers what the commit button would commit, so a host with change lists
+  answers for the active one. `repositories` is empty when the workspace has no
+  repository, and `files` when nothing is staged.
+- `root` is the absolute path of the checkout and `branch` the checked-out
+  branch, absent when there is none. A file has its `path` relative to `root`,
+  its `changeKind` (`added`, `modified`, `deleted`, `renamed`, `copied`), and
+  `originalPath` for a rename or copy.
+- `diff` is Git's patch of the file. All diffs together hold at most
+  `maximumCharacters`, 1000 to 120000 and 32000 when absent, shared evenly:
+  what a short file leaves goes to the later ones. `truncated` says that `diff`
+  is only the start and `originalCharacters` how long the whole is.
+- `omitted` replaces the last three: `binary`, or `sensitive` for a name that
+  commonly holds credentials, such as `.env`, a private key or `auth.json`.
+  This guards against accidents and is no scan for secrets: a secret in any
+  other file is in its diff.
+- `token` stands for the repositories, their branch and HEAD, the whole index
+  and the untruncated changes. It has no meaning outside the host that made it.
+- More than 1000 files, patches of more than 32 MiB and a repository Git cannot
+  read are `plugin.host.failed`; the answer is never cut short without saying
+  so. A workspace whose repository the host cannot read this way, such as a
+  remote one, is `plugin.host.authorityUnsupported`.
 - A host that does not implement the method does not list it in
   `getCapabilities` and answers `plugin.host.unavailable` (-32601).
 
@@ -10449,6 +10530,8 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
   (`left`, `bottom` or `right`), integer `order` (default 0), and one body.
 - `ui.windows`: up to 16 [application windows](#application-windows), outside
   every workspace window.
+- `ui.commitActions`: up to 8 buttons beside the commit message, see
+  [Staged changes and commit actions](#staged-changes-and-commit-actions).
 - `ui.commands`: up to 128 entries with stable `id`, `title`, integer `order`
   (default 0), and nonempty `placements` (`commandPalette`, `toolbar`, `menu`).
   A command opens one of the same plugin's windows, a tool window with

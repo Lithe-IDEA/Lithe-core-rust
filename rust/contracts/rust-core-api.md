@@ -666,6 +666,7 @@ or removing a command fails until the table changes in the same commit.
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
 | `plugins.declarative.decodeGrammar` | Validate independent static editor resources |
 | `plugins.editorActions.decode` | Validate independent action registration, collection or click results |
+| `plugins.commitActions.decode` | Read the commit message a plugin's commit action returned |
 | `plugins.hostApi.describe` | Describe backend host methods and their required grants from Core's method table |
 | `plugins.hostApi.authorize` | Check a method, service and current session grants using Core's capability rules; the host still checks session and resource ownership |
 | `plugins.workflow` | Validate workflow requests and project native preview, input, output, progress, status and network plans |
@@ -983,6 +984,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.reconcileDeletedSelection` | Clear missing selected staged additions after filesystem deletion |
 | `git.changelists` | Reduce local ChangeList metadata and project membership and commit scope |
 | `git.shelf` | Capture or applies one guarded Shelf layer |
+| `git.stagedChanges` | List the staged changes of one or more repositories with bounded diffs, and tell whether a listing is still current |
 | `git.commitMessageContext` | Capture bounded AI commit evidence and recheck its Git state |
 | `git.consolePresentation` | Pure IDEA-style configuration/progress/query folds, empty-output notices and search ranges over retained diagnostic snapshots, shaped by the console's display choices |
 | `git.remoteUrl` | Read a configured remote URL silently; a missing remote returns a null URL |
@@ -1971,6 +1973,26 @@ first, trimmed and without repeats; `limit` defaults to 20 and is capped at 100.
 An unborn HEAD gives an empty list. See the shared fixtures for
 [checks](../fixtures/git/commit-checks-v1.json) and
 [message sources](../fixtures/git/commit-message-sources-v1.json).
+
+`git.stagedChanges` reads what the next commits contain, for readers outside
+Core such as a plugin's `git/stagedChanges`; it never changes the index. The
+request is `{ action, repositories: [{ root, paths? }], maximumCharacters?,
+token? }`. `paths` are repository-relative, both names of a rename; absent means
+every staged change and an empty list none. `action: "capture"` returns
+`{ repositories: [{ root, branch?, files }], token }` in request order, the
+files by path. A file is `{ path, originalPath?, changeKind, diff,
+originalCharacters, truncated }`, with `omitted` (`binary` or `sensitive`)
+instead of the last three when its contents are left out. `changeKind` is
+`added`, `modified`, `deleted`, `renamed` or `copied`, read from the patch. The
+diffs share `maximumCharacters` (Unicode scalars, 1,000–120,000, default
+32,000). `sensitive` files are those whose name commonly holds credentials, the
+rule of `lithe-core-rules` that commit generation also uses. `action: "check"`
+takes the same `repositories` and the `token` and returns `{ isCurrent }`; a
+repository that can no longer be read is not current. The token covers the
+requested repositories and paths, branch, HEAD, the semantic index with its
+flags, and the untruncated patch; it is a digest, not a lock. More than 1,000
+files, more than 32 MiB of patches, a duplicate root and an unsafe path are
+`invalid_request`. See the [shared fixture](../fixtures/git/staged-changes-v1.json).
 
 `git.autoFetchPlan` takes `{ intervalSeconds?, elapsedSeconds?,
 consecutiveFailures?, authenticationFailed? }` and reads no repository; the host
@@ -6401,7 +6423,10 @@ object `{ library, sha256, maxPending?, dependencies? }` and `processView` the
 manifest object `{ function, protocol }`; these five bodies are mutually exclusive.
 `windows[]`, absent when no plugin declares one, lists the application windows
 ordered by plugin ID, then ID, as `{ pluginIndex, pluginID, pluginName, id, title,
-processView, size?, minimumSize? }`. `agentPlugins[]` lists, ordered by plugin
+processView, size?, minimumSize? }`. `commitActions[]`, absent when no plugin
+declares one, is ordered by plugin ID, then order, then ID, as `{ pluginIndex,
+pluginID, pluginName, id, title, function, order, icon?, needsStagedChanges? }`.
+`agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
 `{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
 icons? }`: agent IDs in declaration order, session roots as written and listed
@@ -6422,7 +6447,7 @@ with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
 each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
 count, followed by its `run` when it declares runs and its `test` when it
 declares one; each `debugger`; each `projectTemplate` with its `description`;
-each `terminalProvider`; each `toolWindow`; each `command`; each `versionControl` provider; each `agent`.
+each `terminalProvider`; each `toolWindow`; each `command`; each `commitAction`; each `versionControl` provider; each `agent`.
 Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
 
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
@@ -6471,6 +6496,13 @@ mismatched methods return `plugin.host.unavailable`, and missing grants return
 parameter, current-session, workspace-context, or resource-ownership checks. Hosts must
 deny access if the Core call fails.
 Shared cases are in `rust/fixtures/plugins/host-api-v1.json`.
+
+`plugins.commitActions.decode` takes `{ result }`, what the function of a
+[commit action](../../shared/plugins/contract/v1/README.md#staged-changes-and-commit-actions)
+returned, and answers `{ status: "ok", result: { message?, token? } }`. The
+message has `\n` line ends and no blank lines around it. An unknown member, a
+blank or oversized message, control characters and a malformed or stray token
+are `{ status: "rejected", error }` with `plugin.ui.invalidCommitResult`.
 
 `plugins.editorActions.decode` accepts `{version,kind:"registration",value}` or
 `{version,kind:"actions",value,text}` and returns `{registration}` or `{actions}`.

@@ -195,7 +195,16 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     PERMISSION_AGENTS_NATIVE,
     PERMISSION_AGENTS_USAGE,
     PERMISSION_AI_GENERATE,
+    PERMISSION_GIT_STAGED_READ,
 ];
+
+/// Permission of `lithe/host/git/stagedChanges` (plan API-42): the backend
+/// reads what the next commit contains. Files that may hold credentials are
+/// listed without their contents, and nothing else of the repository is read.
+pub const PERMISSION_GIT_STAGED_READ: &str = "git.staged.read";
+
+/// Reads the staged changes the commit panel would commit (plan API-42).
+pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
 
 /// Permission of `lithe/host/ai/generate` (plan API-34): the backend asks the
 /// host to generate text once with the AI provider the user configured, the

@@ -34,6 +34,9 @@ pub const AI_GENERATE_PROMPT_BYTES: usize = 32_000;
 /// Maximum UTF-8 bytes of one `lithe/host/ai/generate` system instruction,
 /// matching `ai.completion.plan`.
 pub const AI_GENERATE_SYSTEM_BYTES: usize = 16_000;
+/// Diff characters one `git/stagedChanges` answer may carry, the bounds of the
+/// `git.stagedChanges` Core command that answers it.
+pub const STAGED_CHANGES_CHARACTERS: std::ops::RangeInclusive<u64> = 1_000..=120_000;
 /// Maximum UTF-8 bytes of the optional tab title of `editor/openView`, the
 /// bound every other single-line workflow title uses.
 pub const OPEN_VIEW_TITLE_BYTES: usize = 256;
@@ -147,6 +150,7 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
         ],
         "editor/openView" => &["context", "viewID", "title"],
         "ai/generate" => &["context", "prompt", "system"],
+        "git/stagedChanges" => &["context", "maximumCharacters"],
         "views/refresh" => &["context", "instance"],
         "output/create" => &["context", "name"],
         "output/append" => &["context", "channelID", "text"],
@@ -274,6 +278,11 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
                 && text(p, "system", AI_GENERATE_SYSTEM_BYTES, false, false)
         }
         "window/showView" => key(p, "viewID"),
+        "git/stagedChanges" => p.get("maximumCharacters").is_none_or(|value| {
+            value
+                .as_u64()
+                .is_some_and(|count| STAGED_CHANGES_CHARACTERS.contains(&count))
+        }),
         "views/refresh" => key(p, "instance"),
         "output/create" => text(p, "name", 256, true, true),
         "output/append" => {

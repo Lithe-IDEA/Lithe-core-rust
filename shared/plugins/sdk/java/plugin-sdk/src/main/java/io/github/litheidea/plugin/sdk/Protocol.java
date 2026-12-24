@@ -129,6 +129,7 @@ public final class Protocol {
     public static final String HOST_FUNCTIONS_INVOKE = "lithe/host/functions/invoke";
 
     /** Channels to other plugins (plan API-35), which Core answers. */
+    public static final String HOST_GIT_STAGED_CHANGES = "lithe/host/git/stagedChanges";
     public static final String HOST_TOOLS_RESOLVE = "lithe/host/tools/resolve";
     public static final String HOST_CHANNELS_PEERS = "lithe/host/channels/peers";
     public static final String HOST_CHANNELS_OPEN = "lithe/host/channels/open";

@@ -36,7 +36,7 @@ impl PatchRepository {
         payload["root"] = json!(self.0);
         let request = json!({
             "id": format!("{}-{command}", self.1.file_name().unwrap().to_string_lossy()),
-            "timeoutMilliseconds": if command == "git.commitMessageContext" { 30000 } else if command.starts_with("git.patch") { 15000 } else { 5000 }, "command": command, "payload": payload,
+            "timeoutMilliseconds": if matches!(command, "git.commitMessageContext" | "git.stagedChanges") { 30000 } else if command.starts_with("git.patch") { 15000 } else { 5000 }, "command": command, "payload": payload,
         });
         serde_json::from_str(&execute_json(&request.to_string())).unwrap()
     }
@@ -1079,6 +1079,114 @@ fn shelf_restore_conflict_preserves_worktree_and_allows_retry_after_resolution()
         fs::read(repository.0.join("text.txt")).unwrap(),
         b"first\nworking\n"
     );
+}
+
+/// A reader sees what the next commit contains, never the contents of a file
+/// that may hold a secret, and learns when that is no longer so.
+#[test]
+fn staged_changes_describe_the_next_commit_and_recheck_it() {
+    let repository = PatchRepository::new("staged-changes");
+    repository.write("old.txt", b"one\ntwo\nthree\nfour\n");
+    repository.git(&["add", "old.txt"]);
+    repository.git(&["commit", "-qm", "second"]);
+    repository.write("text.txt", b"first\nstaged\n");
+    repository.write(".env", b"TOKEN=not-for-anyone\n");
+    repository.write("logo.bin", b"\0\x01\x02");
+    repository.git(&["mv", "old.txt", "new.txt"]);
+    repository.git(&["add", "--all"]);
+    repository.write("text.txt", b"first\nstaged\nworking only\n");
+    repository.write("untracked.txt", b"not staged\n");
+
+    let repositories = json!([{"root": repository.0}]);
+    let captured = repository.data(
+        "git.stagedChanges",
+        json!({"action": "capture", "repositories": repositories}),
+    );
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/staged-changes-v1.json"
+    ))
+    .unwrap();
+    let mut snapshot = captured.clone();
+    snapshot["token"] = expected["captureResponse"]["token"].clone();
+    expected["captureResponse"]["repositories"][0]["root"] = json!(repository.0);
+    assert_eq!(snapshot, expected["captureResponse"]);
+    assert!(!captured.to_string().contains("not-for-anyone"));
+
+    let check = || {
+        repository.data(
+            "git.stagedChanges",
+            json!({"action": "check", "repositories": repositories, "token": captured["token"]}),
+        )["isCurrent"]
+            .clone()
+    };
+    repository.write("text.txt", b"first\nstaged\nworking again\n");
+    assert_eq!(check(), true, "unstaged edits are not part of the commit");
+    repository.git(&["add", "text.txt"]);
+    assert_eq!(check(), false);
+}
+
+#[test]
+fn staged_changes_follow_the_chosen_paths_and_the_character_budget() {
+    let repository = PatchRepository::new("staged-changes-paths");
+    repository.write("text.txt", "界".repeat(4000).as_bytes());
+    repository.write("other.txt", b"other\n");
+    repository.git(&["add", "--all"]);
+    let capture = |paths: Value, characters: usize| {
+        repository.data(
+            "git.stagedChanges",
+            json!({"action": "capture", "maximumCharacters": characters,
+                "repositories": [{"root": repository.0, "paths": paths}]}),
+        )
+    };
+    let chosen = capture(json!(["text.txt"]), 1000);
+    let files = chosen["repositories"][0]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{chosen}");
+    assert_eq!(files[0]["truncated"], true);
+    assert_eq!(files[0]["diff"].as_str().unwrap().chars().count(), 1000);
+    assert!(files[0]["originalCharacters"].as_u64().unwrap() > 4000);
+
+    // No path chosen means nothing to commit, not everything.
+    let nothing = capture(json!([]), 1000);
+    assert_eq!(nothing["repositories"][0]["files"], json!([]));
+
+    for (request, reason) in [
+        (
+            json!({"action": "capture", "repositories": []}),
+            "no repository",
+        ),
+        (
+            json!({"action": "capture", "maximumCharacters": 999, "repositories": [{"root": repository.0}]}),
+            "budget",
+        ),
+        (
+            json!({"action": "capture", "repositories": [{"root": repository.0, "paths": ["../outside"]}]}),
+            "path outside the repository",
+        ),
+        (
+            json!({"action": "check", "repositories": [{"root": repository.0}], "token": "short"}),
+            "token",
+        ),
+    ] {
+        let rejected = repository.call("git.stagedChanges", request);
+        assert_eq!(rejected["ok"], false, "{reason}: {rejected}");
+    }
+}
+
+/// A type change is one file to Git's statistics but two sections of a patch.
+#[cfg(unix)]
+#[test]
+fn staged_changes_list_a_file_replaced_by_a_link() {
+    let repository = PatchRepository::new("staged-changes-link");
+    fs::remove_file(repository.0.join("text.txt")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", repository.0.join("text.txt")).unwrap();
+    repository.git(&["add", "--all"]);
+    let captured = repository.data(
+        "git.stagedChanges",
+        json!({"action": "capture", "repositories": [{"root": repository.0}]}),
+    );
+    let files = captured["repositories"][0]["files"].as_array().unwrap();
+    assert!(!files.is_empty(), "{captured}");
+    assert!(files.iter().all(|file| file["path"] == "text.txt"));
 }
 
 #[test]

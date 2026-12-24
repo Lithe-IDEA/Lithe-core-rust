@@ -204,6 +204,7 @@
 | `editor/open`、`editor/reveal` | `editor.open` | 打开文件并定位到某处 |
 | `preview/openHTML` | `preview.open` | 用内置预览打开 HTML 文件 |
 | `browser/openExternal` | `browser.open` | 用系统浏览器打开 HTTP(S) 链接或 HTML 文件 |
+| `git/stagedChanges` | `git.staged.read` | 下一次提交包含的文件和有上限的差异；可能含密钥的文件只列出、不给内容 |
 | `window/showInformation`、`window/showWarning`、`window/showError` | `window.messages` | 显示消息，可带最多 3 个按钮，返回用户选了哪个 |
 | `window/showView` | `window.show` | 打开插件自己的工具窗口（带 `context`）或独立窗口（不带 `context`） |
 
@@ -538,6 +539,7 @@ The host opens a set of public methods, each group behind a permission. `getCapa
 | `editor/open`, `editor/reveal` | `editor.open` | Open a file and go to a location |
 | `preview/openHTML` | `preview.open` | Open an HTML file in the built-in preview |
 | `browser/openExternal` | `browser.open` | Open an HTTP(S) link or HTML file in the system browser |
+| `git/stagedChanges` | `git.staged.read` | The files of the next commit with bounded diffs; files that may hold credentials are listed without their contents |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | Show a message with up to 3 buttons and return which one the user chose |
 | `window/showView` | `window.show` | Open one of the plugin's own tool windows (with a `context`) or application windows (without one) |
 

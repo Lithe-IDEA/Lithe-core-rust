@@ -1,5 +1,5 @@
 //! Validation of UI contributions: tool windows, web content, plugin views,
-//! docks, application windows and commands.
+//! docks, application windows, commands and commit actions.
 
 use super::*;
 
@@ -17,6 +17,7 @@ impl DeclarativePluginManifest {
         if (ui.tool_windows.is_empty()
             && ui.windows.is_empty()
             && ui.commands.is_empty()
+            && ui.commit_actions.is_empty()
             && ui.terminal_providers.is_empty())
             || ui.tool_windows.len() > 64
             || ui.windows.len() > MAX_WINDOWS
@@ -24,7 +25,7 @@ impl DeclarativePluginManifest {
         {
             return Err(invalid(
                 "ui",
-                "UI declares a terminal provider, tool window, window or command, with at most 64 tool windows, 16 windows and 128 commands.",
+                "UI declares a terminal provider, tool window, window, command or commit action, with at most 64 tool windows, 16 windows and 128 commands.",
             ));
         }
         let prefix = format!("{}.", self.id);
@@ -94,6 +95,12 @@ impl DeclarativePluginManifest {
             command.placements.sort();
             command.placements.dedup();
         }
+        commit_actions::validate(
+            &mut ui.commit_actions,
+            &self.id,
+            self.backend.is_some(),
+            &mut ids,
+        )?;
         // Placement entries share one command action, but their contribution
         // IDs must not shadow an explicitly declared window or another action.
         for command in &ui.commands {

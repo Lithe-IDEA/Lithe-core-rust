@@ -151,6 +151,13 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some("window.input"),
         params: HostParams::Workflow,
     },
+    // Plan API-42: what the user's next commit contains, bounded and read-only.
+    HostMethod {
+        method: GIT_STAGED_CHANGES,
+        service: "git",
+        permission: Some(PERMISSION_GIT_STAGED_READ),
+        params: HostParams::Workflow,
+    },
     // Plan API-13: opens one of the plugin's own windows. Core checks that the
     // manifest declares it before the host sees the request.
     HostMethod {
