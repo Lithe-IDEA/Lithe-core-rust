@@ -6252,8 +6252,8 @@ order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in
 `rust/fixtures/plugins/installed-lifecycle.json`.
 
-`plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
-with at most 4096 plugins. `pluginID` is the installed identity the host keys
+`plugins.installed.contributions` accepts
+`{ plugins: [{ pluginID, manifest, enabled? }] }`, with at most 4096 plugins. `pluginID` is the installed identity the host keys
 the package by and must not be empty; `manifest` is the package's `plugin.json`,
 or `null` when the host could not read it. Either violation, or a malformed
 payload, is `invalid_request`. Core validates each manifest as
@@ -6264,11 +6264,24 @@ with the usual `plugin.*` rejection and contributes nothing else; a `null`
 manifest is not rejected, because the host already reported the read. Neither
 affects the other plugins. Empty lists and absent optional values are left out.
 
+`enabled` says whether the user has the plugin switched on. An enabled plugin
+that extends an [extension point](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#extension-points)
+no other enabled plugin offers in that version contributes nothing: its
+`plugins[i]` is `{ pluginID, unmetDependencies }`, and only its summary stays
+complete. `unmetDependencies[]` is `{ code, point, version, providerID,
+providerName, message }` in declaration order. `code` is
+`plugin.dependency.missing`, `disabled`, `versionMismatch` or `blocked` (the
+plugin that offers the point lacks a dependency itself). The host starts none of
+that plugin's processes, shows the user `providerName`, and sends every
+installed plugin so that Core can tell a missing plugin from one that is
+switched off. An entry whose `enabled` is `false` or left out is only described:
+its dependencies are not checked and it meets nobody else's.
+
 `plugins[i]` answers request entry `i` in request order:
 `{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
 vcsProviders?, outputLinkMatchers?, terminalProviders?, functions?, identity?, hasBackend?,
 activationEvents?, languageServers?, requiresTools?, toolchainProviderIDs?,
-hasManagedRuntimes?, agentTools? }`.
+hasManagedRuntimes?, agentTools?, unmetDependencies? }`.
 
 - `terminalProviders[]` in manifest order contains `{id,title,nativeView,candidates}`.
   Each variant becomes one exact `terminal.resolveProvider` input row, with its ID

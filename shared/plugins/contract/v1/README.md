@@ -189,6 +189,7 @@ The optional [theme contributions](#theme-contributions) field is also valid on 
 | `toolDefinitions` | Plugin-owned tool policy ([Core foundation](toolchains/README.md)); requires `toolDefinitions: 0`, or `1` when a definition sets the settings-list `category` or `audience`; a host may offer read-only discovery and resolve Build and run tools. |
 | `toolchainProviders` | Backend fact-provider declarations ([Core foundation](toolchains/README.md)); requires `toolchainProviders: 0` or `1`, `backend: 0` and `toolchains.provide`. Version 1 uses distinct permission and authority error numbers. |
 | `keymapImportProviders` | Independent shortcut import providers; requires `keymapImportProviders: 0`, `backend: 0` and `keymaps.provide`. A host provides access to explicitly selected sources. |
+| `pluginExtensions` | [Extension points the plugin offers, and points of other plugins it extends](#extension-points) and therefore depends on; requires `pluginExtensions: 0` and grants no permission. |
 | `pluginFunctions` | [Functions the plugin exports to, and calls from, other plugins](#cross-plugin-calls); requires `pluginFunctions: 0` and `backend: 0`, and grants no permission. A host that advertises this capability relays the calls. |
 
 Unknown fields are refused (`plugin.manifest.invalid`) so a host rejects a
@@ -1087,6 +1088,7 @@ belongs to one capability:
 | `backend` | [`backend`](#plugin-backend): the plugin's own long-lived process | `litheFunctions` | Starts the backend with or without a page, serves the host services its permissions grant, and speaks `litheFunctions`. |
 | `toolDefinitions` | `toolDefinitions[]`: [tool identities, layouts, discovery and four-layer candidates](toolchains/README.md) | — | Resolves the definitions through the four layers. |
 | `toolchainProviders` | `toolchainProviders[]`: [provider declarations and permission-bound answer validation](toolchains/README.md) | toolchain provider protocol (`litheToolchains`) | Starts the provider and validates its answers. |
+| `pluginExtensions` | [`pluginExtensions`](#extension-points): offered extension points and the points of other plugins a plugin extends | — | Runs a plugin only while an enabled plugin offers every point it extends, and otherwise names the plugin it depends on. |
 | `pluginFunctions` | [`pluginFunctions`](#cross-plugin-calls): exported functions and declared calls between plugins | — (the relay methods are part of `litheFunctions`) | Relays calls between plugins. |
 | `keymapImportProviders` | `keymapImportProviders[]`: [independent shortcut import providers](#shortcut-import-providers-core-foundation) | `litheKeymapImport` | Starts the provider and imports the shortcuts it reads. |
 | `agents` | [`agents[]`](#agents): agent command-line tools, their forms and session sources | Existing backend functions and the [`agents` host service](#native-sessions) | Runs the agents' tools in Core after the user starts a session, relays native sessions through the backend, and reads session records after the user consents. |
@@ -9713,6 +9715,52 @@ per workspace context:
   `editor.providers` is refused by a host that does not recognize the
   permission.
 
+### Extension points
+
+A plugin can let other plugins build on it. It offers an extension point; a
+plugin that extends the point depends on it and runs only while an enabled
+plugin offers it. Core knows neither the points nor what they are for: their
+contract belongs to the plugin that offers them.
+`fixtures/extensions/extension-point.plugin.json` and
+`fixtures/extensions/extension.plugin.json` are the examples.
+
+```json
+"requires": { "pluginExtensions": 0 },
+"pluginExtensions": {
+  "points": [{ "id": "charts.themes", "version": 1 }],
+  "extensions": [{
+    "point": "database.drivers",
+    "version": 2,
+    "provider": { "id": "io.github.example.database", "name": "Database" }
+  }]
+}
+```
+
+- `points` are what this plugin offers and `extensions` what it extends. The
+  section holds at least one of them, each with 1 to 32 entries, and `requires`
+  lists `pluginExtensions` exactly when the section exists. It needs no
+  `backend` and grants no permission.
+- An extension point ID is formed like a [function ID](#references-and-ids).
+  `version` is an integer from 1 to 1000 and changes when an extension written
+  for the old contract would no longer work. A plugin that serves two versions
+  offers the point twice.
+- An extension names the exact version it was written for. A plugin extends a
+  point once and never one it offers itself.
+- `provider` is the plugin a user is told to install. It does not restrict who
+  may offer the point: any enabled plugin that offers it in that version meets
+  the dependency, so a plugin can be replaced by another that keeps its
+  contract. `name` is a single line of 1 to 64 characters.
+- An enabled plugin with an unmet dependency contributes nothing and none of its
+  processes starts. There is no reduced mode. The host shows which plugin it
+  depends on, and the plugin works as soon as that plugin is installed and
+  enabled. It stays installed and enabled meanwhile.
+- A plugin that lacks a dependency offers nothing, so plugins that extend its
+  points are stopped as well. Two plugins may extend each other's points.
+- The codes are `plugin.dependency.missing`, `plugin.dependency.disabled`,
+  `plugin.dependency.versionMismatch` and `plugin.dependency.blocked`.
+- Declaring an extension opens no connection between the two plugins. Use
+  [cross-plugin calls](#cross-plugin-calls) for that.
+
 ### Cross-plugin calls
 
 A plugin function is private to its plugin unless the plugin exports it. An
@@ -10070,6 +10118,10 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.permission.unknown` | Core | Unknown permission |
 | `plugin.permission.undeclared` | Core | A provider or build system is declared without its permission |
 | `plugin.activation.invalid` | Core | Missing or orphan activation event |
+| `plugin.dependency.missing` | Core | No installed plugin offers an [extension point](#extension-points) the plugin extends |
+| `plugin.dependency.disabled` | Core | The plugin that offers the point is switched off |
+| `plugin.dependency.versionMismatch` | Core | The installed plugins offer the point only in other versions |
+| `plugin.dependency.blocked` | Core | The plugin that offers the point lacks a plugin it depends on itself |
 | `plugin.runtime.undeclared` | Core | A tool that a launch, a runtime dependency or a debug adapter names and `requiresTools` does not list; `field` names where it is used |
 | `plugin.run.invalidStart` | Core | The params of `lithe/host/run/start` are malformed, name a tool the manifest does not require, or leave the workspace or package; `field` names the part |
 | `plugin.debug.invalidStart` | Core | The params of `lithe/host/debug/start` are malformed, or `configuration` holds a key the host reserves; `field` names the part |

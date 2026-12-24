@@ -1704,6 +1704,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lithe-plugin-extensions"
+version = "0.1.0"
+dependencies = [
+ "lithe-plugin-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lithe-plugin-function-relay"
 version = "0.1.0"
 dependencies = [
@@ -1771,6 +1780,7 @@ dependencies = [
  "lithe-platform",
  "lithe-plugin-agents",
  "lithe-plugin-backend",
+ "lithe-plugin-extensions",
  "lithe-plugin-functions",
  "lithe-plugin-grammar",
  "lithe-plugin-keymap-import",

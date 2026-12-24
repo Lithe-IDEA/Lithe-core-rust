@@ -105,6 +105,10 @@ pub struct DeclarativePluginManifest {
     /// functions it calls; see `lithe_plugin_functions`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugin_functions: Option<lithe_plugin_functions::PluginFunctionsDeclaration>,
+    /// Extension points this plugin offers and the points of other plugins it
+    /// extends; see `lithe_plugin_extensions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin_extensions: Option<lithe_plugin_extensions::PluginExtensionsDeclaration>,
     /// Agent command-line tools the plugin drives; see `lithe_plugin_agents`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) agents: Vec<lithe_plugin_agents::AgentDeclaration>,
