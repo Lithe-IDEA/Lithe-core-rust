@@ -9,6 +9,10 @@ const MANIFEST: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../shared/plugins/contract/v1/fixtures/ui/view-panel.plugin.json"
 ));
+const PROCESS_VIEW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../shared/plugins/contract/v1/fixtures/ui/process-view.plugin.json"
+));
 const RESULTS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../shared/plugins/contract/v1/fixtures/ui/view-results.json"
@@ -130,6 +134,38 @@ fn view_declarations_need_a_backend_and_one_body() {
     without_backend["requires"] = json!({"settings": 0, "ui": 0});
     let rejected = validate(without_backend);
     assert_eq!(rejected["status"], "rejected", "{rejected}");
+}
+
+/// A process view is a window body like the others, and a plugin whose only UI
+/// is a window of its own is a complete plugin: opening the window starts its
+/// backend.
+#[test]
+fn process_views_draw_tool_windows_and_application_windows() {
+    let manifest: Value = serde_json::from_str(PROCESS_VIEW).expect("process view fixture");
+    let result = validate(manifest.clone());
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(result["plugin"]["ui"]["windows"], manifest["ui"]["windows"]);
+
+    let mut window_only = manifest.clone();
+    let ui = window_only["ui"].as_object_mut().expect("ui");
+    ui.remove("toolWindows");
+    ui.remove("commands");
+    window_only["activationEvents"] = json!(["onView:dev.lithe.fixture.process-view.manager"]);
+    let result = validate(window_only);
+    assert_eq!(result["status"], "ok", "{result}");
+
+    let mut without_backend = manifest;
+    without_backend
+        .as_object_mut()
+        .expect("manifest")
+        .remove("backend");
+    without_backend["permissions"] = json!(["ui.contribute"]);
+    without_backend["requires"] = json!({"ui": 0});
+    let rejected = validate(without_backend);
+    assert_eq!(
+        rejected["error"]["field"], "ui.toolWindows[0].processView",
+        "{rejected}"
+    );
 }
 
 /// A region with only keywords needs no backend, and a region's view counts

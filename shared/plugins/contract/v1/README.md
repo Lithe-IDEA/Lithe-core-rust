@@ -24,7 +24,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/languages/` | Language support: packaged, system-command, and host-integration language servers, `node-runtime` for a runtime launch, and `language-grammar` with `grammars/`; `command-plans.json` holds golden run/test command expansions and language-server launch plans; `language-server-backend-launch.plugin.json` is a language server whose backend resolves the launch and a session policy, and `language-server-launch-resolution.json` holds its golden first-step plans and decoded answers |
 | `fixtures/backend/` | Plugin backends (`backend`, `backend-workspace`, `command-backend`, `terminal-backend`); cross-plugin calls (`plugin-functions-exporter`, `plugin-functions-caller`); `function-protocol.json` holds golden plugin-function negotiation, registration, invocation, outcome, progress, and refusal cases, `plugin-logging.json` the golden `litheLogging` negotiation and notifications |
 | `fixtures/editor/` | Editor actions served by a backend: `editor-actions.plugin.json`, icons, alternatives and click results in `editor-actions.json`; editor providers in `editor-providers.plugin.json` with registration and result cases in `editor-providers.json` |
-| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend |
+| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter |
 | `fixtures/settings/` | Plugin settings; `l10n/zh-Hans.json` translates `settings.plugin.json`, and `localization-cases.json` holds golden translation choices and rejections |
 | `fixtures/build-systems/` | Build systems (`build-*`: static file, command output, instance options, model producer and consumer, tool path, toolchains); `build-plans.json` holds golden build-system plans and decoded outputs |
 | `fixtures/run-configuration-types/` | `run-configuration-types.plugin.json`: Go Build and Go Test kinds of run configuration with choice, text, file, directory, arguments and checkbox fields, and `l10n/zh-Hans.json` translating them |
@@ -1949,6 +1949,7 @@ Older hosts that do not advertise this capability reject
 | `runtimes.install` | `managedRuntimes` is present (and only then); permits the host to download and install its pinned archives after normal plugin install/update review, and repair their managed storage |
 | `ui.contribute` | `ui` is declared or a settings region declares `view` or `nativeView` |
 | `ui.web` | a tool window shows [web content](#web-content) |
+| `window.show` | the backend opens the plugin's own windows with [`window/showView`](#showing-a-window); requires `backend`. Grants no window of the host or of another plugin |
 | `backend.launch` | `backend` is declared |
 | `keymaps.provide` | `keymapImportProviders` is nonempty; permits offering mappings, not reading files by itself |
 | `keymaps.readSelectedSources` | `keymapImportProviders` is nonempty; permits reading only declared files in an explicitly selected import source |
@@ -3828,7 +3829,8 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
 
 - It may start without a page. It needs at least one way to start: a web
   tool window (first page call), a `view` or `nativeView` in a window or
-  settings region (first backend call), a `ui.commands[]` entry
+  settings region (first backend call), a [`processView`](#process-views) in a
+  tool window or an application window (opening it), a `ui.commands[]` entry
   (its `onCommand:<id>` also starts the backend), the `onWorkspaceOpen`
   event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
@@ -8722,6 +8724,7 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | `workspace/registerSearchProvider` | `workspace.searchProviders` | `id,title,function,icon?,includeInAll?` | `{subscriptionID}`; registers a custom Search Everywhere provider for the workspace context (local only; see below) |
 | `editor/open`, `editor/reveal` | `editor.open` | `resource,activation?` (`select` or `background`), `range?,tab?` (`regular` only) | document identity/version and state, `wasAlreadyOpen,windowIsForeground,appliedSelection` |
 | `editor/openView` | `editor.open` | `viewID` of a tool window this plugin declares, `title?` | `{opened:true}`; see [Workflow host methods](#workflow-host-methods) |
+| `window/showView` | `window.show` | `viewID` of a tool window this plugin declares, or, without `context`, of a window in `ui.windows` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openHTML`, `preview/openMarkdown` | `preview.open` | `resource` or inline `id,title,text`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation`; see [Workflow host methods](#workflow-host-methods) |
 | `browser/openExternal` | `browser.open` | exactly one of HTTP(S) `url` or HTML `resource`; `unsaved?` (`openSavedFile` or `requireSaved`) for a resource | `{opened:true,source:"web"|"disk",hasUnsavedChanges?}` |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | `text,actions?` | `{selectedIndex}`; zero-based, or `null` on dismissal |
@@ -8914,6 +8917,7 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | --- | --- | --- | --- |
 | `window/showQuickPick` | `window.input` | `items`, `title?`, `placeholder?`, `canPickMany?` | `{selectedIDs:[id]}` or `null` when dismissed |
 | `window/showInputBox` | `window.input` | `title?`, `prompt?`, `placeholder?`, `value?`, `password?` | `{value:string}` or `null` when dismissed |
+| `window/showView` | `window.show` | `viewID`; the only method here that may omit `context` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openMarkdown`, `preview/openHTML` | `preview.open` | exactly one of `resource` or `text`; inline also requires `id,title`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation` |
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
 | `editor/openView` | `editor.open` | `viewID`, `title?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
@@ -9056,6 +9060,26 @@ no URL/query/header/body details. Cancellation and timeout use the existing
 Remote backend callers may request desktop HTTP; resource operations still
 refuse remote authority. Downloads to files and authentication sessions are
 not part of this method.
+
+#### Showing a window
+
+`window/showView` (API-13) brings one of the plugin's own windows to the user,
+for example from a button in another window of the plugin.
+
+- `viewID` with a `context` names a `ui.toolWindows[]` entry of the calling
+  plugin. The host opens the tool window in that workspace's window, or raises
+  it when it is open.
+- `viewID` without a `context` names a `ui.windows[]` entry, an
+  [application window](#application-windows), which belongs to no workspace.
+- Core checks both against the plugin's manifest before the host sees the
+  request. An undeclared ID, a window of another plugin, a tool window without a
+  `context` and an application window with one are `plugin.host.invalidParams`
+  (-32602).
+- `{shown:true}` says the window is there, not that its body has been drawn.
+- Call it in answer to what the user did. A host may refuse calls that come too
+  often with `plugin.host.rateLimited`.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
 
 #### Editor views of a plugin window
 
@@ -10423,16 +10447,21 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 - `ui.terminalProviders`: [native terminal implementations](#native-terminal-providers).
 - `ui.toolWindows`: up to 64 entries with stable `id`, `title`, initial `placement`
   (`left`, `bottom` or `right`), integer `order` (default 0), and one body.
-- `ui.commands`: up to 128 entries with stable `id`, `title`, `toolWindowID`,
-  integer `order` (default 0), and nonempty `placements` (`commandPalette`,
-  `toolbar`, `menu`). A command opens one of the same plugin's tool windows.
+- `ui.windows`: up to 16 [application windows](#application-windows), outside
+  every workspace window.
+- `ui.commands`: up to 128 entries with stable `id`, `title`, integer `order`
+  (default 0), and nonempty `placements` (`commandPalette`, `toolbar`, `menu`).
+  A command opens one of the same plugin's windows, a tool window with
+  `toolWindowID` or an application window with `windowID`, never both. A
+  command with neither runs on the plugin's backend.
 - IDs use the plugin ID followed by a dot and a suffix. Duplicate or foreign
   identities, invalid references, unsupported placements and executable UI
   fields are rejected with `plugin.manifest.invalid`.
 - Titles are at most 256 UTF-8 bytes and window text at most 65536 UTF-8 bytes.
   Text is displayed literally; it is never evaluated as HTML or a script.
   A window shows exactly one of `text`, [`web`](#web-content),
-  [`view`](#plugin-views) and [`nativeView`](#native-library-views).
+  [`view`](#plugin-views), [`nativeView`](#native-library-views) and
+  [`processView`](#process-views).
 - Declare `onView:<window-id>` and `onCommand:<command-id>` for every window and
   command, plus `ui.contribute`. The existing permission and activation error
   codes apply. IDs and presentation order are normalized deterministically.
@@ -10587,6 +10616,102 @@ preserves the existing body and keyword rules.
   Report load failures through the host's unified plugin diagnostics with
   installed plugin ID, operation, stage and stable reason. Never log library
   bytes, paths, digests or payloads; do not log each draw.
+
+### Process views
+
+A plugin can draw a window body itself, in its own backend process, and send
+the host the finished pictures. It has a whole interface toolkit at its disposal
+and never runs inside the host: when it crashes or hangs, the rest of Lithe goes
+on. `fixtures/ui/process-view.plugin.json` is the example (API-13).
+
+```json
+"ui": { "toolWindows": [{ "id": "…", "title": "…", "placement": "right",
+  "processView": { "function": "palette.open", "protocol": 1 } }] }
+```
+
+- `function` names a private [plugin function](#plugin-functions) of the
+  plugin's own [backend](#plugin-backend), under the rules of `view.function`.
+  `protocol` is the version of the picture protocol the backend speaks, an
+  integer from 1. Both are required. The manifest also needs `backend`,
+  `requires.ui: 0`, `ui.contribute`, and `onView:<window-id>`.
+- The picture protocol is that of
+  [Viva](https://github.com/Lithe-IDEA/Lithe-viva/blob/main/docs/remote-windows.md),
+  the toolkit the Lithe desktop draws with. `protocol` is its `remote.Protocol`.
+  This contract defines only how the two processes find each other. Core checks
+  the declaration and never opens the connection.
+- A host that does not speak the declared `protocol` still installs the plugin
+  and shows, in place of the body, that the plugin needs another version of
+  Lithe. The plugin's other contributions keep working.
+
+**Opening.** When the window first shows, the host creates a local stream
+socket and calls `function` through `lithe/function/invoke`, which starts the
+backend if it is not running. A tool window is called with its workspace as
+`params.context` of the invoke; an application window without one. The params:
+
+| Field | Meaning |
+| --- | --- |
+| `event` | `open`. A backend ignores any other event, which a later host may add. |
+| `instance` | Host-chosen string naming this showing of the window |
+| `surface` | `{toolWindowID}` or `{windowID}`: the declaration being shown |
+| `language` | Interface language tag, such as `en` or `zh-Hans` |
+| `endpoint` | Absolute path of the socket: a Unix domain socket (`AF_UNIX`, `SOCK_STREAM`) on every platform, Windows included |
+
+The function connects to `endpoint`, hands the connection to its toolkit and
+returns; the result is ignored. The host accepts one connection for each
+`open` and then removes the path. A function that fails, or that returns
+without having connected, leaves the window with the reason and a way to try
+again.
+
+**Living.** The connection is the window: each window has its own, and one
+backend process may serve many, in several workspaces. Size, scale, theme,
+focus, input and the title travel on it, not through further calls. An open
+window keeps its backend running, however long it is idle.
+
+**Closing.** Either side closes the window by closing the connection. The
+host does so when the user closes the window, its workspace closes, or the plugin
+is disabled, updated or removed. It may also do so for a tool window that stays
+hidden, so a backend keeps what the user would miss, such as a draft, and shows
+it again on the next `open`. When the backend exits, every window it drew shows
+that it stopped, with a way to start it again; the host never restarts it in a
+loop.
+
+**Trust.** Running outside the host protects the host from the plugin's
+mistakes. It is not a sandbox: a backend is a program with the user's rights, as
+the install review says. The host creates `endpoint` in a directory only the
+user can enter, and bounds everything it reads from the connection.
+
+### Application windows
+
+`ui.windows` declares windows of the application rather than of a workspace, for
+what every project shares: a manager, an inspector, a monitor.
+
+```json
+"ui": {
+  "windows": [{ "id": "…", "title": "…",
+    "processView": { "function": "manager.open", "protocol": 1 },
+    "size": { "width": 960, "height": 640 }, "minimumSize": { "width": 640, "height": 420 } }],
+  "commands": [{ "id": "…", "title": "…", "windowID": "…", "placements": ["menu"] }]
+}
+```
+
+- `id` and `title` follow the rules of tool windows; an ID is unique among all
+  windows and commands of the plugin. Declare `onView:<window-id>` for each.
+- The body is a [`processView`](#process-views), which is required.
+- `size` is the size of the body when the window first opens, `minimumSize` the
+  smallest the user can give it, both `{width, height}` in points, 200 to 4096
+  a side. Both are optional, and `minimumSize` is not larger than `size`. The
+  host keeps the size and place the user gave the window and fits it to the
+  screen.
+- The host creates the window and shows at most one of each: opening an open one
+  raises it. It opens from a command with `windowID` or by
+  [`window/showView`](#showing-a-window), never by itself.
+- It has no workspace. Its `open` call carries no context, and the backend
+  names one explicitly for a host method that needs it, as
+  [`workspace.listContexts`](#workspace-contexts-and-capability-discovery) lists
+  them.
+- The window closes with the plugin that owns it. It does not keep Lithe running
+  after the last workspace window closes, unless the platform keeps applications
+  running anyway.
 
 ### Web content
 

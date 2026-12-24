@@ -44,6 +44,7 @@ export const HOST_METHODS = Object.freeze({
   testsResults: 'lithe/host/tests/results',
   windowShowQuickPick: 'lithe/host/window/showQuickPick',
   windowShowInputBox: 'lithe/host/window/showInputBox',
+  windowShowView: 'lithe/host/window/showView',
   previewOpenMarkdown: 'lithe/host/preview/openMarkdown',
   editorShowDiff: 'lithe/host/editor/showDiff',
   editorOpenView: 'lithe/host/editor/openView',

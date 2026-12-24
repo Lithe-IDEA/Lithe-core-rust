@@ -91,6 +91,15 @@ impl NativeView {
             .map_err(serde::de::Error::custom)
     }
 
+    /// The digest of every library this view loads.
+    pub fn digests(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.sha256.as_str()).chain(
+            self.dependencies
+                .iter()
+                .map(|dependency| dependency.sha256.as_str()),
+        )
+    }
+
     /// Checks syntax only. The host must reject links and verify the actual
     /// file and user consent before each load.
     pub fn validate(&self, field: &str) -> Validation<()> {
@@ -203,6 +212,39 @@ impl ViewDeclaration {
             return Err(invalid(
                 format!("{field}.function"),
                 "A view names a plugin function ID.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A window body the plugin's own process draws. The host calls the function
+/// with the address of a local socket when the window opens, and the backend
+/// answers there with pictures and receives input. Core neither opens the
+/// socket nor reads what crosses it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessView {
+    /// Plugin function served by the plugin's backend process.
+    pub function: String,
+    /// Version of the picture protocol the backend speaks, from 1. Only the
+    /// host, which speaks it too, can tell which versions it supports.
+    pub protocol: u32,
+}
+
+impl ProcessView {
+    /// Checks the declaration as the manifest entry at `field`.
+    pub fn validate(&self, field: &str) -> Validation<()> {
+        if !is_function_id(&self.function) {
+            return Err(invalid(
+                format!("{field}.function"),
+                "A process view names a plugin function ID.",
+            ));
+        }
+        if self.protocol == 0 {
+            return Err(invalid(
+                format!("{field}.protocol"),
+                "The protocol of a process view is a version from 1.",
             ));
         }
         Ok(())

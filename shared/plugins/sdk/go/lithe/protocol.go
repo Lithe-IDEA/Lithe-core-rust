@@ -70,6 +70,7 @@ const (
 	methodTestsResults                    = "lithe/host/tests/results"
 	methodWindowShowQuickPick             = "lithe/host/window/showQuickPick"
 	methodWindowShowInputBox              = "lithe/host/window/showInputBox"
+	methodWindowShowView                  = "lithe/host/window/showView"
 	methodPreviewOpenMarkdown             = "lithe/host/preview/openMarkdown"
 	methodEditorShowDiff                  = "lithe/host/editor/showDiff"
 	methodEditorOpenView                  = "lithe/host/editor/openView"
