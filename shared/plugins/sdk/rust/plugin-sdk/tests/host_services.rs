@@ -1632,3 +1632,34 @@ fn a_required_tool_resolves_for_a_workspace_or_the_machine() {
     assert_eq!(code(resolved), "sdk.host.invalidResult");
     session.close();
 }
+
+/// A tool window opens in the workspace the backend names; an application
+/// window belongs to none.
+#[test]
+fn show_view_names_a_context_only_for_a_tool_window() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    for (view_id, context, params) in [
+        (
+            "dev.example.notes.panel",
+            Some(context()),
+            json!({ "viewID": "dev.example.notes.panel", "context": context().to_value() }),
+        ),
+        (
+            "dev.example.notes.manager",
+            None,
+            json!({ "viewID": "dev.example.notes.manager" }),
+        ),
+    ] {
+        let showing = {
+            let host = host.clone();
+            background(move || host.window().show_view(view_id, context.as_ref()))
+        };
+        let request = session.take("lithe/host/window/showView");
+        assert_eq!(request["params"], params);
+        session.reply(&request, json!({ "shown": true }));
+        done(&showing).unwrap();
+    }
+    session.close();
+}

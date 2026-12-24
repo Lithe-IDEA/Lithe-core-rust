@@ -24,7 +24,7 @@ use lithe_plugin_model::{
     decode_payload, invalid, invalid_template, is_bare_command, is_environment_name, is_identifier,
     is_official_namespace, is_plugin_id, is_safe_relative_path, is_semantic_version, outcome,
     parse_template_with, regex_literal, sorted_unique, validate_minimum_version, NativeView,
-    PluginRejection, TemplatePart, UIIcon, Validation, ViewDeclaration,
+    PluginRejection, ProcessView, TemplatePart, UIIcon, Validation, ViewDeclaration,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};

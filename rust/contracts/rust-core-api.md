@@ -6348,11 +6348,15 @@ hasManagedRuntimes?, agentTools? }`.
   always present.
 
 `toolWindows[]` is `{ pluginIndex, pluginID, pluginName, id, title, placement,
-order, text?, web?, view?, nativeView?, icon? }` and `toolCommands[]` is `{ pluginIndex,
-pluginID, id, title, order, placements, toolWindowID? }`; both are ordered by
+order, text?, web?, view?, nativeView?, processView?, icon? }` and `toolCommands[]` is `{ pluginIndex,
+pluginID, id, title, order, placements, toolWindowID?, windowID? }`; both are ordered by
 plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
 function and `icon` the declared icon. `nativeView` retains the manifest
-object `{ library, sha256, maxPending?, dependencies? }`; these four bodies are mutually exclusive. `agentPlugins[]` lists, ordered by plugin
+object `{ library, sha256, maxPending?, dependencies? }` and `processView` the
+manifest object `{ function, protocol }`; these five bodies are mutually exclusive.
+`windows[]`, absent when no plugin declares one, lists the application windows
+ordered by plugin ID, then ID, as `{ pluginIndex, pluginID, pluginName, id, title,
+processView, size?, minimumSize? }`. `agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
 `{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
 icons? }`: agent IDs in declaration order, session roots as written and listed
@@ -6363,8 +6367,9 @@ manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
 permissions?, settings?, capabilities?, interfaces? }`. `settings` counts settings and
 setting actions. `interfaces` names the ways the plugin draws its own interface,
 each once and in this order: `nativeView` when a tool window, a settings region
-or a terminal provider has a native library body, `web` when a tool window has a
-page, and `view` when a tool window or a settings region has a plugin view. Text
+or a terminal provider has a native library body, `processView` when a tool
+window has a body its own process draws or an application window is declared,
+`web` when a tool window has a page, and `view` when a tool window or a settings region has a plugin view. Text
 windows, keyword-only regions and commands add nothing to it. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
 packaged?, tasks?, description? }` in this order: each `language` with its
 `extensions`; each `languageServer`, titled by its language's display name,
