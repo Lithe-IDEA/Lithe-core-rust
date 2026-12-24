@@ -62,10 +62,15 @@ mod versions;
 #[cfg(test)]
 mod tests;
 
-use backend::{BackendLink, EngineLink};
+pub use backend::{BackendLink, ProcessTable, SystemProcesses};
+pub use lithe_lsp_engine::agent_host::{
+    AgentBackend, AgentCallFailure, AgentHost, AgentHostFailure,
+};
+
+use backend::EngineLink;
 use catalog::Catalog;
 use library::Library;
-use lithe_lsp_engine::agent_host::{install_agent_host, AgentBackend, AgentHost, AgentHostFailure};
+use lithe_lsp_engine::agent_host::install_agent_host;
 use lithe_plugin_rpc::{codes, AGENTS_REPORT, AGENTS_USAGE, AGENTS_WRITE};
 use lithe_protocol::{CoreError, ErrorCode};
 use live::Live;
@@ -244,6 +249,17 @@ fn runtime() -> &'static Arc<Runtime> {
         install_agent_host(Arc::new(Host(runtime.clone())));
         runtime
     })
+}
+
+/// Makes the runtime of this process reach agent plugins through `link`
+/// instead of the engine's plugin backends, for a program that has its own way
+/// to them. The answer is what a backend's `lithe/host/agents/*` requests go
+/// to; the caller also tells it when a backend ended. `None`, and nothing
+/// changes, once a command ran or another link is installed.
+pub fn install_link(link: Arc<dyn BackendLink>) -> Option<Arc<dyn AgentHost>> {
+    let runtime = Runtime::new(link);
+    RUNTIME.set(runtime.clone()).ok()?;
+    Some(Arc::new(Host(runtime)))
 }
 
 /// Runs one `agents.*`, `agentSessions.*`, `agentUsage.*`, `agentLibrary.*`,

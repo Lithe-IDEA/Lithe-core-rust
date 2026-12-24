@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The plugin backends, process launchers and process table the runtime
-/// uses. The engine and the system implement it in production; tests
-/// replace it.
-pub(crate) trait BackendLink: Send + Sync {
+/// uses. The engine and the system implement it in Lithe's own process, and
+/// [`install_link`](crate::install_link) puts another in their place.
+pub trait BackendLink: Send + Sync {
     /// The ready backend session of `plugin_id` that serves `function_id`.
     fn session_for(
         &self,
@@ -69,7 +69,7 @@ pub(crate) trait BackendLink: Send + Sync {
 
 /// The processes of this machine, as [`lithe_platform::processes`] reads
 /// and ends them.
-pub(crate) trait ProcessTable: Send + Sync {
+pub trait ProcessTable: Send + Sync {
     /// Every process the system shows this account.
     fn snapshot(&self) -> io::Result<Vec<ProcessRecord>>;
 
@@ -83,7 +83,7 @@ pub(crate) trait ProcessTable: Send + Sync {
 }
 
 /// The system's own process table.
-pub(crate) struct SystemProcesses;
+pub struct SystemProcesses;
 
 impl ProcessTable for SystemProcesses {
     fn snapshot(&self) -> io::Result<Vec<ProcessRecord>> {
