@@ -15,6 +15,7 @@
 //! process is ended. Other systems have no table here, and every call answers
 //! `ErrorKind::Unsupported`.
 
+use std::collections::HashSet;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -190,6 +191,27 @@ fn wait_gone(mut running: Vec<&ProcessRecord>, until: Instant) -> Vec<&ProcessRe
     }
 }
 
+/// The processes of the Unix session `session`: what its leader started and
+/// did not put into a session of its own, in whatever process group it runs.
+/// Empty on systems without sessions or without a table here.
+pub fn session_members(session: u32) -> Vec<u32> {
+    system::sessions()
+        .into_iter()
+        .filter(|(_, member_session)| *member_session == session)
+        .map(|(process_id, _)| process_id)
+        .collect()
+}
+
+/// The sessions among `sessions` that have a member, from one look at the
+/// process table.
+pub fn sessions_with_members(sessions: &HashSet<u32>) -> HashSet<u32> {
+    system::sessions()
+        .into_iter()
+        .map(|(_, session)| session)
+        .filter(|session| sessions.contains(session))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // What each system's interfaces answer, read without the system. These run
 // on every build machine, so the parsing of each system is tested on all of
@@ -207,6 +229,14 @@ fn parse_linux_stat(line: &str) -> Option<(u32, char, u64)> {
     // `starttime` is field 22 of the line, the 20th after the name.
     let start = fields.get(19)?.parse().ok()?;
     Some((parent, state, start))
+}
+
+/// The session ID of a Linux `/proc/<pid>/stat` line, the fourth field after
+/// the command name.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_linux_session(line: &str) -> Option<u32> {
+    let (_, after_name) = line.rsplit_once(')')?;
+    after_name.split_whitespace().nth(3)?.parse().ok()
 }
 
 /// The arguments of a `KERN_PROCARGS2` buffer: the argument count, the
@@ -311,6 +341,20 @@ mod system {
         Ok(pids)
     }
 
+    /// `(process ID, session ID)` of every process.
+    pub(super) fn sessions() -> Vec<(u32, u32)> {
+        all_pids()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|pid| *pid > 0)
+            .filter_map(|pid| {
+                // SAFETY: getsid has no memory-safety preconditions.
+                let session = unsafe { libc::getsid(pid) };
+                (session > 0).then_some((pid as u32, session as u32))
+            })
+            .collect()
+    }
+
     fn arguments(pid: libc::pid_t) -> Vec<String> {
         let mut argmax_mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
         let mut argmax: libc::c_int = 0;
@@ -396,7 +440,7 @@ mod system {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use super::{parse_linux_stat, ProcessRecord, ProcessStart};
+    use super::{parse_linux_session, parse_linux_stat, ProcessRecord, ProcessStart};
     use std::fs;
     use std::io;
 
@@ -409,6 +453,20 @@ mod system {
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// `(process ID, session ID)` of every process.
+    pub(super) fn sessions() -> Vec<(u32, u32)> {
+        fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .filter_map(|pid| {
+                let line = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                Some((pid, parse_linux_session(&line)?))
+            })
+            .collect()
     }
 
     /// Whether a `/proc` state is a process that no longer runs: a zombie
@@ -660,6 +718,11 @@ mod system {
         }
     }
 
+    /// Windows has no Unix sessions; a job holds what a process started.
+    pub(super) fn sessions() -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
     pub(super) fn snapshot() -> io::Result<Vec<ProcessRecord>> {
         // SAFETY: CreateToolhelp32Snapshot has no memory-safety preconditions.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -755,6 +818,10 @@ mod system {
         )
     }
 
+    pub(super) fn sessions() -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
     pub(super) fn snapshot() -> io::Result<Vec<ProcessRecord>> {
         Err(unsupported())
     }
@@ -783,6 +850,13 @@ mod tests {
             executable: None,
             arguments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_linux_session_is_read_after_the_parenthesized_name() {
+        let line = "4242 (my (odd) name) S 1 4240 4241 34816 4242 4194560 0";
+        assert_eq!(parse_linux_session(line), Some(4241));
+        assert_eq!(parse_linux_session("4242 (cut"), None);
     }
 
     #[test]

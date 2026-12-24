@@ -78,30 +78,6 @@ fn windows_interop_in(directory: &Path) -> Option<bool> {
     registered.then_some(false)
 }
 
-/// Processes whose session id is `session`, read from `/proc/<pid>/stat`.
-pub(crate) fn session_members(session: u32) -> Vec<u32> {
-    process_sessions()
-        .filter(|(_, member_session)| *member_session == session)
-        .map(|(pid, _)| pid)
-        .collect()
-}
-
-/// The sessions among `sessions` that have a member, from one scan.
-pub(crate) fn sessions_with_members(sessions: &HashSet<u32>) -> HashSet<u32> {
-    process_sessions()
-        .map(|(_, session)| session)
-        .filter(|session| sessions.contains(session))
-        .collect()
-}
-
-/// `(pid, session id)` of every process.
-fn process_sessions() -> impl Iterator<Item = (u32, u32)> {
-    process_ids().filter_map(|pid| {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        Some((pid, stat_session(&stat)?))
-    })
-}
-
 /// Every process id in `/proc`, lowest first as the kernel lists them.
 fn process_ids() -> impl Iterator<Item = u32> {
     std::fs::read_dir("/proc")
@@ -109,13 +85,6 @@ fn process_ids() -> impl Iterator<Item = u32> {
         .flatten()
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-}
-
-/// The session id is the fourth field after the command name, which is
-/// parenthesized and may itself contain spaces and parentheses.
-fn stat_session(stat: &str) -> Option<u32> {
-    let (_, after_name) = stat.rsplit_once(')')?;
-    after_name.split_whitespace().nth(3)?.parse().ok()
 }
 
 /// Listening TCP sockets in the server's network namespace, which inside a
@@ -269,12 +238,6 @@ mod tests {
 
     // Fixture lines copied from a little-endian host: 127.0.0.1:8080 and
     // 0.0.0.0:22 listening, plus an established connection that is ignored.
-    #[test]
-    fn session_ids_are_read_after_the_parenthesized_name() {
-        let stat = "4242 (my (odd) name) S 1 4242 4242 34816 4242 4194560 0";
-        assert_eq!(stat_session(stat), Some(4242));
-    }
-
     #[test]
     fn proc_net_tables_yield_listening_sockets_only() {
         let ipv4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n   1: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1 0 100 0 0 10 0\n   2: 0100007F:1F90 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1000        0 3 1 0 20 4 30 10 -1\n";
