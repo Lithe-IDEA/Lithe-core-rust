@@ -83,9 +83,7 @@ Core 列以本仓库 `main` 上的 Core 源码为准（[`capabilities.rs`](https
 - `systemCommand` 启动的命令查找只读 `PATH` 和插件已安装的受管命令目录；依赖项目工具链或用户覆盖的启动应使用 `tool` 启动。
 - 构建提供者的模型输入、原生配置、内联测试报告和运行期调试；构建系统的实例选项和任务准备。
 - 插件声明的运行配置类型只能运行，不能调试。
-- 不属于任何工具窗口的 `ui` 命令。
-- `ui.toolWindows[].processView` 和 `ui.windows[]`。
-- `ui.commitActions[]`。
+- `ui.commands[].placements` 里的 `toolbar` 和 `menu`：命令只出现在命令面板里。
 - VCS 提供者的逐行追溯（annotation）、文件历史、文件操作、元数据监听、认证、历史提交差异、项目树与编辑器行号栏状态，以及 `lithe/vcs/execution` 控制台输出。
 - 后端宿主服务：包含 API-06–08 Core 与桌面改动的构建在窗口附着后提供本地磁盘 `workspace/readDirectory`、`stat`、`readFile`、`watch`、`findFiles`、`findText`；远程工作区明确拒绝，旧构建不提供。`preview/openHTML` 尚未注册，请求这些权限的插件被拒绝。`workspace/getHostPaths` 也尚未注册，`supports` 返回 false；它和 `listContexts` 共用 `workspace.metadata`，所以声明该权限的插件不会因此被拒绝，见[远程工作区](../guides/plugin-backend-remote-workspaces.md)。运行期以 `lithe/host/getCapabilities` 的返回为准，见 [API 总表](api-catalog.md)。
 
@@ -210,9 +208,7 @@ Each row is one capability. `requires` lists **exactly** the capabilities a mani
 - Command lookup for `systemCommand` launches reads `PATH` and the plugin's installed command directories only; a launch that depends on a project toolchain or a user override must use a `tool` launch.
 - For build providers: model inputs, native configuration, inline test reports, and runtime debugging; for build systems: instance options and task preparations.
 - Run configuration types a plugin declares run but cannot be debugged.
-- `ui` commands that belong to no tool window.
-- `ui.toolWindows[].processView` and `ui.windows[]`.
-- `ui.commitActions[]`.
+- The `toolbar` and `menu` values of `ui.commands[].placements`; a command is offered in the command palette only.
 - For VCS providers: annotation, file history, file operations, metadata watching, authentication, history entry diffs, status in the project tree and the editor gutter, and `lithe/vcs/execution` console output.
 - Backend host services: builds containing both API-06–08 Core and desktop changes provide local disk `workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, and `findText` once a window attaches. Remote workspaces are refused and older builds do not provide these methods. `preview/openHTML` is not registered, so a plugin that asks for one of those permissions is refused. `workspace/getHostPaths` is not registered either, so `supports` is false for it; it shares `workspace.metadata` with `listContexts`, so a plugin that declares that permission is not refused for it, see [remote workspaces](../guides/plugin-backend-remote-workspaces.md). At runtime, the reply of `lithe/host/getCapabilities` is authoritative; see the [API catalog](api-catalog.md).
 
