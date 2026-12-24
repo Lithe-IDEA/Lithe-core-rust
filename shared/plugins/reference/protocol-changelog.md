@@ -247,6 +247,12 @@
 
 ## 时间线（新的在上）
 
+### 2026-12-24
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#399](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/399) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | — | 市场索引 `schemaVersion` 0 内的补充 | 市场来源可以在索引旁边附带[未审核列表](../contract/v1/README.md#unreviewed-plugins) `lithe-plugin-unreviewed.json`，格式与索引相同，索引 schema 不变。`plugins.marketplace.resolveSource` 新增 `unreviewedURL`（`pinned` 里也有）；`plugins.marketplace.validateIndex` 新增可选输入 `unreviewed`，输出的每个插件新增 `unreviewed`。索引里出现过的 ID 始终归索引；未审核插件的 ID 必须是 `io.github.<仓库所有者>.*`，否则以新错误码 `plugin.index.ownerNamespace` 拒绝；列表损坏不影响索引；工作区推荐不读这份列表。 |
+
 ### 2026-12-20
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
