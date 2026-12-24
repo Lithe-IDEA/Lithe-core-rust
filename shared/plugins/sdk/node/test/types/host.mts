@@ -222,6 +222,15 @@ async function fileChanges(context: WorkspaceContext) {
 }
 void fileChanges;
 
+async function tools(context: WorkspaceContext) {
+  const tool = await backend.host.tools.resolve('interpreter', context.trusted ? context : null);
+  const start: { executable: string; environment: Record<string, string>; version?: string } = tool;
+  // @ts-expect-error A tool is named by its definition ID.
+  await backend.host.tools.resolve();
+  return start;
+}
+void tools;
+
 async function channels() {
   const [peer] = await backend.host.channels.peers('charts.themes');
   const version: number | undefined = peer?.version;

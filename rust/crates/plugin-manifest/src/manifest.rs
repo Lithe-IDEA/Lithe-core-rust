@@ -412,7 +412,7 @@ impl DeclarativePluginManifest {
     }
 
     /// Host services the plugin's backend may request, sorted; empty without
-    /// a backend. Each is granted by one permission.
+    /// a backend. Each is granted by one permission or one declaration.
     pub(crate) fn backend_host_services(&self) -> Vec<&'static str> {
         let mut services = Vec::new();
         if self.backend.is_none() {
@@ -445,6 +445,11 @@ impl DeclarativePluginManifest {
         // point that connects them, and Core checks both declarations.
         if self.plugin_extensions.is_some() {
             services.push(lithe_plugin_rpc::HOST_SERVICE_CHANNELS);
+        }
+        // No permission for the place of a required tool either: a backend runs
+        // as the user and could look for it. The host answers for these only.
+        if !self.requires_tools.is_empty() {
+            services.push(lithe_plugin_rpc::HOST_SERVICE_TOOLS);
         }
         services.sort_unstable();
         services.dedup();

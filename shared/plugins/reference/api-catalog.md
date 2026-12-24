@@ -85,7 +85,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 
 - **“API”列是规划编号**，来自 [API 实施计划](https://github.com/1lck/Lithe-IDEA/blob/main/docs/development/macos-plugin-api-plan.md)，和“协议”列的 `litheFunctions` 版本、清单里的能力版本分开记录。同一个 API 的方法可以分几个 PR 陆续加入；向后兼容地新增方法不升协议版本（见契约 [Extending the host services](../contract/v1/README.md#extending-the-host-services)）。每个方法哪天、由哪个 PR 首次加入，见[插件协议更新记录](protocol-changelog.md#宿主方法按-api-编号)。
 - **“协议”列**是方法所属的 `litheFunctions` 版本，现在都是 0。除 `getCapabilities`、`subscriptions/dispose`、`workspace/listContexts`、`credentials/*`、`run/stop`、`functions/providers`、`channels/*`、`agents/*` 外，其余方法都要带 `context: {contextID, generation}`；`agents/*` 改用 `session` 指明会话，由 Core 直接回答，不经过宿主。`functions/*` 只对声明了至少一个 `calls` 的后端开放；官方 SDK 都已封装 `functions/providers` 和 `functions/invoke`。`channels/*` 对声明了 `pluginExtensions` 的后端开放，用 `channelID` 指明通道，由 Core 直接回答。
-- **“权限”列**：每个权限都要求清单声明 `backend`（`requires.backend` 为 0），否则安装时拒绝。`functions/*` 没有清单权限，由清单 `pluginFunctions` 段的 `calls` 是否声明了该函数决定；`channels/*` 也没有，由两个插件的 `pluginExtensions` 是否在同一扩展点的两侧决定。另有两条前置条件：`debug.start` 还要求已声明的 `debugAdapters` 条目；`languageServer.request` 只在某个语言服务器列出 `requestMethods` 或 `forwardNotifications` 时才能声明。
+- **“权限”列**：每个权限都要求清单声明 `backend`（`requires.backend` 为 0），否则安装时拒绝。`functions/*` 没有清单权限，由清单 `pluginFunctions` 段的 `calls` 是否声明了该函数决定；`channels/*` 也没有，由两个插件的 `pluginExtensions` 是否在同一扩展点的两侧决定；`tools/resolve` 同样没有，由清单 `requiresTools` 是否列出该工具决定。另有两条前置条件：`debug.start` 还要求已声明的 `debugAdapters` 条目；`languageServer.request` 只在某个语言服务器列出 `requestMethods` 或 `forwardNotifications` 时才能声明。
 
 | API | 方法 | 用途 | 权限 | 协议 |
 | --- | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-03 | `statusBar/setItem` | 创建或替换状态项；命令须属于本插件清单 | `statusBar.write` | 0 |
 | API-03 | `statusBar/removeItem` | 移除自己的状态项 | `statusBar.write` | 0 |
 | API-05 | `workspace/listContexts` | 列出当前的工作区上下文，带变化序号 `revision` | `workspace.metadata` | 0 |
-| API-05 | `workspace/getContext` | 读取一个工作区上下文 | `workspace.metadata` | 0 |
+| API-05 | `workspace/getContext` | 读取一个工作区上下文，`trusted` 表示用户是否信任它 | `workspace.metadata` | 0 |
 | API-05 | `workspace/getFolders` | 列出上下文的根目录，每个根目录带 `rootID` | `workspace.metadata` | 0 |
 | API-05 | `workspace/setDirectoryTypes` | 注册或替换本插件会话在当前上下文提供的自定义目录类型（最多 32 个，`id` 以 `plugin.` 开头） | `workspace.directoryMarks` | 0 |
 | API-05 | `workspace/setDirectoryMarks` | 注册或替换本插件会话在当前上下文的动态目录标记与可选配色（最多 500 条），优先级低于用户与项目共享规则、高于 Glob 与 `.gitignore` | `workspace.directoryMarks` | 0 |
@@ -150,6 +150,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-22 | `progress/report` | 更新进度消息和百分比 | `window.progress` | 0 |
 | API-22 | `progress/end` | 结束进度 | `window.progress` | 0 |
 | API-22、API-25 | `languageServer/setStatus` | 在宿主状态界面显示插件自己的语言服务器准备状态（`preparing`、`ready`、`degraded`、`failed`，可带消息和百分比） | `languageServer.request` | 0 |
+| API-23 | `tools/resolve` | 查询清单要求的一个工具装在哪里：可执行文件、主目录、版本和需要的环境变量，供后端自己启动它；可以带上下文，用该工作区的选择 | 无清单权限，工具须列在 `requiresTools` 里 | 0 |
 | API-23 | `run/start` | 启动宿主拥有的 Run 会话（Run 窗口条目、控制台、停止按钮）；可执行文件只能是工具定义 ID 或插件包内文件，可带临时文件、输出编码、调试和再次运行，返回 `runID` | `run.start` | 0 |
 | API-23 | `run/stop` | 按 `runID` 或 `sessionID` 停止本插件启动的运行或调试会话；不带 `context` | `run.start` | 0 |
 | API-24 | `terminal/create` | 经执行确认创建插件自有原生终端，返回 `terminalID` 和 `generation` | `terminal.create` | 0 |
@@ -325,7 +326,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 
 - **The “API” column holds planning IDs** from the [API implementation plan](https://github.com/1lck/Lithe-IDEA/blob/main/docs/development/macos-plugin-api-plan.md). They are recorded separately from the `litheFunctions` version in the “Protocol” column and from manifest capability versions. The methods of one API can arrive over several PRs, and adding a backward-compatible method does not bump the protocol version (see [Extending the host services](../contract/v1/README.md#extending-the-host-services) in the contract). The date and PR that first added each method are in the [protocol changelog](protocol-changelog.md#宿主方法按-api-编号) (Chinese only).
 - **The “Protocol” column** is the `litheFunctions` version the method belongs to, and is 0 for every method today. Apart from `getCapabilities`, `subscriptions/dispose`, `workspace/listContexts`, `credentials/*`, `run/stop`, `functions/providers`, `channels/*`, and `agents/*`, every method takes `context: {contextID, generation}`; `agents/*` names its session with `session` instead and is answered by Core, never reaching the host. `functions/*` is open only to a backend whose plugin declares at least one `calls` entry; the official SDKs all wrap `functions/providers` and `functions/invoke`. `channels/*` is open to a backend whose plugin declares `pluginExtensions`, names its channel with `channelID`, and is answered by Core too.
-- **The “Permission” column**: every permission requires the manifest to declare `backend` (`requires.backend` is 0), or installation refuses it. `functions/*` has no manifest permission; whether the manifest's `pluginFunctions` section lists the function under `calls` decides. Neither has `channels/*`: the `pluginExtensions` sections of the two plugins decide, which must be at the two sides of one extension point. Two more preconditions: `debug.start` also requires a declared `debugAdapters` entry, and `languageServer.request` can be declared only when a language server lists `requestMethods` or `forwardNotifications`.
+- **The “Permission” column**: every permission requires the manifest to declare `backend` (`requires.backend` is 0), or installation refuses it. `functions/*` has no manifest permission; whether the manifest's `pluginFunctions` section lists the function under `calls` decides. Neither has `channels/*`: the `pluginExtensions` sections of the two plugins decide, which must be at the two sides of one extension point. Nor has `tools/resolve`: the manifest's `requiresTools` decides, which must list the tool. Two more preconditions: `debug.start` also requires a declared `debugAdapters` entry, and `languageServer.request` can be declared only when a language server lists `requestMethods` or `forwardNotifications`.
 
 | API | Method | Purpose | Permission | Protocol |
 | --- | --- | --- | --- | --- |
@@ -334,7 +335,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-03 | `statusBar/setItem` | Create or replace a status item; commands must belong to the plugin manifest | `statusBar.write` | 0 |
 | API-03 | `statusBar/removeItem` | Remove an owned status item | `statusBar.write` | 0 |
 | API-05 | `workspace/listContexts` | Lists the current workspace contexts with the change counter `revision` | `workspace.metadata` | 0 |
-| API-05 | `workspace/getContext` | Reads one workspace context | `workspace.metadata` | 0 |
+| API-05 | `workspace/getContext` | Reads one workspace context; `trusted` says whether the user trusts it | `workspace.metadata` | 0 |
 | API-05 | `workspace/getFolders` | Lists the context's root folders, each with a `rootID` | `workspace.metadata` | 0 |
 | API-05 | `workspace/setDirectoryTypes` | Registers or replaces this plugin session's contributed directory types for the context (up to 32; `id` starts with `plugin.`) | `workspace.directoryMarks` | 0 |
 | API-05 | `workspace/setDirectoryMarks` | Registers or replaces this plugin session's dynamic directory marks and optional colors for the context (up to 500); precedence sits below user/shared rules and above glob/VCS | `workspace.directoryMarks` | 0 |
@@ -390,6 +391,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-22 | `progress/report` | Update progress text or percentage | `window.progress` | 0 |
 | API-22 | `progress/end` | Release progress | `window.progress` | 0 |
 | API-22, API-25 | `languageServer/setStatus` | Shows the plugin's own language server preparation state (`preparing`, `ready`, `degraded`, `failed`, optionally with a message and a percentage) in the host's status UI | `languageServer.request` | 0 |
+| API-23 | `tools/resolve` | Tells where a tool the manifest requires is installed, so the backend can start it itself: the executable, home, version and the environment it needs; with a context, the choice for that workspace counts | No manifest permission; `requiresTools` must list the tool | 0 |
 | API-23 | `run/start` | Starts a host-owned Run session (Run window entry, console, Stop button); the executable can only be a tool-definition ID or a file inside the plugin package, and the call can carry temporary files, an output encoding, debugging, and rerun, and returns a `runID` | `run.start` | 0 |
 | API-23 | `run/stop` | Stops a run or debug session this plugin started, by `runID` or `sessionID`; takes no `context` | `run.start` | 0 |
 | API-24 | `terminal/create` | Creates a plugin-owned native terminal after execution consent and returns `terminalID` and `generation` | `terminal.create` | 0 |

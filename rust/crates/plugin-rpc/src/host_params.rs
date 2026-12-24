@@ -71,6 +71,7 @@ pub(crate) fn check_host_params(
         HostParams::ChannelOpen => &["pluginID", "point"],
         HostParams::Channel { with_text: false } => &["channelID"],
         HostParams::Channel { with_text: true } => &["channelID", "text"],
+        HostParams::ToolResolve => &["context", "tool"],
         HostParams::KeymapSnapshot { chunk: false } => &["snapshotID", "providerID"],
         HostParams::RecentProjectsEdit => &["operations", "dryRun"],
         HostParams::RecentProjectsSetCapacity => &["capacity", "dryRun"],
@@ -331,6 +332,21 @@ pub(crate) fn check_host_params(
             }
             if with_text {
                 check_channel_text(params.get("text"))?;
+            }
+        }
+        HostParams::ToolResolve => {
+            if !params
+                .get("tool")
+                .and_then(Value::as_str)
+                .is_some_and(is_tool_id)
+            {
+                return Err(invalid("`tool` must be a tool-definition ID."));
+            }
+            if params
+                .get("context")
+                .is_some_and(|context| !is_context_reference(context))
+            {
+                return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
             }
         }
         HostParams::KeymapSnapshot { chunk } => {

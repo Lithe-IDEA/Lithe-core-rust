@@ -151,8 +151,26 @@ export interface WorkspaceContext extends ContextReference {
   /** `platform` is present only for a remote authority. */
   authority: { kind: 'local' | 'remote'; id?: string; platform?: RemotePlatform };
   folders: WorkspaceFolder[];
+  /**
+   * Whether the user trusts the workspace, so its code may run. Absent means
+   * no. Read it again after `didChangeContexts`.
+   */
+  trusted?: boolean;
   /** Private to the plugin and the workspace; only `getContext` returns, and creates, it. */
   stateDirectory?: string;
+  [key: string]: unknown;
+}
+
+/** The installation of a tool the host would run. */
+export interface ResolvedTool {
+  /** Absolute path of the program to start. */
+  executable: string;
+  /** The installation's root directory, when it has one. */
+  home?: string;
+  /** The version, when the host knows it. */
+  version?: string;
+  /** What the tool needs on top of this backend's own environment. It may replace `PATH`. */
+  environment: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -556,6 +574,16 @@ export interface Host {
     providers(functionID: string, options?: HostRequestOptions): Promise<FunctionProvidersResult>;
     /** Calls one provider's function in a workspace context. A provider's own failure is `plugin.function.failed`. */
     invoke(context: ContextReference, call: FunctionCall, options?: HostRequestOptions): Promise<FunctionInvokeResult>;
+  };
+  /** The tools the manifest lists in `requiresTools` (plan API-23). */
+  readonly tools: {
+    /**
+     * The installation of a required tool: the one the user chose for the
+     * workspace of `context`, or for this machine without one. Fails with
+     * `plugin.host.toolUnresolved` when the tool is not installed. The answer
+     * holds for one start; resolve again before the next.
+     */
+    resolve(tool: string, context?: ContextReference | null, options?: HostRequestOptions): Promise<ResolvedTool>;
   };
   /**
    * Channels to the plugins that an extension point connects this one with
@@ -1346,7 +1374,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
   | 'agentsWrite' | 'agentsReport' | 'agentsUsage'
-  | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
+  | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
   string
 >>;
 

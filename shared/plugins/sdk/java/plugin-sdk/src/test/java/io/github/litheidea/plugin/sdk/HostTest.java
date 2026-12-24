@@ -688,6 +688,43 @@ class HostTest {
     }
 
     @Test
+    void aRequiredToolResolvesForAWorkspaceOrTheMachine() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Host.Tools tools = backend.host().tools();
+        Set<Object> taken = new HashSet<>();
+
+        CompletableFuture<Host.ResolvedTool> asking = tools.resolve("interpreter", CONTEXT);
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_TOOLS_RESOLVE, taken);
+        assertEquals(map("tool", "interpreter", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map(
+                "executable", "/opt/interpreter/bin/interpreter", "home", "/opt/interpreter", "version", "3.2.1",
+                "environment", map("PATH", "/opt/interpreter/bin:/usr/bin"))));
+        Host.ResolvedTool tool = value(asking);
+        assertEquals("/opt/interpreter/bin/interpreter", tool.executable());
+        assertEquals("/opt/interpreter", tool.home());
+        assertEquals("3.2.1", tool.version());
+        assertEquals("/opt/interpreter/bin:/usr/bin", tool.environment().get("PATH"));
+
+        // Without a workspace the machine's choice counts, and an installation
+        // may have neither a home nor a version.
+        asking = tools.resolve("interpreter");
+        request = nextRequest(host, Protocol.HOST_TOOLS_RESOLVE, taken);
+        assertEquals(map("tool", "interpreter"), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("executable", "/usr/bin/interpreter", "environment", map())));
+        tool = value(asking);
+        assertEquals(null, tool.home());
+        assertEquals(null, tool.version());
+        assertTrue(tool.environment().isEmpty());
+
+        asking = tools.resolve("interpreter");
+        request = nextRequest(host, Protocol.HOST_TOOLS_RESOLVE, taken);
+        host.send(map("id", request.get("id"), "result", map()));
+        assertEquals("sdk.host.invalidResult", code(asking));
+        host.close();
+    }
+
+    @Test
     void recentProjectsMethodsRoundTripAndKeepTheirBounds() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

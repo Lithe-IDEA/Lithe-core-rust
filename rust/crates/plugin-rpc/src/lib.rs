@@ -28,7 +28,7 @@ use lithe_plugin_language_servers::is_protocol_name;
 use lithe_plugin_model::capabilities::{
     offered_versions, versions as capability_versions, BACKEND,
 };
-use lithe_plugin_model::{is_function_id, MAX_FUNCTION_ID_BYTES};
+use lithe_plugin_model::{is_function_id, is_tool_id, MAX_FUNCTION_ID_BYTES};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,6 +40,7 @@ mod functions;
 mod host_notifications;
 mod host_params;
 mod host_requests;
+mod tools;
 
 pub use channels::*;
 pub use failures::*;
@@ -47,6 +48,7 @@ pub use functions::*;
 pub use host_notifications::*;
 pub use host_params::*;
 pub use host_requests::*;
+pub use tools::*;
 
 /// Key under `capabilities.experimental` on both sides of the exchange.
 const EXPERIMENTAL_KEY: &str = "litheFunctions";
@@ -130,6 +132,7 @@ pub(crate) const GRANTABLE_HOST_SERVICES: &[&str] = &[
     HOST_SERVICE_WORKSPACE,
     HOST_SERVICE_FUNCTIONS,
     HOST_SERVICE_CHANNELS,
+    HOST_SERVICE_TOOLS,
 ];
 
 /// Whether a launch grant names a service granted as a whole or an implemented

@@ -16,6 +16,7 @@ use crate::protocol::{
     generation, is_credential_key, is_function_id, is_parent_operation_id, methods,
     MAX_CREDENTIAL_SECRET_BYTES, MAX_EARLY_EVENTS, MAX_HOST_PATH_ROOTS, MAX_PENDING_HOST_REQUESTS,
 };
+use crate::tools::Tools;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -590,6 +591,11 @@ impl Host {
     /// API-35).
     pub fn channels(&self) -> Channels {
         Channels::new(self.clone())
+    }
+
+    /// Where the tools the manifest requires are installed (plan API-23).
+    pub fn tools(&self) -> Tools {
+        Tools::new(self.clone())
     }
 
     /// The same session's host without the cancellation of a call, for what

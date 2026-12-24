@@ -172,7 +172,7 @@ The optional [theme contributions](#theme-contributions) field is also valid on 
 | `version` | Plugin version, `major.minor.patch`. Independent of the Lithe version. |
 | `pluginAPIVersion` | Always `0`. Any other value is refused with `plugin.api.unsupported` and `field: "pluginAPIVersion"`. Lithe's own version is never used for compatibility. See [Versioning](#versioning). |
 | `requires` | Required: every capability the manifest uses, each with version `0`; see [Capabilities](#capabilities). |
-| `requiresTools` | Every tool-definition ID the manifest's launches and runtime dependencies name; see [Tool references](#tool-references). |
+| `requiresTools` | Every tool-definition ID the manifest's launches and runtime dependencies name, and those its backend [resolves](#resolving-a-tool); see [Tool references](#tool-references). |
 | `vendor` | `id`, `displayName`, and `signatureRequirement` (see Trust). |
 | `repository` | Optional `https://github.com/<owner>/<name>` source repository, at most one trailing `/`; owner and name use ASCII letters, digits, `.`, `_` and `-` and are neither `.` nor `..`. Any other value is refused with `field: "repository"`. Run configuration documents under `.lithe/run/plugin/` record it with the ID, and a plugin installed from another repository does not satisfy them. |
 | `permissions` | Capabilities the plugin may ask the host to perform. |
@@ -1214,6 +1214,47 @@ The host resolves each tool through the four layers of
 definition resolves, and expands the start with `toolchains.instantiateLaunch`.
 A tool that resolves to no executable is `plugin.host.toolUnresolved`
 (`details.reason` says why). See `fixtures/run/tool-reference-launch.plugin.json`.
+
+### Resolving a tool
+
+A [plugin backend](#plugin-backend) may start a required tool itself, for
+example a command-line program it talks to over standard input and output for as
+long as the user works with it. `lithe/host/tools/resolve` answers which
+installation to start:
+
+```json
+{ "tool": "interpreter", "context": { "contextID": "w-3f2a9c", "generation": 2 } }
+```
+
+```json
+{
+  "executable": "/opt/interpreter/bin/interpreter",
+  "home": "/opt/interpreter",
+  "version": "3.2.1",
+  "environment": { "PATH": "/opt/interpreter/bin:/usr/bin:/bin" }
+}
+```
+
+- The backend of a plugin whose manifest lists `requiresTools` has the host
+  service `tools`, without a permission. The host answers for the tools that
+  list names; any other tool is `plugin.host.permissionDenied`.
+- The host resolves the tool through the same four layers as a launch, with the
+  user's choice for the workspace of `context`. Without `context` only the
+  choices for this machine count. A command that one of the plugin's own
+  [command installers](#command-installers) installed is found too.
+- `executable` is an absolute path. `home` and `version` are absent when the
+  installation has none or the host does not know them. `environment` holds the
+  variables the tool needs on top of the backend's own environment; it may
+  replace `PATH`, and it is `{}` when the tool needs nothing.
+- A tool that is not installed, or whose chosen installation cannot be used, is
+  `plugin.host.toolUnresolved`. A `remote` context is
+  `plugin.host.authorityUnsupported`: the tools of this machine are not those of
+  the remote host.
+- The answer holds for one start. The user can choose, install, or remove an
+  installation at any time, so the backend asks again before each start.
+- A program the backend starts in a workspace, and that can run the project's
+  code, needs a trusted workspace: the backend checks `trusted` of the
+  [context](#workspace-contexts-and-capability-discovery) first.
 
 ### Launch templates
 
@@ -2468,7 +2509,9 @@ refuses with `plugin.launch.untrustedWorkspace`:
   configuration, which can name programs to run (hooks, filters, extensions).
 
 `plugins.languageServers.decodeLaunch` checks the same rule again, so an answer
-that arrives after the user revoked trust starts nothing. The host does not
+that arrives after the user revoked trust starts nothing. A plugin backend that
+starts programs itself reads the decision as `trusted` of the
+[workspace context](#workspace-contexts-and-capability-discovery). The host does not
 start these processes in safe mode, shows that the project is in safe mode
 where they would have appeared, and starts them once the user trusts the
 workspace.
@@ -8332,6 +8375,7 @@ notifications.
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | `<context>` | `workspace.metadata` |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders: [<folder>] }` | `workspace.metadata` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs?: [<rootID>] }` | `{ folders: [{ rootID, hostPath }] }` | `workspace.metadata`, as a method grant of its own |
+| `lithe/host/tools/resolve` | `{ tool, context?: { contextID, generation } }` | `{ executable, home?, version?, environment }` | `requiresTools` in the manifest; see [Resolving a tool](#resolving-a-tool) |
 | `lithe/host/workspace/recentProjects.list` | none or `{}` | `{ capacity, defaultCapacity, entries: [<entry>] }` | `workspace.recentProjects.read`, as a method grant of its own |
 | `lithe/host/workspace/recentProjects.edit` | `{ operations: [<op>], dryRun? }` | `{ added: [<path>], removed: [<path>] }` | `workspace.recentProjects.write`, as a method grant of its own |
 | `lithe/host/workspace/recentProjects.setCapacity` | `{ capacity, dryRun? }` | `{ capacity, removed: [<path>] }` | `workspace.recentProjects.write`, as a method grant of its own |
@@ -8365,6 +8409,7 @@ notifications.
     "name": "orders",
     "authority": { "kind": "local" },
     "folders": [{ "rootID": "r0c1d2e3f4a5b6c7d", "name": "orders", "path": "/Users/me/orders" }],
+    "trusted": true,
     "stateDirectory": "/Users/me/Library/Application Support/Lithe/PluginState/<plugin>/backend/workspaces/<digest>"
   }
   ```
@@ -8377,6 +8422,11 @@ notifications.
   request naming an older generation, or a closed context, is
   `plugin.host.contextExpired`, and the backend asks again. `revision` of
   `listContexts` grows whenever a context opens, closes, or changes.
+- `trusted` says whether the user trusts the workspace (see
+  [Workspace trust](#workspace-trust)). Absent means `false`. When the user
+  changes the decision, `revision` grows and `didChangeContexts` follows, but
+  `generation` stays: the workspace is the same, and a request in flight for it
+  remains valid.
 - `rootID` identifies one root folder stably for the same location, across
   restarts, without revealing the path. It is keyed per plugin with a host
   secret, so two plugins see different IDs for the same folder and an ID

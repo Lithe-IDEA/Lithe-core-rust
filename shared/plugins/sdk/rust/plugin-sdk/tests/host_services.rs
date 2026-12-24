@@ -1571,3 +1571,64 @@ fn workspace_register_search_provider_sends_params_and_disposes_subscription() {
     done(&disposing).unwrap();
     session.close();
 }
+
+/// A backend that starts a required tool itself asks where it is, for a
+/// workspace or for the machine.
+#[test]
+fn a_required_tool_resolves_for_a_workspace_or_the_machine() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let mut resolve = |context: Option<WorkspaceContext>, answer: Value| {
+        let asking = {
+            let host = host.clone();
+            background(move || host.tools().resolve("interpreter", context.as_ref()))
+        };
+        let request = session.take("lithe/host/tools/resolve");
+        session.reply(&request, answer);
+        (request["params"].clone(), done(&asking))
+    };
+
+    let (params, resolved) = resolve(
+        Some(context()),
+        json!({
+            "executable": "/opt/interpreter/bin/interpreter",
+            "home": "/opt/interpreter",
+            "version": "3.2.1",
+            "environment": { "PATH": "/opt/interpreter/bin:/usr/bin" },
+        }),
+    );
+    assert_eq!(
+        params,
+        json!({ "tool": "interpreter", "context": context().to_value() })
+    );
+    let resolved = resolved.unwrap();
+    assert_eq!(
+        resolved.executable,
+        Path::new("/opt/interpreter/bin/interpreter")
+    );
+    assert_eq!(
+        resolved.home.as_deref(),
+        Some(Path::new("/opt/interpreter"))
+    );
+    assert_eq!(resolved.version.as_deref(), Some("3.2.1"));
+    assert_eq!(
+        resolved.environment["PATH"],
+        "/opt/interpreter/bin:/usr/bin"
+    );
+
+    // Without a workspace the machine's choice counts, and an installation
+    // may have neither a home nor a version.
+    let (params, resolved) = resolve(
+        None,
+        json!({ "executable": "/usr/bin/interpreter", "environment": {} }),
+    );
+    assert_eq!(params, json!({ "tool": "interpreter" }));
+    let resolved = resolved.unwrap();
+    assert_eq!((resolved.home, resolved.version), (None, None));
+    assert!(resolved.environment.is_empty());
+
+    let (_, resolved) = resolve(None, json!({}));
+    assert_eq!(code(resolved), "sdk.host.invalidResult");
+    session.close();
+}

@@ -60,6 +60,7 @@
 | 预览、浏览器、窗口消息 | `preview/openHTML`、`browser/openExternal`、`window/*` | `preview.open`、`browser.open`、`window.messages` |
 | 原生终端 | `terminal/*` | `terminal.create` |
 | Run 与调试会话 | `run/start`、`run/stop`、`debug/start` | `run.start`、`debug.start` |
+| 要求的工具 | `tools/resolve` | 无清单权限，工具须列在 `requiresTools` 里，见[按工具定义 ID 启动进程](toolchains.md) |
 | 语言服务器 | `languageServer/request`、`notify`、`setStatus` | `languageServer.request` |
 | 内容提供者 | `documents/registerContentProvider` | `documents.contentProvider` |
 | 跨插件调用 | `functions/providers`、`functions/invoke` | 无清单权限，见下文 |
@@ -303,6 +304,7 @@ A backend sends requests to the host with the prefix `lithe/host/`. Each service
 | Preview, browser, window messages | `preview/openHTML`, `browser/openExternal`, `window/*` | `preview.open`, `browser.open`, `window.messages` |
 | Native terminals | `terminal/*` | `terminal.create` |
 | Run and debug sessions | `run/start`, `run/stop`, `debug/start` | `run.start`, `debug.start` |
+| Required tools | `tools/resolve` | No manifest permission; `requiresTools` must list the tool; see [Toolchains](toolchains.md) |
 | Language servers | `languageServer/request`, `notify`, `setStatus` | `languageServer.request` |
 | Content providers | `documents/registerContentProvider` | `documents.contentProvider` |
 | Cross-plugin calls | `functions/providers`, `functions/invoke` | No manifest permission; see below |

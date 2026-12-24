@@ -56,6 +56,7 @@ mod stdio;
 pub mod terminal_provider;
 pub mod theme;
 pub mod toolchains;
+mod tools;
 mod vcs;
 pub mod view;
 
@@ -84,4 +85,5 @@ pub use host::{
 pub use process::{ProcessOutput, RunError, RunOptions};
 pub use protocol::{is_command_id, is_credential_key, is_function_id, is_plugin_error_code};
 pub use serde_json::Value;
+pub use tools::{ResolvedTool, Tools};
 pub use vcs::{is_vcs_id, vcs_codes, VcsContext, VcsOperation, VcsProvider};

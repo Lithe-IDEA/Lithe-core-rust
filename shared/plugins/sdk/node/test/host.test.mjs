@@ -163,6 +163,35 @@ test('host paths: root IDs Core refuses fail locally, and the answer holds HostP
   await host.close();
 });
 
+test('a required tool resolves for a workspace or the machine', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  const resolve = async (context, result) => {
+    const asking = backend.host.tools.resolve('interpreter', context);
+    asking.catch(() => {});
+    const request = await nextRequest(host, 'lithe/host/tools/resolve', taken);
+    host.send({ id: request.id, result });
+    return { params: request.params, asking };
+  };
+  const installed = {
+    executable: '/opt/interpreter/bin/interpreter', home: '/opt/interpreter', version: '3.2.1',
+    environment: { PATH: '/opt/interpreter/bin:/usr/bin' },
+  };
+  // A full context names its reference only.
+  const workspace = await resolve({ ...CONTEXT, name: 'orders', trusted: true }, installed);
+  assert.deepEqual(workspace.params, { tool: 'interpreter', context: CONTEXT });
+  assert.deepEqual(await workspace.asking, installed);
+
+  // Without a workspace the machine's choice counts.
+  const machine = await resolve(undefined, { executable: '/usr/bin/interpreter' });
+  assert.deepEqual(machine.params, { tool: 'interpreter' });
+  assert.deepEqual(await machine.asking, { executable: '/usr/bin/interpreter', environment: {} });
+
+  const malformed = await resolve(undefined, {});
+  await assert.rejects(malformed.asking, (error) => error.code === 'sdk.host.invalidResult');
+  await host.close();
+});
+
 test('recent projects methods round-trip and keep their bounds', async () => {
   const { backend, host } = await session();
   const taken = new Set();
