@@ -8394,45 +8394,6 @@
         ],
         "rejected": []
       }
-    }
-  ],
-  "invalid": [
-    {
-      "name": "plugins is required",
-      "request": {}
-    },
-    {
-      "name": "a plugin ID is required",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "",
-            "manifest": null
-          }
-        ]
-      }
-    },
-    {
-      "name": "an entry carries only pluginID and manifest",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "dev.lithe.fixture.hello",
-            "manifest": null,
-            "path": "/opt/plugins/hello"
-          }
-        ]
-      }
-    },
-    {
-      "name": "manifest is required (explicit null marks an unreadable package)",
-      "request": {
-        "plugins": [
-          {
-            "pluginID": "dev.lithe.fixture.hello"
-          }
-        ]
-      }
     },
     {
       "name": "process views name their function and protocol, and application windows are listed on their own",
@@ -8529,6 +8490,7 @@
               "displayName": "Palette Lab",
               "version": "1.0.0"
             },
+            "hasBackend": true,
             "activationEvents": [
               "onCommand:dev.lithe.fixture.process-view.manage",
               "onView:dev.lithe.fixture.process-view.manager",
@@ -8622,6 +8584,45 @@
           }
         ],
         "rejected": []
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "plugins is required",
+      "request": {}
+    },
+    {
+      "name": "a plugin ID is required",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "",
+            "manifest": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "an entry carries only pluginID and manifest",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.hello",
+            "manifest": null,
+            "path": "/opt/plugins/hello"
+          }
+        ]
+      }
+    },
+    {
+      "name": "manifest is required (explicit null marks an unreadable package)",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.hello"
+          }
+        ]
       }
     }
   ]
