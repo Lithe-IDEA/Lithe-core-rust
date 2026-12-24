@@ -14,7 +14,7 @@
 | API 编号 | API-02、03、13、14、17、24，见 [API 总表](../api-catalog.md#现在能用的-api) |
 | 权限 | `ui.contribute`；终端提供者加 `terminal.provide`；网页加 `ui.web`；没有窗口的命令加 `backend.launch`；后端弹出消息用 `window.messages`；后端打开自己的窗口用 `window.show`；读取暂存改动用 `git.staged.read` |
 | 激活事件 | 每个终端提供者 `onTerminalProvider:<id>`，每个窗口 `onView:<window-id>`，每个命令 `onCommand:<command-id>` |
-| Lithe 桌面端 | 声明 `ui` 0，呈现文本、网页和插件视图工具窗口，以及打开工具窗口的命令；插件视图用 Viva 原生绘制宿主控件、树和画布。不呈现不属于任何工具窗口的命令：这类包照常安装，但这些命令没有入口。`processView`、`ui.windows` 和 `ui.commitActions` 尚未接入 |
+| Lithe 桌面端 | 声明 `ui` 0，呈现文本、网页、插件视图和 `processView` 工具窗口、`ui.windows` 独立窗口，以及提交说明旁边的 `ui.commitActions` 按钮；插件视图用 Viva 原生绘制宿主控件、树和画布。命令出现在命令面板里，也可以绑定快捷键；`placements` 里的 `toolbar` 和 `menu` 还没有入口。`editor/openView` 不能打开 `processView`；远程工作区里的插件工具窗口只显示尚不支持的说明 |
 
 ### 规则
 
@@ -82,7 +82,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | API IDs | API-02, 03, 13, 14, 17, 24; see the [API catalog](../api-catalog.md#apis-usable-now) |
 | Permissions | `ui.contribute`; `terminal.provide` for terminal providers; `ui.web` for web pages; `backend.launch` for a command without a window; `window.messages` for messages shown by the backend; `window.show` for a backend that opens its own windows; `git.staged.read` to read the staged changes |
 | Activation events | `onTerminalProvider:<id>` per provider, `onView:<window-id>` per window, `onCommand:<command-id>` per command |
-| Lithe desktop | Declares `ui` 0 and presents text, web, and plugin view tool windows, and commands that open a tool window; plugin views draw their host controls, trees, and canvases natively with Viva. It does not present commands that belong to no tool window: such packages install, but those commands have no entry point. `processView`, `ui.windows` and `ui.commitActions` are not wired up yet |
+| Lithe desktop | Declares `ui` 0 and presents text, web, plugin view, and `processView` tool windows, `ui.windows` application windows, and `ui.commitActions` buttons beside the commit message; plugin views draw their host controls, trees, and canvases natively with Viva. Commands appear in the command palette and can be bound to shortcuts; the `toolbar` and `menu` values of `placements` have no entry point yet. `editor/openView` cannot open a `processView`, and in a remote workspace a plugin tool window only says that it is not supported yet |
 
 ### Rules
 

@@ -184,7 +184,7 @@
 ```
 
 不写 `toolWindowID` 的命令要求 `backend`、`ui.contribute` 与 `backend.launch` 权限，以及对应的 `onCommand:<id>`。
-桌面端会呈现挂在工具窗口上的命令；不属于任何工具窗口的 `ui` 命令桌面端尚未呈现（见本页开头的宿主说明）。完整示例见
+桌面端把这两类命令都放在命令面板里，也可以绑定快捷键。完整示例见
 [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json)。
 
 ### 8. 文档、文件与窗口方法
@@ -519,7 +519,7 @@ A backend that starts late gets no replay of earlier `didChangeContexts`; call `
 ```
 
 A command without `toolWindowID` requires `backend`, the `ui.contribute` and `backend.launch` permissions, and the matching `onCommand:<id>`.
-The desktop presents commands that belong to a tool window; `ui` commands that belong to no tool window are not presented on the desktop yet (see the host note at the top of this page). For a complete example, see
+The desktop lists both kinds of command in the command palette, where they can also be bound to shortcuts. For a complete example, see
 [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json).
 
 ### 8. Document, file, and window methods
