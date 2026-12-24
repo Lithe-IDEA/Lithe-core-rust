@@ -6187,9 +6187,12 @@ not one of the candidates. Manifest failures retain existing
 rejection codes. Rejection never includes partial replacement text. Rust and
 desktop consumers share `rust/fixtures/plugins/settings-documents.json`.
 
-`plugins.installed.select` accepts `{ entries: [{ pluginID, version, enabled }],
+`plugins.installed.select` accepts
+`{ entries: [{ pluginID, version, enabled, pluginExtensions? }],
 includeDisabled?: bool }`, with at most 4096 native records. It returns
-`{ selected: number[], rejected: [{ index, code }], maximumEntries: 4096 }`.
+`{ selected: number[], rejected: [{ index, code }], unmetDependencies:
+[{ index, code, point, version, providerID, providerName, message }],
+maximumEntries: 4096 }`.
 Indices refer to the supplied native array; paths stay in the host. Core reuses
 its existing three-component `PluginVersion` comparator (numeric u32 components)
 and returns one newest valid version per opaque native identity, ordered by ID.
@@ -6197,6 +6200,16 @@ Equal numeric versions retain the first input record; an exact duplicate version
 is rejected rather than replacing that record. Enablement filters only after the
 newest version is chosen, so a disabled newer version cannot revive an older one.
 `includeDisabled: true` is for settings/inventory, not permission to execute.
+`pluginExtensions` is the section `plugins.installed.contributions` reports for
+the same package. An enabled plugin that extends an
+[extension point](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#extension-points)
+no other enabled plugin offers in that version is not selected, unless
+`includeDisabled` lists it, and `unmetDependencies` says why, naming the plugin's
+record by `index`. `code` is `plugin.dependency.missing`, `disabled`,
+`versionMismatch` or `blocked` (the plugin that offers the point lacks a
+dependency itself). Only the newest version of each plugin offers points. The
+host starts nothing of such a plugin and shows the user `providerName`. A record
+without `pluginExtensions` depends on nothing and offers nothing.
 Invalid identity/version records and later exact duplicates use
 `plugin.installed.invalidIdentity`, `plugin.installed.invalidVersion`, and
 `plugin.installed.duplicateVersion` indexed diagnostics. Healthy selections remain
@@ -6252,8 +6265,8 @@ order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in
 `rust/fixtures/plugins/installed-lifecycle.json`.
 
-`plugins.installed.contributions` accepts
-`{ plugins: [{ pluginID, manifest, enabled? }] }`, with at most 4096 plugins. `pluginID` is the installed identity the host keys
+`plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
+with at most 4096 plugins. `pluginID` is the installed identity the host keys
 the package by and must not be empty; `manifest` is the package's `plugin.json`,
 or `null` when the host could not read it. Either violation, or a malformed
 payload, is `invalid_request`. Core validates each manifest as
@@ -6264,29 +6277,18 @@ with the usual `plugin.*` rejection and contributes nothing else; a `null`
 manifest is not rejected, because the host already reported the read. Neither
 affects the other plugins. Empty lists and absent optional values are left out.
 
-`enabled` says whether the user has the plugin switched on. An enabled plugin
-that extends an [extension point](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#extension-points)
-no other enabled plugin offers in that version contributes nothing: its
-`plugins[i]` is `{ pluginID, unmetDependencies }`, and only its summary stays
-complete. `unmetDependencies[]` is `{ code, point, version, providerID,
-providerName, message }` in declaration order. `code` is
-`plugin.dependency.missing`, `disabled`, `versionMismatch` or `blocked` (the
-plugin that offers the point lacks a dependency itself). The host starts none of
-that plugin's processes, shows the user `providerName`, and sends every
-installed plugin so that Core can tell a missing plugin from one that is
-switched off. An entry whose `enabled` is `false` or left out is only described:
-its dependencies are not checked and it meets nobody else's.
-
 `plugins[i]` answers request entry `i` in request order:
 `{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
-vcsProviders?, outputLinkMatchers?, terminalProviders?, functions?, identity?, hasBackend?,
+vcsProviders?, outputLinkMatchers?, terminalProviders?, functions?, pluginExtensions?, identity?, hasBackend?,
 activationEvents?, languageServers?, requiresTools?, toolchainProviderIDs?,
-hasManagedRuntimes?, agentTools?, unmetDependencies? }`.
+hasManagedRuntimes?, agentTools? }`.
 
 - `terminalProviders[]` in manifest order contains `{id,title,nativeView,candidates}`.
   Each variant becomes one exact `terminal.resolveProvider` input row, with its ID
   as `variantID` and the provider and installed IDs as `providerID` and `pluginID`.
   A provider manifest whose ID differs from the installed key is rejected at `id`.
+- `pluginExtensions` is the declared section, which the host passes to
+  `plugins.installed.select`.
 - Only validated manifests have `identity: { id, displayName, version }`. The
   installed `pluginID` is still the host's key, even for rejected entries.
   `hasBackend` and `hasManagedRuntimes` are true only for present, non-null

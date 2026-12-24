@@ -26,5 +26,11 @@ fn shared_installed_version_fixture_uses_the_existing_numeric_comparator() {
             "case {}",
             case["name"]
         );
+        let unmet = case.get("unmetDependencies").cloned().unwrap_or(json!([]));
+        assert_eq!(
+            response["data"]["unmetDependencies"], unmet,
+            "case {}",
+            case["name"]
+        );
     }
 }

@@ -104,9 +104,11 @@ pub(super) fn dispatch(
         PluginsCommand::DeclarativeResolveSettings => {
             plugin_response(id, payload, lithe_plugin_manifest::resolve_settings_command)
         }
-        PluginsCommand::InstalledSelect => {
-            plugin_response(id, payload, lithe_plugin_model::installed::select_command)
-        }
+        PluginsCommand::InstalledSelect => plugin_response(
+            id,
+            payload,
+            lithe_plugin_lifecycle::selection::select_command,
+        ),
         PluginsCommand::InstalledLifecycle => {
             plugin_response(id, payload, lithe_plugin_lifecycle::command)
         }

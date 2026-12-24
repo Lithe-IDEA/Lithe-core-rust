@@ -11,11 +11,6 @@
 //! validation is reported by its index and contributes nothing; the others
 //! are unaffected.
 //!
-//! A plugin the host reports as enabled also contributes nothing while no
-//! other enabled plugin offers an extension point it extends. Its entry says
-//! which plugin it lacks, so every host stops the same plugins for the same
-//! reason; its summary stays complete for the Installed tab.
-//!
 //! Lists whose order spans plugins (`toolWindows`, `toolCommands`,
 //! `agentPlugins`, `summaries`) are sorted here and name their plugin by
 //! `pluginIndex`. Per-plugin sections keep the order of the request, which is
@@ -52,11 +47,6 @@ struct InstalledPlugin {
     /// The package's `plugin.json`, or `null` when the host could not read
     /// it. Such a plugin contributes nothing but keeps its summary row.
     manifest: Value,
-    /// Whether the user has the plugin switched on. A host that leaves it out
-    /// asks what the package declares, whatever else is installed, so the
-    /// plugin's dependencies are not checked.
-    #[serde(default)]
-    enabled: Option<bool>,
 }
 
 /// `plugins.installed.contributions`: projects the contribution catalog of
@@ -85,58 +75,38 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
         .with_details("Every plugin needs a non-empty pluginID."));
     }
     let mut catalog = Catalog::default();
-    let mut installed = Vec::with_capacity(payload.plugins.len());
     for (index, plugin) in payload.plugins.into_iter().enumerate() {
-        let manifest = match read_manifest(&plugin.plugin_id, plugin.manifest) {
-            Ok(manifest) => manifest,
-            Err(error) => {
-                catalog
-                    .rejected
-                    .push(json!({ "index": index, "error": error }));
-                None
-            }
-        };
-        installed.push((plugin.plugin_id, plugin.enabled, manifest));
-    }
-    let sections: Vec<_> = installed
-        .iter()
-        .map(
-            |(_, enabled, manifest)| lithe_plugin_extensions::InstalledDeclaration {
-                section: manifest
-                    .as_ref()
-                    .and_then(|manifest| manifest.plugin_extensions.as_ref()),
-                enabled: *enabled == Some(true),
+        let manifest = match plugin.manifest {
+            Value::Null => None,
+            value => match validate_manifest_value(value) {
+                Ok(manifest)
+                    if manifest.id != plugin.plugin_id
+                        && manifest
+                            .ui
+                            .as_ref()
+                            .is_some_and(|ui| !ui.terminal_providers.is_empty()) =>
+                {
+                    let error = invalid(
+                        "id",
+                        "Installed terminal provider owner does not match the manifest.",
+                    );
+                    catalog
+                        .rejected
+                        .push(json!({ "index": index, "error": error }));
+                    None
+                }
+                Ok(manifest) => Some(manifest),
+                Err(error) => {
+                    catalog
+                        .rejected
+                        .push(json!({ "index": index, "error": error }));
+                    None
+                }
             },
-        )
-        .collect();
-    let unmet = lithe_plugin_extensions::unmet_dependencies(&sections);
-    for (index, ((plugin_id, _, manifest), unmet)) in installed.iter().zip(unmet).enumerate() {
-        catalog.add(index, plugin_id, manifest.as_ref(), &unmet);
+        };
+        catalog.add(index, &plugin.plugin_id, manifest.as_ref());
     }
     Ok(catalog.finish())
-}
-
-/// The validated manifest of one installed package; `None` when the host could
-/// not read it.
-fn read_manifest(
-    plugin_id: &str,
-    manifest: Value,
-) -> Result<Option<DeclarativePluginManifest>, PluginRejection> {
-    if manifest.is_null() {
-        return Ok(None);
-    }
-    let manifest = validate_manifest_value(manifest)?;
-    let draws_terminals = manifest
-        .ui
-        .as_ref()
-        .is_some_and(|ui| !ui.terminal_providers.is_empty());
-    if manifest.id != plugin_id && draws_terminals {
-        return Err(invalid(
-            "id",
-            "Installed terminal provider owner does not match the manifest.",
-        ));
-    }
-    Ok(Some(manifest))
 }
 
 /// The catalog while plugins are added, before the cross-plugin lists are
@@ -161,23 +131,11 @@ struct Ranked {
 }
 
 impl Catalog {
-    fn add(
-        &mut self,
-        index: usize,
-        plugin_id: &str,
-        manifest: Option<&DeclarativePluginManifest>,
-        unmet: &[lithe_plugin_extensions::UnmetDependency],
-    ) {
+    fn add(&mut self, index: usize, plugin_id: &str, manifest: Option<&DeclarativePluginManifest>) {
         let mut plugin = json!({ "pluginID": plugin_id });
         let name = manifest.map_or(plugin_id, |manifest| manifest.display_name.as_str());
         let mut summary = json!({ "pluginIndex": index, "pluginID": plugin_id });
         if let Some(manifest) = manifest {
-            describe(&mut summary, manifest);
-        }
-        if !unmet.is_empty() {
-            plugin["unmetDependencies"] = json!(unmet);
-        }
-        if let Some(manifest) = manifest.filter(|_| unmet.is_empty()) {
             describe_runtime(&mut plugin, manifest);
             if let Some(themes) = &manifest.contributes {
                 plugin["contributes"] = json!(themes);
@@ -226,6 +184,9 @@ impl Catalog {
             if let Some(functions) = &manifest.plugin_functions {
                 plugin["functions"] = function_declarations(functions);
             }
+            if let Some(extensions) = &manifest.plugin_extensions {
+                plugin["pluginExtensions"] = json!(extensions);
+            }
             if let Some(ui) = &manifest.ui {
                 put(
                     &mut plugin,
@@ -240,6 +201,7 @@ impl Catalog {
             if let Some(agents) = agent_plugin(index, plugin_id, manifest) {
                 self.agent_plugins.push((plugin_id.to_string(), agents));
             }
+            describe(&mut summary, manifest);
         }
         self.plugins.push(plugin);
         self.summaries
