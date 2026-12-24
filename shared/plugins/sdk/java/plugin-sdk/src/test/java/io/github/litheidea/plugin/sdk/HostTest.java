@@ -53,7 +53,7 @@ class HostTest {
         return (Map<String, Object>) value;
     }
 
-    private static List<Map<String, Object>> cases(String key) {
+    static List<Map<String, Object>> cases(String key) {
         List<Map<String, Object>> cases = new ArrayList<>();
         for (Object entry : (List<?>) FIXTURE.get(key)) {
             cases.add(object(entry));
@@ -62,30 +62,30 @@ class HostTest {
     }
 
     /** A host whose session negotiated plugin functions. */
-    private static TestHost session(Backend backend) {
+    static TestHost session(Backend backend) {
         TestHost host = new TestHost(backend);
         host.initialize(map("litheFunctions", map("versions", Arrays.asList(0L))));
         return host;
     }
 
     /** The next host request the backend wrote that the test has not taken yet. */
-    private static Map<String, Object> nextRequest(TestHost host, String method, Set<Object> taken) {
+    static Map<String, Object> nextRequest(TestHost host, String method, Set<Object> taken) {
         Map<String, Object> request = host.waitFor(message -> method.equals(message.get("method"))
                 && message.get("id") != null && !taken.contains(message.get("id")), method);
         taken.add(request.get("id"));
         return request;
     }
 
-    private static Map<String, Object> nextRequest(TestHost host, String method) {
+    static Map<String, Object> nextRequest(TestHost host, String method) {
         return nextRequest(host, method, new HashSet<>());
     }
 
-    private static <T> T value(CompletableFuture<T> future) {
+    static <T> T value(CompletableFuture<T> future) {
         return Fixtures.await(future, "the host request");
     }
 
     /** What {@code future} failed with. */
-    private static Throwable failure(CompletableFuture<?> future) {
+    static Throwable failure(CompletableFuture<?> future) {
         try {
             future.get(TestHost.WAIT_MILLIS, TimeUnit.MILLISECONDS);
         } catch (ExecutionException error) {
@@ -873,7 +873,9 @@ class HostTest {
         int relayCases = 0;
         for (Map<String, Object> testCase : cases("hostRequests")) {
             String method = (String) testCase.get("method");
-            if (!Boolean.TRUE.equals(object(testCase.get("expected")).get("relay"))) {
+            // Channels have tests of their own.
+            if (!Boolean.TRUE.equals(object(testCase.get("expected")).get("relay"))
+                    || !method.startsWith("lithe/host/functions/")) {
                 continue;
             }
             String name = (String) testCase.get("name");

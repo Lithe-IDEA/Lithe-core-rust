@@ -557,6 +557,25 @@ export interface Host {
     /** Calls one provider's function in a workspace context. A provider's own failure is `plugin.function.failed`. */
     invoke(context: ContextReference, call: FunctionCall, options?: HostRequestOptions): Promise<FunctionInvokeResult>;
   };
+  /**
+   * Channels to the plugins that an extension point connects this one with
+   * (plan API-35). Needs `pluginExtensions` in the manifest.
+   */
+  readonly channels: {
+    /**
+     * The enabled plugins at the other side of `point`, sorted by plugin ID:
+     * its extensions for the plugin that offers it, and the plugins that offer
+     * it for an extension. Their backends need not run.
+     */
+    peers(point: string, options?: HostRequestOptions): Promise<ChannelPeer[]>;
+    /**
+     * Opens a channel to the backend of `pluginID`, which Lithe starts if it
+     * does not run. Fails with a `plugin.channel.*` code when the point does
+     * not connect the two plugins or the backend does not start. The caller
+     * closes the channel, which outlives the call it was opened in.
+     */
+    open(pluginID: string, point: string, options?: HostRequestOptions): Promise<PluginChannel>;
+  };
   /** Permission `terminal.create`; only terminals owned by this backend session and context. */
   readonly terminal: {
     create: Scoped<{ executable: string; arguments?: string[]; title?: string; cwd?: WorkspaceResource;
@@ -948,6 +967,43 @@ export type ViewPatch = ViewPatchTarget & (
   | { op: 'insert'; parent?: string; index?: number; node: ViewNode | CanvasNode | ViewTreeItem }
 );
 
+/** A plugin at the other side of an extension point. */
+export interface ChannelPeer {
+  pluginID: string;
+  /** Version of the point's contract the two plugins share. */
+  version: number;
+  /** The `data` the peer declares for its extension of the point, if any. */
+  data?: JsonObject;
+}
+
+/** One open channel to another plugin's backend: ordered text in both directions. */
+export interface PluginChannel extends AsyncIterable<string> {
+  /** The other plugin. */
+  readonly pluginID: string;
+  /** The extension point that connects the two plugins. */
+  readonly point: string;
+  /** Version of the point's contract the two plugins share. */
+  readonly version: number;
+  /**
+   * Why the channel ended, or null while it is open: a `plugin.channel.*`
+   * code, or `sdk.session.closed` when this backend's own session ended.
+   */
+  readonly closed: { readonly code: string; readonly message: string } | null;
+  /**
+   * Sends one message of at most 16 MiB of text. It resolves once the other
+   * backend's input took it, so awaiting it paces a sender to its receiver.
+   * Messages arrive whole and in order.
+   */
+  send(text: string): Promise<void>;
+  /** The next message, or null once the channel ended and everything sent before that was read. */
+  receive(options?: { signal?: AbortSignal }): Promise<string | null>;
+  /**
+   * Ends the channel in both directions, without waiting. Messages already
+   * sent still arrive, here and at the other end.
+   */
+  close(): void;
+}
+
 export interface Negotiated {
   functions: boolean;
   build: boolean;
@@ -1017,6 +1073,14 @@ export interface Backend {
    * handler per session, called one notification at a time in Core's order.
    */
   onAgentSessions(start: (start: AgentSessionStart, session: AgentSessionHandle) => AgentSession | Promise<AgentSession>): Backend;
+  /**
+   * Serves the channels other plugins open to this one (plan API-35). Each
+   * closes when the handler's promise settles. Without a handler the SDK closes
+   * every channel at once.
+   */
+  onChannel(handler: (channel: PluginChannel) => unknown): Backend;
+  /** Runs when the plugins at the other side of one of this plugin's extension points changed. */
+  onChannelPeersChanged(handler: (point: string) => unknown): Backend;
   /** Handles a `lithe/host/*` notification a later host adds. */
   onHostNotification(method: string, handler: (params: JsonObject) => unknown): Backend;
   /** Runs once after the initialize answer and early logs. May await host requests. */
@@ -1219,7 +1283,8 @@ export function isFunctionId(value: unknown): boolean;
 
 /**
  * Host failure codes and the JSON-RPC number each has. The
- * `plugin.function.*` codes belong to the relay.
+ * `plugin.function.*` codes belong to the relay, the `plugin.channel.*` codes
+ * to channels.
  */
 export const HOST_ERRORS: Readonly<{
   'plugin.host.unavailable': -32601;
@@ -1258,6 +1323,11 @@ export const HOST_ERRORS: Readonly<{
   'plugin.host.platformUnavailable': -32079;
   'plugin.host.alreadyExists': -32080;
   'plugin.host.diskChanged': -32081;
+  'plugin.channel.notDeclared': -32084;
+  'plugin.channel.peerDisabled': -32085;
+  'plugin.channel.versionMismatch': -32086;
+  'plugin.channel.peerUnavailable': -32087;
+  'plugin.channel.closed': -32088;
 }>;
 
 /** Host request method names. */
@@ -1275,7 +1345,8 @@ export const HOST_METHODS: Readonly<Record<
   | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
-  | 'agentsWrite' | 'agentsReport' | 'agentsUsage',
+  | 'agentsWrite' | 'agentsReport' | 'agentsUsage'
+  | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
   string
 >>;
 

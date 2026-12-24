@@ -43,6 +43,8 @@ type outgoing struct {
 	slot bool
 	// route is where the events of the subscription it creates go.
 	route *route
+	// abandoned is whether its caller was cancelled and reads no answer.
+	abandoned bool
 }
 
 // channel is the session's host-request state, guarded by shared.mu.
@@ -66,7 +68,7 @@ type earlyEvent struct {
 
 type route struct {
 	live  *atomic.Bool
-	queue *eventQueue
+	queue *queue[Event]
 	last  uint64
 }
 
@@ -135,11 +137,15 @@ func (s *shared) exchange(method string, params any, slot bool, scope []*Cancell
 	entry, pending := s.state.outgoing[id]
 	if pending {
 		entry.route = nil
+		entry.abandoned = true
 	}
 	negotiated := s.state.functionsNegotiated
 	s.mu.Unlock()
 	if pending && negotiated {
 		s.write(map[string]any{"jsonrpc": "2.0", "method": methodCancelRequest, "params": map[string]any{"id": id}})
+	} else if !pending {
+		// Answered just before the cancellation won.
+		s.abandon(method, <-reply)
 	}
 	// A cancelled mutation may already have taken effect; it is never sent
 	// again.
@@ -245,6 +251,9 @@ func (s *shared) settleOutgoing(id any, message map[string]any) {
 		}
 	}
 	s.mu.Unlock()
+	if entry.abandoned {
+		s.abandon(entry.method, result)
+	}
 	entry.reply <- result
 }
 
@@ -318,7 +327,7 @@ func (s *shared) dispose(subscriptionID string, live *atomic.Bool) error {
 // [Context.Host] belongs to its call: requests still unanswered when the
 // call is cancelled or ends fail with sdk.call.cancelled and are cancelled
 // on the wire. At most 16 requests are on the wire at once; the rest wait
-// their turn.
+// their turn. Channel requests do not count.
 //
 // Results are JSON as the host sent it; unmarshal them into the types you
 // need.
@@ -468,21 +477,31 @@ func (h *Host) Window() *Window { return &Window{host: h} }
 // Functions is calls to other plugins' functions through Core.
 func (h *Host) Functions() *Functions { return &Functions{host: h} }
 
+// Channels is channels to the plugins an extension point connects this one
+// with (plan API-35).
+func (h *Host) Channels() *Channels { return &Channels{host: h} }
+
 // request sends a host request whose params are already in the SDK's
 // dynamic form.
 func (h *Host) request(method string, params any) (any, error) {
-	return h.send(method, params, nil)
+	return h.send(method, params, true, nil)
+}
+
+// requestUnslotted sends a request Core answers itself, which takes none of
+// the 16 slots: it can stay unanswered for as long as another plugin is slow.
+func (h *Host) requestUnslotted(method string, params any) (any, error) {
+	return h.send(method, params, false, nil)
 }
 
 func (h *Host) subscribe(method string, params any) (*Subscription, error) {
 	live := &atomic.Bool{}
 	live.Store(true)
-	rt := &route{live: live, queue: newEventQueue()}
+	rt := &route{live: live, queue: newQueue[Event]()}
 	s := h.shared
 	s.mu.Lock()
 	s.state.channel.subscribing++
 	s.mu.Unlock()
-	result, err := h.send(method, params, rt)
+	result, err := h.send(method, params, true, rt)
 	s.mu.Lock()
 	s.state.channel.subscribing--
 	if s.state.channel.subscribing == 0 {
@@ -496,7 +515,7 @@ func (h *Host) subscribe(method string, params any) (*Subscription, error) {
 	return &Subscription{id: id, shared: s, live: live, queue: rt.queue}, nil
 }
 
-func (h *Host) send(method string, params any, rt *route) (any, error) {
+func (h *Host) send(method string, params any, slot bool, rt *route) (any, error) {
 	if !strings.HasPrefix(method, hostPrefix) {
 		return nil, newSdkError("sdk.host.method", method+" is not a host method; host requests are lithe/host/*.")
 	}
@@ -514,7 +533,7 @@ func (h *Host) send(method string, params any, rt *route) (any, error) {
 	if anyCancelled(h.scope) {
 		return nil, cancelledError()
 	}
-	return s.exchange(method, params, true, h.scope, rt)
+	return s.exchange(method, params, slot, h.scope, rt)
 }
 
 // scoped sends a method whose params name a workspace context; it answers
@@ -687,38 +706,39 @@ var (
 	// ended.
 	ErrSubscriptionDisposed = errors.New("The subscription was disposed.")
 	// ErrRecvTimeout: no event arrived in time.
-	ErrRecvTimeout = errors.New("No subscription event arrived in time.")
+	ErrRecvTimeout = errors.New("Nothing arrived in time.")
 )
 
-// eventQueue is an unbounded queue of one subscription's events, in order.
-type eventQueue struct {
+// queue is an unbounded queue of one subscription's events or one channel's
+// text, in order.
+type queue[T any] struct {
 	mu     sync.Mutex
-	items  []Event
+	items  []T
 	closed bool
 	// signal is closed, and replaced, when the queue changes.
 	signal chan struct{}
 }
 
-func newEventQueue() *eventQueue {
-	return &eventQueue{signal: make(chan struct{})}
+func newQueue[T any]() *queue[T] {
+	return &queue[T]{signal: make(chan struct{})}
 }
 
-func (q *eventQueue) changed() {
+func (q *queue[T]) changed() {
 	close(q.signal)
 	q.signal = make(chan struct{})
 }
 
-func (q *eventQueue) push(event Event) {
+func (q *queue[T]) push(item T) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
-	q.items = append(q.items, event)
+	q.items = append(q.items, item)
 	q.changed()
 }
 
-func (q *eventQueue) close() {
+func (q *queue[T]) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -728,10 +748,11 @@ func (q *eventQueue) close() {
 	q.changed()
 }
 
-// pop waits for the next event: at most timeout when it is positive, else
+// pop waits for the next item: at most timeout when it is positive, else
 // without a limit. It fails with ErrSubscriptionDisposed once the queue is
 // closed and empty, and ErrRecvTimeout when the time ran out.
-func (q *eventQueue) pop(timeout time.Duration) (Event, error) {
+func (q *queue[T]) pop(timeout time.Duration) (T, error) {
+	var none T
 	var expired <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -741,22 +762,22 @@ func (q *eventQueue) pop(timeout time.Duration) (Event, error) {
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
-			event := q.items[0]
-			q.items[0] = Event{}
+			item := q.items[0]
+			q.items[0] = none
 			q.items = q.items[1:]
 			q.mu.Unlock()
-			return event, nil
+			return item, nil
 		}
 		if q.closed {
 			q.mu.Unlock()
-			return Event{}, ErrSubscriptionDisposed
+			return none, ErrSubscriptionDisposed
 		}
 		signal := q.signal
 		q.mu.Unlock()
 		select {
 		case <-signal:
 		case <-expired:
-			return Event{}, ErrRecvTimeout
+			return none, ErrRecvTimeout
 		}
 	}
 }
@@ -768,7 +789,7 @@ type Subscription struct {
 	id     string
 	shared *shared
 	live   *atomic.Bool
-	queue  *eventQueue
+	queue  *queue[Event]
 }
 
 // ID is the subscription's ID.

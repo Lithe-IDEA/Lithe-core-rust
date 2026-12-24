@@ -1208,10 +1208,11 @@ fn relay_requests_carry_the_fixture_params_and_only_the_fields_the_methods_defin
     let mut session = Session::start(backend);
     let mut forwarded = 0;
     for case in cases(&fixture(), "hostRequests") {
-        if case["expected"]["relay"] != true {
+        let method = case["method"].as_str().unwrap().to_string();
+        // Channels have tests of their own.
+        if case["expected"]["relay"] != true || !method.starts_with("lithe/host/functions/") {
             continue;
         }
-        let method = case["method"].as_str().unwrap().to_string();
         let answer = if method.ends_with("/providers") {
             json!({ "providers": [{ "pluginID": "dev.lithe.fixture.go", "version": 1 }] })
         } else {

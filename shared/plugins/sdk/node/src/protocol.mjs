@@ -118,6 +118,10 @@ export const HOST_METHODS = Object.freeze({
   agentsWrite: 'lithe/host/agents/write',
   agentsReport: 'lithe/host/agents/report',
   agentsUsage: 'lithe/host/agents/usage',
+  channelsPeers: 'lithe/host/channels/peers',
+  channelsOpen: 'lithe/host/channels/open',
+  channelsSend: 'lithe/host/channels/send',
+  channelsClose: 'lithe/host/channels/close',
 });
 
 /** Host-to-backend notifications. */
@@ -139,11 +143,20 @@ export const AGENT_NOTIFICATIONS = Object.freeze({
   didExit: 'lithe/host/agents/didExit',
 });
 
+/** Notifications of channels to other plugins (plan API-35); see `onChannel`. */
+export const CHANNEL_NOTIFICATIONS = Object.freeze({
+  didOpen: 'lithe/host/channels/didOpen',
+  didReceive: 'lithe/host/channels/didReceive',
+  didClose: 'lithe/host/channels/didClose',
+  didChangePeers: 'lithe/host/channels/didChangePeers',
+});
+
 /**
  * Host failure codes (`error.data.code`) and the JSON-RPC number Core sends
  * with each to a backend. A number never changes meaning; a later host adds
  * codes after the last one listed here. The `plugin.function.*` codes are the
- * relay's own.
+ * relay's own; a channel to another plugin fails and ends with the
+ * `plugin.channel.*` codes.
  */
 export const HOST_ERRORS = Object.freeze({
   'plugin.host.unavailable': -32601,
@@ -182,6 +195,11 @@ export const HOST_ERRORS = Object.freeze({
   'plugin.host.platformUnavailable': -32079,
   'plugin.host.alreadyExists': -32080,
   'plugin.host.diskChanged': -32081,
+  'plugin.channel.notDeclared': -32084,
+  'plugin.channel.peerDisabled': -32085,
+  'plugin.channel.versionMismatch': -32086,
+  'plugin.channel.peerUnavailable': -32087,
+  'plugin.channel.closed': -32088,
 });
 
 /**

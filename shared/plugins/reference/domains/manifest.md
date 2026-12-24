@@ -31,7 +31,7 @@
 | `vcsProviders` | `vcsProviders`（桌面端未声明） | [VCS](vcs.md) |
 | `backend` | `backend` | [插件后端](backend.md) |
 | `pluginFunctions` | `pluginFunctions`、`backend`；不授予权限 | [插件后端](backend.md) |
-| `pluginExtensions` | `pluginExtensions`（桌面端未声明）；不授予权限 | [扩展点](../../contract/v1/README.md#extension-points) |
+| `pluginExtensions` | `pluginExtensions`（桌面端未声明）；不授予权限；有 `backend` 时可用插件间通道 | [扩展点](../../contract/v1/README.md#extension-points)、[插件间通道](backend.md#插件间通道) |
 | `projectGenerators` | `projectGenerators` | [项目生成器](project-generators.md) |
 | `toolDefinitions` | `toolDefinitions` | [工具链](toolchains.md) |
 | `toolchainProviders` | `toolchainProviders`、`backend`（桌面端未声明） | [工具链](toolchains.md) |
@@ -145,7 +145,7 @@ Every plugin package has a `plugin.json` at its root. It says who the plugin is,
 | `vcsProviders` | `vcsProviders` (not declared by the desktop host) | [VCS](vcs.md) |
 | `backend` | `backend` | [Plugin backend](backend.md) |
 | `pluginFunctions` | `pluginFunctions`, `backend`; grants no permission | [Plugin backend](backend.md) |
-| `pluginExtensions` | `pluginExtensions` (not declared by the desktop host); grants no permission | [Extension points](../../contract/v1/README.md#extension-points) |
+| `pluginExtensions` | `pluginExtensions` (not declared by the desktop host); grants no permission; with `backend`, opens plugin channels | [Extension points](../../contract/v1/README.md#extension-points), [Plugin channels](backend.md#plugin-channels) |
 | `projectGenerators` | `projectGenerators` | [Project generators](project-generators.md) |
 | `toolDefinitions` | `toolDefinitions` | [Toolchains](toolchains.md) |
 | `toolchainProviders` | `toolchainProviders`, `backend` (not declared by the desktop host) | [Toolchains](toolchains.md) |

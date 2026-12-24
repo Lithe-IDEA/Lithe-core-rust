@@ -19,6 +19,7 @@ import {
   AGENT_NOTIFICATIONS,
   BUILD_VERSION,
   boundedText,
+  CHANNEL_NOTIFICATIONS,
   ERROR_CODES,
   FUNCTIONS_VERSION,
   HOST_NOTIFICATIONS,
@@ -52,6 +53,9 @@ const ROUTED_NOTIFICATIONS = Object.freeze(Object.values(HOST_NOTIFICATIONS));
 
 /** Native agent session notifications, routed by `onAgentSessions`. */
 const AGENT_METHODS = Object.freeze(Object.values(AGENT_NOTIFICATIONS));
+
+/** Notifications of channels to other plugins, routed by `onChannel` and `onChannelPeersChanged`. */
+const CHANNEL_METHODS = Object.freeze(Object.values(CHANNEL_NOTIFICATIONS));
 
 /** VCS capabilities that describe the VCS rather than a request it answers. */
 const VCS_TRAITS = Object.freeze(['push', 'staging']);
@@ -96,6 +100,8 @@ class Backend {
   #agentStarter = null;
   /** Live agent sessions by session ID: `{ handler, tail }`, where `tail` runs its notifications in order. */
   #agentSessions = new Map();
+  #channelHandler = null;
+  #peersHandler = null;
   #channel;
   #initializeHooks = [];
   #readyHooks = [];
@@ -341,8 +347,30 @@ class Backend {
   }
 
   /**
+   * Serves the channels other plugins open to this one (plan API-35). Each
+   * closes when the promise of `handler(channel)` settles. Without a handler
+   * the SDK closes every channel at once.
+   */
+  onChannel(handler) {
+    if (typeof handler !== 'function') throw new TypeError('A handler must be a function.');
+    this.#channelHandler = handler;
+    return this;
+  }
+
+  /**
+   * Runs `handler(point)` when the plugins at the other side of one of this
+   * plugin's extension points changed; `host.channels.peers(point)` lists them.
+   */
+  onChannelPeersChanged(handler) {
+    if (typeof handler !== 'function') throw new TypeError('A handler must be a function.');
+    this.#peersHandler = handler;
+    return this;
+  }
+
+  /**
    * Handles a `lithe/host/*` notification a later host adds. Commands,
-   * context changes, subscription events, and agent sessions have their own APIs.
+   * context changes, subscription events, agent sessions, and channels have
+   * their own APIs.
    */
   onHostNotification(method, handler) {
     if (typeof method !== 'string' || !method.startsWith('lithe/host/')) {
@@ -353,6 +381,9 @@ class Backend {
     }
     if (AGENT_METHODS.includes(method)) {
       throw new PluginSdkError('sdk.method.reserved', `${method} is routed by the SDK; use onAgentSessions.`);
+    }
+    if (CHANNEL_METHODS.includes(method)) {
+      throw new PluginSdkError('sdk.method.reserved', `${method} is routed by the SDK; use onChannel or onChannelPeersChanged.`);
     }
     if (typeof handler !== 'function') throw new TypeError('A handler must be a function.');
     this.#hostNotificationHandlers.set(method, handler);
@@ -620,6 +651,10 @@ class Backend {
       this.#agentNotification(method, params);
       return;
     }
+    if (CHANNEL_METHODS.includes(method)) {
+      this.#channelNotification(method, params);
+      return;
+    }
     let handler;
     let event = params;
     if (method === HOST_NOTIFICATIONS.commandDidRun) {
@@ -635,9 +670,41 @@ class Backend {
       handler = this.#hostNotificationHandlers.get(method);
     }
     if (!handler) return;
-    Promise.resolve()
-      .then(() => handler(event))
+    this.#runNotificationHandler(() => handler(event));
+  }
+
+  #runNotificationHandler(run) {
+    return Promise.resolve()
+      .then(run)
       .catch((error) => this.#diagnostics().terminal('notification', { code: failureKind(error) }, 0));
+  }
+
+  /** Takes a channel's notifications in the order Core sent them. */
+  #channelNotification(method, params) {
+    const { channels } = this.#channel;
+    switch (method) {
+      case CHANNEL_NOTIFICATIONS.didReceive:
+        channels.receive(params.channelID, params.text);
+        return;
+      case CHANNEL_NOTIFICATIONS.didClose:
+        channels.end(params.channelID, params);
+        return;
+      case CHANNEL_NOTIFICATIONS.didChangePeers: {
+        const handler = this.#peersHandler;
+        if (handler) this.#runNotificationHandler(() => handler(params.point));
+        return;
+      }
+      default: {
+        const channel = channels.claim(params);
+        const handler = this.#channelHandler;
+        if (!handler) {
+          this.#diagnostics().terminal('notification', { code: 'channel_unhandled' }, 0);
+          channel.close();
+          return;
+        }
+        this.#runNotificationHandler(() => handler(channel)).finally(() => channel.close());
+      }
+    }
   }
 
   /**

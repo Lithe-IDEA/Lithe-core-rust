@@ -12,6 +12,7 @@ use crate::agents::{
     AgentWorkers,
 };
 use crate::build::{self, BuildContext};
+use crate::channels::{self, Inboxes, PluginChannel};
 use crate::diagnostics::{Diagnostics, OPERATIONS};
 use crate::error::{
     cancelled_response, internal_response, response_error, sdk_codes, Cancelled, FunctionError,
@@ -49,6 +50,8 @@ type ShutdownHook = Box<dyn FnMut() + Send>;
 type CommandHandler =
     Arc<dyn Fn(&str, Option<WorkspaceContext>) -> Result<(), FunctionError> + Send + Sync>;
 type NotificationHandler = Arc<dyn Fn(Value) -> Result<(), FunctionError> + Send + Sync>;
+type ChannelHandler = Arc<dyn Fn(PluginChannel) -> Result<(), FunctionError> + Send + Sync>;
+type PeersHandler = Arc<dyn Fn(&str) -> Result<(), FunctionError> + Send + Sync>;
 type ToolchainHandler = Arc<
     dyn Fn(&ToolchainQuery, &Cancellation) -> Result<ToolchainQueryResult, ToolchainQueryError>
         + Send
@@ -128,6 +131,8 @@ pub(crate) struct Shared {
     pub(crate) slots: Condvar,
     /// The session's `getCapabilities` answer.
     pub(crate) capabilities: Mutex<Option<Value>>,
+    /// Channels to other plugins. Never held while another lock is taken.
+    pub(crate) channels: Mutex<Inboxes>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -173,6 +178,8 @@ pub struct Backend {
     host_notifications: HashMap<String, NotificationHandler>,
     agent_sessions: Option<AgentFactory>,
     agent_workers: AgentWorkers,
+    channel_opened: Option<ChannelHandler>,
+    peers_changed: Option<PeersHandler>,
 }
 
 impl Backend {
@@ -208,6 +215,7 @@ impl Backend {
                 next_request: AtomicU64::new(1),
                 slots: Condvar::new(),
                 capabilities: Mutex::new(None),
+                channels: Mutex::default(),
             }),
             version: None,
             initialize_hooks: Vec::new(),
@@ -218,6 +226,8 @@ impl Backend {
             host_notifications: HashMap::new(),
             agent_sessions: None,
             agent_workers: AgentWorkers::default(),
+            channel_opened: None,
+            peers_changed: None,
         }
     }
 
@@ -553,9 +563,31 @@ impl Backend {
         self
     }
 
+    /// Serves the channels other plugins open to this one. Each runs `handler`
+    /// on a thread of its own; the channel closes when the handler has dropped
+    /// it. Without a handler the SDK closes every channel at once.
+    pub fn on_channel<F>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(PluginChannel) -> Result<(), FunctionError> + Send + Sync + 'static,
+    {
+        self.channel_opened = Some(Arc::new(handler));
+        self
+    }
+
+    /// Runs when the plugins at the other side of one of this plugin's
+    /// extension points changed, with the point; `host().channels().peers()`
+    /// lists them.
+    pub fn on_channel_peers_changed<F>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(&str) -> Result<(), FunctionError> + Send + Sync + 'static,
+    {
+        self.peers_changed = Some(Arc::new(handler));
+        self
+    }
+
     /// Handles a `lithe/host/*` notification a later host adds. Commands,
-    /// context changes, subscription events and agent sessions have their
-    /// own APIs.
+    /// context changes, subscription events, agent sessions and channels have
+    /// their own APIs.
     pub fn on_host_notification<F>(
         &mut self,
         method: &str,
@@ -586,6 +618,14 @@ impl Backend {
             return Err(SdkError::new(
                 "sdk.method.reserved",
                 format!("{method} is routed by the SDK; use on_agent_sessions."),
+            ));
+        }
+        if channels::is_channel_notification(method) {
+            return Err(SdkError::new(
+                "sdk.method.reserved",
+                format!(
+                    "{method} is routed by the SDK; use on_channel or on_channel_peers_changed."
+                ),
             ));
         }
         self.host_notifications
@@ -774,6 +814,16 @@ impl Backend {
                 self.agent_workers
                     .route(&self.shared, self.agent_sessions.as_ref(), method, params)
             }
+            methods::CHANNELS_DID_RECEIVE | methods::CHANNELS_DID_CLOSE => {
+                channels::route(&self.shared, method, params)
+            }
+            methods::CHANNELS_DID_OPEN => self.channel_opened(method, params),
+            methods::CHANNELS_DID_CHANGE_PEERS => {
+                if let Some(handler) = self.peers_changed.clone() {
+                    let point = params["point"].as_str().unwrap_or_default().to_string();
+                    self.shared.notify_handler(method, move || handler(&point));
+                }
+            }
             methods::COMMAND_DID_RUN => {
                 let command_id = params["commandID"].as_str().unwrap_or_default();
                 let Some(handler) = self.commands.get(command_id).cloned() else {
@@ -795,6 +845,19 @@ impl Backend {
                     self.shared.notify_handler(method, move || handler(params));
                 }
             }
+        }
+    }
+
+    /// Hands a channel to its handler. The channel is claimed here, on the
+    /// reader thread, so its first text cannot overtake it.
+    fn channel_opened(&self, method: &str, params: &Value) {
+        let Some(channel) = channels::opened(&self.shared, params) else {
+            return;
+        };
+        match self.channel_opened.clone() {
+            Some(handler) => self.shared.notify_handler(method, move || handler(channel)),
+            // Dropping the channel closes it.
+            None => self.shared.failed("notification", "channel_unhandled"),
         }
     }
 
@@ -1079,6 +1142,7 @@ impl Shared {
             state.running_cancellations()
         };
         running.iter().for_each(Cancellation::cancel);
+        lock(&self.channels).end_all();
         *lock(&self.output) = None;
         code
     }

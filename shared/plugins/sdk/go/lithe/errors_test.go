@@ -67,16 +67,16 @@ func TestHostFailuresKeepTheirCodeOrTakeItFromTheNumber(t *testing.T) {
 	}
 }
 
-func TestTheHostAndRelayTablesHoldEveryDocumentedCodeOnce(t *testing.T) {
-	if len(HostErrorCodes) != 25 || len(RelayErrorCodes) != 11 {
-		t.Fatalf("tables hold %d and %d codes", len(HostErrorCodes), len(RelayErrorCodes))
+func TestTheErrorTablesHoldEveryDocumentedCodeOnce(t *testing.T) {
+	if len(HostErrorCodes) != 25 || len(RelayErrorCodes) != 11 || len(ChannelErrorCodes) != 5 {
+		t.Fatalf("tables hold %d, %d and %d codes", len(HostErrorCodes), len(RelayErrorCodes), len(ChannelErrorCodes))
 	}
 	codes := map[string]bool{}
 	numbers := map[int64]bool{}
 	for _, table := range []struct {
 		prefix string
 		codes  []ErrorCode
-	}{{"plugin.host.", HostErrorCodes}, {"plugin.function.", RelayErrorCodes}} {
+	}{{"plugin.host.", HostErrorCodes}, {"plugin.function.", RelayErrorCodes}, {"plugin.channel.", ChannelErrorCodes}} {
 		for _, known := range table.codes {
 			if !strings.HasPrefix(known.Code, table.prefix) {
 				t.Errorf("%s does not start with %s", known.Code, table.prefix)

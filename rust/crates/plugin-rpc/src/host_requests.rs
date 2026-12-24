@@ -23,9 +23,9 @@ pub enum HostRoute {
     Forward(&'static str),
     /// Answered by Core with this result; the host never sees the request.
     Answer(Value),
-    /// Another plugin's function: Core's relay checks, dispatches, and
-    /// answers it. The host sees only the start request for a provider whose
-    /// backend is not running.
+    /// Another plugin's function, or a channel to its backend: Core's relay
+    /// checks, dispatches, and answers it. The host sees only the start
+    /// request for a plugin whose backend is not running.
     Relay,
     /// An agent-session method (plan API-45): Core's agent runtime checks
     /// that the session belongs to the backend and answers it. The host never
@@ -74,6 +74,13 @@ pub(crate) enum HostParams {
     FunctionProviders,
     /// `{ pluginID, functionID, context, params?, timeoutMilliseconds? }`.
     FunctionInvoke,
+    /// Exactly `{ point }`, a well-formed extension point ID (plan API-35).
+    ChannelPeers,
+    /// Exactly `{ pluginID, point }` (plan API-35).
+    ChannelOpen,
+    /// `{ channelID }`, or `{ channelID, text }` when `with_text` (plan
+    /// API-35).
+    Channel { with_text: bool },
     /// `{ context, documentID, expectedVersion? }` (plan API-11).
     DocumentSave,
     /// `{ context, documentID, target }`: a save to a new file of the same
@@ -320,6 +327,30 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: HOST_SERVICE_FUNCTIONS,
         permission: None,
         params: HostParams::FunctionInvoke,
+    },
+    HostMethod {
+        method: CHANNELS_PEERS,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::ChannelPeers,
+    },
+    HostMethod {
+        method: CHANNELS_OPEN,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::ChannelOpen,
+    },
+    HostMethod {
+        method: CHANNELS_SEND,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::Channel { with_text: true },
+    },
+    HostMethod {
+        method: CHANNELS_CLOSE,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::Channel { with_text: false },
     },
     HostMethod {
         method: "lithe/host/keymapImport/listInputs",
@@ -716,6 +747,13 @@ pub(crate) fn is_implicit_service(service: &str) -> bool {
         || service == HOST_SERVICE_COMMANDS
 }
 
+/// Services whose requests Core answers itself; the host never sees them.
+pub(crate) fn is_core_served(service: &str) -> bool {
+    service == HOST_SERVICE_FUNCTIONS
+        || service == HOST_SERVICE_CHANNELS
+        || service == HOST_SERVICE_AGENTS
+}
+
 /// Where a backend request for a host service goes, or why it is refused.
 /// `version` is the negotiated protocol version, `None` when the backend did
 /// not negotiate one, and `granted` the services the plugin's permissions
@@ -769,7 +807,7 @@ pub fn host_request(
     if entry.method == GET_CAPABILITIES {
         return Ok(HostRoute::Answer(capabilities_answer(version, granted)));
     }
-    if entry.service == HOST_SERVICE_FUNCTIONS {
+    if entry.service == HOST_SERVICE_FUNCTIONS || entry.service == HOST_SERVICE_CHANNELS {
         return Ok(HostRoute::Relay);
     }
     if entry.service == HOST_SERVICE_AGENTS {
@@ -779,13 +817,13 @@ pub fn host_request(
 }
 
 /// Bound of one serialized request of `method`: `hostRequestBytes`, except
-/// that an agent write carries a prompt's images to the CLI and has a bound of
-/// its own.
+/// that an agent write and a channel message can carry images and have bounds
+/// of their own.
 fn request_bytes(method: &str) -> usize {
-    if method == AGENTS_WRITE {
-        MAX_AGENT_WRITE_REQUEST_BYTES
-    } else {
-        MAX_RESULT_BYTES
+    match method {
+        AGENTS_WRITE => MAX_AGENT_WRITE_REQUEST_BYTES,
+        CHANNELS_SEND => MAX_CHANNEL_SEND_REQUEST_BYTES,
+        _ => MAX_RESULT_BYTES,
     }
 }
 

@@ -274,6 +274,7 @@ fallback and no plugin-owned file writer.
 | `backend.OnCommand(id, handler)` | Runs `func(commandID string, context *WorkspaceContext) error` when the user runs one of the plugin's commands. |
 | `backend.OnContextsChanged(handler)`, `backend.OnHostNotification(method, handler)` | Handle `lithe/host/workspace/didChangeContexts` and any other `lithe/host/*` notification a later host adds. |
 | `backend.OnAgentSessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |
+| `backend.OnChannel(handler)`, `backend.OnChannelPeersChanged(handler)` | Serve the channels other plugins open, and learn that the plugins at the other side of an extension point changed; see [Channels to other plugins](#channels-to-other-plugins). |
 | `handle.Host()`, `call.Host()` | The [host services](#host-services). `handle.Host()` is bound to no call. |
 | `handle.Credentials()`, `call.Credentials()` | Shorthand for `Host().Credentials()`. |
 | `lithe.NewPluginError(code, message)` | A failure meant for your own UI. |
@@ -348,6 +349,7 @@ must(backend.OnCommand("db.refresh", func(_ string, workspace *lithe.WorkspaceCo
 | `Terminal().Create`, `.Show`, `.Close`, `.Reopen`, `.Dispose`, `.OnExit` | Native terminals; see [Native terminal API](#native-terminal-api). |
 | `Agents().Write(session, lines)`, `.Report(session, events)`, `.Usage(params)` | Native agent sessions and usage totals; see [Native agent sessions](#native-agent-sessions). |
 | `Functions().Providers(functionID)`, `.Invoke(context, call)` | The plugins that export a function, and a call to one of them; see [Calling other plugins](#calling-other-plugins). |
+| `Channels().Peers(point)`, `.Open(pluginID, point)` | The plugins an extension point connects this one with, and a channel to one of them; see [Channels to other plugins](#channels-to-other-plugins). |
 | `Request(method, params)`, `Subscribe(method, params)` | Any `lithe/host/*` method, including ones a later host adds. |
 | `Subscriptions().Dispose(id)` | Ends a subscription; `Subscription.Dispose()` does the same. |
 | `WithCancellation(cancellation)` | The same services, cancelled together with `cancellation`. |
@@ -575,6 +577,57 @@ must(backend.Function("project.describe", func(params json.RawMessage, call *lit
 | `plugin.function.failed` | The provider's function returned an error. The `pluginErrorCode` entry of `Details()` is the provider's own `PluginError` code, and `Message()` is its message. |
 | `plugin.host.contextExpired`, `plugin.host.timeout`, `plugin.host.cancelled` | The context was closed or replaced, the deadline passed, or the call (or its parent) was cancelled. A remote workspace's context is relayed like a local one. |
 | `sdk.host.invalidResult` | The host answered with something other than an object. |
+
+### Channels to other plugins
+
+An extension point connects two plugins: one offers it in
+`pluginExtensions.points` and the other extends it in
+`pluginExtensions.extensions`. Their backends can then open channels to each
+other, which carry text both ways and in order; the point's contract says what
+the text means. No permission is involved. The rules are in the contract,
+[Plugin channels](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#plugin-channels).
+
+```go
+// The plugin that offers charts.themes asks one of its extensions.
+channels := call.Host().Channels()
+peers, err := channels.Peers("charts.themes")
+if err != nil || len(peers) == 0 {
+	return nil, err
+}
+channel, err := channels.Open(peers[0].PluginID, "charts.themes")
+if err != nil {
+	return nil, err
+}
+defer channel.Close()
+if err := channel.Send("list"); err != nil {
+	return nil, err
+}
+themes, err := channel.Receive()
+
+// An extension answers.
+backend.OnChannel(func(channel *lithe.PluginChannel) error {
+	for {
+		if _, err := channel.Receive(); err != nil {
+			return nil // The channel ended.
+		}
+		if err := channel.Send(`["Nord"]`); err != nil {
+			return err
+		}
+	}
+})
+```
+
+- `Channels().Peers(point)` lists the plugins at the other side with the `data` an extension
+  declares, without starting them. `OnChannelPeersChanged` runs when that list changed.
+- `Channels().Open(pluginID, point)` starts the other backend when it does not run, and fails with a
+  `plugin.channel.*` code when it cannot.
+- `OnChannel` serves the channels others open. Each
+  runs on a goroutine of its own, and the channel closes when the handler
+  returns. The caller of `Open` closes the channel it opened.
+- `Send` returns once the other backend's input took the text, so a sender never
+  outruns its receiver.
+- `Receive` fails once the channel ended and everything sent before that was read,
+  with the reason that `Closed()` also returns.
 
 ## Results and errors
 

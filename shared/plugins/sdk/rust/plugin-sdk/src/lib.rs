@@ -44,6 +44,7 @@
 mod agents;
 mod backend;
 mod build;
+mod channels;
 mod diagnostics;
 mod error;
 mod framing;
@@ -67,9 +68,11 @@ pub use backend::{
     KeymapSourceFile,
 };
 pub use build::BuildContext;
+pub use channels::{ChannelClosed, ChannelPeer, Channels, PluginChannel};
 pub use diagnostics::Diagnostics;
 pub use error::{
-    sdk_codes, Cancelled, FunctionError, PluginError, SdkError, HOST_ERROR_CODES, RELAY_ERROR_CODES,
+    sdk_codes, Cancelled, FunctionError, PluginError, SdkError, CHANNEL_ERROR_CODES,
+    HOST_ERROR_CODES, RELAY_ERROR_CODES,
 };
 pub use host::{
     Ai, Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,

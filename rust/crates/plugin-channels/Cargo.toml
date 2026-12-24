@@ -1,0 +1,11 @@
+[package]
+name = "lithe-plugin-channels"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Channels between two plugins' backends: who may open one, and the state of the open ones"
+
+[dependencies]
+lithe-plugin-extensions = { path = "../plugin-extensions" }
+lithe-plugin-rpc = { path = "../plugin-rpc" }
+serde_json = { version = "1.0", features = ["preserve_order"] }

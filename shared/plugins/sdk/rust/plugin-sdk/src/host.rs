@@ -10,6 +10,7 @@
 
 use crate::agents::Agents;
 use crate::backend::{lock, Cancellation, Phase, Shared, State};
+use crate::channels::Channels;
 use crate::error::{sdk_codes, SdkError};
 use crate::protocol::{
     generation, is_credential_key, is_function_id, is_parent_operation_id, methods,
@@ -46,6 +47,8 @@ pub(crate) struct Outgoing {
     slot: bool,
     /// Where the events of the subscription it creates go.
     route: Option<Route>,
+    /// Its caller was cancelled and reads no answer.
+    abandoned: bool,
 }
 
 /// The session's host-request state, guarded by the state lock.
@@ -135,7 +138,8 @@ impl Shared {
             })
             .collect();
         let live = route.as_ref().map(|route| Arc::clone(&route.live));
-        let outcome = self.send_and_wait(&id, method, params, slot, scope, route, sender, receiver);
+        let outcome =
+            self.send_and_wait(&id, method, params, slot, scope, route, sender, &receiver);
         for (token, watch) in watches {
             token.unwatch(watch);
         }
@@ -151,7 +155,10 @@ impl Shared {
                             .routes
                             .retain(|_, route| !Arc::ptr_eq(&route.live, live));
                     }
-                    state.outgoing.get_mut(&id).map(|entry| entry.route = None)
+                    state.outgoing.get_mut(&id).map(|entry| {
+                        entry.route = None;
+                        entry.abandoned = true;
+                    })
                 };
                 if pending.is_some() && self.functions_version().is_some() {
                     self.write(&json!({
@@ -159,6 +166,13 @@ impl Shared {
                         "method": methods::CANCEL_REQUEST,
                         "params": { "id": id },
                     }));
+                } else if pending.is_none() {
+                    // Answered just before the cancellation won.
+                    let late = receiver.iter().find_map(|settled| match settled {
+                        Settled::Answered(outcome) => Some(outcome),
+                        Settled::Cancelled => None,
+                    });
+                    self.abandon(method, late.as_ref());
                 }
                 // A cancelled mutation may already have taken effect; it is
                 // never sent again.
@@ -177,7 +191,7 @@ impl Shared {
         scope: &[Cancellation],
         route: Option<Route>,
         sender: mpsc::Sender<Settled>,
-        receiver: mpsc::Receiver<Settled>,
+        receiver: &mpsc::Receiver<Settled>,
     ) -> Settled {
         let mut state = lock(&self.state);
         if slot {
@@ -213,6 +227,7 @@ impl Shared {
                 sender,
                 slot,
                 route,
+                abandoned: false,
             },
         );
         drop(state);
@@ -270,6 +285,9 @@ impl Shared {
             }
         }
         drop(state);
+        if entry.abandoned {
+            self.abandon(&entry.method, Some(&outcome));
+        }
         let _ = entry.sender.send(Settled::Answered(outcome));
     }
 
@@ -353,7 +371,7 @@ impl Shared {
 /// session is ready. A handler's [`Context::host`](crate::Context::host)
 /// belongs to its call: requests still unanswered when the call is cancelled
 /// or ends fail with `sdk.call.cancelled` and are cancelled on the wire. At most 16 requests are on the wire at once; the rest wait
-/// their turn.
+/// their turn. Channel requests do not count.
 #[derive(Clone)]
 pub struct Host {
     shared: Arc<Shared>,
@@ -398,7 +416,13 @@ impl Host {
     /// adds; [`supports`](Self::supports) says whether the session may call
     /// it. `Value::Null` sends no params.
     pub fn request(&self, method: &str, params: Value) -> Result<Value, SdkError> {
-        self.send(method, params, None)
+        self.send(method, params, true, None)
+    }
+
+    /// A request Core answers itself, which takes none of the 16 slots: it can
+    /// stay unanswered for as long as another plugin is slow.
+    pub(crate) fn request_unslotted(&self, method: &str, params: Value) -> Outcome {
+        self.send(method, params, false, None)
     }
 
     /// Sends a request that answers `{ subscriptionID }` and routes the
@@ -412,7 +436,7 @@ impl Host {
             last: 0,
         };
         lock(&self.shared.state).channel.subscribing += 1;
-        let result = self.send(method, params, Some(route));
+        let result = self.send(method, params, true, Some(route));
         {
             let mut state = lock(&self.shared.state);
             let channel = &mut state.channel;
@@ -562,7 +586,23 @@ impl Host {
         Functions { host: self.clone() }
     }
 
-    fn send(&self, method: &str, params: Value, route: Option<Route>) -> Outcome {
+    /// Channels to the plugins an extension point connects this one with (plan
+    /// API-35).
+    pub fn channels(&self) -> Channels {
+        Channels::new(self.clone())
+    }
+
+    /// The same session's host without the cancellation of a call, for what
+    /// outlives it.
+    pub(crate) fn session(&self) -> Host {
+        Self::new(Arc::clone(&self.shared), Vec::new())
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    fn send(&self, method: &str, params: Value, slot: bool, route: Option<Route>) -> Outcome {
         if !method.starts_with(methods::HOST_PREFIX) {
             return Err(SdkError::new(
                 "sdk.host.method",
@@ -580,7 +620,7 @@ impl Host {
             return Err(cancelled());
         }
         self.shared
-            .exchange(method, params, true, &self.scope, route)
+            .exchange(method, params, slot, &self.scope, route)
     }
 
     /// A method whose params name a workspace context; answers an object or

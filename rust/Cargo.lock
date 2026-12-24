@@ -1579,6 +1579,7 @@ dependencies = [
  "lithe-lsp-client",
  "lithe-lsp-transport",
  "lithe-platform",
+ "lithe-plugin-channels",
  "lithe-plugin-editor",
  "lithe-plugin-function-relay",
  "lithe-plugin-language-servers",
@@ -1684,6 +1685,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lithe-plugin-channels"
+version = "0.1.0"
+dependencies = [
+ "lithe-plugin-extensions",
+ "lithe-plugin-rpc",
+ "serde_json",
+]
+
+[[package]]
 name = "lithe-plugin-content-providers"
 version = "0.1.0"
 dependencies = [
@@ -1716,6 +1726,7 @@ dependencies = [
 name = "lithe-plugin-function-relay"
 version = "0.1.0"
 dependencies = [
+ "lithe-plugin-extensions",
  "lithe-plugin-functions",
  "lithe-plugin-model",
  "lithe-plugin-rpc",

@@ -1088,7 +1088,7 @@ belongs to one capability:
 | `backend` | [`backend`](#plugin-backend): the plugin's own long-lived process | `litheFunctions` | Starts the backend with or without a page, serves the host services its permissions grant, and speaks `litheFunctions`. |
 | `toolDefinitions` | `toolDefinitions[]`: [tool identities, layouts, discovery and four-layer candidates](toolchains/README.md) | — | Resolves the definitions through the four layers. |
 | `toolchainProviders` | `toolchainProviders[]`: [provider declarations and permission-bound answer validation](toolchains/README.md) | toolchain provider protocol (`litheToolchains`) | Starts the provider and validates its answers. |
-| `pluginExtensions` | [`pluginExtensions`](#extension-points): offered extension points and the points of other plugins a plugin extends | — | Runs a plugin only while an enabled plugin offers every point it extends, and otherwise names the plugin it depends on. |
+| `pluginExtensions` | [`pluginExtensions`](#extension-points): offered extension points and the points of other plugins a plugin extends | — (the [channel](#plugin-channels) methods are part of `litheFunctions`) | Runs a plugin only while an enabled plugin offers every point it extends, and otherwise names the plugin it depends on. |
 | `pluginFunctions` | [`pluginFunctions`](#cross-plugin-calls): exported functions and declared calls between plugins | — (the relay methods are part of `litheFunctions`) | Relays calls between plugins. |
 | `keymapImportProviders` | `keymapImportProviders[]`: [independent shortcut import providers](#shortcut-import-providers-core-foundation) | `litheKeymapImport` | Starts the provider and imports the shortcuts it reads. |
 | `agents` | [`agents[]`](#agents): agent command-line tools, their forms and session sources | Existing backend functions and the [`agents` host service](#native-sessions) | Runs the agents' tools in Core after the user starts a session, relays native sessions through the backend, and reads session records after the user consents. |
@@ -3786,7 +3786,9 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
   provider, a language server with `launch.kind: "backend"`, whose start
   asks the backend for its command line, or an [agent](#agents) whose native
   sessions, session records or configuration files the backend serves
-  (`onAgent:<id>`). A backend
+  (`onAgent:<id>`), or another plugin: one that calls an
+  [exported function](#cross-plugin-calls) or opens a
+  [channel](#plugin-channels) of a point in `pluginExtensions`. A backend
   with none of them is `plugin.manifest.invalid`. Pre-feature hosts that do not
   yet support `onBuildSystem:<id>` backend activation reject a manifest whose
   `backend` relies solely on `onBuildSystem:<id>` with `plugin.manifest.invalid`.
@@ -8277,6 +8279,7 @@ checks every request before the host sees it.
   `hostRequestID`, including one already answered, is `invalid_request`.
 - A session holds at most 16 unanswered host requests; a further one is
   refused with `plugin.host.failed`. Unanswered requests end with the session.
+  [Channel](#plugin-channels) requests other than `peers` do not count.
 - `hostServices` needs `pluginId` and names only services this Core defines
   (`credentials`, `workspace`, or registered method-grant names); otherwise `lsp.startServer` is
   `invalid_request`.
@@ -8342,8 +8345,8 @@ notifications.
   fails for want of one. `backendAuthority` is `"local"`: the backend runs on
   the machine that runs Lithe. `limits` gives `pendingHostRequests`,
   `functionResultBytes`, `hostRequestBytes` (the bound of one request's serialized
-  params, except `lithe/host/agents/write`, which has
-  [its own](#native-sessions)), `hostResultBytes`, `errorMessageBytes` (the cut of a host failure's
+  params, except `lithe/host/agents/write` and `lithe/host/channels/send`, which
+  have [their](#native-sessions) [own](#plugin-channels)), `hostResultBytes`, `errorMessageBytes` (the cut of a host failure's
   message), `errorDetailsBytes`, and `notificationBytes`. A backend must
   check `services` before it calls a method.
 - A service entry may also carry `options`: what the host declared for that
@@ -9731,7 +9734,8 @@ contract belongs to the plugin that offers them.
   "extensions": [{
     "point": "database.drivers",
     "version": 2,
-    "provider": { "id": "io.github.example.database", "name": "Database" }
+    "provider": { "id": "io.github.example.database", "name": "Database" },
+    "data": { "title": "PostgreSQL" }
   }]
 }
 ```
@@ -9750,6 +9754,11 @@ contract belongs to the plugin that offers them.
   may offer the point: any enabled plugin that offers it in that version meets
   the dependency, so a plugin can be replaced by another that keeps its
   contract. `name` is a single line of 1 to 64 characters.
+- `data` is optional: an object of at most 16 KiB of JSON that says what the
+  point's contract asks an extension to say about itself, such as a title. Core
+  does not interpret it. The plugin that offers the point reads it with
+  [`lithe/host/channels/peers`](#plugin-channels), so it can list its extensions
+  without starting them.
 - An enabled plugin with an unmet dependency contributes nothing and none of its
   processes starts. There is no reduced mode. The host shows which plugin it
   depends on, and the plugin works as soon as that plugin is installed and
@@ -9758,8 +9767,85 @@ contract belongs to the plugin that offers them.
   points are stopped as well. Two plugins may extend each other's points.
 - The codes are `plugin.dependency.missing`, `plugin.dependency.disabled`,
   `plugin.dependency.versionMismatch` and `plugin.dependency.blocked`.
-- Declaring an extension opens no connection between the two plugins. Use
-  [cross-plugin calls](#cross-plugin-calls) for that.
+- Declaring an extension opens no connection between the two plugins. Their
+  backends connect with [channels](#plugin-channels).
+
+### Plugin channels
+
+The backends of two plugins that an extension point connects can open channels
+to each other. A channel carries text in both directions, in order, for as long
+as both ends want it. What the text means belongs to the point's contract; Core
+carries it and never reads it. Use a channel for a conversation, a stream or a
+large message, and a [cross-plugin call](#cross-plugin-calls) for one question
+with one answer.
+
+One plugin offers the point and the other extends it in the same version, so
+both manifests have agreed. A channel therefore needs no permission: a plugin
+with `backend` and `pluginExtensions` is granted the `channels` host service,
+and `getCapabilities` lists its methods. Two extensions of the same point are
+not connected with each other. Either side may open a channel.
+
+| Request | Params | Result |
+| --- | --- | --- |
+| `lithe/host/channels/peers` | `{ point }` | `{ peers: [{ pluginID, version, data? }] }` |
+| `lithe/host/channels/open` | `{ pluginID, point }` | `{ channelID, version }` |
+| `lithe/host/channels/send` | `{ channelID, text }` | `null` |
+| `lithe/host/channels/close` | `{ channelID }` | `null` |
+
+| Notification | Params | Meaning |
+| --- | --- | --- |
+| `lithe/host/channels/didOpen` | `{ channelID, pluginID, point, version }` | The plugin `pluginID` opened a channel to this backend |
+| `lithe/host/channels/didReceive` | `{ channelID, text }` | Text from the other end |
+| `lithe/host/channels/didClose` | `{ channelID, code, message }` | The channel ended |
+| `lithe/host/channels/didChangePeers` | `{ point }` | The answer of `peers` for `point` changed |
+
+- `peers` lists the enabled plugins at the other side of a point this plugin
+  declares, sorted by plugin ID: its extensions for the plugin that offers the
+  point, and the plugins that offer it for an extension. Only peers in the same
+  version are listed. `data` is what an extension [declares](#extension-points).
+  A listed plugin's backend need not run.
+- `open` is answered once the other plugin's backend has the channel. A backend
+  that is not running is started, which needs no other
+  [way to start](#backend-lifecycle-and-workspace-contexts); a backend that is
+  not ready within 30 seconds is `plugin.channel.peerUnavailable`. The opener
+  can give up with `$/cancelRequest`. If the channel had connected by then, the
+  request is answered with it, and the opener closes it.
+- The opener has the answer of `open` before any text of the other end, and the
+  other end has `didOpen` before any text of the opener. Core writes `pluginID`
+  from the session that opened the channel; the opener cannot choose it.
+- Text arrives whole and in the order it was sent. `send` is answered once the
+  other backend's standard input took the text, so a sender that waits for the
+  answer is paced by its receiver. Text that was accepted arrives as long as the
+  receiving process lives.
+- Each end of an open channel receives exactly one `didClose`, the end that
+  asked for `close` included, and it is the last message about the channel. Text
+  on its way when an end closes the channel still arrives before it.
+- A channel belongs to the two backends, not to a workspace or a call, and ends
+  with either process. Core never opens one again on its own.
+- One message is at most 16 MiB of text, and one serialized `send` request at
+  most 32 MiB. One end has at most 16 MiB or 1024 messages on their way to the
+  other; a message is always taken when none is. A backend holds at most 64
+  channels, those others opened included. Beyond a bound a request is
+  `plugin.host.limitExceeded`. `open`, `send` and `close` do not count towards
+  the 16 unanswered [host requests](#host-services).
+- A backend that stops reading its standard input delays only what is sent to
+  it. When a write stays blocked beyond the session's request timeout, Core ends
+  that backend's session.
+
+`open`, `send`, `close` and `peers` fail with these codes, and `didClose` gives
+one of them as the reason:
+
+| Code | JSON-RPC | When |
+| --- | --- | --- |
+| `plugin.channel.notDeclared` | `-32084` | This plugin does not declare the point, or the other plugin is not at its other side |
+| `plugin.channel.peerDisabled` | `-32085` | The other plugin is not installed or not enabled; as a reason, one of the two was disabled, removed, or stopped declaring the point |
+| `plugin.channel.versionMismatch` | `-32086` | The two plugins declare the point in different versions |
+| `plugin.channel.peerUnavailable` | `-32087` | The other backend did not start in time; as a reason, its process ended |
+| `plugin.channel.closed` | `-32088` | The channel is not open; as a reason, one of the ends closed it |
+
+`fixtures/backend/function-protocol.json` holds the cases: the requests
+(`hostRequests`), the numbers (`channelErrors`), and that only Core sends the
+notifications (`hostNotifications`).
 
 ### Cross-plugin calls
 
@@ -10032,8 +10118,8 @@ restart of Lithe.
 - `fixtures/backend/function-protocol.json` holds the golden cases: host
   requests (`hostRequests`), call contexts (`invocationContexts`), the caller
   of a relayed call (`invocationCallers`), host failure codes
-  (`hostFailures`), relay failure codes (`relayErrors`), and host
-  notifications (`hostNotifications`). Rust Core tests run them, and a
+  (`hostFailures`), relay failure codes (`relayErrors`), channel failure codes
+  (`channelErrors`), and host notifications (`hostNotifications`). Rust Core tests run them, and a
   scripted backend covers routing, result, failure, cancellation, deadline,
   late reply, revocation, and a build-only backend.
 
@@ -10197,6 +10283,7 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.function.notDeclared`, `plugin.function.notExported`, `plugin.function.providerDisabled`, `plugin.function.versionMismatch` | Core | A [relayed call](#cross-plugin-calls) is refused: the caller did not declare it, the provider does not export (or has not registered) the function, the provider is not enabled, or the declared and exported versions differ |
 | `plugin.function.callCycle`, `plugin.function.depthExceeded`, `plugin.function.tooManyCalls`, `plugin.function.payloadTooLarge` | Core | A relayed call is refused by a bound: the provider is already on the call chain, the chain is too long, the caller has too many relayed calls running, or the params or result are too large |
 | `plugin.function.providerUnavailable` | Core | The provider's backend did not start in time, exited, or withdrew the function while a relayed call waited for it |
+| `plugin.channel.notDeclared`, `plugin.channel.peerDisabled`, `plugin.channel.versionMismatch`, `plugin.channel.peerUnavailable`, `plugin.channel.closed` | Core | A [channel](#plugin-channels) between two plugins was refused or ended |
 | `plugin.project.unavailable` | Core | The plugin declares no such project generator |
 | `plugin.project.invalidInput` | Core | The project name or a field value is not accepted; `field` is `projectName` or `values.<id>`, or a step whose expanded path leaves the project |
 | `plugin.project.templateInvalid` | Core | A template directory is missing, too large, contains a symbolic link or non-UTF-8 file, or uses an unknown variable |

@@ -1143,7 +1143,8 @@
             "id": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
             "name": { "description": "Shown to a user who may not have the plugin.", "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" }
           }
-        }
+        },
+        "data": { "description": "What the point's contract asks an extension to say about itself, at most 16 KiB of JSON. Lithe does not read it; the plugin that offers the point receives it from lithe/host/channels/peers without starting this plugin.", "type": "object" }
       }
     },
     "pluginFunctions": {

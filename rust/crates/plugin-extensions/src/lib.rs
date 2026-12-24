@@ -12,12 +12,15 @@
 //! one implementation can replace another. `provider` only names the plugin to
 //! install when there is none.
 
+mod channels;
 mod dependencies;
 
+pub use channels::ChannelPeer;
 pub use dependencies::{unmet_dependencies, InstalledDeclaration, UnmetDependency};
 
 use lithe_plugin_model::{invalid, is_function_id, is_plugin_id, Validation};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 /// Most points one plugin may offer, and most it may extend.
@@ -28,6 +31,9 @@ pub(crate) const MAX_CONTRACT_VERSION: u32 = 1000;
 
 /// Longest display name of a provider, in characters.
 pub(crate) const MAX_NAME_CHARS: usize = 64;
+
+/// Most bytes of one extension's `data`, as serialized JSON.
+pub(crate) const MAX_DATA_BYTES: usize = 16 * 1024;
 
 /// A point other plugins may extend.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -55,6 +61,11 @@ pub(crate) struct ExtensionDeclaration {
     pub(crate) point: String,
     pub(crate) version: u32,
     pub(crate) provider: ProviderReference,
+    /// What the point's contract asks an extension to say about itself. Only
+    /// the plugin that offers the point reads it, so it can list its extensions
+    /// without starting them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<Map<String, Value>>,
 }
 
 /// The `pluginExtensions` section.
@@ -122,6 +133,7 @@ pub fn validate(section: &mut PluginExtensionsDeclaration) -> Validation<()> {
             ));
         }
         check_provider(&extension.provider, &field)?;
+        check_data(extension.data.as_ref(), &field)?;
     }
     section
         .points
@@ -167,6 +179,19 @@ fn check_provider(provider: &ProviderReference, field: &str) -> Validation<()> {
         return Err(invalid(
             format!("{field}.provider.name"),
             "The provider's name is a short line of text.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_data(data: Option<&Map<String, Value>>, field: &str) -> Validation<()> {
+    let bytes = data.map_or(0, |data| {
+        serde_json::to_vec(data).map_or(usize::MAX, |json| json.len())
+    });
+    if bytes > MAX_DATA_BYTES {
+        return Err(invalid(
+            format!("{field}.data"),
+            "An extension's data is at most 16 KiB of JSON.",
         ));
     }
     Ok(())

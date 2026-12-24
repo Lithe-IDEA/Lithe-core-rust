@@ -17,11 +17,15 @@
 //! is bounded by the session's request timeout (`bounded_relay_write`), after
 //! which the session fails and its process is killed. One such backend cannot
 //! hold up the calls of other plugins.
+//!
+//! The channels between plugins (`channel_hub`) use the same worker and lanes.
 
+use super::channel_hub::ChannelWork;
 use super::{
     json_rpc_error_with_data, json_rpc_result, push_negotiated_provider_event, LspLifecycleState,
     LspRuntimeError, PluginFunctionRequest, RuntimeSession, SessionState,
 };
+use lithe_plugin_channels::{ChannelAction, ChannelTable};
 use lithe_plugin_function_relay::{
     CallParent, CalleeOutcome, DispatchPlan, FunctionRelay, RelayAction, RelayFailure,
     RelayRequest, RelaySnapshot, OPERATION_PREFIX,
@@ -37,12 +41,20 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-type SessionMap = Mutex<BTreeMap<String, Arc<RuntimeSession>>>;
+pub(super) type SessionMap = Mutex<BTreeMap<String, Arc<RuntimeSession>>>;
 
-/// The relay's state plus the queue of work for its worker thread.
+/// The relay's state, the open channels, and the queue of work for the worker
+/// thread.
 pub(super) struct RelayHub {
     relay: Mutex<FunctionRelay>,
-    actions: Mutex<mpsc::Sender<RelayAction>>,
+    pub(super) channels: Mutex<ChannelTable>,
+    work: Mutex<mpsc::Sender<HubWork>>,
+}
+
+/// One action for the worker, from either state machine.
+pub(super) enum HubWork {
+    Relay(RelayAction),
+    Channel(ChannelAction),
 }
 
 impl RelayHub {
@@ -52,7 +64,8 @@ impl RelayHub {
         let (sender, receiver) = mpsc::channel();
         let hub = Arc::new(Self {
             relay: Mutex::new(FunctionRelay::default()),
-            actions: Mutex::new(sender),
+            channels: Mutex::new(ChannelTable::default()),
+            work: Mutex::new(sender),
         });
         let worker_hub = Arc::downgrade(&hub);
         let worker_sessions = Arc::downgrade(sessions);
@@ -60,20 +73,24 @@ impl RelayHub {
         hub
     }
 
-    /// Replaces the plugin and workspace-context snapshot. Calls the new
-    /// snapshot no longer allows end at once.
+    /// Replaces the plugin and workspace-context snapshot. Calls and channels
+    /// the new snapshot no longer allows end at once.
     pub(super) fn configure(&self, snapshot: RelaySnapshot) -> Result<(), CoreError> {
+        let declarations = snapshot.plugin_extensions();
         let actions = self
             .lock()
             .configure(snapshot)
             .map_err(|message| CoreError::new(ErrorCode::InvalidRequest, message))?;
         self.send(actions);
+        let actions = self.channels().configure(declarations);
+        self.send_channel(actions);
         Ok(())
     }
 
-    /// Answers one request a plugin backend made with `lithe/host/functions/*`.
-    /// Returns the messages to write to that backend now; an admitted call
-    /// has none, because its answer comes when the callee finishes.
+    /// Answers one request a plugin backend made with `lithe/host/functions/*`
+    /// or `lithe/host/channels/*`. Returns the messages to write to that
+    /// backend now; an admitted call has none, because its answer comes when
+    /// the callee finishes.
     ///
     /// `state` is that backend's session state, which the caller already holds
     /// locked: it is how a call that names its parent is checked against the
@@ -92,7 +109,7 @@ impl RelayHub {
                 &rpc_id,
                 &Err(RelayFailure::new(
                     codes::HOST_UNAVAILABLE,
-                    "This session is isolated from cross-plugin function routing.",
+                    "This session is isolated from other plugins.",
                 )),
             )?]);
         }
@@ -111,10 +128,15 @@ impl RelayHub {
                 Ok(()) => return Ok(Vec::new()),
                 Err(failure) => Err(failure),
             },
-            _ => Err(RelayFailure::new(
-                codes::HOST_UNAVAILABLE,
-                "The host does not offer this method.",
-            )),
+            _ => {
+                let answer =
+                    self.answer_channel_request(session, caller_plugin, method, &rpc_id, params);
+                match answer {
+                    Ok(None) => return Ok(Vec::new()),
+                    Ok(Some(result)) => Ok(result),
+                    Err(failure) => Err(failure),
+                }
+            }
         };
         Ok(vec![reply_message(&rpc_id, &outcome)?])
     }
@@ -166,12 +188,18 @@ impl RelayHub {
     }
 
     /// The calling plugin sent `$/cancelRequest`. Returns whether the request
-    /// named a relayed call.
+    /// named a relayed call or a channel that is opening.
     pub(super) fn cancel_from_caller(&self, session_id: &str, rpc_id: &Value) -> bool {
-        let Some(actions) = self.lock().cancel_from_caller(session_id, rpc_id) else {
+        let call = self.lock().cancel_from_caller(session_id, rpc_id);
+        if let Some(actions) = call {
+            self.send(actions);
+            return true;
+        }
+        let channel = self.channels().cancel_open(session_id, rpc_id);
+        let Some(actions) = channel else {
             return false;
         };
-        self.send(actions);
+        self.send_channel(actions);
         true
     }
 
@@ -179,6 +207,14 @@ impl RelayHub {
     pub(super) fn session_ended(&self, session_id: &str) {
         let actions = self.lock().session_ended(session_id);
         self.send(actions);
+        let actions = self.channels().session_ended(session_id);
+        self.send_channel(actions);
+    }
+
+    /// A backend of the plugin became ready: channels may have waited for it.
+    fn backend_ready(&self, plugin_id: &str) {
+        let actions = self.channels().backend_ready(plugin_id);
+        self.send_channel(actions);
     }
 
     /// A backend of the plugin became ready or registered functions.
@@ -187,10 +223,13 @@ impl RelayHub {
         self.send(actions);
     }
 
-    /// Ends the calls that ran out of time without a running callee.
+    /// Ends the calls that ran out of time without a running callee, and the
+    /// channels whose peer did not start in time.
     pub(super) fn expire(&self, now: Instant) {
         let actions = self.lock().expire(now);
         self.send(actions);
+        let actions = self.channels().expire(now);
+        self.send_channel(actions);
     }
 
     fn lock(&self) -> MutexGuard<'_, FunctionRelay> {
@@ -200,13 +239,18 @@ impl RelayHub {
     }
 
     fn send(&self, actions: Vec<RelayAction>) {
-        if actions.is_empty() {
+        self.queue(actions.into_iter().map(HubWork::Relay));
+    }
+
+    /// Queues work for the worker, which carries it out in order.
+    pub(super) fn queue(&self, work: impl ExactSizeIterator<Item = HubWork>) {
+        if work.len() == 0 {
             return;
         }
-        let sender = self.actions.lock().unwrap_or_else(PoisonError::into_inner);
-        for action in actions {
+        let sender = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        for item in work {
             // log-exempt: A closed queue means the worker ended with the engine, so nothing is left to carry out the action.
-            let _ = sender.send(action);
+            let _ = sender.send(item);
         }
     }
 
@@ -313,28 +357,27 @@ impl RelayHub {
     }
 }
 
-/// Plans relay actions in order until the engine is gone. The worker owns the
+/// Plans the queued actions in order until the engine is gone. The worker owns the
 /// lanes, so its own thread is never the one that writes to a backend.
-fn run_worker(
-    hub: Weak<RelayHub>,
-    sessions: Weak<SessionMap>,
-    actions: mpsc::Receiver<RelayAction>,
-) {
+fn run_worker(hub: Weak<RelayHub>, sessions: Weak<SessionMap>, queue: mpsc::Receiver<HubWork>) {
     let mut lanes = Lanes::new(hub.clone(), sessions.clone());
-    for action in actions {
+    for work in queue {
         let (Some(hub), Some(sessions)) = (hub.upgrade(), sessions.upgrade()) else {
             return;
         };
-        hub.perform(&sessions, &mut lanes, action);
+        match work {
+            HubWork::Relay(action) => hub.perform(&sessions, &mut lanes, action),
+            HubWork::Channel(action) => hub.perform_channel(&sessions, &mut lanes, action),
+        }
     }
 }
 
 /// Work the main relay worker hands to one session's lane. The lane performs
 /// it in the order it arrived, because later work may depend on earlier work:
 /// a cancel follows the invoke it cancels.
-enum LaneWork {
-    /// Answer a `lithe/host/functions/*` request that this session's plugin
-    /// backend made.
+pub(super) enum LaneWork {
+    /// Answer a `lithe/host/functions/*` or `lithe/host/channels/*` request
+    /// that this session's plugin backend made.
     Reply {
         rpc_id: Value,
         outcome: Result<Value, RelayFailure>,
@@ -351,21 +394,25 @@ enum LaneWork {
         /// The plugin whose call this is, which the provider sees as the caller.
         caller_plugin: String,
     },
+    /// Write a message about a channel this session holds.
+    Channel(ChannelWork),
 }
 
 impl LaneWork {
     /// Drops work whose session is gone. A reply or cancel has nobody left to
     /// tell, but an invoke has a caller waiting, so its call ends.
     fn abandon(self, hub: &RelayHub) {
-        if let Self::Invoke { call_id, .. } = self {
-            hub.dispatch_failed(call_id, provider_unavailable());
+        match self {
+            Self::Invoke { call_id, .. } => hub.dispatch_failed(call_id, provider_unavailable()),
+            Self::Channel(work) => work.abandon(hub),
+            Self::Reply { .. } | Self::Cancel { .. } => {}
         }
     }
 }
 
 /// The lanes the main worker owns, keyed by session ID. A lane ends after it
 /// drains its queue once its sender is dropped here.
-struct Lanes {
+pub(super) struct Lanes {
     /// What a new lane needs to reach the hub and the sessions. Lanes hold
     /// only weak references, so they end with the engine.
     hub: Weak<RelayHub>,
@@ -385,7 +432,7 @@ impl Lanes {
     /// Queues `work` on the lane of `session_id`, starting the lane the first
     /// time the session needs one. Lanes of sessions that have left the
     /// session map are released first, so their threads end.
-    fn post(&mut self, sessions: &SessionMap, session_id: &str, work: LaneWork) {
+    pub(super) fn post(&mut self, sessions: &SessionMap, session_id: &str, work: LaneWork) {
         let session_present = {
             let sessions = sessions.lock().unwrap_or_else(PoisonError::into_inner);
             self.senders.retain(|id, _| sessions.contains_key(id));
@@ -457,6 +504,7 @@ fn run_lane(
                     hub.dispatch_failed(call_id, dispatch_failure(&error));
                 }
             }
+            LaneWork::Channel(work) => work.perform(&hub, &session),
             LaneWork::Reply { rpc_id, outcome } => {
                 // log-exempt: A write failure is already recorded by send_messages_or_fail; any other failure means the caller session is unusable and nobody is left to answer.
                 let _ = session.bounded_relay_write(|| session.relay_reply(&rpc_id, &outcome));
@@ -469,7 +517,7 @@ fn run_lane(
     }
 }
 
-fn find_session(sessions: &SessionMap, session_id: &str) -> Option<Arc<RuntimeSession>> {
+pub(super) fn find_session(sessions: &SessionMap, session_id: &str) -> Option<Arc<RuntimeSession>> {
     let sessions = sessions.lock().unwrap_or_else(PoisonError::into_inner);
     sessions.get(session_id).cloned()
 }
@@ -563,7 +611,7 @@ fn call_parent(state: &SessionState, params: &Value) -> CallParent {
     }
 }
 
-fn string_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, RelayFailure> {
+pub(super) fn string_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, RelayFailure> {
     params.get(key).and_then(Value::as_str).ok_or_else(|| {
         RelayFailure::new(
             codes::HOST_INVALID_PARAMS,
@@ -631,7 +679,12 @@ pub(super) fn is_relayed_operation(operation_id: &str, method: &str) -> bool {
 /// ending takes its calls with it, in both roles.
 pub(super) fn observe_lifecycle(session: &RuntimeSession, lifecycle: LspLifecycleState) {
     match lifecycle {
-        LspLifecycleState::Ready => observe_functions_changed(session),
+        LspLifecycleState::Ready => {
+            observe_functions_changed(session);
+            if let Some(plugin_id) = session.plugin_id.as_deref() {
+                session.relay.backend_ready(plugin_id);
+            }
+        }
         LspLifecycleState::Stopping | LspLifecycleState::Stopped | LspLifecycleState::Failed => {
             session.relay.session_ended(&session.id)
         }
@@ -678,8 +731,8 @@ impl RuntimeSession {
         result
     }
 
-    /// Writes the answer to a `lithe/host/functions/*` request this plugin
-    /// backend made earlier.
+    /// Writes the answer to a request about another plugin this backend made
+    /// earlier.
     fn relay_reply(
         &self,
         rpc_id: &Value,
@@ -690,17 +743,17 @@ impl RuntimeSession {
         self.send_messages_or_fail(&outbound_order, vec![message], "relayReply")
     }
 
-    /// Tells the host that a call waits for a backend of `plugin_id` that is
-    /// not running, so the host can start it.
-    fn announce_provider_start_required(&self, plugin_id: &str) {
+    /// Tells the host that a call or a channel waits for a backend of
+    /// `plugin_id` that is not running, so the host can start it.
+    pub(super) fn announce_provider_start_required(&self, plugin_id: &str) {
         if let Ok(mut state) = self.lock_state() {
             push_provider_start_event(self, &mut state, plugin_id);
         }
     }
 }
 
-/// The `functionProviderStartRequired` event: a call waits for the plugin's
-/// backend, and the host should start it if it can. Like the provider events
+/// The `functionProviderStartRequired` event: a call or a channel waits for the
+/// plugin's backend, and the host should start it if it can. Like the provider events
 /// it carries only its kind and a result, so it shares their builder.
 fn push_provider_start_event(session: &RuntimeSession, state: &mut SessionState, plugin_id: &str) {
     push_negotiated_provider_event(

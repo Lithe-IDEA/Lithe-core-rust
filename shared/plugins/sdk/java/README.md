@@ -224,6 +224,7 @@ stderr fallback and no plugin-owned file writer.
 | `onContextsChanged(handler)` | `lithe/host/workspace/didChangeContexts` with its `{ revision }`. |
 | `onHostNotification(method, handler)` | A `lithe/host/*` notification a later host adds. The three this SDK routes itself are reserved. |
 | `onAgentSessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |
+| `onChannel(handler)`, `onChannelPeersChanged(handler)` | Serve the channels other plugins open, and learn that the plugins at the other side of an extension point changed; see [Channels to other plugins](#channels-to-other-plugins). |
 | `onReady(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `onInitialize(hook)`, `onShutdown(hook)` | Lifecycle hooks. `onInitialize` receives the `initialize` params and what was negotiated. |
 | `onRequest(method, handler)`, `onNotification(method, handler)` | Ordinary LSP methods. Lifecycle and `lithe/*` methods are reserved. |
@@ -483,6 +484,49 @@ What the SDK does for you, and what it leaves to you:
   backend that starts many long calls delays its other host requests.
 - **Decide by `caller()`, never by params.** A plugin ID in `params` is data
   the caller wrote; `context.caller()` is the identity of the calling session.
+
+## Channels to other plugins
+
+An extension point connects two plugins: one offers it in
+`pluginExtensions.points` and the other extends it in
+`pluginExtensions.extensions`. Their backends can then open channels to each
+other, which carry text both ways and in order; the point's contract says what
+the text means. No permission is involved. The rules are in the contract,
+[Plugin channels](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#plugin-channels).
+
+```java
+// The plugin that offers charts.themes asks each of its extensions.
+backend.function("themes.load", (params, context) -> {
+    Host.Channels channels = context.host().channels();
+    List<String> themes = new ArrayList<>();
+    for (Host.ChannelPeer peer : channels.peers("charts.themes").get()) {
+        PluginChannel channel = channels.open(peer.pluginId(), "charts.themes").get();
+        channel.send("list").get();
+        themes.add(channel.receive().get());
+        channel.close();
+    }
+    return themes;
+});
+
+// An extension answers.
+backend.onChannel(channel -> {
+    while (channel.receive().get() != null) {
+        channel.send("[\"Nord\"]").get();
+    }
+});
+```
+
+- `channels().peers(point)` lists the plugins at the other side with the `data` an extension
+  declares, without starting them. `onChannelPeersChanged` runs when that list changed.
+- `channels().open(pluginId, point)` starts the other backend when it does not run, and fails with a
+  `plugin.channel.*` code when it cannot.
+- `onChannel` serves the channels others open. Each
+  runs on a thread of its own, and the channel closes when the handler returns.
+  The caller of `open` closes the channel it opened.
+- The future of `send` completes once the other backend's input took the text;
+  wait for it, and a sender never outruns its receiver.
+- `receive` completes with null once the channel ended and everything sent before
+  that was read; `closed()` then says why.
 
 ## Rules that keep Lithe in charge
 

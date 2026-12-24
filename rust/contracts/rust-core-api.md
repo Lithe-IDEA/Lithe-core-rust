@@ -921,7 +921,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.keymapImportRequest` | Send one shortcut import request to a negotiated plugin provider |
 | `lsp.functionRequest` | Invoke one registered plugin function on a session its plugin started |
 | `lsp.functionProvider` | Select a registered function provider strictly inside one workspace |
-| `lsp.configureFunctionRelay` | Replace the enabled plugins and live workspace contexts Core's plugin-to-plugin function relay checks calls against |
+| `lsp.configureFunctionRelay` | Replace the enabled plugins and live workspace contexts Core's plugin-to-plugin function relay and channels check requests against |
 | `lsp.hostResponse` | Answer one host-service request a plugin backend sent |
 | `lsp.applyEditResponse` | Answer one server-initiated `workspace/applyEdit` request with whether the host applied it |
 | `lsp.hostNotify` | Send one host notification to a plugin backend that negotiated it |
@@ -4401,23 +4401,32 @@ accepts the host's complete view and returns `{}`; every call replaces the
 previous view, and a call in flight that the new view forbids ends with an
 explicit `plugin.function.*` error.
 
+The same view decides which plugins an extension point connects, and so which
+[channels](../../shared/plugins/contract/v1/README.md#plugin-channels) their
+backends may open. Core answers `lithe/host/channels/*` itself and carries the
+text; the host sees none of it. A channel the new view forbids ends with
+`plugin.channel.peerDisabled`, and a backend whose peers changed is told.
+
 ```json
 {
   "plugins": [
     {
       "pluginID": "dev.example.formatter",
       "exports": [{ "id": "document.format", "version": 1, "context": "workspace" }],
-      "calls": []
+      "calls": [],
+      "pluginExtensions": { "points": [{ "id": "formatter.styles", "version": 1 }] }
     }
   ],
   "contexts": [{ "contextID": "w-1", "generation": 1, "authority": "local" }]
 }
 ```
 
-- `plugins` lists the enabled plugins that declare `pluginFunctions`, and each
-  `exports` and `calls` is the normalized manifest's own list. The host
-  copies them and does not interpret them. A plugin that is disabled,
-  replaced, or removed is left out, which ends its calls.
+- `plugins` lists the enabled plugins that declare `pluginFunctions` or
+  `pluginExtensions`. `exports` and `calls` are the normalized manifest's own
+  lists and `pluginExtensions` its own section; what the manifest does not
+  declare is omitted. The host copies them and does not interpret them. A plugin
+  that is disabled, replaced, removed, or stopped for an unmet dependency is
+  left out, which ends its calls and channels.
 - `contexts` lists the live workspace contexts; `authority` is `local` or
   `remote`, and a call in a remote workspace is refused.
 - A malformed snapshot (an unknown field, a bad plugin or function ID, a

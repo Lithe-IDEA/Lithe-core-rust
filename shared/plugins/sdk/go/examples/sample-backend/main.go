@@ -80,6 +80,57 @@ func main() {
 		}))
 	}
 
+	if os.Getenv("LITHE_SDK_TEST_CHANNELS") != "" {
+		backend.OnChannel(func(channel *lithe.PluginChannel) error {
+			for {
+				text, err := channel.Receive()
+				if err != nil {
+					return nil // The channel ended.
+				}
+				if err := channel.Send(channel.PluginID() + ": " + text); err != nil {
+					return err
+				}
+			}
+		})
+		must(backend.Function("fixture.channel", func(params json.RawMessage, call *lithe.Context) (any, error) {
+			var request struct{ Point, Text string }
+			if err := json.Unmarshal(params, &request); err != nil {
+				return nil, err
+			}
+			channels := call.Host().Channels()
+			peers, err := channels.Peers(request.Point)
+			if err != nil {
+				return nil, err
+			}
+			if len(peers) == 0 {
+				return nil, errors.New("the point has no peers")
+			}
+			channel, err := channels.Open(peers[0].PluginID, request.Point)
+			if err != nil {
+				return nil, err
+			}
+			defer channel.Close()
+			if err := channel.Send(request.Text); err != nil {
+				return nil, err
+			}
+			reply, err := channel.Receive()
+			if err != nil {
+				return nil, err
+			}
+			channel.Close()
+			for err == nil {
+				_, err = channel.Receive()
+			}
+			var ended *lithe.SdkError
+			if !errors.As(channel.Closed(), &ended) {
+				return nil, err
+			}
+			return map[string]any{
+				"peer": peers[0].PluginID, "data": peers[0].Data, "reply": reply, "ended": ended.Code(),
+			}, nil
+		}))
+	}
+
 	// A generic request supports new provider options without an SDK wrapper.
 	must(backend.Function("fixture.colors", func(params json.RawMessage, call *lithe.Context) (any, error) {
 		var value map[string]json.RawMessage

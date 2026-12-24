@@ -236,6 +236,7 @@ stderr fallback and no plugin-owned file writer.
 | `backend.onContextsChanged(handler)` | Workspace contexts opened, closed, or changed; the handler gets `{ revision }`. |
 | `backend.onHostNotification(method, handler)` | A `lithe/host/*` notification a later host adds. Unknown ones are ignored. |
 | `backend.onAgentSessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |
+| `backend.onChannel(handler)`, `backend.onChannelPeersChanged(handler)` | Serve the channels other plugins open, and learn that the plugins at the other side of an extension point changed; see [Channels to other plugins](#channels-to-other-plugins). |
 | `backend.vcs(id, handlers, traits?)` | Implements the typed VCS requests; see [A VCS provider](#a-vcs-provider). `litheVcs` is answered only when the host offers it. |
 | `backend.function(id, handler)` | Declares a function offered in `initialize`. |
 | `backend.view(id, handler)` | Declares a view function; see [Plugin views](#plugin-views). |
@@ -331,6 +332,7 @@ backend.onCommand('db.refresh', async ({ workspaceContext }) => {
 | `functions.providers(functionID)` | The enabled plugins that export a function: `{ providers: [{ pluginID, version }] }`. See [Calling other plugins](#calling-other-plugins). |
 | `agents.write(session, lines)`, `.report(session, events)`, `.usage(params)` | Native agent sessions and usage totals; see [Native agent sessions](#native-agent-sessions). |
 | `functions.invoke(context, call)` | Calls one provider's exported function in a workspace context: `{ value }`. `call` is `{ pluginID, functionID, params?, timeoutMilliseconds?, parentOperationID? }`. |
+| `channels.peers(point)`, `channels.open(pluginID, point)` | The plugins an extension point connects this one with, and a channel to one of them; see [Channels to other plugins](#channels-to-other-plugins). |
 | `request(method, params?)`, `subscribe(method, params, onEvent?)` | Any `lithe/host/*` method, including ones a later host adds. |
 | `subscriptions.dispose(id)` | Ends a subscription; `Subscription.dispose()` does the same. |
 | `negotiated` | `true` when the host offered `litheFunctions` in this session. |
@@ -504,6 +506,46 @@ relayed like a local one. On
 `plugin.function.failed`, `error.message` is the provider's message and
 `error.details.pluginErrorCode` is the code the provider's function threw;
 only branch on a code its provider documents.
+
+### Channels to other plugins
+
+An extension point connects two plugins: one offers it in
+`pluginExtensions.points` and the other extends it in
+`pluginExtensions.extensions`. Their backends can then open channels to each
+other, which carry text both ways and in order; the point's contract says what
+the text means. No permission is involved. The rules are in the contract,
+[Plugin channels](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#plugin-channels).
+
+```js
+// The plugin that offers charts.themes asks each of its extensions.
+backend.function('themes.load', async (_params, { host }) => {
+  const themes = [];
+  for (const { pluginID } of await host.channels.peers('charts.themes')) {
+    const channel = await host.channels.open(pluginID, 'charts.themes');
+    await channel.send('list');
+    themes.push(await channel.receive());
+    channel.close();
+  }
+  return themes;
+});
+
+// An extension answers.
+backend.onChannel(async (channel) => {
+  for await (const _request of channel) await channel.send('["Nord"]');
+});
+```
+
+- `host.channels.peers(point)` lists the plugins at the other side with the `data` an extension
+  declares, without starting them. `onChannelPeersChanged` runs when that list changed.
+- `host.channels.open(pluginID, point)` starts the other backend when it does not run, and fails with a
+  `plugin.channel.*` code when it cannot.
+- `onChannel` serves the channels others open. A
+  channel closes when the promise of its handler settles. The caller of `open`
+  closes the channel it opened.
+- `send` resolves once the other backend's input took the text; await it, and a
+  sender never outruns its receiver.
+- `receive` resolves with `null`, and a `for await` loop ends, once the channel
+  ended and everything sent before that was read; `closed` then says why.
 
 ## Results and errors
 
