@@ -660,6 +660,7 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.installed.lifecycle` | Report installed plugins' enablement and plan confirming an install, enabling, disabling or uninstalling one |
 | `plugins.installed.contributions` | Project the contribution catalog of installed plugins from their manifests |
 | `plugins.nativeExecution.resolve` | Decide whether a plugin's native library runs in the host's process or in a helper process (internal) |
+| `plugins.nativeExecution.options` | List the modes a user can choose for a plugin's native libraries (internal) |
 | `plugins.declarative.editSettings` | Validate one atomic setting edit batch and return replacement text while preserving unrelated plugins and dormant values |
 | `plugins.declarative.workspaceConfiguration` | Expand a language server's `workspaceConfiguration` with the merged setting values |
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
@@ -6311,8 +6312,16 @@ library whose surface kind is not in `isolable` returns
 "surface", message } }`, and a surface the manifest does not declare
 `plugin.host.permissionDenied`. The host loads nothing then and tells the user
 why. The answer is not a grant: the host still checks identity, signature,
-permissions and consent, and asks again before every load. Shared cases are in
-`rust/fixtures/plugins/native-execution.json`.
+permissions and consent, and asks again before every load.
+
+`plugins.nativeExecution.options` tells a host what to offer the user for a whole
+plugin. It accepts `{ manifest, isolable, trial? }` with the meanings above and
+returns `{ status: "ok", options: { modes, automatic? } }`. `modes` is `[]` for a
+plugin without a native surface, `["inProcess"]` when at least one of its surfaces
+cannot run in a helper process here, and otherwise `["inProcess", "isolated"]`. A
+host offers a choice only for two modes. `automatic` is the mode `auto` gives
+every library of the plugin; it is absent when they differ or there is none.
+Shared cases for both commands are in `rust/fixtures/plugins/native-execution.json`.
 
 `plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
 with at most 4096 plugins. `pluginID` is the installed identity the host keys

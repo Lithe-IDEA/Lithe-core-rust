@@ -1,5 +1,5 @@
 {
-  "description": "plugins.nativeExecution.resolve: where the library behind one native surface runs. `manifest` is every case's installed manifest: `terminal` and the tool window `shared` open the same library, the settings region `importing` imports it, the tool window `far` imports the region's library, and the tool window `alone` shares nothing.",
+  "description": "plugins.nativeExecution.resolve (`cases`, `invalid`): where the library behind one native surface runs. plugins.nativeExecution.options (`options`): what a user can choose for the whole plugin, for the manifest its case names. `manifest` is the installed manifest of `cases`: `terminal` and the tool window `shared` open the same library, the settings region `importing` imports it, the tool window `far` imports the region's library, and the tool window `alone` shares nothing.",
   "manifest": {
     "schemaVersion": 0,
     "id": "dev.lithe.test.native",
@@ -46,6 +46,38 @@
         "dependencies": [{ "library": "lib/terminal.dylib", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" }]
       }
     }]
+  },
+  "terminalManifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.test.terminal",
+    "displayName": "Test Native",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "ui": 0, "nativeUI": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["ui.contribute", "terminal.provide"],
+    "activationEvents": ["onTerminalProvider:dev.lithe.test.terminal.main"],
+    "ui": {
+      "terminalProviders": [{
+        "id": "dev.lithe.test.terminal.main", "title": "Terminal",
+        "nativeView": { "library": "lib/terminal.dylib", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" },
+        "variants": [{ "id": "A", "session": "stream", "surface": "canvas", "authority": ["local"], "features": ["interactive"] }]
+      }]
+    }
+  },
+  "plainManifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.test.plain",
+    "displayName": "Test Native",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "ui": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["ui.contribute"],
+    "activationEvents": ["onView:dev.lithe.test.plain.text"],
+    "ui": {
+      "toolWindows": [{ "id": "dev.lithe.test.plain.text", "title": "Text", "placement": "right", "text": "Nothing native" }]
+    }
   },
   "cases": [
     {
@@ -154,6 +186,44 @@
         "isolable": ["settingRegion"]
       },
       "rejected": { "code": "plugin.host.permissionDenied", "field": "surface" }
+    }
+  ],
+  "options": [
+    {
+      "name": "a plugin whose every native surface can be isolated offers both modes",
+      "manifest": "terminalManifest",
+      "request": { "isolable": ["terminalProvider"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }
+    },
+    {
+      "name": "the trial changes what auto gives, not the choice",
+      "manifest": "terminalManifest",
+      "request": { "isolable": ["terminalProvider"], "trial": ["terminalProvider"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated" } }
+    },
+    {
+      "name": "a platform without helper processes offers no choice",
+      "manifest": "terminalManifest",
+      "request": { "isolable": [] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess"], "automatic": "inProcess" } }
+    },
+    {
+      "name": "one surface that cannot be isolated leaves no choice",
+      "manifest": "manifest",
+      "request": { "isolable": ["terminalProvider"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess"], "automatic": "inProcess" } }
+    },
+    {
+      "name": "auto names no mode when the libraries differ",
+      "manifest": "manifest",
+      "request": { "isolable": ["terminalProvider", "toolWindow", "settingRegion"], "trial": ["terminalProvider"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"] } }
+    },
+    {
+      "name": "a plugin without native code has no mode",
+      "manifest": "plainManifest",
+      "request": { "isolable": ["terminalProvider"] },
+      "response": { "status": "ok", "options": { "modes": [] } }
     }
   ],
   "invalid": [

@@ -66,15 +66,70 @@ pub fn resolve_native_execution_command(payload: Value) -> Result<Value, CoreErr
     Ok(outcome(resolve(request).map(|plan| ("execution", plan))))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OptionsRequest {
+    manifest: Value,
+    isolable: BTreeSet<SurfaceKind>,
+    #[serde(default)]
+    trial: BTreeSet<SurfaceKind>,
+}
+
+/// List the modes a user can choose for a whole plugin
+/// (`plugins.nativeExecution.options`), so a host offers a choice only where
+/// every answer to it works.
+pub fn native_execution_options_command(payload: Value) -> Result<Value, CoreError> {
+    let request: OptionsRequest = decode_payload(payload, "plugins.nativeExecution.options")?;
+    Ok(outcome(options(request).map(|plan| ("options", plan))))
+}
+
+fn options(request: OptionsRequest) -> Validation<Value> {
+    let manifest = validate_manifest_value(request.manifest)?;
+    let surfaces: Vec<_> = manifest.native_surfaces().collect();
+    if surfaces.is_empty() {
+        return Ok(json!({ "modes": [] }));
+    }
+    // One surface that has to stay in the host's process keeps the plugin there:
+    // isolating the plugin would only make that surface unusable.
+    let isolable = surfaces
+        .iter()
+        .all(|(kind, _, _)| request.isolable.contains(kind));
+    let modes = if isolable {
+        vec![mode(false), mode(true)]
+    } else {
+        vec![mode(false)]
+    };
+    let automatic: BTreeSet<_> = surfaces
+        .iter()
+        .filter_map(|(kind, id, _)| kinds_sharing_library(&manifest, *kind, id))
+        .map(|kinds| mode(!kinds.is_disjoint(&request.trial)))
+        .collect();
+    let mut plan = json!({ "modes": modes });
+    if automatic.len() == 1 {
+        plan["automatic"] = json!(automatic.first());
+    }
+    Ok(plan)
+}
+
+/// The name of an effective mode.
+fn mode(isolated: bool) -> &'static str {
+    if isolated {
+        "isolated"
+    } else {
+        "inProcess"
+    }
+}
+
 fn resolve(request: Request) -> Validation<Value> {
     let manifest = validate_manifest_value(request.manifest)?;
-    let kinds = kinds_sharing_library(&manifest, &request.surface).ok_or_else(|| {
-        PluginRejection::at(
-            lithe_plugin_rpc::codes::HOST_PERMISSION_DENIED,
-            "surface",
-            "The plugin declares no native view for this surface.",
-        )
-    })?;
+    let kinds = kinds_sharing_library(&manifest, request.surface.kind, &request.surface.id)
+        .ok_or_else(|| {
+            PluginRejection::at(
+                lithe_plugin_rpc::codes::HOST_PERMISSION_DENIED,
+                "surface",
+                "The plugin declares no native view for this surface.",
+            )
+        })?;
     // The more specific choice wins, and `auto` is a choice too: it takes the
     // plugin out of the user's default. The manifest has no say in it, so a
     // plugin cannot ask to be isolated less.
@@ -96,20 +151,21 @@ fn resolve(request: Request) -> Validation<Value> {
             "The library has to run in a process of its own, which this host cannot do for this surface.",
         ));
     }
-    let mode = if isolated { "isolated" } else { "inProcess" };
-    Ok(json!({ "mode": mode, "reason": reason }))
+    Ok(json!({ "mode": mode(isolated), "reason": reason }))
 }
 
-/// The kinds of all surfaces that load a library `surface` loads, itself
-/// included; nothing when the manifest declares no such native surface.
+/// The kinds of all surfaces that load a library the surface `kind` and `id`
+/// name loads, itself included; nothing when the manifest declares no such
+/// native surface.
 fn kinds_sharing_library(
     manifest: &DeclarativePluginManifest,
-    surface: &Surface,
+    kind: SurfaceKind,
+    id: &str,
 ) -> Option<BTreeSet<SurfaceKind>> {
     let surfaces: Vec<_> = manifest.native_surfaces().collect();
     let opened = surfaces
         .iter()
-        .find(|(kind, id, _)| *kind == surface.kind && *id == surface.id)?;
+        .find(|(other_kind, other_id, _)| *other_kind == kind && *other_id == id)?;
     let mut digests: BTreeSet<&str> = opened.2.digests().collect();
     // Libraries chain: a view may import a library that a third view opens. Each
     // round either adds a digest or is the last.

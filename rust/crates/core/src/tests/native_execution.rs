@@ -1,19 +1,31 @@
-//! `plugins.nativeExecution.resolve` against the shared fixture.
+//! `plugins.nativeExecution.*` against the shared fixture.
 
 use serde_json::{json, Value};
 
-#[test]
-fn shared_native_execution_fixture_decides_where_a_library_runs() {
-    let fixture: Value = serde_json::from_str(include_str!(concat!(
+fn fixture() -> Value {
+    serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/plugins/native-execution.json"
     )))
-    .unwrap();
-    let resolve = |case: &Value| -> Value {
-        let mut payload = case["request"].clone();
-        payload["manifest"] = fixture["manifest"].clone();
-        let request = json!({"command":"plugins.nativeExecution.resolve", "payload":payload});
-        serde_json::from_str(&crate::execute_json(&request.to_string())).unwrap()
+    .unwrap()
+}
+
+fn call(command: &str, request: &Value, manifest: &Value) -> Value {
+    let mut payload = request.clone();
+    payload["manifest"] = manifest.clone();
+    let request = json!({"command":command, "payload":payload});
+    serde_json::from_str(&crate::execute_json(&request.to_string())).unwrap()
+}
+
+#[test]
+fn shared_native_execution_fixture_decides_where_a_library_runs() {
+    let fixture = fixture();
+    let resolve = |case: &Value| {
+        call(
+            "plugins.nativeExecution.resolve",
+            &case["request"],
+            &fixture["manifest"],
+        )
     };
     for case in fixture["cases"].as_array().unwrap() {
         let response = resolve(case);
@@ -37,4 +49,17 @@ fn shared_native_execution_fixture_decides_where_a_library_runs() {
             case["name"]
         );
     }
+}
+
+#[test]
+fn shared_native_execution_fixture_lists_the_modes_a_user_can_choose() {
+    let fixture = fixture();
+    let command = "plugins.nativeExecution.options";
+    for case in fixture["options"].as_array().unwrap() {
+        let manifest = &fixture[case["manifest"].as_str().unwrap()];
+        let response = call(command, &case["request"], manifest);
+        assert_eq!(response["data"], case["response"], "case {}", case["name"]);
+    }
+    let response = call(command, &json!({}), &fixture["terminalManifest"]);
+    assert_eq!(response["error"]["code"], "invalid_request", "{response}");
 }

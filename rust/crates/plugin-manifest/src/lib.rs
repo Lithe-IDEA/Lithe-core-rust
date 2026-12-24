@@ -63,7 +63,7 @@ pub use installed_contributions::installed_contributions_command;
 pub use launch::*;
 pub use managed_runtimes::{managed_runtime_plan_command, managed_runtime_resolution_command};
 pub use manifest::*;
-pub use native_execution::resolve_native_execution_command;
+pub use native_execution::{native_execution_options_command, resolve_native_execution_command};
 use permissions::*;
 pub use provider_launch::*;
 pub use run_plans::*;

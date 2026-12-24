@@ -180,6 +180,9 @@ pub enum CoreCommand {
     TerminalAuthorizeProvider,
     /// Decides where a plugin's native library runs (`plugins.nativeExecution.resolve`).
     PluginsNativeExecutionResolve,
+    /// Lists where a user may have a plugin's native libraries run
+    /// (`plugins.nativeExecution.options`).
+    PluginsNativeExecutionOptions,
     /// Decodes one chunk of console output with ANSI escapes into plain lines and styled ranges
     /// (`outputStyle.decode`), from `lithe-terminal`.
     OutputStyleDecode,
@@ -2026,6 +2029,7 @@ impl CoreCommand {
             "terminal.resolveProvider" => Some(Self::TerminalResolveProvider),
             "terminal.authorizeProvider" => Some(Self::TerminalAuthorizeProvider),
             "plugins.nativeExecution.resolve" => Some(Self::PluginsNativeExecutionResolve),
+            "plugins.nativeExecution.options" => Some(Self::PluginsNativeExecutionOptions),
             "terminal.parseLinkTarget" => Some(Self::TerminalParseLinkTarget),
             "outputStyle.decode" => Some(Self::OutputStyleDecode),
             "outputEncoding.resolve" => Some(Self::OutputEncodingResolve),

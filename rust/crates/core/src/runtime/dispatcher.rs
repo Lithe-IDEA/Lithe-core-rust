@@ -595,6 +595,11 @@ fn dispatch(
             parsed.payload,
             lithe_plugin_manifest::resolve_native_execution_command,
         ),
+        CoreCommand::PluginsNativeExecutionOptions => plugin_response(
+            id,
+            parsed.payload,
+            lithe_plugin_manifest::native_execution_options_command,
+        ),
         CoreCommand::TerminalResolveProvider => {
             let result =
                 serde_json::from_value::<lithe_terminal::ResolveProviderRequest>(parsed.payload)
