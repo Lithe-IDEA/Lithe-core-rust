@@ -1,0 +1,169 @@
+{
+  "description": "plugins.nativeExecution.resolve: where the library behind one native surface runs. `manifest` is every case's installed manifest: `terminal` and the tool window `shared` open the same library, the settings region `importing` imports it, the tool window `far` imports the region's library, and the tool window `alone` shares nothing.",
+  "manifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.test.native",
+    "displayName": "Test Native",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "ui": 0, "nativeUI": 0, "settings": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["ui.contribute", "terminal.provide"],
+    "activationEvents": [
+      "onTerminalProvider:dev.lithe.test.native.terminal",
+      "onView:dev.lithe.test.native.alone",
+      "onView:dev.lithe.test.native.far",
+      "onView:dev.lithe.test.native.shared"
+    ],
+    "ui": {
+      "toolWindows": [
+        {
+          "id": "dev.lithe.test.native.alone", "title": "Alone", "placement": "right",
+          "nativeView": { "library": "lib/alone.dylib", "sha256": "1111111111111111111111111111111111111111111111111111111111111111" }
+        },
+        {
+          "id": "dev.lithe.test.native.shared", "title": "Shared", "placement": "right",
+          "nativeView": { "library": "lib/terminal.dylib", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" }
+        },
+        {
+          "id": "dev.lithe.test.native.far", "title": "Far", "placement": "right",
+          "nativeView": {
+            "library": "lib/far.dylib", "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "dependencies": [{ "library": "lib/region.dylib", "sha256": "3333333333333333333333333333333333333333333333333333333333333333" }]
+          }
+        }
+      ],
+      "terminalProviders": [{
+        "id": "dev.lithe.test.native.terminal", "title": "Terminal",
+        "nativeView": { "library": "lib/terminal.dylib", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" },
+        "variants": [{ "id": "A", "session": "stream", "surface": "canvas", "authority": ["local"], "features": ["interactive"] }]
+      }]
+    },
+    "settingRegions": [{
+      "id": "importing",
+      "nativeView": {
+        "library": "lib/region.dylib", "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "dependencies": [{ "library": "lib/terminal.dylib", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" }]
+      }
+    }]
+  },
+  "cases": [
+    {
+      "name": "nothing chosen runs in the host's process",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"]
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "a trial isolates the libraries of its kind",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "trial": ["terminalProvider"]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "trial" } }
+    },
+    {
+      "name": "a trial leaves a library alone that no surface of its kind loads",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["terminalProvider"],
+        "trial": ["terminalProvider"]
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "another surface of an isolated library is isolated too",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
+        "isolable": ["terminalProvider", "toolWindow"],
+        "trial": ["terminalProvider"]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "trial" } }
+    },
+    {
+      "name": "a surface the host cannot isolate is refused, never run in its process",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
+        "isolable": ["terminalProvider"],
+        "trial": ["terminalProvider"]
+      },
+      "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
+    },
+    {
+      "name": "importing an isolated library counts as loading it",
+      "request": {
+        "surface": { "kind": "settingRegion", "id": "importing" },
+        "isolable": ["terminalProvider"],
+        "trial": ["terminalProvider"]
+      },
+      "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
+    },
+    {
+      "name": "libraries chain through a view between them",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.far" },
+        "isolable": ["terminalProvider"],
+        "trial": ["terminalProvider"]
+      },
+      "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
+    },
+    {
+      "name": "a platform without helper processes refuses a required isolation",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": [],
+        "preferences": { "plugin": "isolated" }
+      },
+      "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
+    },
+    {
+      "name": "the plugin's own choice wins over the default and the trial",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "trial": ["terminalProvider"],
+        "preferences": { "plugin": "inProcess", "default": "isolated" }
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "pluginPreference" } }
+    },
+    {
+      "name": "the default applies to a plugin without a choice",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "preferences": { "default": "isolated" }
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "defaultPreference" } }
+    },
+    {
+      "name": "auto takes a plugin out of the default",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "preferences": { "plugin": "auto", "default": "isolated" }
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "a surface the manifest does not declare is refused",
+      "request": {
+        "surface": { "kind": "settingRegion", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["settingRegion"]
+      },
+      "rejected": { "code": "plugin.host.permissionDenied", "field": "surface" }
+    }
+  ],
+  "invalid": [
+    { "name": "no surface", "request": { "isolable": [] } },
+    { "name": "no isolable kinds", "request": { "surface": { "kind": "toolWindow", "id": "x" } } },
+    { "name": "an unknown kind", "request": { "surface": { "kind": "dialog", "id": "x" }, "isolable": [] } },
+    {
+      "name": "an unknown mode",
+      "request": { "surface": { "kind": "toolWindow", "id": "x" }, "isolable": [], "preferences": { "plugin": "sandboxed" } }
+    },
+    { "name": "an unknown field", "request": { "surface": { "kind": "toolWindow", "id": "x" }, "isolable": [], "force": true } }
+  ]
+}

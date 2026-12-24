@@ -178,6 +178,8 @@ pub enum CoreCommand {
     TerminalResolveProvider,
     /// Checks an installed selection and this load's grants before activation.
     TerminalAuthorizeProvider,
+    /// Decides where a plugin's native library runs (`plugins.nativeExecution.resolve`).
+    PluginsNativeExecutionResolve,
     /// Decodes one chunk of console output with ANSI escapes into plain lines and styled ranges
     /// (`outputStyle.decode`), from `lithe-terminal`.
     OutputStyleDecode,
@@ -2023,6 +2025,7 @@ impl CoreCommand {
             }
             "terminal.resolveProvider" => Some(Self::TerminalResolveProvider),
             "terminal.authorizeProvider" => Some(Self::TerminalAuthorizeProvider),
+            "plugins.nativeExecution.resolve" => Some(Self::PluginsNativeExecutionResolve),
             "terminal.parseLinkTarget" => Some(Self::TerminalParseLinkTarget),
             "outputStyle.decode" => Some(Self::OutputStyleDecode),
             "outputEncoding.resolve" => Some(Self::OutputEncodingResolve),

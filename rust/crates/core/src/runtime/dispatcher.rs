@@ -590,6 +590,11 @@ fn dispatch(
             parsed.payload,
             lithe_plugin_manifest::authorize_terminal_provider_command,
         ),
+        CoreCommand::PluginsNativeExecutionResolve => plugin_response(
+            id,
+            parsed.payload,
+            lithe_plugin_manifest::resolve_native_execution_command,
+        ),
         CoreCommand::TerminalResolveProvider => {
             let result =
                 serde_json::from_value::<lithe_terminal::ResolveProviderRequest>(parsed.payload)

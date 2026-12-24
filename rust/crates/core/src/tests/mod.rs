@@ -63,6 +63,7 @@ mod language_server_sessions;
 mod lsp_policy;
 mod managed_runtimes;
 mod marketplace_plugins;
+mod native_execution;
 mod notification_read;
 mod plugin_editor_resources;
 mod plugin_run_debug;
