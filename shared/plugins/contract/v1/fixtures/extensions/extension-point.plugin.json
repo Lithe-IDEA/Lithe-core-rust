@@ -4,10 +4,10 @@
   "displayName": "Charts",
   "version": "1.0.0",
   "pluginAPIVersion": 0,
-  "requires": {"pluginExtensions": 0, "ui": 0, "nativeUI": 0},
+  "requires": {"pluginExtensions": 0, "ui": 0},
   "vendor": {"id": "org.example", "displayName": "Fixture publisher", "signatureRequirement": "publisherPackage"},
   "permissions": ["ui.contribute"],
   "activationEvents": ["onView:dev.lithe.fixture.charts.window"],
   "pluginExtensions": {"points": [{"id": "charts.themes", "version": 1}, {"id": "charts.themes", "version": 2}]},
-  "ui": {"toolWindows": [{"id": "dev.lithe.fixture.charts.window", "title": "Charts", "placement": "right", "nativeView": {"library": "lib/panel.dylib", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}]}
+  "ui": {"toolWindows": [{"id": "dev.lithe.fixture.charts.window", "title": "Charts", "placement": "right", "text": "Example"}]}
 }
