@@ -600,10 +600,8 @@ lifecycle unified. The SDK enforces the ones it can.
    `Promise.all`) are stopped the same way. A tool that exits on its own takes
    the workers it left in its process group with it. On `shutdown`, `exit`, or
    the end of input the SDK ends every process it started. If the backend
-   itself is killed, no JavaScript runs; ending what it left is the host's
-   job, not the SDK's. Lithe finds those processes by the markers it puts in
-   the backend's environment, so `runProcess` carries them over even when
-   `env` replaces the environment.
+   itself is killed, no JavaScript runs, and Lithe ends what it left; only a
+   program that started a session of its own (`setsid`) survives.
 6. **Errors stay presentable.** Throw `PluginError` for failures the user
    should see; every other exception is reported generically.
 

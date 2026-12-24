@@ -160,22 +160,9 @@ class SupportTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
-    void aReplacedEnvironmentStillCarriesTheHostProcessMarkers() throws IOException {
-        Map<String, String> environment = new HashMap<>();
-        environment.put("PATH", System.getenv("PATH"));
-        environment.put("LITHE_PROCESS_SCOPE", "forged");
-        environment.put("OWN", "kept");
-        Processes.Result result = Processes.run(shell("printf '%s|%s' \"${LITHE_PROCESS_SCOPE-unset}\" \"$OWN\""),
-                new Processes.Options().environment(environment));
-        String inherited = System.getenv("LITHE_PROCESS_SCOPE");
-        assertEquals((inherited == null ? "unset" : inherited) + "|kept", result.stdout());
-    }
-
-    @Test
-    @DisabledOnOs(OS.WINDOWS)
     void cancellingACallEndsTheToolTreeItStarted() {
         assumeTrue(hasProcessGroups() || hasProcessHandle(),
-                "without perl, Java 8 ends only the direct child; the host scope ends the rest");
+                "without perl, Java 8 ends only the direct child; Lithe ends the rest with the backend");
         Path grandchildPid = directory.resolve("grandchild.pid");
         // The child starts a grandchild that ignores SIGTERM, so only the forced
         // stop can end it.

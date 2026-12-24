@@ -560,14 +560,13 @@ In Java:
      descendants still attached to the tool; Java 8 stops only the direct
      child.
 
-   A descendant that leaves the group (`setsid`) or that the fallback cannot
-   reach is ended by Lithe's process scope together with the backend.
+   Lithe ends a descendant that the fallback cannot reach together with the
+   backend. One that starts a session of its own (`setsid`) survives.
    A cancellation listener that throws is logged and does not keep the other
    listeners or the reply from running.
 
    On `shutdown`, `exit`, or the end of input the SDK ends every process it
-   started. `Processes.run` keeps Lithe's process-scope markers even when
-   `Options.environment` replaces the environment.
+   started.
 6. **Errors stay presentable.** Throw `PluginError` for failures the user
    should see; every other exception is reported generically.
 

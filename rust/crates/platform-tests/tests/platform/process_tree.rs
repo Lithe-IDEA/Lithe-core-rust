@@ -152,6 +152,35 @@ fn a_tree_contains_its_root_and_descendants_only() {
     }
 }
 
+/// A plugin backend gives a program it starts a process group of its own, to
+/// stop it alone. The program still ends with the backend, whether Lithe ends
+/// the backend or the backend crashed first.
+#[test]
+fn a_descendant_in_its_own_process_group_ends_with_the_tree() {
+    for crashed in [false, true] {
+        let Tree {
+            tree,
+            mut root,
+            reported: program,
+            output,
+            _input,
+        } = spawn_tree(Mode::Regroup);
+        assert!(tree.contains(program));
+        if crashed {
+            root.kill().expect("kill only the root");
+            root.wait().expect("reap the root");
+            assert!(tree.contains(program), "the program outlives a crash");
+            tree.terminate(DEADLINE).expect("the program ends");
+        } else {
+            let root_exit = reap_in_background(root);
+            tree.terminate(DEADLINE).expect("the tree ends");
+            root_exit.recv_timeout(DEADLINE).expect("root ended");
+        }
+        output.wait_closed("ending the tree should end the program");
+        assert!(!tree.contains(program));
+    }
+}
+
 /// Why an owner reaps the root while it ends a tree: until then the root is a
 /// zombie that still belongs to its Unix process group.
 #[cfg(unix)]
