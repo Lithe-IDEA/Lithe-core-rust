@@ -161,6 +161,42 @@ export interface WorkspaceContext extends ContextReference {
   [key: string]: unknown;
 }
 
+/** What the commit panel would commit now. */
+export interface StagedChanges {
+  repositories: StagedRepository[];
+  /**
+   * Stands for this state. Return it with a commit message, so the host does
+   * not put the message on other changes.
+   */
+  token: string;
+}
+
+/** One repository of the commit. */
+export interface StagedRepository {
+  /** Absolute path of the checkout. */
+  root: string;
+  /** The checked-out branch, when there is one. */
+  branch?: string;
+  files: StagedFile[];
+}
+
+/** One file of the commit. */
+export interface StagedFile {
+  /** Path relative to the repository. */
+  path: string;
+  /** Source of a rename or copy. */
+  originalPath?: string;
+  changeKind: 'added' | 'modified' | 'deleted' | 'renamed' | 'copied';
+  /** Git's patch of the file, cut to its share of the characters; absent when `omitted` says why. */
+  diff?: string;
+  /** Characters of the whole patch. */
+  originalCharacters?: number;
+  /** Whether `diff` is only the start of the patch. */
+  truncated?: boolean;
+  /** `sensitive` is a file that may hold credentials. */
+  omitted?: 'binary' | 'sensitive';
+}
+
 /** The installation of a tool the host would run. */
 export interface ResolvedTool {
   /** Absolute path of the program to start. */
@@ -574,6 +610,15 @@ export interface Host {
     providers(functionID: string, options?: HostRequestOptions): Promise<FunctionProvidersResult>;
     /** Calls one provider's function in a workspace context. A provider's own failure is `plugin.function.failed`. */
     invoke(context: ContextReference, call: FunctionCall, options?: HostRequestOptions): Promise<FunctionInvokeResult>;
+  };
+  /** The host's built-in Git, read-only (plan API-42). */
+  readonly git: {
+    /**
+     * What the next commit in the workspace of the context contains.
+     * `maximumCharacters` bounds the diffs together, 1000 to 120000. Permission
+     * `git.staged.read`.
+     */
+    stagedChanges: Scoped<{maximumCharacters?:number},StagedChanges>;
   };
   /** The tools the manifest lists in `requiresTools` (plan API-23). */
   readonly tools: {
@@ -1380,7 +1425,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
   | 'agentsWrite' | 'agentsReport' | 'agentsUsage'
-  | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
+  | 'gitStagedChanges' | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
   string
 >>;
 

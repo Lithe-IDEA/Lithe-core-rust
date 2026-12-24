@@ -11,7 +11,7 @@
 | 清单字段 | `vcsProviders[]`：`id`、`displayName`、`detection.markers`、`metadataPaths`、`tool`（VCS 客户端命令和校验参数）、进程启动字段（`launch`、`arguments` 等，与语言服务器相同）、`mayUseNetwork` |
 | 能力版本 | `vcsProviders` 0，需要 `languageServer.launch` 与 `process.vcs` 权限。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | 协议 | `litheVcs` 0：宿主在 `initialize` 里提供 `capabilities.experimental.litheVcs: {"versions": [0]}`，提供者回答 `{"version": 0, "vcs", "capabilities"}`，见[进程协议版本](../capabilities-and-versions.md#进程协议版本) |
-| API 编号 | [API-31](../api-catalog.md#现在能用的-api)：VCS 提供者。读取内置 Git 的公共接口是另一项（API-42，计划中） |
+| API 编号 | [API-31](../api-catalog.md#现在能用的-api)：VCS 提供者。读取内置 Git 的暂存改动是另一项（API-42），见[暂存改动与提交按钮](../../contract/v1/README.md#staged-changes-and-commit-actions) |
 | 权限 | `process.vcs`、`languageServer.launch` |
 | 激活事件 | `onVcsRoot:<id>`；根目录检测只看标记文件，不启动进程，找到该 VCS 的根目录后才启动提供者。目录标记是 VCS 元数据，插件启用期间所有工作区都会隐藏，Search Everywhere 也不列出其中的文件名 |
 | Lithe 桌面端 | 未声明 `vcsProviders`，安装时拒绝需要它的包 |
@@ -65,7 +65,7 @@ A plugin can implement a provider for a version control system other than Git. A
 | Manifest field | `vcsProviders[]`: `id`, `displayName`, `detection.markers`, `metadataPaths`, `tool` (the VCS client commands and validation arguments), the process launch fields (`launch`, `arguments`, as for language servers), `mayUseNetwork` |
 | Capability version | `vcsProviders` 0; requires the `languageServer.launch` and `process.vcs` permissions. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | Protocols | `litheVcs` 0: the host offers `capabilities.experimental.litheVcs: {"versions": [0]}` in `initialize`, and the provider answers `{"version": 0, "vcs", "capabilities"}`; see [process protocol versions](../capabilities-and-versions.md#process-protocol-versions) |
-| API IDs | [API-31](../api-catalog.md#apis-usable-now): VCS providers. Public reads of the built-in Git are a separate item (API-42, planned) |
+| API IDs | [API-31](../api-catalog.md#apis-usable-now): VCS providers. Reading the staged changes of the built-in Git is a separate item (API-42), see [Staged changes and commit actions](../../contract/v1/README.md#staged-changes-and-commit-actions) |
 | Permissions | `process.vcs`, `languageServer.launch` |
 | Activation events | `onVcsRoot:<id>`; root detection reads marker files only and starts no process, and a provider starts only after a root of its VCS is found. Directory markers are VCS metadata. Every workspace hides them while the plugin is enabled, and Search Everywhere omits their files |
 | Lithe desktop | Does not declare `vcsProviders`; packages that require it are refused before installation |

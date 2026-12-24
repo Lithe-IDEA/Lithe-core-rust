@@ -163,6 +163,20 @@ test('host paths: root IDs Core refuses fail locally, and the answer holds HostP
   await host.close();
 });
 
+test('staged changes list the next commit', async () => {
+  const { backend, host } = await session();
+  const staged = {
+    token: 'token-1',
+    repositories: [{ root: '/work/orders', branch: 'main', files: [{ path: '.env', changeKind: 'added', omitted: 'sensitive' }] }],
+  };
+  const asking = backend.host.git.stagedChanges({ ...CONTEXT, name: 'orders' }, { maximumCharacters: 60000 });
+  const request = await nextRequest(host, 'lithe/host/git/stagedChanges', new Set());
+  assert.deepEqual(request.params, { context: CONTEXT, maximumCharacters: 60000 });
+  host.send({ id: request.id, result: staged });
+  assert.deepEqual(await asking, staged);
+  await host.close();
+});
+
 test('a required tool resolves for a workspace or the machine', async () => {
   const { backend, host } = await session();
   const taken = new Set();

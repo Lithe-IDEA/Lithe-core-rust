@@ -417,6 +417,11 @@ export function createHost(channel, callSignal, parentOperationId) {
       invoke: async (context, call, options) =>
         request(HOST_METHODS.functionsInvoke, relayInvokeParams(context, call, parentOperationId), options),
     }),
+    /** The host's built-in Git, read-only (plan API-42). */
+    git: Object.freeze({
+      /** `{ repositories, token }`: what the commit panel would commit now, for `{ maximumCharacters? }`. */
+      stagedChanges: scoped(HOST_METHODS.gitStagedChanges),
+    }),
     /** The tools the manifest lists in `requiresTools` (plan API-23). */
     tools: Object.freeze({
       /**

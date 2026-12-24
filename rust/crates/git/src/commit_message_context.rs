@@ -1,7 +1,8 @@
 //! Captures bounded commit-message evidence and detects stale Git content.
 
 use super::patch_exchange::{self, PatchExportRequest, PatchFile, PatchSource};
-use super::{capture_git_with_options, commit_state, GitStatusRequest};
+use super::staged_changes::{change_kind, hash_field, index_state, is_binary, sections};
+use lithe_core_rules::credential_files::may_hold_credentials;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -51,10 +52,6 @@ struct Evidence {
 fn invalid(message: &'static str) -> CoreError {
     CoreError::new(ErrorCode::InvalidRequest, message)
 }
-fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
-    hash.update((bytes.len() as u64).to_be_bytes());
-    hash.update(bytes);
-}
 fn selected_repositories(mut repositories: Vec<Repository>) -> Result<Vec<Repository>, CoreError> {
     if repositories.is_empty() {
         return Err(invalid("AI_COMMIT_EMPTY_DIFF"));
@@ -99,55 +96,17 @@ fn selected_repositories(mut repositories: Vec<Repository>) -> Result<Vec<Reposi
             {
                 return Err(invalid("AI_COMMIT_INVALID_OPTIONS"));
             }
-            if lithe_ai::is_sensitive_commit_path(&file.path)
+            if may_hold_credentials(&file.path)
                 || file
                     .original_path
                     .as_deref()
-                    .is_some_and(lithe_ai::is_sensitive_commit_path)
+                    .is_some_and(may_hold_credentials)
             {
                 return Err(invalid("AI_COMMIT_SENSITIVE_FILE"));
             }
         }
     }
     Ok(repositories)
-}
-
-fn index_state(root: &str) -> Result<[u8; 32], CoreError> {
-    let state = commit_state(GitStatusRequest {
-        root: root.into(),
-        include_index_only_changes: true,
-        repository_roots: Vec::new(),
-        summarize_untracked_directories: false,
-        include_ignored: false,
-    })?;
-    // Hash semantic entries and flags, not raw index stat fields: Git may
-    // refresh those fields during a harmless status scan without changing any
-    // committed content. Preserve raw bytes so non-UTF-8 unrelated names do
-    // not collide through lossy decoding.
-    let flags = capture_git_with_options(
-        root,
-        &[
-            "ls-files".into(),
-            "-v".into(),
-            "--stage".into(),
-            "-z".into(),
-        ],
-        None,
-        true,
-    )?;
-    if flags.exit_code != 0 {
-        return Err(CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Could not inspect the Git index",
-        ));
-    }
-    let mut hash = Sha256::new();
-    hash_field(
-        &mut hash,
-        &serde_json::to_vec(&state).map_err(|_| invalid("AI_COMMIT_INVALID_OPTIONS"))?,
-    );
-    hash_field(&mut hash, &flags.stdout);
-    Ok(hash.finalize().into())
 }
 
 fn export(root: &str, mode: Mode, files: &[SelectedFile]) -> Result<String, CoreError> {
@@ -171,30 +130,6 @@ fn export(root: &str, mode: Mode, files: &[SelectedFile]) -> Result<String, Core
         include_untracked: false,
     })?
     .patch)
-}
-
-fn sections(root: &str, patch: &str) -> Result<Vec<(PatchFile, String)>, CoreError> {
-    if patch.is_empty() {
-        return Err(invalid("AI_COMMIT_DIFF_FAILED"));
-    }
-    let identities = patch_exchange::ordered_patch_files(root, patch)?;
-    let mut starts = Vec::new();
-    let mut offset = 0;
-    for line in patch.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            starts.push(offset);
-        }
-        offset += line.len();
-    }
-    if starts.first() != Some(&0) || starts.len() != identities.len() {
-        return Err(invalid("AI_COMMIT_DIFF_FAILED"));
-    }
-    starts.push(patch.len());
-    Ok(identities
-        .into_iter()
-        .zip(starts.windows(2))
-        .map(|(file, span)| (file, patch[span[0]..span[1]].to_string()))
-        .collect())
 }
 
 fn destination_matches(selected: &SelectedFile, file: &PatchFile) -> bool {
@@ -223,13 +158,13 @@ fn collect(mode: Mode, repositories: &[Repository]) -> Result<(Vec<Evidence>, St
     let mut all = Vec::new();
     let mut total_patch_bytes = 0usize;
     for (index, repository) in repositories.iter().enumerate() {
-        let before = index_state(&repository.root)?;
+        let (_, before) = index_state(&repository.root)?;
         let patch = export(&repository.root, mode, &repository.files)?;
         total_patch_bytes = total_patch_bytes.saturating_add(patch.len());
         if total_patch_bytes > patch_exchange::MAX_PATCH_BYTES {
             return Err(invalid("AI_COMMIT_DIFF_FAILED"));
         }
-        let after = index_state(&repository.root)?;
+        let (_, after) = index_state(&repository.root)?;
         if before != after {
             return Err(invalid("AI_COMMIT_STALE"));
         }
@@ -237,7 +172,7 @@ fn collect(mode: Mode, repositories: &[Repository]) -> Result<(Vec<Evidence>, St
         // uncached export before accepting the captured evidence.
         if matches!(mode, Mode::Worktree) {
             let again = export(&repository.root, mode, &repository.files)?;
-            if patch != again || after != index_state(&repository.root)? {
+            if patch != again || after != index_state(&repository.root)?.1 {
                 return Err(invalid("AI_COMMIT_STALE"));
             }
         }
@@ -247,7 +182,11 @@ fn collect(mode: Mode, repositories: &[Repository]) -> Result<(Vec<Evidence>, St
         );
         hash_field(&mut hash, &after);
         hash_field(&mut hash, patch.as_bytes());
-        let sections = sections(&repository.root, &patch)?;
+        if patch.is_empty() {
+            return Err(invalid("AI_COMMIT_DIFF_FAILED"));
+        }
+        let sections =
+            sections(&repository.root, &patch)?.ok_or_else(|| invalid("AI_COMMIT_DIFF_FAILED"))?;
         if all.len().saturating_add(sections.len()) > 1_000 {
             return Err(invalid("AI_COMMIT_TOO_MANY_FILES"));
         }
@@ -262,11 +201,11 @@ fn collect(mode: Mode, repositories: &[Repository]) -> Result<(Vec<Evidence>, St
             }
         }
         for (file, patch) in sections {
-            if lithe_ai::is_sensitive_commit_path(&file.path)
+            if may_hold_credentials(&file.path)
                 || file
                     .original_path
                     .as_deref()
-                    .is_some_and(lithe_ai::is_sensitive_commit_path)
+                    .is_some_and(may_hold_credentials)
             {
                 return Err(invalid("AI_COMMIT_SENSITIVE_FILE"));
             }
@@ -288,29 +227,17 @@ fn collect(mode: Mode, repositories: &[Repository]) -> Result<(Vec<Evidence>, St
             // The UI status may describe a different layer (for example an
             // unstaged deletion over a staged modification). Use the captured
             // patch's own headers for the evidence presented to the model.
-            let change_kind = if file.original_path.is_some() {
-                if patch.lines().any(|line| line.starts_with("copy from ")) {
-                    "copied"
-                } else {
-                    "renamed"
-                }
-            } else if patch.lines().any(|line| line.starts_with("new file mode ")) {
-                if matches!(mode, Mode::Worktree) && selected.change_kind == "untracked" {
+            let kind = match change_kind(&file, &patch) {
+                "added"
+                    if matches!(mode, Mode::Worktree) && selected.change_kind == "untracked" =>
+                {
                     "untracked"
-                } else {
-                    "added"
                 }
-            } else if patch
-                .lines()
-                .any(|line| line.starts_with("deleted file mode "))
-            {
-                "deleted"
-            } else {
-                "modified"
+                kind => kind,
             };
             // Binary data is not evidence for the language model. Keep a
             // nonempty marker so the file remains present in the complete set.
-            let is_binary = file.additions.is_none() && file.deletions.is_none();
+            let is_binary = is_binary(&file);
             let diff = if is_binary {
                 "[Binary file; content omitted.]".into()
             } else {
@@ -323,7 +250,7 @@ fn collect(mode: Mode, repositories: &[Repository]) -> Result<(Vec<Evidence>, St
             };
             all.push(Evidence {
                 path,
-                change_kind: change_kind.into(),
+                change_kind: kind.into(),
                 diff,
                 is_binary,
             });

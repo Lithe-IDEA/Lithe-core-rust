@@ -704,6 +704,18 @@ class HostTest {
         assertEquals(map("viewID", "dev.example.notes.manager"), request.get("params"));
         host.send(map("id", request.get("id"), "result", map("shown", true)));
         value(showing);
+    }
+
+    @Test
+    void stagedChangesListTheNextCommit() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        CompletableFuture<Map<String, Object>> asking = backend.host().git().stagedChanges(CONTEXT, map("maximumCharacters", 60000));
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_GIT_STAGED_CHANGES, new HashSet<>());
+        assertEquals("w1", Json.object(Json.object(request.get("params")).get("context")).get("contextID"));
+        assertEquals("60000", String.valueOf(Json.object(request.get("params")).get("maximumCharacters")));
+        host.send(map("id", request.get("id"), "result", map("repositories", new ArrayList<>(), "token", "token-1")));
+        assertEquals("token-1", value(asking).get("token"));
         host.close();
     }
 

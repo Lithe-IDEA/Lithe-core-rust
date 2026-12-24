@@ -31,8 +31,8 @@ mod pull_request;
 
 pub use dispatch::{execute, execute_json, is_ai_command, COMMANDS};
 pub use error::{AiError, AiErrorCode};
+pub use generation::commit_input_budget;
 use generation::plan_commit_bounded;
-pub use generation::{commit_input_budget, sensitive_path as is_sensitive_commit_path};
 
 pub use completion::{
     decode_completion, plan_completion, CompletionOptions, COMPLETION_DEFAULT_SYSTEM,
