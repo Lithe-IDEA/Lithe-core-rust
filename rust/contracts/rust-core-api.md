@@ -822,6 +822,7 @@ or removing a command fails until the table changes in the same commit.
 | `processMemory.summarize` | Sum a process table's memory, compressed memory, graphics memory and processor and graphics use by part of one Lithe instance: the host, language servers, plugin services, system helpers and other child processes |
 | `process.listeningPorts` | Filter, normalize, deduplicate, and format listening TCP ports for one run process tree |
 | `markdown.render` | Renders and sanitizes shared Markdown |
+| `markdown.editPlan` | Plan Markdown formatting and slash insertions for an editable source window |
 | `markdown.outline` | Outlines the headings of shared Markdown as a document-symbol tree |
 | `markdown.resolveReference` | Decides what a link or an image of a rendered Markdown document points at |
 | `htmlPreview.site` | Names the folder an HTML file is previewed from and the file's address in it |
@@ -9218,6 +9219,24 @@ load what this command refuses.
 
 Shared examples: `rust/fixtures/editor/markdown-render-v1.json`,
 `markdown-html-v1.json` and `markdown-rich-content-v1.json`.
+
+### Markdown source editing
+
+`markdown.editPlan` accepts a line window `source`, optional preceding context
+`prefix` (together at most 1 MiB), `selectionStart`, `selectionLength`, optional
+`crlf` (default false), and `action`. Offsets count UTF-16 units in the window,
+excluding the prefix. The host supplies confirmed Markdown context and skips
+requests when the context cannot be established. `format` lists available
+action IDs only (ignore edit fields). `bold`, `italic`, `strikethrough`,
+`inlineCode` and `link` return one replacement. An existing link returns
+`selectOnly: true` to select its destination without editing. Only a complete
+single-line code span or its full literal can be unwrapped. `slash` returns
+ordered matches on a blank line for `h1`–`h6`, `table`, `code`, `quote`,
+`divider`, `bulletList`, `orderedList` and `taskList`. The host owns the
+trigger, explicit selection and cancellation.
+Each edit has `action`, `replacedStart`, `replacedLength`, `text`, and the
+resulting `selectionStart` and `selectionLength`. An empty array means no
+applicable action. See [examples](../fixtures/editor/markdown-edit-plan-v1.json).
 
 ### Markdown heading outline
 
