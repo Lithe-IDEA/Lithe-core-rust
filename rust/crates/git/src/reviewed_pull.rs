@@ -17,8 +17,17 @@ fn stale() -> CoreError {
 fn probe(root: &str, args: &[&str], optional: bool) -> Result<Option<String>, CoreError> {
     let mut arguments = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     preserve_metadata_spelling(&mut arguments);
-    let result = execute_git_readonly(root, &arguments, None)?;
+    let arguments = execution_policy::arguments(&arguments);
+    let output = capture_git_with_options(root, &arguments, None, true)?;
+    // Display replacement characters cannot prove two refs are identical.
+    let exact = std::str::from_utf8(&output.stdout).is_ok();
+    let result = output.into_command_response(&arguments);
+    record_git_invocation(&result);
     match result.exit_code {
+        0 if !exact => Err(CoreError::new(
+            ErrorCode::ParseFailed,
+            "Could not decode the branch update identity",
+        )),
         0 => Ok(Some(
             result.stdout.trim_end_matches(['\r', '\n']).to_owned(),
         )),
@@ -109,7 +118,7 @@ pub(super) fn target(root: &str) -> Result<Option<(GitUpdateTarget, String)>, Co
             upstream: (*upstream).to_owned(),
             upstream_head,
             upstream_remote: (*remote).to_owned(),
-            upstream_branch: tracking::upstream_branch_name(source),
+            upstream_source_ref: (*source).to_owned(),
         },
         (*short).to_owned(),
     )))

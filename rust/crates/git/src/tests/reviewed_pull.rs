@@ -244,7 +244,7 @@ fn local_upstream_fast_forwards_only_the_reviewed_branch() {
     let target = repo.target();
     assert_eq!(target["upstream"], "refs/heads/new-tip");
     assert_eq!(target["upstreamRemote"], ".");
-    assert_eq!(target["upstreamBranch"], "new-tip");
+    assert_eq!(target["upstreamSourceRef"], "refs/heads/new-tip");
     let result = repo.apply(&target, "ffOnly").unwrap();
     assert_eq!(result.exit_code, 0, "{result:?}");
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);

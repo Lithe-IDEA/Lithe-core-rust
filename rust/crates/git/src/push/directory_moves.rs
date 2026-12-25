@@ -44,11 +44,15 @@ pub(super) struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
-    pub(super) fn record(&mut self, header: &str, path: &'a str) {
-        if header.starts_with(":040000 000000 ") {
-            self.removed.insert(key(path));
-        } else if header.starts_with(":000000 ") && !header.starts_with(":000000 040000 ") {
-            self.added.insert(path);
+    pub(super) fn record(&mut self, before: &str, after: &str, path: &'a str) {
+        match (before, after) {
+            ("040000", "000000") => {
+                self.removed.insert(key(path));
+            }
+            ("000000", mode) if mode != "040000" => {
+                self.added.insert(path);
+            }
+            _ => {}
         }
     }
 }
@@ -61,6 +65,8 @@ pub(super) fn check(
     replay: Replay<'_>,
     onto: &str,
     patches: Changes<'_>,
+    skipped: Changes<'_>,
+    has_merges: bool,
 ) -> Result<(), CoreError> {
     if patches.added.is_empty()
         || (patches.removed.is_empty() && !patches.added.iter().any(|path| path.contains('/')))
@@ -96,6 +102,7 @@ pub(super) fn check(
             "--raw".into(),
             "--abbrev=1".into(),
             "--no-renames".into(),
+            "--ignore-submodules=none".into(),
             "--diff-filter=AD".into(),
             base.into(),
             onto.into(),
@@ -103,25 +110,35 @@ pub(super) fn check(
         ],
     )?;
     let mut entries = raw.split_terminator('\0');
-    let mut upstream = Changes::default();
+    let mut upstream = skipped;
+    // When two local histories meet, a patch can replay on top of a
+    // sibling patch or a parent that forked before the shared base.
+    // Include both directions of those edges in the possible baseline.
+    if has_merges {
+        upstream.added.extend(patches.added.iter().copied());
+        upstream.removed.extend(patches.removed.iter().cloned());
+    }
     while let Some(status) = entries.next() {
         let path = entries.next().ok_or_else(failed)?;
         if !status.ends_with(" D") && !status.ends_with(" A") {
             return Err(failed());
         }
-        upstream.record(status, path);
-    }
-    if upstream.added.is_empty() {
-        return Ok(());
+        let (before, after) = raw_modes(status)?;
+        upstream.record(before, after, path);
     }
     let mut budget = MAX_PATH_WORK;
     let mut spend = |amount| {
-        budget = budget.checked_sub(amount).ok_or_else(failed)?;
+        budget = budget.checked_sub(amount).ok_or_else(|| {
+            CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Too many possible directory moves to check safely before rebasing",
+            )
+        })?;
         Ok::<_, CoreError>(())
     };
     let mut checks = Vec::new();
     for (moved, other) in [(&upstream, &patches), (&patches, &upstream)] {
-        if moved.removed.is_empty() {
+        if moved.removed.is_empty() || moved.added.is_empty() {
             continue;
         }
         let mut suffixes = BTreeMap::<String, BTreeSet<&str>>::new();
@@ -162,6 +179,23 @@ pub(super) fn check(
     let mut candidates = BTreeSet::new();
     for (suffixes, destinations) in checks {
         for path in local.split_terminator('\0') {
+            // Even without --directory, Git reports only the root of
+            // an untracked nested repository. Try destination prefixes
+            // at or inside this root, under the same comparison budget.
+            if path.ends_with('/') {
+                let root = key(path);
+                for (_, prefixes) in destinations
+                    .range(root.clone()..)
+                    .take_while(|(name, _)| name.starts_with(&root))
+                {
+                    for destination in prefixes {
+                        for suffix in suffixes.values().flatten() {
+                            spend(destination.len() + suffix.len())?;
+                            candidates.insert(format!("{destination}{suffix}"));
+                        }
+                    }
+                }
+            }
             let path = path.trim_end_matches('/');
             for start in starts(path) {
                 spend(path.len())?;

@@ -24,8 +24,8 @@ pub(super) fn capture(
     workspace::current().map(|host| {
         let visible = options.visible;
         let session = &host.connection.session;
-        let mut params = parameters(&host, root, arguments, input.is_some(), options)?;
-        let executable = params.argv.first().cloned();
+        let (mut params, executable) =
+            parameters(&host, root, arguments, input.is_some(), options)?;
         if options.index_stdout.is_some() {
             // A successful host exit can follow a bounded pipe drain. Require
             // an empty field on Git's stdout so a truncated list cannot prove
@@ -55,7 +55,7 @@ pub(super) fn capture(
                 match event.event.as_str() {
                     "process.started" => {
                         if let Some(invocation) = &invocation {
-                            invocation.started_on_host(root, arguments, executable.clone());
+                            invocation.started_on_host(root, arguments, Some(executable.clone()));
                         }
                     }
                     methods::EVENT_PROCESS_OUTPUT => {
@@ -142,6 +142,7 @@ pub(super) fn read_only_parameters(
             ..CaptureOptions::default()
         },
     )
+    .map(|(params, _)| params)
 }
 
 /// Builds host-native argv and environment without exporting client executable paths.
@@ -153,7 +154,7 @@ fn parameters(
     arguments: &[String],
     pipe_stdin: bool,
     options: &CaptureOptions<'_>,
-) -> Result<SpawnParams, CoreError> {
+) -> Result<(SpawnParams, String), CoreError> {
     execution_policy::require_project_code()?;
     let result = workspace_host::request_cancellable(
         &host.connection.session,
@@ -174,12 +175,6 @@ fn parameters(
             CoreError::new(ErrorCode::ParseFailed, "Invalid remote login environment")
                 .with_details(error.to_string())
         })?;
-    if options.ignore_config_file && resolved.environment.contains_key("GIT_CONFIG") {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            "Unset GIT_CONFIG on the remote host before checking the update",
-        ));
-    }
     let mut env = BTreeMap::new();
     if options.disable_optional_locks {
         env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
@@ -243,9 +238,10 @@ fn parameters(
     // The remote credential helper/SSH agent owns authentication until the
     // host AskPass relay is installed; never export the local helper path.
     let executable = remote_git_executable(host, &resolved)?;
-    let mut argv = vec![executable];
+    let mut argv = vec![executable.clone()];
     argv.extend_from_slice(arguments);
-    Ok(SpawnParams {
+    configure_login(&mut argv, &resolved.environment, options.ignore_config_file);
+    let params = SpawnParams {
         process_id: 0,
         argv,
         cwd: Some(
@@ -257,7 +253,29 @@ fn parameters(
         env,
         pipe_stdin,
         label: None,
-    })
+    };
+    Ok((params, executable))
+}
+
+/// Login overrides can set variables but cannot remove them. Unset
+/// GIT_CONFIG only in the explicit query's child. No Git argument,
+/// path or login value becomes part of the shell program.
+fn configure_login(
+    argv: &mut Vec<String>,
+    login: &BTreeMap<String, String>,
+    ignore_config_file: bool,
+) {
+    if ignore_config_file && login.contains_key("GIT_CONFIG") {
+        argv.splice(
+            ..0,
+            [
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"unset GIT_CONFIG && exec "$@""#.into(),
+                "lithe-config-query".into(),
+            ],
+        );
+    }
 }
 
 fn remote_git_executable(
@@ -373,4 +391,56 @@ fn remote_git_executable(
         ErrorCode::ProcessStartFailed,
         "Git is not available on the remote login PATH",
     ))
+}
+
+/// Execute the exact POSIX argv used by the SSH host, without changing
+/// this test process's environment or relying on an external SSH service.
+#[cfg(all(test, unix))]
+#[test]
+fn remote_login_config_is_scoped_to_each_git_query() {
+    use std::time::Instant;
+    let context = crate::TemporaryGitCommitContext::prepare_snapshot(None).unwrap();
+    let root = &context.directory;
+    let init = crate::run_git(root, &["init", "--template=", "-q"]).unwrap();
+    assert_eq!(init.exit_code, 0);
+    let config = root.join(".git/config");
+    let alternate = root.join("selected config");
+    let section = r#"[remote "example$(false)"]"#;
+    std::fs::write(&config, format!("{section}\nurl = repository\n")).unwrap();
+    std::fs::write(&alternate, format!("{section}\nurl = selected\n")).unwrap();
+    let query = |file: &Path, explicit: bool, args: &[&str], code, value| {
+        let login = BTreeMap::from([("GIT_CONFIG".to_owned(), file.display().to_string())]);
+        let mut argv = vec!["git".to_owned(), "config".to_owned()];
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        configure_login(&mut argv, &login, explicit);
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]).envs(login).current_dir(root);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let result = lithe_git_host::run(
+            &mut command,
+            None,
+            || Instant::now() >= deadline,
+            || {},
+            |_, _| {},
+        );
+        assert_eq!(
+            result.status.and_then(|status| status.code()),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim_end(), value);
+    };
+    let key = "remote.example$(false).url";
+    query(&config, true, &["--get", key], 0, "repository");
+    query(&alternate, true, &["--get", key], 0, "repository");
+    query(
+        &alternate,
+        true,
+        &["--local", "--get", key],
+        0,
+        "repository",
+    );
+    query(&alternate, true, &["--get", "remote.missing.url"], 1, "");
+    query(&alternate, false, &["--get", key], 0, "selected");
 }

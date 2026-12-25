@@ -495,6 +495,17 @@ fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
     Ok((tip.exit_code == 0).then(|| tip.stdout.trim().to_string()))
 }
 
+/// With rename detection off, every raw diff record starts with the
+/// old and new modes and names exactly one path.
+fn raw_modes(header: &str) -> Result<(&str, &str), CoreError> {
+    let failed = || CoreError::new(ErrorCode::ParseFailed, "Invalid Git update diff");
+    let mut fields = header
+        .strip_prefix(':')
+        .ok_or_else(failed)?
+        .split_whitespace();
+    fields.next().zip(fields.next()).ok_or_else(failed)
+}
+
 /// The local commits an integration may replay after checking out the target.
 pub(super) struct Replay<'a> {
     pub(super) boundary: &'a str,
@@ -511,24 +522,24 @@ pub(super) fn check_replay_paths(
     replay: Replay<'_>,
     onto: &str,
 ) -> Result<bool, CoreError> {
-    let mut paths = std::collections::BTreeSet::new();
+    let mut paths = local_files::Destinations::default();
     let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
-    // A normal rebase drops merge commits. Only inspect their parent
-    // diffs when Git is configured to recreate the merges.
-    let merges = match command_config_value(
-        root,
-        &["--type=bool-or-str", "--get", "rebase.rebaseMerges"],
-    )?
-    .as_deref()
-    {
-        None | Some("false") => "--no-merges",
-        Some(_) => "--diff-merges=separate",
-    };
+    // Every merge parent can predate the common fork. Read each edge
+    // even if Git will drop the merge rather than recreate it.
+    let recreate_merges = !matches!(
+        command_config_value(
+            root,
+            &["--type=bool-or-str", "--get", "rebase.rebaseMerges"]
+        )?
+        .as_deref(),
+        None | Some("false")
+    );
     let log = capture_git_with_options(
         root,
         &[
             "log".into(),
-            "--format=tformat:commit".into(),
+            "--format=tformat:commit %H %P".into(),
+            "--topo-order".into(),
             "--root".into(),
             "--no-relative".into(),
             "--no-notes".into(),
@@ -540,7 +551,7 @@ pub(super) fn check_replay_paths(
             "--no-color".into(),
             "--no-show-signature".into(),
             "--ignore-submodules=none".into(),
-            merges.into(),
+            "--diff-merges=separate".into(),
             format!("--max-count={}", history::MAX_LOG_COMMITS + 1),
             format!("{}..{}", replay.boundary, replay.head),
             "--".into(),
@@ -554,14 +565,25 @@ pub(super) fn check_replay_paths(
     let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
     let mut entries = raw.split_terminator('\0');
     let mut changes = directory_moves::Changes::default();
+    let mut skipped = directory_moves::Changes::default();
+    let mut has_merges = false;
+    let mut merge = false;
+    let mut last = None;
     let mut count = 0;
     while let Some(header) = entries.next() {
         let header = header.trim_start_matches(['\r', '\n']);
         if header.is_empty() {
             continue;
         }
-        if header == "commit" {
-            count += 1;
+        if let Some(ids) = header.strip_prefix("commit ") {
+            let mut ids = ids.split_ascii_whitespace();
+            let id = ids.next().ok_or_else(failure)?;
+            merge = ids.nth(1).is_some();
+            has_merges |= merge;
+            // --diff-merges=separate can emit one header per parent.
+            if last.replace(id) != Some(id) {
+                count += 1;
+            }
             if count > history::MAX_LOG_COMMITS {
                 return Err(CoreError::new(
                     ErrorCode::InvalidRequest,
@@ -570,16 +592,26 @@ pub(super) fn check_replay_paths(
             }
             continue;
         }
-        // With rename detection off, each raw header has exactly one path.
         // Never trim the path or interpret it as a commit marker.
-        let mode = header
-            .strip_prefix(':')
-            .and_then(|line| line.split_whitespace().nth(1))
-            .ok_or_else(failure)?;
+        let (before, mode) = raw_modes(header)?;
         let path = entries
             .next()
             .filter(|path| !path.is_empty())
             .ok_or_else(failure)?;
+        // Git can skip a patch already applied and then reverted upstream.
+        // Relative to the next patch's original parent this looks like the
+        // inverse of the skipped change, even when the tip trees agree.
+        // In newest-first order the tip needs no inverse unless its
+        // parent edges connect otherwise independent histories.
+        if count > 1 || merge {
+            skipped.record(mode, before, path);
+        }
+        if merge && !recreate_merges {
+            // This edge relates the merge parents but does not itself
+            // write files or gitlinks during a flattened replay.
+            skipped.record(before, mode, path);
+            continue;
+        }
         if replay.recursive && mode == "160000" {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -588,12 +620,11 @@ pub(super) fn check_replay_paths(
         }
         // Keep per-commit tree deletions even when a later patch restores
         // the old directory. Tree records are not file writes themselves.
-        changes.record(header, path);
-        if !matches!(mode, "000000" | "040000") {
-            paths.insert(path.to_owned());
-        }
+        changes.record(before, mode, path);
+        paths.record(before, mode, path);
     }
-    directory_moves::check(root, replay, onto, changes)?;
+    let paths = paths.checked(root)?;
+    directory_moves::check(root, replay, onto, changes, skipped, has_merges)?;
     let registrations = paths.contains(".gitmodules");
     LocalFiles::Untracked.check(root, paths)?;
     Ok(registrations)
@@ -663,8 +694,11 @@ pub(super) fn check_update_paths(
     })
 }
 
-/// Paths `tree` tracks and HEAD does not.
-pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, CoreError> {
+/// Additions and type changes, including replacements of gitlinks.
+pub(super) fn paths_added_by(
+    root: &str,
+    tree: &str,
+) -> Result<std::collections::BTreeSet<String>, CoreError> {
     let added = capture_git_with_options(
         root,
         &[
@@ -672,9 +706,11 @@ pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, Core
             "--no-relative".into(),
             "-r".into(),
             "-z".into(),
-            "--name-only".into(),
+            "--raw".into(),
+            "--abbrev=1".into(),
+            "--ignore-submodules=none".into(),
             "--no-renames".into(),
-            "--diff-filter=A".into(),
+            "--diff-filter=ADT".into(),
             "HEAD".into(),
             tree.to_owned(),
         ],
@@ -695,11 +731,17 @@ pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, Core
             "Could not decode paths in the update",
         )
     })?;
-    Ok(paths
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(String::from)
-        .collect())
+    let mut entries = paths.split_terminator('\0');
+    let mut destinations = local_files::Destinations::default();
+    while let Some(header) = entries.next() {
+        let (before, after) = raw_modes(header)?;
+        let path = entries
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| CoreError::new(ErrorCode::ParseFailed, "Missing path in Git update"))?;
+        destinations.record(before, after, path);
+    }
+    destinations.checked(root)
 }
 
 /// Pass simple strategy options to merge-tree as individual arguments.

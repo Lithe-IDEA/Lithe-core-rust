@@ -11,7 +11,7 @@
           "upstream": "refs/remotes/origin/main",
           "upstreamHead": "2222222222222222222222222222222222222222",
           "upstreamRemote": "origin",
-          "upstreamBranch": "main"
+          "upstreamSourceRef": "refs/heads/main"
         }
       }
     },

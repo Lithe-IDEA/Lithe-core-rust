@@ -285,7 +285,7 @@ fn claims_overlap_only_on_shared_state() {
         "expectedUpdate": {
             "branch": "refs/heads/main", "head": "a".repeat(40),
             "upstream": "refs/heads/base", "upstreamHead": "b".repeat(40),
-            "upstreamRemote": ".", "upstreamBranch": "base"
+            "upstreamRemote": ".", "upstreamSourceRef": "refs/heads/base"
         }
     }));
     assert!(overlap(reviewed.clone(), vec![Claim::Checkout]));

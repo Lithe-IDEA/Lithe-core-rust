@@ -424,7 +424,7 @@ pub(crate) struct GitUpdateTarget {
     #[serde(default)]
     pub(crate) upstream_remote: String,
     #[serde(default)]
-    pub(crate) upstream_branch: String,
+    pub(crate) upstream_source_ref: String,
 }
 
 /// Whether a pull can fast-forward, and how far the two sides have drifted.

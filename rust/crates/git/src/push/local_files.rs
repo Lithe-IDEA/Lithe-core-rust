@@ -4,6 +4,72 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The parent's untracked-file list never enters an indexed gitlink.
+/// Replacing that checkout with a file or tree can delete its contents.
+/// Check the boundary itself, without descending into the child.
+#[derive(Default)]
+pub(super) struct Destinations<'a> {
+    files: BTreeSet<String>,
+    removed_links: BTreeSet<&'a str>,
+}
+
+impl<'a> Destinations<'a> {
+    pub(super) fn record(&mut self, before: &str, after: &str, path: &'a str) {
+        if before == "160000" && after != "160000" {
+            self.removed_links.insert(path);
+        }
+        if !matches!(after, "000000" | "040000") {
+            self.files.insert(path.to_owned());
+        }
+    }
+
+    pub(super) fn checked(self, root: &str) -> Result<BTreeSet<String>, CoreError> {
+        if self.removed_links.is_empty() {
+            return Ok(self.files);
+        }
+        let top = repository_root(root)?;
+        'links: for name in self.removed_links {
+            let prefix = format!("{name}/");
+            // A new file can replace the checkout, one of its parents
+            // or a child within it. Plain removals keep the checkout.
+            let replaced = name
+                .match_indices('/')
+                .map(|(at, _)| at)
+                .chain([name.len()])
+                .any(|end| self.files.contains(&name[..end]))
+                || self
+                    .files
+                    .range(prefix.clone()..)
+                    .next()
+                    .is_some_and(|file| file.starts_with(&prefix));
+            if !replaced {
+                continue;
+            }
+            if lithe_platform::paths::invalid_entry_path(name, lithe_platform::Platform::HOST) {
+                return Err(blocked([name.to_owned()]));
+            }
+            let mut path = top.clone();
+            for part in name.split('/') {
+                path.push(part);
+                match fs::symlink_metadata(&path) {
+                    Ok(entry) if entry.is_dir() => {}
+                    Ok(_) => return Err(blocked([name.to_owned()])),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'links,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if fs::read_dir(path)?.next().is_some() {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Move the existing submodule checkout aside before replacing it",
+                )
+                .with_details(name.to_owned()));
+            }
+        }
+        Ok(self.files)
+    }
+}
+
 /// Git protects ordinary untracked files at the initial checkout. Once
 /// rebase starts, the new base or any replayed commit can change the
 /// ignore rules before a subsequent commit writes the same path.

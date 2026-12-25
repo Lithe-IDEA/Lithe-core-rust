@@ -34,9 +34,89 @@ fn switching_upstream_source_without_changing_the_tracking_ref_stops_the_write()
             ErrorCode::GitCheckoutChanged
         ));
         assert_eq!(after["upstreamRemote"], remote);
-        assert_eq!(after["upstreamBranch"], source);
+        assert_eq!(after["upstreamSourceRef"], source_ref);
         assert!(!repo.0.join("incoming").exists());
     }
+}
+
+#[test]
+fn reviewed_source_distinguishes_a_branch_named_after_a_tag() {
+    let repo = Repo::new();
+    repo.advance();
+    let select = |source: &str| {
+        repo.git(&[
+            "config",
+            "remote.origin.fetch",
+            &format!("+{source}:refs/remotes/origin/main"),
+        ]);
+        repo.git(&["config", "branch.main.merge", source]);
+        let branches = crate::tracking::command(json!({"root":repo.0})).unwrap();
+        let branch = branches["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["current"] == true)
+            .unwrap();
+        assert_eq!(branch["upstreamBranch"], "refs/tags/release");
+        (repo.target(), branch["upstreamSourceRef"].clone())
+    };
+    let (target, source) = select("refs/heads/refs/tags/release");
+    let (after, next) = select("refs/tags/release");
+    for key in [
+        "branch",
+        "head",
+        "upstream",
+        "upstreamHead",
+        "upstreamRemote",
+    ] {
+        assert_eq!(target[key], after[key], "{key}");
+    }
+    let result = repo.apply(&target, "ffOnly");
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        target["head"],
+        "{result:?}"
+    );
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::GitCheckoutChanged
+    ));
+    assert_eq!(source, "refs/heads/refs/tags/release");
+    assert_eq!(next, "refs/tags/release");
+    assert_eq!(target["upstreamSourceRef"], source);
+    assert_eq!(after["upstreamSourceRef"], next);
+}
+
+#[test]
+fn source_identity_never_uses_a_lossy_conversion() {
+    let repo = Repo::new();
+    repo.advance();
+    let source = "refs/heads/r\u{fffd}";
+    repo.raw_git(&[
+        "config",
+        "remote.origin.fetch",
+        &format!("+{source}:refs/remotes/origin/main"),
+    ]);
+    repo.raw_git(&["config", "branch.main.merge", source]);
+    let target = repo.target();
+    assert_eq!(target["upstreamSourceRef"], source);
+    // A different source can have identical lossy display text.
+    let file = repo.0.join(".git/config");
+    let mut bytes = fs::read(&file).unwrap();
+    while let Some(at) = bytes
+        .windows(3)
+        .position(|part| part == "\u{fffd}".as_bytes())
+    {
+        bytes.splice(at..at + 3, [0xff]);
+    }
+    fs::write(&file, bytes).unwrap();
+    let result = repo.apply(&target, "ffOnly");
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        target["head"],
+        "{result:?}"
+    );
+    assert!(result.is_err(), "{result:?}");
 }
 
 #[test]
@@ -46,7 +126,7 @@ fn a_legacy_target_is_readable_but_does_not_authorize_integration() {
     repo.commit("local");
     let pre = pull_preflight(test_request(json!({"root":repo.0})).unwrap()).unwrap();
     let mut legacy = json!(pre);
-    for field in ["upstreamRemote", "upstreamBranch"] {
+    for field in ["upstreamRemote", "upstreamSourceRef"] {
         legacy["updateTarget"]
             .as_object_mut()
             .unwrap()
@@ -122,6 +202,262 @@ fn replay_cannot_move_an_upstream_addition_over_local_files() {
             );
         }
     }
+}
+
+enum Skipped {
+    Equivalent,
+    IdenticalTips,
+    DroppedMerge,
+}
+
+fn skipped_patch_destination(duplicate_move: bool, cause: Skipped) {
+    let round_trip = matches!(cause, Skipped::IdenticalTips);
+    let repo = Repo::new();
+    fs::create_dir(repo.0.join("src")).unwrap();
+    repo.commit("src/original");
+    if !duplicate_move {
+        repo.commit("src/secret.txt");
+    }
+    let shared_change = |description: &str| {
+        if duplicate_move {
+            repo.git(&["mv", "src", "dest"]);
+        } else {
+            repo.git(&["rm", "src/secret.txt"]);
+        }
+        repo.git(&["commit", "-qm", description]);
+    };
+    if matches!(cause, Skipped::DroppedMerge) {
+        repo.advance();
+        repo.git(&["switch", "-qc", "side"]);
+        repo.commit("side");
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("first");
+        repo.git(&["merge", "--no-ff", "--no-commit", "side"]);
+        repo.git(&["config", "rebase.rebaseMerges", "false"]);
+    } else {
+        repo.git(&["switch", "-qc", "new-tip"]);
+        shared_change("upstream patch");
+        if duplicate_move {
+            repo.git(&["mv", "dest", "src"]);
+            repo.git(&["commit", "-qm", "restore directory"]);
+        } else if round_trip {
+            repo.commit("src/secret.txt");
+        } else {
+            repo.commit_text("src/secret.txt", "incoming");
+        }
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["switch", "-q", "main"]);
+    }
+    shared_change("local patch");
+    let path = if duplicate_move {
+        repo.commit_text("dest/secret.txt", "local patch");
+        if round_trip {
+            repo.git(&["rm", "dest/secret.txt"]);
+            repo.git(&["commit", "-qm", "remove temporary patch"]);
+            repo.git(&["mv", "dest", "src"]);
+            repo.git(&["commit", "-qm", "local restore"]);
+        }
+        fs::create_dir_all(repo.0.join("src")).unwrap();
+        "src/secret.txt"
+    } else {
+        repo.git(&["mv", "src", "dest"]);
+        repo.git(&["commit", "-qm", "move remaining files"]);
+        if round_trip {
+            repo.git(&["mv", "dest", "src"]);
+            repo.git(&["commit", "-qm", "local restore"]);
+            repo.commit("src/secret.txt");
+            fs::create_dir(repo.0.join("dest")).unwrap();
+        }
+        "dest/secret.txt"
+    };
+    if round_trip {
+        assert_eq!(
+            repo.git(&["rev-parse", "HEAD^{tree}"]),
+            repo.git(&["rev-parse", "new-tip^{tree}"])
+        );
+    }
+    assert_protected_relocation(&repo, path);
+}
+
+fn assert_protected_relocation(repo: &Repo, path: &str) -> (PathBuf, Value) {
+    repo.git(&["config", "merge.directoryRenames", "true"]);
+    fs::create_dir_all(repo.0.join(".git/info")).unwrap();
+    fs::write(repo.0.join(".git/info/exclude"), path).unwrap();
+    let secret = repo.0.join(path);
+    fs::write(&secret, "precious").unwrap();
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase");
+    assert_eq!(
+        fs::read_to_string(&secret).ok().as_deref(),
+        Some("precious"),
+        "{result:?}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    ));
+    (secret, target)
+}
+
+#[test]
+fn skipped_deletion_can_relocate_a_restored_upstream_file() {
+    skipped_patch_destination(false, Skipped::IdenticalTips);
+    skipped_patch_destination(false, Skipped::Equivalent);
+}
+
+#[test]
+fn skipped_rename_can_relocate_a_local_addition() {
+    skipped_patch_destination(true, Skipped::IdenticalTips);
+    skipped_patch_destination(true, Skipped::Equivalent);
+}
+
+#[test]
+fn dropped_merge_deletion_can_relocate_a_restored_upstream_file() {
+    skipped_patch_destination(false, Skipped::DroppedMerge);
+}
+
+#[test]
+fn dropped_merge_rename_can_relocate_a_local_addition() {
+    skipped_patch_destination(true, Skipped::DroppedMerge);
+}
+
+fn parallel_patch_destination(side_moves: bool, upstream_includes_main: bool) {
+    let repo = Repo::new();
+    fs::create_dir(repo.0.join("src")).unwrap();
+    repo.commit("src/original");
+    if !upstream_includes_main {
+        repo.advance();
+    }
+    let change = |moves: bool| {
+        if moves {
+            repo.git(&["mv", "src", "dest"]);
+            repo.git(&["commit", "-qm", "move directory"]);
+        } else {
+            repo.commit("src/secret.txt");
+        }
+    };
+    repo.git(&["switch", "-qc", "side"]);
+    change(side_moves);
+    repo.git(&["switch", "-q", "main"]);
+    change(!side_moves);
+    if upstream_includes_main {
+        repo.advance();
+    }
+    repo.git(&[
+        "-c",
+        "merge.directoryRenames=false",
+        "merge",
+        "--no-ff",
+        "-m",
+        "merge",
+        "side",
+    ]);
+    repo.git(&["config", "rebase.rebaseMerges", "false"]);
+    assert_protected_relocation(&repo, "dest/secret.txt");
+}
+
+#[test]
+fn dropped_merge_can_replay_independent_changes_on_top_of_each_other() {
+    parallel_patch_destination(false, false);
+}
+
+#[test]
+fn parallel_move_may_fork_before_the_common_addition() {
+    parallel_patch_destination(true, true);
+}
+
+#[test]
+fn parallel_addition_may_fork_before_the_common_move() {
+    parallel_patch_destination(false, true);
+}
+
+#[test]
+fn directory_move_checks_files_inside_a_collapsed_untracked_repository() {
+    for destination in ["dest", "dest/sub"] {
+        let repo = moved_directory("src", destination);
+        repo.commit("src/secret.txt");
+        repo.git(&["init", "-q", "--template=", "dest"]);
+        fs::create_dir_all(repo.0.join(destination)).unwrap();
+        let (secret, target) =
+            assert_protected_relocation(&repo, &format!("{destination}/secret.txt"));
+        let unrelated = repo.0.join("dest/other.txt");
+        fs::rename(&secret, &unrelated).unwrap();
+        let result = repo.apply(&target, "rebase").unwrap();
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "precious");
+    }
+}
+
+fn gitlink_replacement(mode: &str, directory: bool, link: &str) {
+    let repo = Repo::new();
+    let sub = Repo::new();
+    repo.add_module_at(&sub, "dep", link);
+    let dep = repo.0.join("dep");
+    if directory {
+        fs::create_dir(repo.0.join("src")).unwrap();
+        repo.commit("src/original");
+        repo.git(&["rm", ".gitmodules"]);
+        repo.git(&["commit", "-qm", "keep only gitlink"]);
+    }
+    repo.git(&["switch", "-qc", "new-tip"]);
+    repo.git(&["rm", "-q", "--cached", link]);
+    let saved = repo.0.join("saved-dep");
+    fs::rename(&dep, &saved).unwrap();
+    if directory {
+        repo.git(&["mv", "src", "dep"]);
+        repo.git(&["commit", "-qm", "move over gitlink"]);
+    } else {
+        repo.commit_text("dep", "ordinary file");
+    }
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    if repo.0.join(link).exists() {
+        fs::remove_dir(repo.0.join(link)).unwrap();
+    }
+    if dep.exists() {
+        fs::remove_dir(&dep).unwrap();
+    }
+    fs::rename(&saved, &dep).unwrap();
+    if directory {
+        repo.git(&["config", "merge.directoryRenames", "true"]);
+        repo.commit("src/secret.txt");
+    }
+    let path = repo.ignore_secret(link);
+    let target = repo.target();
+    let result = repo.apply(&target, mode);
+    assert_eq!(
+        fs::read_to_string(&path).ok().as_deref(),
+        Some("local"),
+        "{result:?}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    ));
+    // Empty checkout directories need no protection.
+    fs::rename(&dep, &saved).unwrap();
+    fs::create_dir_all(repo.0.join(link)).unwrap();
+    let result = repo.apply(&target, mode).unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+}
+
+#[test]
+fn replacing_a_gitlink_with_a_file_protects_the_checkout() {
+    for mode in ["ffOnly", "merge", "rebase"] {
+        gitlink_replacement(mode, false, "dep");
+    }
+}
+
+#[test]
+fn replacing_a_gitlink_with_a_moved_directory_protects_the_checkout() {
+    gitlink_replacement("rebase", true, "dep");
+}
+
+#[test]
+fn replacing_a_parent_of_a_gitlink_protects_the_checkout() {
+    gitlink_replacement("ffOnly", false, "dep/checkout");
 }
 
 #[test]
@@ -688,7 +1024,8 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
         assert_eq!((preflight.ahead, preflight.behind), (0, 1));
         let target = json!(preflight)["updateTarget"].clone();
         assert_eq!(target["upstreamRemote"], branch["upstreamRemote"]);
-        assert_eq!(target["upstreamBranch"], branch["upstreamBranch"]);
+        assert_eq!(target["upstreamSourceRef"], "refs/heads/upstream");
+        assert_eq!(target["upstreamSourceRef"], branch["upstreamSourceRef"]);
         let plan = crate::update_plan::command(json!({
             "stage":"inspect", "interactive":true, "preflight":preflight
         }))

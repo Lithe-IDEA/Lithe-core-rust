@@ -333,7 +333,7 @@
             "upstream": "refs/remotes/origin/main",
             "upstreamHead": "3333333333333333333333333333333333333333",
             "upstreamRemote": "origin",
-            "upstreamBranch": "main"
+            "upstreamSourceRef": "refs/heads/main"
           }
         },
         "interactive": true,
@@ -351,7 +351,7 @@
               "upstream": "refs/remotes/origin/main",
               "upstreamHead": "2222222222222222222222222222222222222222",
               "upstreamRemote": "origin",
-              "upstreamBranch": "main"
+              "upstreamSourceRef": "refs/heads/main"
             }
           }
         }
@@ -377,7 +377,7 @@
             "upstream": "refs/remotes/origin/main",
             "upstreamHead": "2222222222222222222222222222222222222222",
             "upstreamRemote": "mirror",
-            "upstreamBranch": "main"
+            "upstreamSourceRef": "refs/heads/main"
           }
         },
         "interactive": true,
@@ -395,7 +395,7 @@
               "upstream": "refs/remotes/origin/main",
               "upstreamHead": "2222222222222222222222222222222222222222",
               "upstreamRemote": "origin",
-              "upstreamBranch": "main"
+              "upstreamSourceRef": "refs/heads/main"
             }
           }
         }

@@ -337,8 +337,7 @@ pub(super) fn preserve_metadata_spelling(arguments: &mut Vec<String>) {
 
 /// GIT_CONFIG selects a file for git config only. It conflicts with
 /// --blob and can mask the settings used by git submodule update. Keep
-/// ordinary queries unchanged. Remote hosts refuse a conflicting login
-/// setting because their process API cannot remove a variable.
+/// ordinary queries unchanged on both local and remote hosts.
 pub(super) fn capture_explicit_config(
     root: &str,
     arguments: &[String],

@@ -59,6 +59,9 @@ pub(crate) struct TrackedBranch {
     /// Configured `branch.<name>.merge` without `refs/heads/`.
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream_branch: Option<String>,
+    /// Exact source reported by Git, preserving its namespace for Update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_source_ref: Option<String>,
     /// Display name such as `origin/main`.
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream: Option<String>,
@@ -104,8 +107,9 @@ pub fn command(payload: serde_json::Value) -> Result<serde_json::Value, CoreErro
     Ok(serde_json::to_value(overview).expect("tracking overview should encode"))
 }
 
-/// Both tracking and preflight expose Git's source ref in the same form.
-pub(super) fn upstream_branch_name(source: &str) -> String {
+/// A display abbreviation cannot distinguish a tag from a branch
+/// whose short name is the full tag ref.
+fn upstream_branch_name(source: &str) -> String {
     source
         .strip_prefix("refs/heads/")
         .unwrap_or(source)
@@ -165,7 +169,9 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         // Fetch follows Git's actual upstream, even when GIT_CONFIG selects
         // a different file for config queries. Keep the raw fallback for a
         // missing remote or an unresolved fetch refspec.
-        let (upstream_remote, merge) = if !remote.is_empty() && !merge.is_empty() {
+        let upstream_source_ref =
+            (!remote.is_empty() && !merge.is_empty()).then(|| merge.to_owned());
+        let (upstream_remote, merge) = if upstream_source_ref.is_some() {
             (Some(remote.to_owned()), Some(merge))
         } else {
             (
@@ -242,6 +248,7 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
             state,
             upstream_remote,
             upstream_branch,
+            upstream_source_ref,
             upstream,
             ahead,
             behind,

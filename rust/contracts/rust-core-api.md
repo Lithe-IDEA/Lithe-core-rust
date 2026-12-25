@@ -2085,7 +2085,7 @@ the unmodified `updateTarget` from that preflight. An explicit source,
 `expectedUpdate`. Older kernels reject this new operation. A host with
 no target must stop instead of falling back to an unguarded pull.
 Before planning, the host compares the preflight's `upstreamRemote`
-and `upstreamBranch` with the source selected from `git.trackingOverview`
+and `upstreamSourceRef` with the source selected from `git.trackingOverview`
 for this Fetch. A local upstream needs no Fetch. A changed source
 requires a fresh Update, even when both sources share the same
 remote-tracking ref.
@@ -2105,12 +2105,17 @@ including additions removed later. Git can relocate local additions
 after an upstream directory move or upstream additions during a local
 directory move, even if a later patch restores the original name.
 Both directions share one bounded search for possible destinations.
-Unrelated untracked files remain allowed. Core checks existing entries against the index and verifies the
-identity of a tracked alias before permitting a case-only rename.
+It includes files inside untracked nested repositories, which Git can
+report as a single directory. Unrelated untracked files remain allowed.
+Core checks existing entries against the index and verifies the identity
+of a tracked alias before permitting a case-only rename.
 The replay scan covers the entire repository, including root commits
 and requests from a subdirectory, regardless of Git log preferences.
-It includes separate merge-parent differences only if
-`rebase.rebaseMerges` asks Git to recreate merges. These checks also
+Git can skip a duplicate patch or replay parallel histories in sequence.
+Core checks possible directory moves against the inverse changes of
+earlier patches and the differences along each merge parent, even if
+the final trees agree. The merge itself counts as a write only when
+`rebase.rebaseMerges` asks Git to recreate it. These checks also
 apply to `pushUpdate`. An ambiguous collision or incomplete scan stops
 the operation.
 The scan respects the Git output budget, 100,000 commit records and
@@ -2125,8 +2130,11 @@ commits dropped upstream, and fast-forwards a linear history. Rebase
 temporarily overrides `rebase.updateRefs` to keep all other local
 branches at their existing commits. With `submodule.recurse` enabled,
 a successful integration updates populated submodules recursively with
-checkout or rebase. Before moving the parent, Core rejects changed
-submodule checkouts. Each selected checkout is checked independently
+checkout or rebase. Even without recursion, a file, symlink or tree
+that would replace a gitlink or one of its parent directories requires
+an empty or absent checkout. Other gitlink updates and plain removals
+do not trigger this restriction.
+Before moving the parent, Core rejects changed submodule checkouts. Each selected checkout is checked independently
 for staged and unstaged edits, including changes hidden by
 `submodule.*.ignore`. The same initial checkout and replay checks
 protect files in active, registered submodules and their nested checkouts. The checks use the merge result tree when Git
@@ -2143,13 +2151,13 @@ these queries, even on macOS. Worktree checks and writes keep Git's
 normal filesystem behavior. A first gitlink or a rule that depends on
 changing attributes can require a conservative check.
 Safety checks read settings in the same scope as the Git command they
-guard. Locally this leaves `GIT_CONFIG` in effect for ordinary queries
-but excludes it for explicit `--local` and `--global` configuration
+guard. On both local and SSH hosts, `GIT_CONFIG` remains in effect for
+ordinary queries. Only the relevant child process drops it for explicit
+`--local` and `--global` configuration
 reads (including repository Fetch preferences), configuration blobs,
 named Fetch validation, and the settings Git uses during integration,
-including `pull.ff` and `submodule.recurse`. A remote login environment
-with a conflicting
-`GIT_CONFIG` blocks the operation before writing.
+including `pull.ff` and `submodule.recurse`. The SSH login environment is
+unchanged. A named Fetch still requires a configured, nonempty URL.
 If a needed submodule commit is unavailable locally, its destinations
 and registrations are unknown. Core checks every populated index gitlink
 below it even when its current registration is missing or inactive.
@@ -2608,12 +2616,11 @@ string or `null`, numeric `ahead` and `behind` counts, `diverged`, and
 `hasLocalChanges`. When the current branch has a fetched upstream, it
 also returns `updateTarget` with the full local `branch` and `upstream`
 reference names and their respective full `head` and `upstreamHead`
-commit IDs. The target's `upstreamRemote` and `upstreamBranch` identify
+commit IDs. The target's `upstreamRemote` and `upstreamSourceRef` identify
 the source Git resolves for that upstream in the same form as
-`git.trackingOverview` (remote `.` for a local upstream, branch name
-without `refs/heads/`). Git reports these fields together with the
-current branch and tracking ref. The counts compare those exact
-commits without fetching.
+`git.trackingOverview`. Git reports these fields together with the
+current branch and tracking ref. Core refuses undecodable identities.
+The counts compare those exact commits without fetching.
 `diverged` is true only when both counts are non-zero. `hasLocalChanges` checks
 tracked changes and excludes untracked files. A branch with no configured
 upstream returns `null`, zero counts, and `diverged: false`, and still reports
@@ -2870,13 +2877,17 @@ commands own Git output parsing and return errors for malformed output.
 `git.trackingOverview` accepts `{root}` and returns `{remotes, pushDefault?,
 branches}`. `remotes` lists configured remote names and `pushDefault` is
 `remote.pushDefault`. Each branch is `{name, current, state, upstreamRemote?,
-upstreamBranch?, upstream?, ahead, behind, pushRemote?, effectivePushRemote?,
-pushSource?, candidates}`. `upstreamRemote` and `upstreamBranch` identify
-the remote and source ref Git resolves for the upstream (without
-`refs/heads/`). This keeps the Fetch target aligned with Git even when
-`GIT_CONFIG` selects another file for ordinary configuration reads.
-When Git cannot resolve the upstream, the raw `branch.<name>.remote`
-and `branch.<name>.merge` values remain the fallback.
+upstreamBranch?, upstreamSourceRef?, upstream?, ahead, behind, pushRemote?,
+effectivePushRemote?, pushSource?, candidates}`. `upstreamRemote` and
+`upstreamSourceRef` preserve Git's `%(upstream:remotename)` and
+`%(upstream:remoteref)` exactly, including remote `.` for a local
+upstream. `upstreamBranch` omits `refs/heads/` for display. A branch
+named `refs/tags/release` and the tag `release` can have the same
+display value, so Update compares the exact source. This remains
+aligned with Git even when `GIT_CONFIG` selects another file for
+ordinary configuration reads. When Git cannot resolve the source,
+`upstreamSourceRef` is absent and the raw `branch.<name>.remote`
+and `branch.<name>.merge` remain the fallback for display.
 `upstream` is the display name such as `origin/main`. `state` is `tracking`,
 `gone` (the remote exists but its tracking branch does not), `remoteMissing`
 (the configured remote is not defined), `local` (the branch tracks a local
