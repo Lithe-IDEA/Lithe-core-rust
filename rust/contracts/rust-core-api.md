@@ -2101,9 +2101,11 @@ block it, including file-to-directory and directory-to-file replacements.
 At initial checkout Git retains its own refusal for visible untracked
 files. A new base or an intermediate commit can change `.gitignore`.
 Rebase therefore protects **all untracked files** at replay destinations,
-including additions removed later and additions Git can relocate after
-one or more upstream directory moves. Unrelated untracked files remain
-allowed. Core checks existing entries against the index and verifies the
+including additions removed later. Git can relocate local additions
+after an upstream directory move or upstream additions during a local
+directory move, even if a later patch restores the original name.
+Both directions share one bounded search for possible destinations.
+Unrelated untracked files remain allowed. Core checks existing entries against the index and verifies the
 identity of a tracked alias before permitting a case-only rename.
 The replay scan covers the entire repository, including root commits
 and requests from a subdirectory, regardless of Git log preferences.

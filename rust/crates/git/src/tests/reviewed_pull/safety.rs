@@ -74,6 +74,57 @@ fn a_legacy_target_is_readable_but_does_not_authorize_integration() {
 }
 
 #[test]
+fn replay_cannot_move_an_upstream_addition_over_local_files() {
+    for round_trip in [false, true] {
+        let repo = Repo::new();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        repo.commit("src/tracked");
+        repo.git(&["switch", "-qc", "new-tip"]);
+        repo.commit_text("src/secret.txt", "remote");
+        if round_trip {
+            repo.commit_text(".gitignore", "*.txt\n");
+        }
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["mv", "src", "dest"]);
+        repo.git(&["commit", "-qm", "move source"]);
+        if round_trip {
+            repo.git(&["mv", "dest", "src"]);
+            repo.git(&["commit", "-qm", "restore source"]);
+            repo.git(&["config", "merge.directoryRenames", "true"]);
+            fs::create_dir(repo.0.join("dest")).unwrap();
+        } else {
+            repo.git(&["config", "merge.directoryRenames", "conflict"]);
+            fs::create_dir_all(repo.0.join(".git/info")).unwrap();
+            fs::write(repo.0.join(".git/info/exclude"), "*.txt\n").unwrap();
+        }
+        let secret = repo.0.join("dest/secret.txt");
+        fs::write(&secret, "precious").unwrap();
+        let target = repo.target();
+        let result = repo.apply(&target, "rebase");
+        assert_eq!(
+            fs::read_to_string(&secret).ok().as_deref(),
+            Some("precious"),
+            "{result:?}"
+        );
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::InvalidRequest
+        ));
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+        if round_trip {
+            fs::rename(&secret, repo.0.join("dest/unrelated.txt")).unwrap();
+            let result = repo.apply(&target, "rebase").unwrap();
+            assert_eq!(result.exit_code, 0, "{result:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("dest/unrelated.txt")).unwrap(),
+                "precious"
+            );
+        }
+    }
+}
+
+#[test]
 fn missing_upstream_cannot_resolve_to_a_tag_with_its_full_name() {
     let repo = Repo::new();
     let remote = Repo::new();

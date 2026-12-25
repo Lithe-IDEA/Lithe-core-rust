@@ -1,5 +1,5 @@
-//! Merge-ort can move a replayed addition to a directory that changed
-//! upstream. Its final name need not occur in either tip or in the patch.
+//! Merge-ort can move an addition on either side into a directory
+//! renamed on the other. The new name can be absent from both trees.
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,18 +34,36 @@ fn starts(path: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(path.match_indices('/').map(|(at, _)| at + 1))
 }
 
+/// With rename detection disabled, a possible directory move has a
+/// deleted tree and an added file. A lone file leaving a directory
+/// that still exists cannot move its siblings.
+#[derive(Default)]
+pub(super) struct Changes<'a> {
+    removed: BTreeSet<String>,
+    added: BTreeSet<&'a str>,
+}
+
+impl<'a> Changes<'a> {
+    pub(super) fn record(&mut self, header: &str, path: &'a str) {
+        if header.starts_with(":040000 000000 ") {
+            self.removed.insert(key(path));
+        } else if header.starts_with(":000000 ") && !header.starts_with(":000000 040000 ") {
+            self.added.insert(path);
+        }
+    }
+}
+
 /// Compare the original replay base directly with the actual destination,
-/// including histories with several renames or a rewritten upstream. Avoid
-/// relying on similarity thresholds or pairing every old and new pathname:
-/// a moved directory has a deleted descendant and an added descendant.
-/// Only suffixes of replayed writes can collide with local untracked paths.
+/// including histories with several renames or a rewritten upstream.
+/// The replay side includes additions and tree removals from every patch.
 pub(super) fn check(
     root: &str,
     replay: Replay<'_>,
     onto: &str,
-    paths: &BTreeSet<String>,
+    patches: Changes<'_>,
 ) -> Result<(), CoreError> {
-    if !paths.iter().any(|path| path.contains('/'))
+    if patches.added.is_empty()
+        || (patches.removed.is_empty() && !patches.added.iter().any(|path| path.contains('/')))
         || command_config_value(
             root,
             &["--type=bool-or-str", "--get", "merge.directoryRenames"],
@@ -85,21 +103,15 @@ pub(super) fn check(
         ],
     )?;
     let mut entries = raw.split_terminator('\0');
-    let mut removed = BTreeSet::new();
-    let mut added = Vec::new();
+    let mut upstream = Changes::default();
     while let Some(status) = entries.next() {
         let path = entries.next().ok_or_else(failed)?;
-        // -t reports the tree itself. A single file moving out of
-        // a directory that still exists cannot relocate its siblings.
-        if status.starts_with(":040000 000000 ") {
-            removed.insert(key(path));
-        } else if status.starts_with(":000000 ") {
-            added.push(path);
-        } else if !status.ends_with(" D") {
+        if !status.ends_with(" D") && !status.ends_with(" A") {
             return Err(failed());
         }
+        upstream.record(status, path);
     }
-    if removed.is_empty() || added.is_empty() {
+    if upstream.added.is_empty() {
         return Ok(());
     }
     let mut budget = MAX_PATH_WORK;
@@ -107,62 +119,73 @@ pub(super) fn check(
         budget = budget.checked_sub(amount).ok_or_else(failed)?;
         Ok::<_, CoreError>(())
     };
-    let mut suffixes = BTreeMap::<String, BTreeSet<&str>>::new();
-    for path in paths {
-        for (at, _) in path.match_indices('/') {
-            spend(path.len())?;
-            if removed.contains(&key(&path[..at])) {
-                let rest = &path[at + 1..];
-                suffixes.entry(key(rest)).or_default().insert(rest);
+    let mut checks = Vec::new();
+    for (moved, other) in [(&upstream, &patches), (&patches, &upstream)] {
+        if moved.removed.is_empty() {
+            continue;
+        }
+        let mut suffixes = BTreeMap::<String, BTreeSet<&str>>::new();
+        for path in &other.added {
+            for (at, _) in path.match_indices('/') {
+                spend(path.len())?;
+                if moved.removed.contains(&key(&path[..at])) {
+                    let rest = &path[at + 1..];
+                    suffixes.entry(key(rest)).or_default().insert(rest);
+                }
             }
         }
-    }
-    if suffixes.is_empty() {
-        return Ok(());
-    }
-
-    let mut destinations = BTreeMap::<String, BTreeSet<&str>>::new();
-    for path in added {
-        for start in starts(path) {
-            spend(path.len())?;
-            let prefix = &path[..start];
-            destinations.entry(key(prefix)).or_default().insert(prefix);
+        if suffixes.is_empty() {
+            continue;
         }
+        let mut destinations = BTreeMap::<String, BTreeSet<&str>>::new();
+        for path in &moved.added {
+            for start in starts(path) {
+                spend(path.len())?;
+                let prefix = &path[..start];
+                destinations.entry(key(prefix)).or_default().insert(prefix);
+            }
+        }
+        checks.push((suffixes, destinations));
+    }
+    if checks.is_empty() {
+        return Ok(());
     }
 
     let top = repository_root(root)?;
     // --directory can collapse a local child to its parent, losing
-    // precisely the suffix needed here. Expand only when a replayed
-    // write intersects a potentially moved source directory.
+    // precisely the suffix needed here. Expand once for both directions
+    // and only when a write intersects a potentially moved directory.
     let local = capture(
         top.to_str().ok_or_else(failed)?,
         &LocalFiles::Untracked.query(&[], false),
     )?;
     let mut candidates = BTreeSet::new();
-    for path in local.split_terminator('\0') {
-        let path = path.trim_end_matches('/');
-        for start in starts(path) {
-            spend(path.len())?;
-            let Some(prefixes) = destinations.get(&key(&path[..start])) else {
-                continue;
-            };
-            // A file can block a directory, and a directory can contain
-            // a local file. Look up only the overlapping suffixes.
-            let rest = key(&path[start..]);
-            let ancestors = rest
-                .match_indices('/')
-                .map(|(at, _)| at)
-                .chain([rest.len()])
-                .filter_map(|at| suffixes.get(&rest[..at]));
-            let prefix = format!("{rest}/");
-            let children = suffixes
-                .range(prefix.clone()..)
-                .take_while(|(name, _)| name.starts_with(&prefix))
-                .map(|(_, paths)| paths);
-            for suffix in ancestors.chain(children).flatten() {
-                for destination in prefixes {
-                    spend(destination.len() + suffix.len())?;
-                    candidates.insert(format!("{destination}{suffix}"));
+    for (suffixes, destinations) in checks {
+        for path in local.split_terminator('\0') {
+            let path = path.trim_end_matches('/');
+            for start in starts(path) {
+                spend(path.len())?;
+                let Some(prefixes) = destinations.get(&key(&path[..start])) else {
+                    continue;
+                };
+                // A file can block a directory, and a directory can contain
+                // a local file. Look up only the overlapping suffixes.
+                let rest = key(&path[start..]);
+                let ancestors = rest
+                    .match_indices('/')
+                    .map(|(at, _)| at)
+                    .chain([rest.len()])
+                    .filter_map(|at| suffixes.get(&rest[..at]));
+                let prefix = format!("{rest}/");
+                let children = suffixes
+                    .range(prefix.clone()..)
+                    .take_while(|(name, _)| name.starts_with(&prefix))
+                    .map(|(_, paths)| paths);
+                for suffix in ancestors.chain(children).flatten() {
+                    for destination in prefixes {
+                        spend(destination.len() + suffix.len())?;
+                        candidates.insert(format!("{destination}{suffix}"));
+                    }
                 }
             }
         }

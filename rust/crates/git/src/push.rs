@@ -533,6 +533,8 @@ pub(super) fn check_replay_paths(
             "--no-relative".into(),
             "--no-notes".into(),
             "--raw".into(),
+            "-r".into(),
+            "-t".into(),
             "-z".into(),
             "--no-renames".into(),
             "--no-color".into(),
@@ -551,6 +553,7 @@ pub(super) fn check_replay_paths(
     }
     let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
     let mut entries = raw.split_terminator('\0');
+    let mut changes = directory_moves::Changes::default();
     let mut count = 0;
     while let Some(header) = entries.next() {
         let header = header.trim_start_matches(['\r', '\n']);
@@ -583,11 +586,14 @@ pub(super) fn check_replay_paths(
                 "Cannot rebase with locally recorded submodule modifications",
             ));
         }
-        if mode != "000000" {
+        // Keep per-commit tree deletions even when a later patch restores
+        // the old directory. Tree records are not file writes themselves.
+        changes.record(header, path);
+        if !matches!(mode, "000000" | "040000") {
             paths.insert(path.to_owned());
         }
     }
-    directory_moves::check(root, replay, onto, &paths)?;
+    directory_moves::check(root, replay, onto, changes)?;
     let registrations = paths.contains(".gitmodules");
     LocalFiles::Untracked.check(root, paths)?;
     Ok(registrations)
