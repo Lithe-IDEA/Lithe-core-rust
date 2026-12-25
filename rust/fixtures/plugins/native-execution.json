@@ -186,6 +186,90 @@
         "isolable": ["settingRegion"]
       },
       "rejected": { "code": "plugin.host.permissionDenied", "field": "surface" }
+    },
+    {
+      "name": "one crash changes nothing",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "a version that crashed twice within a week is isolated",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1767225600000 }, { "version": "1.0.0", "atMs": 1766620800000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "repeatedCrashes" } }
+    },
+    {
+      "name": "two crashes more than a week apart are not repeated",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1767268800000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "two crashes close together count, whatever else is recorded",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1770076800000 }, { "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1768348800000 }, { "version": "1.0.0", "atMs": 1768435200000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "repeatedCrashes" } }
+    },
+    {
+      "name": "crashes of another version do not count",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "0.9.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "repeated crashes win over a choice of the host's process",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "preferences": { "plugin": "inProcess", "default": "inProcess" },
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "repeatedCrashes" } }
+    },
+    {
+      "name": "a surface that cannot be isolated is paused after repeated crashes",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "paused", "reason": "repeatedCrashes" } }
+    },
+    {
+      "name": "a wish to isolate stays the reason after repeated crashes",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": ["terminalProvider"],
+        "preferences": { "plugin": "isolated" },
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "pluginPreference" } }
+    },
+    {
+      "name": "a wish to isolate that cannot be honoured is refused after repeated crashes too",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
+        "isolable": ["terminalProvider"],
+        "preferences": { "plugin": "isolated" },
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
     }
   ],
   "options": [
@@ -224,6 +308,42 @@
       "manifest": "plainManifest",
       "request": { "isolable": ["terminalProvider"] },
       "response": { "status": "ok", "options": { "modes": [] } }
+    },
+    {
+      "name": "after repeated crashes auto isolates and both modes stay",
+      "manifest": "terminalManifest",
+      "request": {
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated", "crashesRepeatedly": true } }
+    },
+    {
+      "name": "after repeated crashes a plugin that cannot be isolated is paused",
+      "manifest": "terminalManifest",
+      "request": {
+        "isolable": [],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "options": { "modes": ["inProcess"], "automatic": "paused", "crashesRepeatedly": true } }
+    },
+    {
+      "name": "after repeated crashes only what can be isolated still runs",
+      "manifest": "manifest",
+      "request": {
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "options": { "modes": ["inProcess"], "crashesRepeatedly": true } }
+    },
+    {
+      "name": "one crash is not reported",
+      "manifest": "terminalManifest",
+      "request": {
+        "isolable": ["terminalProvider"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }]
+      },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }
     }
   ],
   "invalid": [
@@ -234,6 +354,14 @@
       "name": "an unknown mode",
       "request": { "surface": { "kind": "toolWindow", "id": "x" }, "isolable": [], "preferences": { "plugin": "sandboxed" } }
     },
-    { "name": "an unknown field", "request": { "surface": { "kind": "toolWindow", "id": "x" }, "isolable": [], "force": true } }
+    { "name": "an unknown field", "request": { "surface": { "kind": "toolWindow", "id": "x" }, "isolable": [], "force": true } },
+    {
+      "name": "a crash without a time",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "x" },
+        "isolable": [],
+        "crashes": [{ "version": "1.0.0" }]
+      }
+    }
   ]
 }
