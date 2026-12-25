@@ -285,7 +285,7 @@ pub fn commit_message_context_command(value: Value) -> Result<Value, CoreError> 
         .iter()
         .map(|file| file.diff.chars().count())
         .collect::<Vec<_>>();
-    let budgets = lithe_ai::commit_input_budget(
+    let budgets = lithe_core_rules::diff_budget::commit_input_budget(
         request
             .maximum_diff_characters
             .ok_or_else(|| invalid("AI_COMMIT_INVALID_OPTIONS"))?,
