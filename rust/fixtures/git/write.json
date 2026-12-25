@@ -2,6 +2,18 @@
   "protocolVersion": 1,
   "operations": [
     {
+      "operation": "pullReviewed",
+      "payload": {
+        "mode": "merge",
+        "expectedUpdate": {
+          "branch": "refs/heads/main",
+          "head": "1111111111111111111111111111111111111111",
+          "upstream": "refs/remotes/origin/main",
+          "upstreamHead": "2222222222222222222222222222222222222222"
+        }
+      }
+    },
+    {
       "operation": "pull",
       "payload": {
         "mode": "ffOnly",

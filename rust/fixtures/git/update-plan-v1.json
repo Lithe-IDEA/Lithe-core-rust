@@ -318,6 +318,46 @@
       }
     },
     {
+      "name": "confirmed strategy stops when a force-push preserves both counts",
+      "request": {
+        "stage": "inspect",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 2,
+          "diverged": true,
+          "hasLocalChanges": false,
+          "updateTarget": {
+            "branch": "refs/heads/main",
+            "head": "1111111111111111111111111111111111111111",
+            "upstream": "refs/remotes/origin/main",
+            "upstreamHead": "3333333333333333333333333333333333333333"
+          }
+        },
+        "interactive": true,
+        "confirmation": {
+          "strategy": "merge",
+          "preflight": {
+            "upstream": "origin/main",
+            "ahead": 1,
+            "behind": 2,
+            "diverged": true,
+            "hasLocalChanges": false,
+            "updateTarget": {
+              "branch": "refs/heads/main",
+              "head": "1111111111111111111111111111111111111111",
+              "upstream": "refs/remotes/origin/main",
+              "upstreamHead": "2222222222222222222222222222222222222222"
+            }
+          }
+        }
+      },
+      "plan": {
+        "step": "blocked",
+        "blocker": "stateChanged"
+      }
+    },
+    {
       "name": "confirmed strategy still refuses new local changes",
       "request": {
         "stage": "inspect",

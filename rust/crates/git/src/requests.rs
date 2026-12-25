@@ -351,6 +351,9 @@ pub struct GitWriteRequest {
     /// Omission preserves interactive Pull compatibility.
     #[serde(default)]
     pub expected_branch: Option<String>,
+    /// Required only by `pullReviewed`; taken unchanged from `git.pullPreflight`.
+    #[serde(default)]
+    pub(crate) expected_update: Option<contracts::GitUpdateTarget>,
     /// Exact full object ID reviewed for `deleteBranch`; mandatory with `force`.
     /// Core refuses a changed target instead of deleting commits the user did not review.
     #[serde(default)]

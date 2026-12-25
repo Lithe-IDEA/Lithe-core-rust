@@ -383,22 +383,11 @@ pub fn pull_preflight(
 ) -> Result<GitPullPreflightResponse, CoreError> {
     let root = validate_root(&request.root)?;
 
-    let upstream = readonly_command(GitCommandRequest {
-        root: root.clone(),
-        arguments: vec![
-            "rev-parse".to_string(),
-            "--abbrev-ref".to_string(),
-            "--symbolic-full-name".to_string(),
-            "@{upstream}".to_string(),
-        ],
-        input: None,
-    })?;
-    // A non-zero exit here means "no upstream configured", not a failure. The
-    // working tree and configuration are still reported: a push that was
-    // rejected for a branch without an upstream integrates the remote branch it
-    // tried to create, and `git.updatePlan` needs both facts to plan that.
-    if upstream.exit_code != 0 {
+    // A rejected push still needs the dirty flag and strategy even when
+    // this checkout has no fetched upstream.
+    let Some((target, upstream)) = reviewed_pull::target(&root)? else {
         return Ok(GitPullPreflightResponse {
+            update_target: None,
             upstream: None,
             ahead: 0,
             behind: 0,
@@ -406,8 +395,7 @@ pub fn pull_preflight(
             has_local_changes: has_tracked_changes(&root)?,
             configured_strategy: configured_pull_strategy(&root)?,
         });
-    }
-    let upstream = upstream.output.trim().to_string();
+    };
 
     let counts = readonly_command(GitCommandRequest {
         root: root.clone(),
@@ -415,7 +403,7 @@ pub fn pull_preflight(
             "rev-list".to_string(),
             "--left-right".to_string(),
             "--count".to_string(),
-            format!("{upstream}...HEAD"),
+            format!("{}...{}", target.upstream_head, target.head),
         ],
         input: None,
     })?;
@@ -431,6 +419,7 @@ pub fn pull_preflight(
     let ahead = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
 
     Ok(GitPullPreflightResponse {
+        update_target: Some(target),
         upstream: Some(upstream),
         ahead,
         behind,

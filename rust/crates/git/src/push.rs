@@ -357,14 +357,12 @@ pub(crate) fn push_update(
                 "Commit or stash the local changes before updating",
             ));
         }
-        let overwritten = ignored_files_overwritten_by(root, strategy, &branch, &tracking)?;
-        if !overwritten.is_empty() {
-            return Err(CoreError::new(
-                ErrorCode::InvalidRequest,
-                "The update would replace files that are ignored here; move them aside before updating",
-            )
-            .with_details(overwritten.join("\n")));
-        }
+        let replay = (strategy == "rebase").then_some(Replay {
+            boundary: &tracking,
+            head: "HEAD",
+            recursive: false,
+        });
+        check_update_paths(root, &branch, &tracking, replay)?;
         if request.auto_stash {
             stash_before = Some(stash_tip(root)?);
         }
@@ -456,7 +454,7 @@ pub(crate) fn push_update(
     Ok(pushed)
 }
 
-fn current_operation(root: &str) -> Result<GitOperationStateResponse, CoreError> {
+pub(super) fn current_operation(root: &str) -> Result<GitOperationStateResponse, CoreError> {
     operation_state(GitOperationStateRequest {
         root: root.to_string(),
     })
@@ -492,11 +490,89 @@ fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
     Ok((tip.exit_code == 0).then(|| tip.stdout.trim().to_string()))
 }
 
-/// Ignored files in the working tree at paths the integration checks out and
-/// the checked-out branch does not track. Git writes those paths over the
-/// files: a merge commit ignores `--no-overwrite-ignore`, a rebase has no such
-/// option, and autostash never saves ignored files, so the update stops before
-/// it starts.
+/// The local commits an integration may replay after checking out the target.
+pub(super) struct Replay<'a> {
+    pub(super) boundary: &'a str,
+    pub(super) head: &'a str,
+    pub(super) recursive: bool,
+}
+
+/// A commit can write a path a later commit removes. Check every replayed
+/// destination, even if neither endpoint tracks it. The capture limit bounds
+/// the byte count. One extra commit detects overflow without truncating a
+/// safety check, including a range of empty commits.
+fn replay_paths(
+    root: &str,
+    replay: Replay<'_>,
+    paths: &mut std::collections::BTreeSet<String>,
+) -> Result<(), CoreError> {
+    let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
+    let log = capture_git_with_options(
+        root,
+        &[
+            "log".into(),
+            "--format=tformat:commit".into(),
+            "--raw".into(),
+            "-z".into(),
+            "--no-renames".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--ignore-submodules=none".into(),
+            "-m".into(),
+            format!("--max-count={}", history::MAX_LOG_COMMITS + 1),
+            format!("{}..{}", replay.boundary, replay.head),
+            "--".into(),
+        ],
+        None,
+        true,
+    )?;
+    if log.exit_code != 0 {
+        return Err(failure().with_details(String::from_utf8_lossy(&log.stderr).into_owned()));
+    }
+    let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
+    let mut entries = raw.split_terminator('\0');
+    let mut count = 0;
+    while let Some(header) = entries.next() {
+        let header = header.trim_start_matches(['\r', '\n']);
+        if header.is_empty() {
+            continue;
+        }
+        if header == "commit" {
+            count += 1;
+            if count > history::MAX_LOG_COMMITS {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Too many commits to check before rebasing",
+                ));
+            }
+            continue;
+        }
+        // With rename detection off, each raw header has exactly one path.
+        // Never trim the path or interpret it as a commit marker.
+        let mode = header
+            .strip_prefix(':')
+            .and_then(|line| line.split_whitespace().nth(1))
+            .ok_or_else(failure)?;
+        let path = entries
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(failure)?;
+        if replay.recursive && mode == "160000" {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Cannot rebase with locally recorded submodule modifications",
+            ));
+        }
+        if mode != "000000" {
+            paths.insert(path.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Protect ignored files wherever the integration may write a path.
+/// A merge commit ignores `--no-overwrite-ignore`, a rebase has no such
+/// option, and autostash never saves ignored files.
 ///
 /// A rebase first checks out the remote branch, so every path that branch
 /// tracks counts, including one a local commit stopped tracking. A merge only
@@ -509,86 +585,123 @@ fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
 /// branch's paths count as well: a merge without rename detection writes only
 /// paths that branch tracks. That can refuse a merge that was safe, never one
 /// the preview would place elsewhere.
-fn ignored_files_overwritten_by(
+pub(super) fn check_update_paths(
     root: &str,
-    strategy: &str,
     branch: &str,
     tracking: &str,
-) -> Result<Vec<String>, CoreError> {
+    replay: Option<Replay<'_>>,
+) -> Result<(), CoreError> {
     let mut checked_out = Vec::new();
-    if strategy == "merge" {
+    let mut added = std::collections::BTreeSet::new();
+    if let Some(replay) = replay {
+        replay_paths(root, replay, &mut added)?;
+        checked_out.push(tracking.to_string());
+    } else {
         let preview = merge_result_tree(root, tracking)?;
         let faithful = preview.is_some() && !has_merge_options(root, branch)?;
         checked_out.extend(preview);
         if !faithful {
             checked_out.push(tracking.to_string());
         }
-    } else {
-        checked_out.push(tracking.to_string());
     }
-    let mut added = std::collections::BTreeSet::new();
     for tree in checked_out {
         added.extend(paths_added_by(root, tree)?);
     }
     // Paths from diff-tree are relative to the top level, whatever directory the
     // request named.
     let top_level = repository_root(root)?;
-    let present = added
-        .iter()
-        .filter(|path| fs::symlink_metadata(top_level.join(path)).is_ok())
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    if present.is_empty() {
-        return Ok(Vec::new());
+    // An incoming file can replace a directory with ignored descendants.
+    // An incoming directory can also replace an ignored file or symlink.
+    // Stop at the first such component without following links outside Git.
+    let mut present = std::collections::BTreeSet::new();
+    for path in added {
+        for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
+            let part = &path[..end];
+            match fs::symlink_metadata(top_level.join(part)) {
+                Ok(info) if info.is_dir() && end < path.len() => continue,
+                Ok(_) => {
+                    present.insert(part.to_owned());
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
-    let mut input = present.join("\0");
-    input.push('\0');
-    let ignored = execute_git_readonly(
-        &top_level.to_string_lossy(),
-        &["check-ignore".into(), "-z".into(), "--stdin".into()],
-        Some(input),
-    )?;
-    // Exit 1 means none of the paths is ignored.
-    match ignored.exit_code {
-        0 => Ok(ignored
-            .stdout
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .map(String::from)
-            .collect()),
-        1 => Ok(Vec::new()),
-        _ => Err(CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Could not check which local files are ignored",
+    // Limit ignore discovery to paths at risk. Literal pathspecs keep names
+    // such as "cache[1]" from matching other directories.
+    let top_level = top_level.to_string_lossy();
+    let ignore_case =
+        !present.is_empty() && commits::git_bool_config(&top_level, "core.ignorecase")?;
+    let paths: Vec<_> = present
+        .into_iter()
+        .map(|path| commits::format_literal_pathspec(&path, ignore_case))
+        .collect();
+    let mut blocked = Vec::new();
+    for batch in pathspec_batches(&paths, LS_FILES_PATHSPEC_BUDGET) {
+        let mut args = vec![
+            "ls-files".into(),
+            "--others".into(),
+            "--ignored".into(),
+            "--exclude-standard".into(),
+            "--directory".into(),
+            "--no-empty-directory".into(),
+            "-z".into(),
+            "--".into(),
+        ];
+        args.extend_from_slice(batch);
+        let ignored = execute_git_readonly(&top_level, &args, None)?;
+        if ignored.exit_code != 0 {
+            return Err(CoreError::new(
+                ErrorCode::ProcessFailed,
+                "Could not check which local files are ignored",
+            )
+            .with_details(ignored.output));
+        }
+        blocked.extend(ignored.stdout.split_terminator('\0').map(String::from));
+    }
+    if !blocked.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The update would replace files that are ignored here; move them aside before updating",
         )
-        .with_details(ignored.output)),
+        .with_details(blocked.join("\n")));
     }
+    Ok(())
 }
 
 /// Paths `tree` tracks and HEAD does not.
 fn paths_added_by(root: &str, tree: String) -> Result<Vec<String>, CoreError> {
-    let added = execute_git_readonly(
+    let added = capture_git_with_options(
         root,
         &[
             "diff-tree".into(),
             "-r".into(),
             "-z".into(),
             "--name-only".into(),
+            "--no-renames".into(),
             "--diff-filter=A".into(),
             "HEAD".into(),
             tree,
         ],
         None,
+        true,
     )?;
     if added.exit_code != 0 {
         return Err(CoreError::new(
             ErrorCode::ProcessFailed,
             "Could not list the files the remote branch adds",
         )
-        .with_details(added.output));
+        .with_details(String::from_utf8_lossy(&added.stderr).into_owned()));
     }
-    Ok(added
-        .stdout
+    // A lossy path cannot prove that the user's ignored copy is safe.
+    let paths = std::str::from_utf8(&added.stdout).map_err(|_| {
+        CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not decode paths in the update",
+        )
+    })?;
+    Ok(paths
         .split('\0')
         .filter(|path| !path.is_empty())
         .map(String::from)

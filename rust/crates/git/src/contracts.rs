@@ -410,6 +410,17 @@ pub struct GitIntegrationPreflightResponse {
     pub(crate) blocks_entirely: bool,
 }
 
+/// The full identities and exact commits compared by a branch Update.
+/// Callers round-trip the entire value when confirming and writing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GitUpdateTarget {
+    pub(crate) branch: String,
+    pub(crate) head: String,
+    pub(crate) upstream: String,
+    pub(crate) upstream_head: String,
+}
+
 /// Whether a pull can fast-forward, and how far the two sides have drifted.
 ///
 /// `diverged` is the case the UI has to ask about: both sides have commits the
@@ -419,6 +430,9 @@ pub struct GitIntegrationPreflightResponse {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitPullPreflightResponse {
+    /// Absent when the current checkout has no fetched upstream commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) update_target: Option<GitUpdateTarget>,
     pub(crate) upstream: Option<String>,
     pub(crate) ahead: usize,
     pub(crate) behind: usize,

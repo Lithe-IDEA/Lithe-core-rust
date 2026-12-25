@@ -81,6 +81,12 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             "Submodule publication checks require a push operation",
         ));
     }
+    if request.expected_update.is_some() && request.operation != "pullReviewed" {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Reviewed targets require a pullReviewed operation",
+        ));
+    }
     if request.expected_branch.is_some() && request.operation != "pull" {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -319,6 +325,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "repairWorktrees" => arguments = vec!["worktree".into(), "repair".into()],
         "updateBranch" => return update_local_branch(&root, &request),
+        "pullReviewed" => return reviewed_pull::integrate(&root, &request),
         "fetch" => {
             if execution_policy::current().detailed_fetch {
                 return fetch_execution::execute(&root, request.fetch_options);

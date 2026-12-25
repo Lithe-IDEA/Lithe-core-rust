@@ -280,6 +280,26 @@ fn claims_overlap_only_on_shared_state() {
     let stash_drop = claims(json!({"operation": "stashDrop", "reference": "stash@{0}"}));
     let delete_other_tag = claims(json!({"operation": "deleteTag", "name": "v0"}));
 
+    let reviewed = claims(json!({
+        "operation": "pullReviewed",
+        "expectedUpdate": {
+            "branch": "refs/heads/main", "head": "a".repeat(40),
+            "upstream": "refs/heads/base", "upstreamHead": "b".repeat(40)
+        }
+    }));
+    assert!(overlap(reviewed.clone(), vec![Claim::Checkout]));
+    assert!(overlap(reviewed.clone(), vec![Claim::Config]));
+    assert!(overlap(
+        reviewed.clone(),
+        vec![Claim::Branch("main".into())]
+    ));
+    assert!(overlap(
+        reviewed.clone(),
+        vec![Claim::Branch("base".into())]
+    ));
+    assert!(overlap(reviewed.clone(), fetch_origin.clone()));
+    assert!(!overlap(reviewed, vec![Claim::Branch("unrelated".into())]));
+
     assert!(!overlap(delete.clone(), fetch_all.clone()));
     assert!(!overlap(delete.clone(), stash_drop.clone()));
     assert!(overlap(fetch_all.clone(), fetch_origin.clone()));
@@ -323,6 +343,7 @@ fn claims_overlap_only_on_shared_state() {
         "rebase",
         "checkoutAndRebase",
         "pull",
+        "pullReviewed",
         "pushUpdate",
     ] {
         assert!(
