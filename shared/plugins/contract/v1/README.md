@@ -184,7 +184,7 @@ The optional [theme contributions](#theme-contributions) field is also valid on 
 | `ui` | Host-rendered tool windows, commands and [native terminal providers](#native-terminal-providers). |
 | `contributes` | Optional [theme and color contributions](#theme-contributions) with UI 0. |
 | `buildSystems` | Project-level build tools. |
-| `commandInstallers` | How the host installs a bare command a launch, agent CLI or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
+| `commandInstallers` | How the host installs a bare command a launch, agent CLI, required tool definition or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
 | `managedRuntimes` | Pinned dependencies qualified by a packaged backend and installed in host-owned storage independent of plugin version; requires `managedRuntimes: 0` and `runtimes.install`; see [Managed runtimes](#managed-runtimes). |
 | `toolDefinitions` | Plugin-owned tool policy ([Core foundation](toolchains/README.md)); requires `toolDefinitions: 0`, or `1` when a definition sets the settings-list `category` or `audience`; a host may offer read-only discovery and resolve Build and run tools. |
 | `toolchainProviders` | Backend fact-provider declarations ([Core foundation](toolchains/README.md)); requires `toolchainProviders: 0` or `1`, `backend: 0` and `toolchains.provide`. Version 1 uses distinct permission and authority error numbers. |
@@ -1083,7 +1083,7 @@ belongs to one capability:
 | `debugAdapters` | [`debugAdapters[]`](#debug-adapters) | — | Starts the adapter and applies its [declared features and defaults](#adapter-features-and-defaults). |
 | `outputLinkMatchers` | [`outputLinkMatchers[]`](#output-link-matchers) | — | Turns Run and Test console text into links through the declared patterns. |
 | `projectGenerators` | [`projectGenerators[]`](#project-generators), including [`tool` fields](#tool-fields) | — | Lists the entries in the New Project window and generates the project. |
-| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches, agents' tools and packaged build providers, and installs them after the user confirms the command line, the network use and the target. |
+| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches, agents' tools, required tool definitions and packaged build providers, and installs them after the user confirms the command line, the network use and the target. |
 | `managedRuntimes` | [`managedRuntimes`](#managed-runtimes) | Existing backend functions | Qualifies external and cached dependencies before committing an approved install/update, downloads only missing pinned artifacts, and repairs missing state before a server starts. |
 | `backend` | [`backend`](#plugin-backend): the plugin's own long-lived process | `litheFunctions` | Starts the backend with or without a page, serves the host services its permissions grant, and speaks `litheFunctions`. |
 | `toolDefinitions` | `toolDefinitions[]`: [tool identities, layouts, discovery and four-layer candidates](toolchains/README.md) | — | Resolves the definitions through the four layers. |
@@ -1537,7 +1537,7 @@ downloads a pinned archive (a **download installer**). The section requires
 | Field | Meaning |
 | --- | --- |
 | `id` | Lowercase letters, digits and `-`, at most 64 characters; unique within the plugin. |
-| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), by the tool definition of one of its [agents](#agents), or consumed through `buildProvider: true`. Each command belongs to one installer. |
+| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), by the tool definition of one of its [agents](#agents), by one of its own `toolDefinitions[]` listed in `requiresTools` (reported with consumer kind `"tool"` when not already covered by `agents[]`), or consumed through `buildProvider: true`. Each command belongs to one installer. |
 | `buildProvider` | Optional boolean, default `false`. With `true`, requires `commandInstallers: 1` and at least one `buildSystems[].provider.launch.kind: "packaged"` in this manifest. Every such provider requires all commands of this installer. |
 | `tool` | Tool installer: the tool-definition ID, listed in `requiresTools`, whose executable runs the installation and the directory probes. |
 | `minimumVersion` | Tool installer, optional: lowest version of `tool`, one to three dotted numbers. |

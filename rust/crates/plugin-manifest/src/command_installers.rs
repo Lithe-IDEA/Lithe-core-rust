@@ -73,6 +73,10 @@ const SYSTEM_COMMAND_PROGRAMS: &[(&str, &str, Option<&str>)] = &[
 /// The consumer kind of an agent's CLI, keyed by the agent's ID.
 const AGENT_CONSUMER: &str = "agent";
 
+/// The consumer kind of a tool this plugin defines and lists in
+/// `requiresTools`, keyed by the tool definition's ID.
+const TOOL_CONSUMER: &str = "tool";
+
 /// One way to install bare commands the plugin's launches name: a run of a
 /// tool (`tool` and `arguments`) or a pinned download (`download`), never
 /// both.
@@ -331,7 +335,7 @@ impl CommandInstallerDeclaration {
                 return Err(invalid(
                     entry,
                     format!(
-                        "No systemCommand launch or agent tool of this plugin names {command}."
+                        "No systemCommand launch, agent tool, or required tool definition of this plugin names {command}."
                     ),
                 ));
             }
@@ -620,6 +624,11 @@ impl DeclarativePluginManifest {
             .command_consumers()
             .into_iter()
             .flat_map(|consumer| consumer.commands)
+            .chain(
+                self.required_tool_definitions()
+                    .into_iter()
+                    .flat_map(|(_, commands)| commands),
+            )
             .collect();
         let version = self
             .requires
@@ -693,12 +702,14 @@ impl DeclarativePluginManifest {
 
     /// Every `systemCommand` launch the host may start, in the order of the
     /// reviewed program list, then every agent whose tool this plugin defines,
-    /// in declaration order, with the commands of that definition. The host
-    /// finds an agent's CLI through the tool definition, whose `commands` are
-    /// the bare names it looks up; an agent whose tool another plugin defines
-    /// names no command here.
+    /// in declaration order, then every remaining tool definition listed in
+    /// `requiresTools` that at least one declared `commandInstaller` provides.
+    /// The host finds a tool's CLI through the tool definition, whose
+    /// `commands` are the bare names it looks up; an agent whose tool another
+    /// plugin defines names no command here.
     fn command_consumers(&self) -> Vec<CommandConsumer> {
         let mut consumers = self.system_command_consumers();
+        let mut agent_tools = BTreeSet::new();
         for agent in &self.agents {
             let Some(definition) = self
                 .tool_definitions
@@ -714,6 +725,7 @@ impl DeclarativePluginManifest {
                 .filter_map(|command| command.as_str().map(str::to_string))
                 .collect();
             if !commands.is_empty() {
+                agent_tools.insert(agent.tool.as_str());
                 consumers.push(CommandConsumer {
                     kind: AGENT_CONSUMER,
                     id: Some(agent.id.clone()),
@@ -721,7 +733,46 @@ impl DeclarativePluginManifest {
                 });
             }
         }
+        for (id, commands) in self.required_tool_definitions() {
+            if agent_tools.contains(id.as_str()) {
+                continue;
+            }
+            let has_installer = self.command_installers.iter().any(|installer| {
+                installer
+                    .commands
+                    .iter()
+                    .any(|command| commands.contains(command))
+            });
+            if has_installer {
+                consumers.push(CommandConsumer {
+                    kind: TOOL_CONSUMER,
+                    id: Some(id),
+                    commands,
+                });
+            }
+        }
         consumers
+    }
+
+    /// Tool definitions declared by this plugin that are also listed in its
+    /// `requiresTools`, in declaration order, with their bare command names.
+    fn required_tool_definitions(&self) -> Vec<(String, Vec<String>)> {
+        self.tool_definitions
+            .iter()
+            .filter_map(|definition| {
+                let id = definition["id"].as_str()?;
+                if !self.requires_tools.iter().any(|required| required == id) {
+                    return None;
+                }
+                let commands: Vec<String> = definition["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|command| command.as_str().map(str::to_string))
+                    .collect();
+                (!commands.is_empty()).then_some((id.to_string(), commands))
+            })
+            .collect()
     }
 
     fn packaged_build_provider_ids(&self) -> impl Iterator<Item = &str> {
@@ -1334,6 +1385,90 @@ mod tests {
         without["permissions"] = json!(["agents.run"]);
         let manifest = validate_manifest_value(without).unwrap();
         assert!(manifest.agent_installers("example").is_empty());
+    }
+
+    #[test]
+    fn required_tool_definitions_can_declare_command_installers_without_agents() {
+        let mut manifest: Value = serde_json::from_str(AGENT_PLUGIN).unwrap();
+        manifest.as_object_mut().unwrap().remove("agents");
+        manifest["requires"]
+            .as_object_mut()
+            .unwrap()
+            .remove("agents");
+        manifest["permissions"] = json!(["commands.install"]);
+
+        let outcome =
+            command_installer_requirements_command(json!({ "manifest": manifest })).unwrap();
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+        assert_eq!(
+            outcome["requirements"]["consumers"],
+            json!([{
+                "kind": "tool",
+                "id": "dev.lithe.fixture.agent-installer:example-agent",
+                "commands": [{ "command": "example-agent", "installer": "example-agent" }]
+            }]),
+            "{outcome}"
+        );
+
+        // Removing the tool from requiresTools rejects the installer.
+        let mut unrequired = manifest;
+        unrequired["requiresTools"] = json!(["dev.lithe.fixture.agent-installer:packages"]);
+        let rejected =
+            command_installer_requirements_command(json!({ "manifest": unrequired })).unwrap();
+        assert_eq!(rejected["status"], "rejected", "{rejected}");
+        assert_eq!(rejected["error"]["code"], "plugin.manifest.invalid");
+        assert_eq!(
+            rejected["error"]["field"],
+            "commandInstallers[0].commands[0]"
+        );
+    }
+
+    #[test]
+    fn required_tool_download_installer_keeps_consumer_on_unsupported_platform() {
+        let mut manifest: Value = serde_json::from_str(AGENT_PLUGIN).unwrap();
+        manifest.as_object_mut().unwrap().remove("agents");
+        manifest["requires"]
+            .as_object_mut()
+            .unwrap()
+            .remove("agents");
+        manifest["requires"]["commandInstallers"] = json!(1);
+        manifest["requiresTools"] = json!(["dev.lithe.fixture.agent-installer:example-agent"]);
+        manifest["permissions"] = json!(["commands.install"]);
+        manifest["commandInstallers"] = json!([{
+            "id": "example-agent",
+            "commands": ["example-agent"],
+            "download": {
+                "version": "1.0.0",
+                "artifacts": [{
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "url": "https://example.invalid/example-agent.tar.gz",
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "archive": "tar.gz"
+                }]
+            },
+            "mayUseNetwork": true,
+            "targets": {
+                "managed": { "commandDirectory": "bin" }
+            }
+        }]);
+
+        for (arch, installer) in [("arm64", Value::Null), ("x86_64", json!("example-agent"))] {
+            let outcome = command_installer_requirements_command(json!({
+                "manifest": manifest,
+                "platform": { "os": "linux", "arch": arch }
+            }))
+            .unwrap();
+            assert_eq!(
+                outcome["requirements"]["consumers"],
+                json!([{
+                    "kind": "tool",
+                    "id": "dev.lithe.fixture.agent-installer:example-agent",
+                    "commands": [{ "command": "example-agent", "installer": installer }]
+                }]),
+                "{outcome}"
+            );
+        }
     }
 
     fn probe(path_list: bool, append: Option<&str>) -> DirectoryProbe {
