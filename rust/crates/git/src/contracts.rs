@@ -419,6 +419,12 @@ pub(crate) struct GitUpdateTarget {
     pub(crate) head: String,
     pub(crate) upstream: String,
     pub(crate) upstream_head: String,
+    // Legacy planner inputs can omit both. Such a snapshot can never
+    // match a live target under the reviewed writer lease.
+    #[serde(default)]
+    pub(crate) upstream_remote: String,
+    #[serde(default)]
+    pub(crate) upstream_branch: String,
 }
 
 /// Whether a pull can fast-forward, and how far the two sides have drifted.

@@ -331,7 +331,9 @@
             "branch": "refs/heads/main",
             "head": "1111111111111111111111111111111111111111",
             "upstream": "refs/remotes/origin/main",
-            "upstreamHead": "3333333333333333333333333333333333333333"
+            "upstreamHead": "3333333333333333333333333333333333333333",
+            "upstreamRemote": "origin",
+            "upstreamBranch": "main"
           }
         },
         "interactive": true,
@@ -347,7 +349,53 @@
               "branch": "refs/heads/main",
               "head": "1111111111111111111111111111111111111111",
               "upstream": "refs/remotes/origin/main",
-              "upstreamHead": "2222222222222222222222222222222222222222"
+              "upstreamHead": "2222222222222222222222222222222222222222",
+              "upstreamRemote": "origin",
+              "upstreamBranch": "main"
+            }
+          }
+        }
+      },
+      "plan": {
+        "step": "blocked",
+        "blocker": "stateChanged"
+      }
+    },
+    {
+      "name": "confirmed strategy stops when another remote feeds the same tracking ref and commit",
+      "request": {
+        "stage": "inspect",
+        "preflight": {
+          "upstream": "origin/main",
+          "ahead": 1,
+          "behind": 2,
+          "diverged": true,
+          "hasLocalChanges": false,
+          "updateTarget": {
+            "branch": "refs/heads/main",
+            "head": "1111111111111111111111111111111111111111",
+            "upstream": "refs/remotes/origin/main",
+            "upstreamHead": "2222222222222222222222222222222222222222",
+            "upstreamRemote": "mirror",
+            "upstreamBranch": "main"
+          }
+        },
+        "interactive": true,
+        "confirmation": {
+          "strategy": "merge",
+          "preflight": {
+            "upstream": "origin/main",
+            "ahead": 1,
+            "behind": 2,
+            "diverged": true,
+            "hasLocalChanges": false,
+            "updateTarget": {
+              "branch": "refs/heads/main",
+              "head": "1111111111111111111111111111111111111111",
+              "upstream": "refs/remotes/origin/main",
+              "upstreamHead": "2222222222222222222222222222222222222222",
+              "upstreamRemote": "origin",
+              "upstreamBranch": "main"
             }
           }
         }

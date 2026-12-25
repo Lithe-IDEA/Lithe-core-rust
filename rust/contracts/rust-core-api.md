@@ -2084,9 +2084,14 @@ the unmodified `updateTarget` from that preflight. An explicit source,
 `expectedBranch` or auto-stash is invalid. Other operations reject
 `expectedUpdate`. Older kernels reject this new operation. A host with
 no target must stop instead of falling back to an unguarded pull.
+Before planning, the host compares the preflight's `upstreamRemote`
+and `upstreamBranch` with the source selected from `git.trackingOverview`
+for this Fetch. A local upstream needs no Fetch. A changed source
+requires a fresh Update, even when both sources share the same
+remote-tracking ref.
 
-Core compares both full ref names and both commit IDs under the write
-lease and repeats the check immediately before integration. The full
+Core compares the source, both full ref names and both commit IDs
+under the write lease and again immediately before integration. The full
 upstream ref must still exist. A tag whose short name is that entire
 ref cannot stand in for a pruned upstream or select the fork point.
 A changed checkout or upstream, a pending operation or tracked edits produce
@@ -2140,8 +2145,8 @@ guard. Locally this leaves `GIT_CONFIG` in effect for ordinary queries
 but excludes it for explicit `--local` and `--global` configuration
 reads (including repository Fetch preferences), configuration blobs,
 named Fetch validation, and the settings Git uses during integration,
-including `pull.ff` and
-`submodule.recurse`. A remote login environment with a conflicting
+including `pull.ff` and `submodule.recurse`. A remote login environment
+with a conflicting
 `GIT_CONFIG` blocks the operation before writing.
 If a needed submodule commit is unavailable locally, its destinations
 and registrations are unknown. Core checks every populated index gitlink
@@ -2601,7 +2606,12 @@ string or `null`, numeric `ahead` and `behind` counts, `diverged`, and
 `hasLocalChanges`. When the current branch has a fetched upstream, it
 also returns `updateTarget` with the full local `branch` and `upstream`
 reference names and their respective full `head` and `upstreamHead`
-commit IDs. The counts compare those exact commits without fetching.
+commit IDs. The target's `upstreamRemote` and `upstreamBranch` identify
+the source Git resolves for that upstream in the same form as
+`git.trackingOverview` (remote `.` for a local upstream, branch name
+without `refs/heads/`). Git reports these fields together with the
+current branch and tracking ref. The counts compare those exact
+commits without fetching.
 `diverged` is true only when both counts are non-zero. `hasLocalChanges` checks
 tracked changes and excludes untracked files. A branch with no configured
 upstream returns `null`, zero counts, and `diverged: false`, and still reports
@@ -2622,6 +2632,8 @@ returns `blocked` (`noUpstream`, `localChanges`, `upToDate`, `notFastForward`,
 When either preflight includes `updateTarget`, confirmation requires identical
 targets even if a force-push or amend left both counts unchanged. Older
 hosts that omit the field on both sides retain the previous comparison.
+The planner also accepts older targets without source information.
+They cannot confirm a target with a source or authorize `pullReviewed`.
 The strategy is the user's choice, else the preflight's `configuredStrategy`,
 else `ffOnly`; a diverged history that would need `ffOnly` asks when
 `interactive` and is refused otherwise. `{ "stage": "defaultStrategy",

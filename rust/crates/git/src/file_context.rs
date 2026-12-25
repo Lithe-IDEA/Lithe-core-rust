@@ -253,7 +253,19 @@ impl IndexedPath {
     }
 }
 
-pub(super) fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath, CoreError> {
+fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath, CoreError> {
+    resolve_indexed_path_with(root, path, || {
+        super::commits::git_bool_config(root, "core.ignorecase")
+    })
+}
+
+/// Resolve aliases only in the configuration scope used by the caller.
+/// Most lookups finish before a configuration read is needed.
+pub(super) fn resolve_indexed_path_with(
+    root: &str,
+    path: &str,
+    ignore_case: impl FnOnce() -> Result<bool, CoreError>,
+) -> Result<IndexedPath, CoreError> {
     let depth = path.bytes().filter(|&byte| byte == b'/').count();
     let narrow = scan_index(root, path, true, |candidate| {
         candidate.iter().filter(|&&byte| byte == b'/').count() == depth
@@ -272,7 +284,7 @@ pub(super) fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath
     if !may_miss_unicode && matches!(narrow, IndexMatch::Missing) {
         return Ok(IndexedPath::MissingOrAmbiguous);
     }
-    if !super::commits::git_bool_config(root, "core.ignorecase")? {
+    if !ignore_case()? {
         return Ok(IndexedPath::MissingOrAmbiguous);
     }
     if !may_miss_unicode {

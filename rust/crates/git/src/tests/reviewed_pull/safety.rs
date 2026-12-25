@@ -3,6 +3,77 @@
 use super::*;
 
 #[test]
+fn switching_upstream_source_without_changing_the_tracking_ref_stops_the_write() {
+    for (remote, source) in [("mirror", "main"), ("origin", "release/topic")] {
+        let repo = Repo::new();
+        repo.advance();
+        let target = repo.target();
+        if remote == "mirror" {
+            repo.git(&["remote", "add", "mirror", "./other.git"]);
+        }
+        let source_ref = format!("refs/heads/{source}");
+        repo.git(&[
+            "config",
+            &format!("remote.{remote}.fetch"),
+            &format!("+{source_ref}:refs/remotes/origin/main"),
+        ]);
+        repo.git(&["config", "branch.main.remote", remote]);
+        repo.git(&["config", "branch.main.merge", &source_ref]);
+        let after = repo.target();
+        for key in ["branch", "head", "upstream", "upstreamHead"] {
+            assert_eq!(after[key], target[key], "{key}");
+        }
+        let result = repo.apply(&target, "ffOnly");
+        assert_eq!(
+            repo.git(&["rev-parse", "HEAD"]),
+            target["head"],
+            "{result:?}"
+        );
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::GitCheckoutChanged
+        ));
+        assert_eq!(after["upstreamRemote"], remote);
+        assert_eq!(after["upstreamBranch"], source);
+        assert!(!repo.0.join("incoming").exists());
+    }
+}
+
+#[test]
+fn a_legacy_target_is_readable_but_does_not_authorize_integration() {
+    let repo = Repo::new();
+    repo.advance();
+    repo.commit("local");
+    let pre = pull_preflight(test_request(json!({"root":repo.0})).unwrap()).unwrap();
+    let mut legacy = json!(pre);
+    for field in ["upstreamRemote", "upstreamBranch"] {
+        legacy["updateTarget"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+    let result = repo.apply(&legacy["updateTarget"], "merge");
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        legacy["updateTarget"]["head"],
+        "{result:?}"
+    );
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::GitCheckoutChanged
+    ));
+    let confirm = |preflight: &Value| {
+        crate::update_plan::command(json!({
+            "stage":"inspect", "preflight":preflight, "interactive":true,
+            "confirmation":{"preflight":legacy,"strategy":"merge"}
+        }))
+        .unwrap()
+    };
+    assert_eq!(confirm(&legacy)["step"], "pull");
+    assert_eq!(confirm(&json!(pre))["blocker"], "stateChanged");
+}
+
+#[test]
 fn missing_upstream_cannot_resolve_to_a_tag_with_its_full_name() {
     let repo = Repo::new();
     let remote = Repo::new();
@@ -564,6 +635,9 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
         );
         let preflight = pull_preflight(test_request(json!({"root":root})).unwrap()).unwrap();
         assert_eq!((preflight.ahead, preflight.behind), (0, 1));
+        let target = json!(preflight)["updateTarget"].clone();
+        assert_eq!(target["upstreamRemote"], branch["upstreamRemote"]);
+        assert_eq!(target["upstreamBranch"], branch["upstreamBranch"]);
         let plan = crate::update_plan::command(json!({
             "stage":"inspect", "interactive":true, "preflight":preflight
         }))
@@ -593,6 +667,8 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
     ]);
     repo.git(&["push", "-qu", "origin", "main:upstream"]);
     remote.git(&["switch", "-q", "upstream"]);
+    remote.git(&["mv", "base", "temporary"]);
+    remote.git(&["mv", "temporary", "BASE"]);
     remote.commit("new");
     repo.git(&["config", "lithe.fetch.prune", "false"]);
     repo.git(&["config", "lithe.fetch.tags", "none"]);
@@ -613,5 +689,6 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
     assert_eq!(updated["upstreamHead"], remote.git(&["rev-parse", "HEAD"]));
     assert_eq!(updated["head"], updated["upstreamHead"]);
     assert_eq!(fs::read_to_string(repo.0.join("new")).unwrap(), "new");
+    assert_eq!(repo.git(&["ls-files", "--", "BASE"]), "BASE");
     assert_eq!(fs::read_to_string(config).unwrap(), "");
 }

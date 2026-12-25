@@ -46,7 +46,7 @@ pub(super) fn target(root: &str) -> Result<Option<(GitUpdateTarget, String)>, Co
         root,
         &[
             "for-each-ref",
-            "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)",
+            "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)",
             "--count=1",
             "--",
             &branch,
@@ -55,10 +55,12 @@ pub(super) fn target(root: &str) -> Result<Option<(GitUpdateTarget, String)>, Co
     )?
     .unwrap_or_default();
     let record = refs.split('\0').collect::<Vec<_>>();
-    let ["*", current, head, upstream, short] = record.as_slice() else {
+    let ["*", current, head, upstream, short, remote, source] = record.as_slice() else {
         return Ok(None);
     };
-    if *current != branch || upstream.is_empty() {
+    // Different remotes or source branches can populate one tracking
+    // ref. The cache name alone does not say what the user fetched.
+    if *current != branch || upstream.is_empty() || remote.is_empty() || source.is_empty() {
         return Ok(None);
     }
     // Even a fully qualified name passed to rev-parse can resolve to
@@ -106,6 +108,8 @@ pub(super) fn target(root: &str) -> Result<Option<(GitUpdateTarget, String)>, Co
             head: (*head).to_owned(),
             upstream: (*upstream).to_owned(),
             upstream_head,
+            upstream_remote: (*remote).to_owned(),
+            upstream_branch: tracking::upstream_branch_name(source),
         },
         (*short).to_owned(),
     )))

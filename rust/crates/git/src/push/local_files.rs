@@ -103,7 +103,9 @@ impl LocalFiles {
         // including link identity. Stop on the first unproved collision.
         for path in &leaves {
             if let file_context::IndexedPath::Alias(tracked) =
-                file_context::resolve_indexed_path(&root, path)?
+                file_context::resolve_indexed_path_with(&root, path, || {
+                    Ok(command_config_bool(&root, "core.ignorecase")?.unwrap_or_default())
+                })?
             {
                 if fs::same_named_entry(&top.join(path), &top.join(tracked))? {
                     continue;

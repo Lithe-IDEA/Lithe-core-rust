@@ -9,7 +9,9 @@
           "branch": "refs/heads/main",
           "head": "1111111111111111111111111111111111111111",
           "upstream": "refs/remotes/origin/main",
-          "upstreamHead": "2222222222222222222222222222222222222222"
+          "upstreamHead": "2222222222222222222222222222222222222222",
+          "upstreamRemote": "origin",
+          "upstreamBranch": "main"
         }
       }
     },

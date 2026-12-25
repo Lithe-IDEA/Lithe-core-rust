@@ -104,6 +104,14 @@ pub fn command(payload: serde_json::Value) -> Result<serde_json::Value, CoreErro
     Ok(serde_json::to_value(overview).expect("tracking overview should encode"))
 }
 
+/// Both tracking and preflight expose Git's source ref in the same form.
+pub(super) fn upstream_branch_name(source: &str) -> String {
+    source
+        .strip_prefix("refs/heads/")
+        .unwrap_or(source)
+        .to_owned()
+}
+
 fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
     let remotes: Vec<String> = output(root, &["remote"], &[0])?
         .lines()
@@ -165,12 +173,7 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
                 config.and_then(|c| c.merge.as_deref()),
             )
         };
-        let upstream_branch = merge.map(|merge| {
-            merge
-                .strip_prefix("refs/heads/")
-                .unwrap_or(merge)
-                .to_owned()
-        });
+        let upstream_branch = merge.map(upstream_branch_name);
         let mut resolved_upstream = upstream.to_owned();
         let mut ahead_behind = counts(track);
         let state = match (&upstream_remote, &upstream_branch) {
