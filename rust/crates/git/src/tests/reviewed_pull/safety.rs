@@ -520,6 +520,16 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
             crate::read_git_config_value(&root, "remote.origin.url").unwrap(),
             None
         );
+        let global =
+            crate::configuration::dispatch(json!({"root":root, "scope":"global"}), false).unwrap();
+        assert!(
+            global["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["key"] == "pull.ff"
+                    && field["configuredValues"] == json!(["only"]))
+        );
         let tracking = crate::tracking::command(json!({"root":root})).unwrap();
         let branch = tracking["branches"]
             .as_array()
@@ -529,9 +539,21 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
             .unwrap();
         assert_eq!(branch["upstreamRemote"], "origin", "{branch}");
         assert_eq!(branch["upstreamBranch"], "upstream", "{branch}");
+        assert!(tracking["remotes"]
+            .as_array()
+            .unwrap()
+            .contains(&branch["upstreamRemote"]));
+        // Desktop resolves the repository preferences through git.executionInspect
+        // before supplying the tracked remote for this single invocation.
+        let settings = crate::configuration::dispatch(json!({"root":root}), false).unwrap();
+        assert!(settings["fetchError"].is_null(), "{settings}");
+        let mut options = settings["fetchOptions"].clone();
+        assert_eq!(options["prune"], false);
+        assert_eq!(options["tags"], "none");
+        options["remote"] = branch["upstreamRemote"].clone();
         let result = write(
             test_request(json!({
-                "root":root, "operation":"fetch", "fetchOptions":{"remote":branch["upstreamRemote"]}
+                "root":root, "operation":"fetch", "fetchOptions":options
             }))
             .unwrap(),
         )
@@ -542,6 +564,23 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
         );
         let preflight = pull_preflight(test_request(json!({"root":root})).unwrap()).unwrap();
         assert_eq!((preflight.ahead, preflight.behind), (0, 1));
+        let plan = crate::update_plan::command(json!({
+            "stage":"inspect", "interactive":true, "preflight":preflight
+        }))
+        .unwrap();
+        assert_eq!(plan["step"], "pull");
+        let result = write(
+            test_request(json!({
+                "root": root, "operation": "pullReviewed",
+                "mode":plan["strategy"], "expectedUpdate":preflight.update_target
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            result.operation_error.is_none() && result.exit_code == 0,
+            "{result:?}"
+        );
         return;
     }
     let repo = Repo::new();
@@ -555,16 +594,24 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
     repo.git(&["push", "-qu", "origin", "main:upstream"]);
     remote.git(&["switch", "-q", "upstream"]);
     remote.commit("new");
+    repo.git(&["config", "lithe.fetch.prune", "false"]);
+    repo.git(&["config", "lithe.fetch.tags", "none"]);
+    repo.git(&["config", "remote.origin.skipFetchAll", "true"]);
     let previous = repo.target();
     assert_eq!(previous["head"], previous["upstreamHead"]);
     let config = repo.0.join(".git/empty");
     fs::write(&config, "").unwrap();
     let mut test = std::process::Command::new(std::env::current_exe().unwrap());
     test.args(["--exact", "tests::reviewed_pull::safety::update_fetch_follows_the_real_upstream_when_a_config_file_is_selected"]);
-    test.env(REQUEST, &repo.0).env("GIT_CONFIG", config);
-    isolated(&mut test, "tracking and named Fetch under GIT_CONFIG");
-    assert_eq!(
-        repo.target()["upstreamHead"],
-        remote.git(&["rev-parse", "HEAD"])
-    );
+    let global = repo.0.join(".git/test-global");
+    fs::write(&global, "[pull]\nff = only\n").unwrap();
+    test.env(REQUEST, &repo.0)
+        .env("GIT_CONFIG", &config)
+        .env("GIT_CONFIG_GLOBAL", global);
+    isolated(&mut test, "current branch update under GIT_CONFIG");
+    let updated = repo.target();
+    assert_eq!(updated["upstreamHead"], remote.git(&["rev-parse", "HEAD"]));
+    assert_eq!(updated["head"], updated["upstreamHead"]);
+    assert_eq!(fs::read_to_string(repo.0.join("new")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(config).unwrap(), "");
 }

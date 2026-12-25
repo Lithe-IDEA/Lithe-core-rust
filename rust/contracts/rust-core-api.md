@@ -2137,8 +2137,10 @@ normal filesystem behavior. A first gitlink or a rule that depends on
 changing attributes can require a conservative check.
 Safety checks read settings in the same scope as the Git command they
 guard. Locally this leaves `GIT_CONFIG` in effect for ordinary queries
-but excludes it for configuration blobs, named Fetch validation, and
-the settings Git uses during integration, including `pull.ff` and
+but excludes it for explicit `--local` and `--global` configuration
+reads (including repository Fetch preferences), configuration blobs,
+named Fetch validation, and the settings Git uses during integration,
+including `pull.ff` and
 `submodule.recurse`. A remote login environment with a conflicting
 `GIT_CONFIG` blocks the operation before writing.
 If a needed submodule commit is unavailable locally, its destinations
