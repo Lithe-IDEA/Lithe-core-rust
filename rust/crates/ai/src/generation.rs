@@ -5,6 +5,8 @@ use super::provider_request::{
     ResponseError, WireProtocol,
 };
 use lithe_core_rules::credential_files::may_hold_credentials;
+pub use lithe_core_rules::diff_budget::commit_input_budget;
+use lithe_core_rules::diff_budget::DiffBudget;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -132,68 +134,6 @@ pub(crate) fn plan_commit_bounded(
         truncated.push(budget.truncated);
     }
     plan_commit_with_truncation(provider, options, files, &truncated)
-}
-
-/// The diff prefix one file may send, in characters, and whether that cuts the diff.
-#[derive(Serialize)]
-pub struct InputBudget {
-    /// Characters of the file's diff that fit in its share of the total budget.
-    pub characters: usize,
-    /// Whether the prefix is shorter than the whole diff.
-    pub truncated: bool,
-}
-
-// The JSON boundary and the typed planner use the same allocation state.
-struct DiffBudget {
-    remaining: usize,
-    files_remaining: usize,
-}
-
-impl DiffBudget {
-    fn new(maximum: usize, files: usize) -> Self {
-        Self {
-            remaining: maximum,
-            files_remaining: files,
-        }
-    }
-
-    fn available(&self) -> usize {
-        self.remaining / self.files_remaining
-    }
-
-    fn consume(&mut self, characters: usize) {
-        self.remaining -= characters;
-        self.files_remaining -= 1;
-    }
-}
-
-/// Splits `maximum` diff characters across files of the given `lengths`.
-///
-/// Keeps large editor-owned diffs on the host: only the Core-selected prefixes cross the
-/// boundary. Fails with `AI_COMMIT_INVALID_OPTIONS` outside 8,000–120,000 characters or above
-/// 1,000 files.
-pub fn commit_input_budget(
-    maximum: usize,
-    lengths: &[usize],
-) -> Result<Vec<InputBudget>, &'static str> {
-    if !(8_000..=120_000).contains(&maximum) || lengths.len() > 1_000 {
-        return Err("AI_COMMIT_INVALID_OPTIONS");
-    }
-    if lengths.is_empty() {
-        return Err("AI_COMMIT_EMPTY_DIFF");
-    }
-    let mut budget = DiffBudget::new(maximum, lengths.len());
-    Ok(lengths
-        .iter()
-        .map(|length| {
-            let characters = (*length).min(budget.available());
-            budget.consume(characters);
-            InputBudget {
-                characters,
-                truncated: characters < *length,
-            }
-        })
-        .collect())
 }
 
 pub(crate) fn plan_commit_with_truncation(

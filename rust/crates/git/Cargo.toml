@@ -13,7 +13,6 @@ test-support = []
 [dependencies]
 base64 = "0.22"
 gix-ignore = "0.25"
-lithe-ai = { path = "../ai" }
 lithe-core-rules = { path = "../core-rules" }
 lithe-diagnostics = { path = "../diagnostics" }
 lithe-diff = { path = "../diff" }
