@@ -44,6 +44,12 @@ export const HOST_METHODS = Object.freeze({
   testsResults: 'lithe/host/tests/results',
   windowShowQuickPick: 'lithe/host/window/showQuickPick',
   windowShowInputBox: 'lithe/host/window/showInputBox',
+  workspaceRequestTrust: 'lithe/host/workspace/requestTrust',
+  workspaceOpenFolder: 'lithe/host/workspace/openFolder',
+  windowOpenSettings: 'lithe/host/window/openSettings',
+  windowSetViewBadge: 'lithe/host/window/setViewBadge',
+  editorShowWorkspaceChanges: 'lithe/host/editor/showWorkspaceChanges',
+  settingsWatch: 'lithe/host/settings/watch',
   windowShowView: 'lithe/host/window/showView',
   previewOpenMarkdown: 'lithe/host/preview/openMarkdown',
   editorShowDiff: 'lithe/host/editor/showDiff',
@@ -128,6 +134,8 @@ export const HOST_METHODS = Object.freeze({
 });
 
 /** Host-to-backend notifications. */
+export const SETTINGS_DID_CHANGE = 'lithe/host/settings/didChange';
+
 export const HOST_NOTIFICATIONS = Object.freeze({
   didChangeContexts: 'lithe/host/workspace/didChangeContexts',
   subscriptionNotify: 'lithe/host/subscriptions/notify',

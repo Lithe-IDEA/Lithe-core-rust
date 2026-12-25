@@ -690,7 +690,21 @@ fn commands_context_changes_and_later_host_notifications_reach_their_handlers() 
         .unwrap();
     // The other delivered methods (run exits, language server changes and
     // forwarded notifications) use the generic registration, once each.
+    let settings = sender.clone();
+    backend
+        .on_settings_changed(move |params| {
+            settings
+                .send(json!([
+                    "notification",
+                    "lithe/host/settings/didChange",
+                    params
+                ]))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
     let routed = [
+        "lithe/host/settings/didChange",
         "lithe/host/commands/didRun",
         "lithe/host/workspace/didChangeContexts",
     ];
@@ -833,6 +847,64 @@ fn save_and_file_change_methods_carry_their_params_with_the_context() {
         }
         session.reply(&request, Value::Null);
         assert_eq!(done(&operation).unwrap(), Value::Null);
+    }
+    session.close();
+}
+
+#[test]
+fn workspace_actions_preserve_context_and_cancellation() {
+    let backend = Backend::new("test-backend");
+    let handle = backend.handle();
+    let mut session = Session::start(backend);
+    for (method, params, answer) in [
+        (
+            "workspace/requestTrust",
+            json!({}),
+            json!({"trusted":false}),
+        ),
+        (
+            "workspace/openFolder",
+            json!({"path":"/projects/notes"}),
+            json!({"opened":false}),
+        ),
+        (
+            "window/openSettings",
+            json!({"target":"plugin","pluginID":"dev.lithe.test.notes"}),
+            json!({"opened":true}),
+        ),
+        (
+            "editor/showWorkspaceChanges",
+            json!({}),
+            json!({"opened":true}),
+        ),
+        (
+            "window/setViewBadge",
+            json!({"target":"editorTab","viewID":"notes","key":"one","visible":false}),
+            Value::Null,
+        ),
+        (
+            "settings/watch",
+            json!({}),
+            json!({"revision":1,"values":{}}),
+        ),
+    ] {
+        let host = handle.host();
+        let sent = params.clone();
+        let pending = background(move || match method {
+            "workspace/requestTrust" => host.workspace().request_trust(&context()),
+            "workspace/openFolder" => host.workspace().open_folder(&context(), sent),
+            "window/openSettings" => host.window().open_settings(&context(), sent),
+            "editor/showWorkspaceChanges" => host.editor().show_workspace_changes(&context()),
+            "window/setViewBadge" => host.window().set_view_badge(&context(), sent),
+            "settings/watch" => host.workspace().watch_settings(&context()),
+            _ => unreachable!(),
+        });
+        let request = session.take(&format!("lithe/host/{method}"));
+        let mut expected = params;
+        expected["context"] = context().to_value();
+        assert_eq!(request["params"], expected);
+        session.reply(&request, answer.clone());
+        assert_eq!(done(&pending).unwrap(), answer);
     }
     session.close();
 }

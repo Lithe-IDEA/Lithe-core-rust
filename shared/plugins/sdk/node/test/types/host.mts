@@ -98,6 +98,26 @@ backend.onCommand('db.refresh', async ({ commandID, workspaceContext }) => {
   }
 });
 
+backend.onSettingsChanged(({ context, revision, values }) => {
+  const enabled: boolean = values.enabled === true;
+  void [context.contextID, revision, enabled];
+});
+async function workspaceActions(context: ContextReference) {
+  const host = backend.host;
+  await host.window.openSettings(context, { target: 'plugin', pluginID: 'dev.lithe.test.notes' });
+  await host.window.setViewBadge(context, { target: 'editorTab', viewID: 'notes', visible: true, key: 'one' });
+  const { trusted } = await host.workspace.requestTrust(context);
+  await host.workspace.openFolder(context);
+  await host.editor.showWorkspaceChanges(context);
+  const { values } = await host.workspace.watchSettings(context);
+  // @ts-expect-error Trust is decided by the host, not the caller.
+  await host.workspace.requestTrust(context, { trusted: true });
+  // @ts-expect-error The marketplace does not take a plugin ID.
+  await host.window.openSettings(context, { target: 'marketplace', pluginID: 'other' });
+  return { trusted, values };
+}
+void workspaceActions;
+
 backend.onContextsChanged(async ({ revision }) => {
   const { contexts } = await backend.host.workspace.listContexts();
   const authority: 'local' | 'remote' = contexts[0]!.authority.kind;

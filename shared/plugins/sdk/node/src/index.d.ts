@@ -299,6 +299,11 @@ export interface OpenParams {
   tab?: 'regular';
 }
 
+export interface SettingsSnapshot {
+  revision: number;
+  values: Record<string, string | number | boolean | string[]>;
+}
+
 export interface FindPage<T> {
   matches: T[];
   nextCursor: string | null;
@@ -372,6 +377,9 @@ export interface Host {
     dispose(subscriptionID: string): Promise<void>;
   };
   readonly workspace: {
+    requestTrust(context: ContextReference, options?: HostRequestOptions): Promise<{trusted: boolean}>;
+    openFolder: ScopedOptional<{path?: string}, {opened: boolean}>;
+    watchSettings(context: ContextReference, options?: HostRequestOptions): Promise<SettingsSnapshot>;
     reveal: Scoped<{resource:WorkspaceResource},null>;
     setDirectoryTypes: Scoped<{types:JsonObject[]},{count:number}>;
     setDirectoryMarks: Scoped<{marks:JsonObject[]},{count:number}>;
@@ -513,6 +521,7 @@ export interface Host {
     close: Scoped<{ documentID: string }, null>;
   };
   readonly editor: {
+    showWorkspaceChanges(context: ContextReference, options?: HostRequestOptions): Promise<{opened: true}>;
     showDiff: Scoped<{original:string;modified:string;title?:string;originalTitle?:string;modifiedTitle?:string},{opened:true}>;
     /**
      * Permission `editor.open`. Opens one of this plugin's declared
@@ -668,6 +677,8 @@ export interface Host {
   };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
   readonly window: {
+    openSettings: Scoped<{target: 'settings' | 'marketplace'; pluginID?: never} | {target: 'plugin'; pluginID?: string}, {opened: true}>;
+    setViewBadge: Scoped<{viewID: string; visible: boolean} & ({target: 'toolWindow'; key?: never} | {target: 'editorTab'; key?: string}), null>;
     showQuickPick: Scoped<{title?:string;placeholder?:string;items:QuickPickItem[];canPickMany?:boolean},{selectedIDs:string[]}|null>;
     showInputBox: Scoped<{title?:string;prompt?:string;placeholder?:string;value?:string;password?:boolean},{value:string}|null>;
     /**
@@ -1145,6 +1156,7 @@ export interface Backend {
   onNotification(method: string, handler: (params: unknown) => unknown): Backend;
   /** Handles `lithe/host/commands/didRun` for one of the plugin's commands. */
   onCommand(commandID: string, handler: (event: CommandEvent) => unknown): Backend;
+  onSettingsChanged(handler: (event: SettingsSnapshot & {context: ContextReference}) => unknown): Backend;
   /** Handles `lithe/host/workspace/didChangeContexts`. */
   onContextsChanged(handler: (event: { revision: number }) => unknown): Backend;
   /**
@@ -1421,6 +1433,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'
   | 'editorOpen' | 'editorReveal' | 'previewOpenHTML' | 'browserOpenExternal'
+  | 'workspaceRequestTrust' | 'workspaceOpenFolder' | 'windowOpenSettings' | 'windowSetViewBadge' | 'editorShowWorkspaceChanges' | 'settingsWatch'
   | 'windowShowView' | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'

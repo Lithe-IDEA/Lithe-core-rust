@@ -158,6 +158,10 @@ pub fn methods_for_permission(permission: &str) -> Vec<&'static str> {
 pub const HOST_PERMISSIONS: &[&str] = &[
     "window.input",
     PERMISSION_WINDOW_SHOW,
+    "window.openSettings",
+    "workspace.requestTrust",
+    "workspace.openFolder",
+    "settings.watch",
     "views.refresh",
     "output.write",
     "window.progress",
@@ -212,10 +216,22 @@ pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
 /// descriptions. It grants nothing else and reads no other AI data.
 pub const PERMISSION_AI_GENERATE: &str = "ai.generate";
 
-/// Permission of `lithe/host/window/showView` (plan API-13): the backend
-/// brings one of its own windows to the user, never another plugin's or the
-/// host's.
+/// Permission to show the plugin's own windows and mark its own views
+/// with a badge (plan API-13), never another plugin's or the host's.
 pub const PERMISSION_WINDOW_SHOW: &str = "window.show";
+
+/// Asks the host to confirm trust; a plugin never supplies the decision.
+pub const WORKSPACE_REQUEST_TRUST: &str = "lithe/host/workspace/requestTrust";
+/// Requests a user-confirmed folder open or the native picker.
+pub const WORKSPACE_OPEN_FOLDER: &str = "lithe/host/workspace/openFolder";
+/// Navigates to a host-owned settings destination.
+pub const WINDOW_OPEN_SETTINGS: &str = "lithe/host/window/openSettings";
+/// Updates a dot on the caller’s own tool window or editor tab.
+pub const WINDOW_SET_VIEW_BADGE: &str = "lithe/host/window/setViewBadge";
+/// Shows the workspace changes without returning their contents.
+pub const EDITOR_SHOW_WORKSPACE_CHANGES: &str = "lithe/host/editor/showWorkspaceChanges";
+/// Starts or resynchronizes live settings for one context.
+pub const SETTINGS_WATCH: &str = "lithe/host/settings/watch";
 
 /// Opens or raises one of the plugin's own tool windows or application
 /// windows (plan API-13).
@@ -909,6 +925,44 @@ mod tests {
             host_notification(SUBSCRIPTIONS_NOTIFY, &params, Some(0), &granted)
                 .expect("a negotiated backend receives it")
         );
+    }
+
+    /// Adding a workflow method must not turn it into a metadata grant.
+    #[test]
+    fn workspace_actions_are_discovered_individually() {
+        let metadata =
+            capabilities_answer(0, &BTreeSet::from([HOST_SERVICE_WORKSPACE.to_string()]));
+        for (service, method) in [
+            ("workspace", WORKSPACE_REQUEST_TRUST),
+            ("workspace", WORKSPACE_OPEN_FOLDER),
+            ("editor", EDITOR_SHOW_WORKSPACE_CHANGES),
+            ("window", WINDOW_OPEN_SETTINGS),
+            ("window", WINDOW_SET_VIEW_BADGE),
+            ("settings", SETTINGS_WATCH),
+        ] {
+            assert!(is_host_grant(method));
+            assert!(!metadata["services"][service]["methods"]
+                .as_array()
+                .is_some_and(|list| list.contains(&json!(method))));
+            let grants = BTreeSet::from([method.to_string()]);
+            let answer = capabilities_answer(0, &grants);
+            assert_eq!(answer["services"][service]["methods"], json!([method]));
+            if method == SETTINGS_WATCH {
+                assert_eq!(
+                    answer["services"][service]["notifications"],
+                    json!(["lithe/host/settings/didChange"])
+                );
+                let params =
+                    json!({"context":{"contextID":"w1","generation":1},"revision":1,"values":{}});
+                assert!(!host_notification(
+                    "lithe/host/settings/didChange",
+                    &params,
+                    None,
+                    &grants
+                )
+                .unwrap());
+            }
+        }
     }
 
     /// Capability discovery lists only what the session may call.

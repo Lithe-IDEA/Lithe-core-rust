@@ -529,6 +529,14 @@ impl Backend {
         Ok(self)
     }
 
+    /// Receives `{context, revision, values}` after `Workspace::watch_settings`.
+    pub fn on_settings_changed<F>(&mut self, handler: F) -> Result<&mut Self, SdkError>
+    where
+        F: Fn(Value) -> Result<(), FunctionError> + Send + Sync + 'static,
+    {
+        self.on_host_notification(methods::SETTINGS_DID_CHANGE, handler)
+    }
+
     /// Handles `lithe/host/workspace/didChangeContexts` with
     /// `{ revision }`; call `host().workspace().list_contexts()` for the
     /// contexts.

@@ -17,6 +17,11 @@
     "backend.launch",
     "ui.contribute",
     "window.show",
+    "window.openSettings",
+    "workspace.openFolder",
+    "workspace.requestTrust",
+    "editor.open",
+    "settings.watch",
     "workspace.metadata"
   ],
   "activationEvents": [
@@ -31,6 +36,7 @@
         "id": "dev.lithe.fixture.process-view.palette",
         "title": "Palette",
         "placement": "right",
+        "header": "plugin",
         "order": 400,
         "processView": {
           "function": "palette.open",

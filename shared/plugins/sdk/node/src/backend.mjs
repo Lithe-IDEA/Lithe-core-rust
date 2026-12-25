@@ -23,6 +23,7 @@ import {
   ERROR_CODES,
   FUNCTIONS_VERSION,
   HOST_NOTIFICATIONS,
+  SETTINGS_DID_CHANGE,
   isContextReference,
   isFunctionId,
   isReservedMethod,
@@ -310,6 +311,11 @@ class Backend {
     if (typeof handler !== 'function') throw new TypeError('A command handler must be a function.');
     this.#commandHandlers.set(commandID, handler);
     return this;
+  }
+
+  /** Receives {context, revision, values} after workspace.watchSettings. */
+  onSettingsChanged(handler) {
+    return this.onHostNotification(SETTINGS_DID_CHANGE, handler);
   }
 
   /**

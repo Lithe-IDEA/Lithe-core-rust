@@ -568,6 +568,21 @@ public final class Host {
      * {@link #listContexts}.
      */
     public final class Workspace {
+        /** Asks the host to confirm trust, answering {@code {trusted}}. No decision is sent. */
+        public CompletableFuture<Map<String, Object>> requestTrust(Map<String, ?> context) {
+            return scoped(Protocol.HOST_WORKSPACE_REQUEST_TRUST, context, null);
+        }
+
+        /** Offers an absolute path for confirmation or, without a path, opens the picker. */
+        public CompletableFuture<Map<String, Object>> openFolder(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_WORKSPACE_OPEN_FOLDER, context, params);
+        }
+
+        /** Answers {@code {revision, values}}. Register onSettingsChanged first. */
+        public CompletableFuture<Map<String, Object>> watchSettings(Map<String, ?> context) {
+            return scoped(Protocol.HOST_SETTINGS_WATCH, context, null);
+        }
+
         /** Reveal a saved resource in the file manager. Permission workspace.reveal. */
         public CompletableFuture<Map<String,Object>> reveal(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WORKSPACE_REVEAL,context,params);}
         public CompletableFuture<Map<String,Object>> setDirectoryTypes(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WORKSPACE_SET_DIRECTORY_TYPES,context,params);}
@@ -848,6 +863,11 @@ public final class Host {
 
     /** The text editor. */
     public final class Editor {
+        /** Opens the host's workspace-wide changes UI without reading any diff. */
+        public CompletableFuture<Map<String, Object>> showWorkspaceChanges(Map<String, ?> context) {
+            return scoped(Protocol.HOST_EDITOR_SHOW_WORKSPACE_CHANGES, context, null);
+        }
+
         /** Compare two read-only inline texts. Permission editor.open. */
         public CompletableFuture<Map<String,Object>> showDiff(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_EDITOR_SHOW_DIFF,context,params);}
 
@@ -983,6 +1003,16 @@ public final class Host {
      * actions?}; answers {@code { selectedIndex }}, null on dismissal.
      */
     public final class Window {
+        /** Opens target (settings, plugin or marketplace), with optional pluginID for plugin. */
+        public CompletableFuture<Map<String, Object>> openSettings(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_WINDOW_OPEN_SETTINGS, context, params);
+        }
+
+        /** Sets visible for this plugin's viewID, target and optional tab key. */
+        public CompletableFuture<Map<String, Object>> setViewBadge(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_WINDOW_SET_VIEW_BADGE, context, params);
+        }
+
         /** Choose one or more stable item IDs. Permission window.input. */
         public CompletableFuture<Map<String,Object>> showQuickPick(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WINDOW_SHOW_QUICK_PICK,context,params);}
         /** Request text or a masked password. Permission window.input. */

@@ -206,6 +206,12 @@
 | `browser/openExternal` | `browser.open` | 用系统浏览器打开 HTTP(S) 链接或 HTML 文件 |
 | `git/stagedChanges` | `git.staged.read` | 下一次提交包含的文件和有上限的差异；可能含密钥的文件只列出、不给内容 |
 | `window/showInformation`、`window/showWarning`、`window/showError` | `window.messages` | 显示消息，可带最多 3 个按钮，返回用户选了哪个 |
+| `workspace/requestTrust` | `workspace.requestTrust` | 只传工作区引用，宿主向用户确认；不要替用户决定或自动重试 |
+| `workspace/openFolder` | `workspace.openFolder` | 不传 `path` 时由宿主选目录，绝对路径也须用户确认 |
+| `editor/showWorkspaceChanges` | `editor.open` | 显示整个工作区的改动，不返回内容 |
+| `window/openSettings` | `window.openSettings` | `target` 是 `settings`、`plugin`（可选 `pluginID`）或 `marketplace` |
+| `window/setViewBadge` | `window.show` | 在自己的工具窗口按钮或编辑器标签上显示或清除圆点 |
+| `settings/watch` | `settings.watch` | 先注册 `onSettingsChanged`，再调用 `workspace.watchSettings`；按工作区和 `revision` 应用[完整快照](../contract/v1/README.md#workspace-actions-and-live-plugin-settings) |
 | `window/showView` | `window.show` | 打开插件自己的工具窗口（带 `context`）或独立窗口（不带 `context`） |
 
 参数、结果和上限的权威定义在[契约](../contract/v1/README.md#public-document-file-and-window-methods)。写后端时要注意：
@@ -541,6 +547,12 @@ The host opens a set of public methods, each group behind a permission. `getCapa
 | `browser/openExternal` | `browser.open` | Open an HTTP(S) link or HTML file in the system browser |
 | `git/stagedChanges` | `git.staged.read` | The files of the next commit with bounded diffs; files that may hold credentials are listed without their contents |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | Show a message with up to 3 buttons and return which one the user chose |
+| `workspace/requestTrust` | `workspace.requestTrust` | Send only a context reference. The host confirms with the user; never decide or retry automatically |
+| `workspace/openFolder` | `workspace.openFolder` | Omit `path` for the picker. Even an absolute path requires confirmation |
+| `editor/showWorkspaceChanges` | `editor.open` | Show changes across the workspace without reading their contents |
+| `window/openSettings` | `window.openSettings` | `target` is `settings`, `plugin` (optional `pluginID`) or `marketplace` |
+| `window/setViewBadge` | `window.show` | Show or clear a dot on an owned tool-window button or editor tab |
+| `settings/watch` | `settings.watch` | Register `onSettingsChanged` before `workspace.watchSettings`; apply [full snapshots](../contract/v1/README.md#workspace-actions-and-live-plugin-settings) by context and `revision` |
 | `window/showView` | `window.show` | Open one of the plugin's own tool windows (with a `context`) or application windows (without one) |
 
 The [contract](../contract/v1/README.md#public-document-file-and-window-methods) is normative for params, results, and limits. When writing a backend:

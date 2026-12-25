@@ -54,6 +54,8 @@
 | --- | --- | --- |
 | 能力发现 | `getCapabilities`、`subscriptions/dispose` | 每个插件会话都有 |
 | 凭据 | `credentials/get`、`set`、`delete` | `credentials.store` |
+| [工作区操作](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) | `workspace/requestTrust`、`workspace/openFolder`、`editor/showWorkspaceChanges`、`window/setViewBadge` | 依次为 `workspace.requestTrust`、`workspace.openFolder`、`editor.open`、`window.show` |
+| 设置 | `window/openSettings`、`settings/watch` 和 `settings/didChange` | `window.openSettings`、`settings.watch` |
 | 工作区上下文 | `workspace/listContexts`、`getContext`、`getFolders` | `workspace.metadata` |
 | 文件与搜索 | `workspace/readDirectory`、`stat`、`readFile`、`watch`、`findFiles`、`findText` | `workspace.files.read`、`workspace.files.watch`、`workspace.search` |
 | 文件变更 | `workspace/create`（文件、目录或符号链接）、`rename`、`copy`、`trash`：不覆盖已有项，删除只移到系统废纸篓，见[契约](../../contract/v1/README.md#saving-documents-and-changing-files) | `workspace.files.write` |
@@ -299,6 +301,8 @@ A backend sends requests to the host with the prefix `lithe/host/`. Each service
 | --- | --- | --- |
 | Capability discovery | `getCapabilities`, `subscriptions/dispose` | Every plugin session has it |
 | Credentials | `credentials/get`, `set`, `delete` | `credentials.store` |
+| [Workspace actions](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) | `workspace/requestTrust`, `workspace/openFolder`, `editor/showWorkspaceChanges`, `window/setViewBadge` | `workspace.requestTrust`, `workspace.openFolder`, `editor.open`, `window.show` respectively |
+| Settings | `window/openSettings`, `settings/watch` and `settings/didChange` | `window.openSettings`, `settings.watch` |
 | Workspace contexts | `workspace/listContexts`, `getContext`, `getFolders` | `workspace.metadata` |
 | Files and search | `workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, `findText` | `workspace.files.read`, `workspace.files.watch`, `workspace.search` |
 | File changes | `workspace/create` (a file, directory or symbolic link), `rename`, `copy`, `trash`: never over an existing item, and a delete only moves to the system trash; see the [contract](../../contract/v1/README.md#saving-documents-and-changing-files) | `workspace.files.write` |

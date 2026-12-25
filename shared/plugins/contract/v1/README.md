@@ -1949,7 +1949,11 @@ Older hosts that do not advertise this capability reject
 | `runtimes.install` | `managedRuntimes` is present (and only then); permits the host to download and install its pinned archives after normal plugin install/update review, and repair their managed storage |
 | `ui.contribute` | `ui` is declared or a settings region declares `view` or `nativeView` |
 | `ui.web` | a tool window shows [web content](#web-content) |
-| `window.show` | the backend opens the plugin's own windows with [`window/showView`](#showing-a-window); requires `backend`. Grants no window of the host or of another plugin |
+| `window.show` | open the plugin's own windows with [`window/showView`](#showing-a-window) or mark its own tool-window buttons and editor tabs with `window/setViewBadge`; requires `backend` |
+| `window.openSettings` | navigate to settings, an installed plugin's settings or the marketplace; no settings access |
+| `workspace.requestTrust` | ask the host to confirm trust, never decide it |
+| `workspace.openFolder` | request user-confirmed folder navigation, never inherit trust |
+| `settings.watch` | receive the calling plugin's [effective settings](#workspace-actions-and-live-plugin-settings) in a live workspace |
 | `backend.launch` | `backend` is declared |
 | `keymaps.provide` | `keymapImportProviders` is nonempty; permits offering mappings, not reading files by itself |
 | `keymaps.readSelectedSources` | `keymapImportProviders` is nonempty; permits reading only declared files in an explicitly selected import source |
@@ -8609,6 +8613,7 @@ Core with `lsp.hostNotify { sessionId, method, params }`, which returns
 | Notification | Params | Granted by |
 | --- | --- | --- |
 | `lithe/host/workspace/didChangeContexts` | `{ revision }` | `workspace.metadata` |
+| `lithe/host/settings/didChange` | `{ context, revision, values }` | `settings.watch`; see [live plugin settings](#workspace-actions-and-live-plugin-settings) |
 | `lithe/host/subscriptions/notify` | `{ subscriptionID, sequence, event }` | every plugin-owned session |
 | `lithe/host/commands/didRun` | `{ commandID, context? }` | every plugin-owned session |
 | `lithe/host/run/didExit` | `{ runID, exitCode?, signal? }` | `run.start` |
@@ -8919,6 +8924,12 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | --- | --- | --- | --- |
 | `window/showQuickPick` | `window.input` | `items`, `title?`, `placeholder?`, `canPickMany?` | `{selectedIDs:[id]}` or `null` when dismissed |
 | `window/showInputBox` | `window.input` | `title?`, `prompt?`, `placeholder?`, `value?`, `password?` | `{value:string}` or `null` when dismissed |
+| `settings/watch` | `settings.watch` | none | `{revision,values}` and subsequent [`settings/didChange`](#workspace-actions-and-live-plugin-settings) notifications |
+| `workspace/requestTrust` | `workspace.requestTrust` | none | `{trusted:boolean}`; only the host can ask the user and change trust |
+| `workspace/openFolder` | `workspace.openFolder` | `path?` (absolute local folder; omit for the host picker) | `{opened:boolean}` |
+| `window/openSettings` | `window.openSettings` | `target` (`settings`, `plugin` or `marketplace`), `pluginID?` (only for `plugin`, defaults to caller) | `{opened:true}` |
+| `editor/showWorkspaceChanges` | `editor.open` | none | `{opened:true}`; show changes across the workspace, not a single diff |
+| `window/setViewBadge` | `window.show` | `viewID`, `target` (`toolWindow` or `editorTab`), `key?` (editor tab only), `visible:boolean` | `null` |
 | `window/showView` | `window.show` | `viewID`; the only method here that may omit `context` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openMarkdown`, `preview/openHTML` | `preview.open` | exactly one of `resource` or `text`; inline also requires `id,title`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation` |
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
@@ -9063,6 +9074,57 @@ no URL/query/header/body details. Cancellation and timeout use the existing
 Remote backend callers may request desktop HTTP; resource operations still
 refuse remote authority. Downloads to files and authentication sessions are
 not part of this method.
+
+#### Workspace actions and live plugin settings
+
+All actions target the supplied live context, never the focused window. The
+host rechecks its generation after user interaction and before acting. Use
+`getCapabilities` before calling; a missing method means no action. Older
+strict hosts may reject unknown permissions or manifest fields: omit them
+when targeting those hosts. No protocol or capability version changes.
+
+- `workspace/requestTrust` never accepts a decision, prompt, path or reason.
+  Only the host may identify the caller, present its normal trust UI to the
+  user and persist an explicit confirmation for that workspace. Already
+  trusted answers true without prompting; refusal or dismissal answers false.
+  Never infer trust from making this request. Existing `workspace/didChangeContexts`
+  and `workspace/getContext` remain authoritative for subsequent changes.
+- `workspace/openFolder` uses the host directory picker or offers the supplied
+  absolute host-native path (1–4096 UTF-8 bytes, no control characters) for
+  explicit user confirmation. The host validates the directory, applies its
+  usual unsaved-work and independent trust checks and chooses the window.
+  Cancellation answers false. Neither request may bypass policy or replay a
+  prompt; apply input queue, rate and cancellation rules as for quick pick.
+- `window/openSettings` opens the settings home, an installed plugin's own
+  settings page (a manifest plugin ID of at most 128 bytes), or the marketplace. It does not
+  install, enable, edit or return settings. `editor/showWorkspaceChanges`
+  opens the host's workspace-wide changes UI and returns no paths or diffs.
+- `window/setViewBadge` sets or clears a dot on the calling plugin's declared
+  tool-window button or existing editor tab; `key` follows `editor/openView`.
+  Never create a tab. Clear on surface, context or session disposal. The
+  optional `ui.toolWindows[].header` is `host` by default; `plugin` is allowed
+  only with `processView` and suppresses the duplicate docked title row, not
+  the host's close/dock controls, editor tab or application window chrome.
+- `settings/watch` (permission `settings.watch`, API-19) returns
+  `{revision,values}` and opts the running session into
+  `lithe/host/settings/didChange` with `{context,revision,values}`. Repeat to
+  resync, not to add another watch. The host sends complete effective values
+  by declared setting ID for the caller and that live context only, never
+  drafts, credentials or other plugins' data. Only send updates for
+  committed changes routed by `plugins.settings.delivery`. Set `backendWatching`
+  only for an active watch; `notifyBackend: true` requests a snapshot instead
+  of a settings-only restart of that backend. Other providers keep their effects.
+  Read `rows[].effective` from `plugins.declarative.settingsState` for that owner
+  and context, never the raw stored layers. Send only IDs and values; the
+  wire accepts up to 32 booleans, signed integers, strings or string lists
+  within the notification byte bound. Revisions are positive and increase per
+  session/context. Register before watching and ignore stale snapshots. A
+  successful watch applies setting-only updates without restarting that backend;
+  unrelated launch changes retain their normal lifecycle. Context/session end
+  drops the watch. Without a watch keep the existing restart behavior.
+
+Use normal host request diagnostics (method, phase, outcome, stable error and
+operation ID); never log paths, settings, prompt data or request bodies.
 
 #### Showing a window
 

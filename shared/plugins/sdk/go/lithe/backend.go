@@ -383,6 +383,11 @@ func (b *Backend) OnCommand(commandID string, handler CommandHandler) error {
 	return nil
 }
 
+// OnSettingsChanged receives {context, revision, values} after Workspace.WatchSettings.
+func (b *Backend) OnSettingsChanged(handler NotificationHandler) error {
+	return b.OnHostNotification(methodSettingsDidChange, handler)
+}
+
 // OnContextsChanged handles lithe/host/workspace/didChangeContexts with
 // { revision }; call Host().Workspace().ListContexts() for the contexts.
 func (b *Backend) OnContextsChanged(handler NotificationHandler) {

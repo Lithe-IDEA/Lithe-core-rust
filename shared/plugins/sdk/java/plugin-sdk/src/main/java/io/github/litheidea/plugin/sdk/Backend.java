@@ -473,6 +473,11 @@ public final class Backend {
         return this;
     }
 
+    /** Receives {@code {context, revision, values}} after workspace().watchSettings(). */
+    public Backend onSettingsChanged(NotificationHandler handler) {
+        return onHostNotification(Protocol.HOST_SETTINGS_DID_CHANGE, handler);
+    }
+
     /**
      * Handles {@code lithe/host/workspace/didChangeContexts} with
      * {@code { revision }}; call {@code host().workspace().listContexts()} for

@@ -11,8 +11,8 @@
 | 清单字段 | `settings`、`settingActions`、`settingRegions` |
 | 能力 | `settings`，版本 `0`。`workspaceConfiguration` 的展开和推送见[语言](languages.md) |
 | 协议 | 没有专用协议；`settingActions` 和设置区域的视图调用的是插件自己的[插件函数](backend.md)，视图结果交给 Core 命令 `plugins.ui.applyResult` 校验 |
-| API 编号 | [API-19](../api-catalog.md#现在能用的-api)：声明式设置和设置区域。运行期读取、查看来源、修改设置和变化事件仍在计划中。[API-37](../api-catalog.md#现在能用的-api)：设置文字的包内翻译 |
-| 权限 | 不需要额外权限。设置不会改变运行的程序，所以不进入安装审查的程序列表 |
+| API 编号 | [API-19](../api-catalog.md#现在能用的-api)：声明式设置和设置区域。`window.openSettings` 允许打开设置或市场；`settings.watch` 允许后端调用 [`settings/watch`](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) 并接收 `settings/didChange`，只读本插件的生效值。查看来源和修改设置仍在计划中。[API-37](../api-catalog.md#现在能用的-api)：设置文字的包内翻译 |
+| 权限 | 声明设置不需要额外权限。设置不会改变运行的程序，所以不进入安装审查的程序列表 |
 | 激活事件 | 不需要。值按设置的 `effect` 在下一次启动、模型重载、下一次运行或 `immediate` 推送时生效 |
 | 桌面端 | 已声明 `settings`：按语言和构建系统分页、分组、全部控件类型、项目层、生效方式、页面按钮和设置区域 `settingRegions`（搜索关键词和插件视图）都已呈现，并按界面语言显示包内翻译 `l10n/` |
 
@@ -165,8 +165,8 @@ A plugin declares, in its manifest, the options a user may change. The host draw
 | Manifest fields | `settings`, `settingActions`, `settingRegions` |
 | Capability | `settings`, version `0`. Expanding and pushing `workspaceConfiguration` is described in [Languages](languages.md) |
 | Protocol | None of its own; `settingActions` and settings-region views call the plugin's own [plugin functions](backend.md), and the Core command `plugins.ui.applyResult` checks view results |
-| API IDs | [API-19](../api-catalog.md#apis-usable-now): declarative settings and settings regions. Runtime reads, source inspection, writes, and change events are still planned. [API-37](../api-catalog.md#apis-usable-now): packaged translations of settings text |
-| Permissions | None. Settings never change which program runs, so they are not in the install review's program list |
+| API IDs | [API-19](../api-catalog.md#apis-usable-now): declarative settings and settings regions. `window.openSettings` opens settings or the marketplace. With `settings.watch`, the backend can call [`settings/watch`](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) and receive `settings/didChange` for its own effective values. Source inspection and writes are still planned. [API-37](../api-catalog.md#apis-usable-now): packaged translations of settings text |
+| Permissions | None to declare settings. Settings never change which program runs, so they are not in the install review's program list |
 | Activation | Not needed. Values take effect according to the setting's `effect`: at the next start, a model reload, the next run, or an `immediate` push |
 | Desktop | Declares `settings`: pages per language and build system, sections, every control type, the project layer, effects, page buttons, and settings regions `settingRegions` (search keywords and plugin views) are presented, in the interface language from the packaged translations `l10n/` |
 

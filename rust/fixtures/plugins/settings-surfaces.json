@@ -887,6 +887,27 @@
       "status": "rejected"
     },
     {
+      "name": "global change notifies a watching backend without consuming other providers' effects",
+      "command": "plugins.settings.delivery",
+      "input": {"scope":"global","samePreferences":true,"sameWorkspace":false,"sameVersion":true,"enabled":true,"backendWatching":true,"effects":["restart","reload"]},
+      "status": "ok",
+      "delivery": {"refresh":true,"notifyBackend":true,"effects":["reload","restart"]}
+    },
+    {
+      "name": "a project watch does not cross workspace boundaries",
+      "command": "plugins.settings.delivery",
+      "input": {"scope":"project","samePreferences":true,"sameWorkspace":false,"sameVersion":true,"enabled":true,"backendWatching":true,"effects":["restart"]},
+      "status": "ok",
+      "delivery": {"refresh":false,"effects":[]}
+    },
+    {
+      "name": "a disabled watcher receives no update",
+      "command": "plugins.settings.delivery",
+      "input": {"scope":"project","samePreferences":true,"sameWorkspace":true,"sameVersion":true,"enabled":false,"backendWatching":true,"effects":["restart"]},
+      "status": "ok",
+      "delivery": {"refresh":true,"effects":[]}
+    },
+    {
       "name": "delivery_global_3",
       "command": "plugins.settings.delivery",
       "input": {

@@ -1,6 +1,36 @@
 {
   "cases": [
     {
+      "name": "settings/watch is scoped to a live context",
+      "request": {"operation":"prepare","method":"settings/watch","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "workspace/requestTrust preserves the workspace reference",
+      "request": {"operation":"prepare","method":"workspace/requestTrust","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "workspace/openFolder preserves the workspace reference",
+      "request": {"operation":"prepare","method":"workspace/openFolder","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "window/openSettings preserves the workspace reference",
+      "request": {"operation":"prepare","method":"window/openSettings","params":{"context":{"contextID":"workspace","generation":1},"target":"plugin","pluginID":"dev.lithe.test.notes"}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"target":"plugin","pluginID":"dev.lithe.test.notes"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "editor/showWorkspaceChanges preserves the workspace reference",
+      "request": {"operation":"prepare","method":"editor/showWorkspaceChanges","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "window/setViewBadge preserves the workspace reference",
+      "request": {"operation":"prepare","method":"window/setViewBadge","params":{"context":{"contextID":"workspace","generation":1},"viewID":"dev.lithe.test.notes.panel","target":"editorTab","key":"notes","visible":true},"manifest":{"ui":{"toolWindows":[{"id":"dev.lithe.test.notes.panel","processView":{"function":"panel.open","protocol":1}}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"dev.lithe.test.notes.panel","target":"editorTab","key":"notes","visible":true},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
       "name": "browser resource defaults to requiring saved contents",
       "request": {"operation":"prepare","method":"browser/openExternal","params":{"context":{"contextID":"workspace","generation":1},"resource":{"rootID":"root","path":"page.html"}}},
       "result": {"params":{"context":{"contextID":"workspace","generation":1},"resource":{"rootID":"root","path":"page.html"},"unsaved":"requireSaved"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}

@@ -25,6 +25,8 @@ pub const RESOURCE_LIMIT: usize = 16;
 pub const DIRECTORY_TYPES_LIMIT: usize = 32;
 /// Maximum directory marks one `workspace/setDirectoryMarks` call may register.
 pub const DIRECTORY_MARKS_LIMIT: usize = 500;
+/// Maximum UTF-8 bytes of an absolute folder offered for user confirmation.
+const OPEN_FOLDER_PATH_BYTES: usize = 4096;
 /// Maximum UTF-8 bytes of one directory mark path.
 pub const DIRECTORY_MARK_PATH_BYTES: usize = 1024;
 /// Maximum UTF-8 bytes of one `lithe/host/ai/generate` prompt. It matches the
@@ -131,6 +133,10 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "password",
         ],
         "window/showView" => &["context", "viewID"],
+        "window/openSettings" => &["context", "target", "pluginID"],
+        "window/setViewBadge" => &["context", "viewID", "target", "key", "visible"],
+        "workspace/openFolder" => &["context", "path"],
+        "workspace/requestTrust" | "editor/showWorkspaceChanges" | "settings/watch" => &["context"],
         "preview/openMarkdown" | "preview/openHTML" => &[
             "context",
             "resource",
@@ -280,6 +286,32 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
                 && text(p, "system", AI_GENERATE_SYSTEM_BYTES, false, false)
         }
         "window/showView" => key(p, "viewID"),
+        "window/openSettings" => match p.get("target").and_then(Value::as_str) {
+            Some("settings" | "marketplace") => !p.contains_key("pluginID"),
+            Some("plugin") => p.get("pluginID").is_none_or(|id| {
+                id.as_str().is_some_and(|id| {
+                    id.len() <= crate::MAX_PLUGIN_ID_BYTES && lithe_plugin_model::is_plugin_id(id)
+                })
+            }),
+            _ => false,
+        },
+        "window/setViewBadge" => {
+            key(p, "viewID")
+                && p.get("visible").is_some_and(Value::is_boolean)
+                && match p.get("target").and_then(Value::as_str) {
+                    Some("toolWindow") => !p.contains_key("key"),
+                    Some("editorTab") => !p.contains_key("key") || key(p, "key"),
+                    _ => false,
+                }
+        }
+        "workspace/openFolder" => p.get("path").is_none_or(|path| {
+            path.as_str().is_some_and(|path| {
+                path.len() <= OPEN_FOLDER_PATH_BYTES
+                    && !path.chars().any(char::is_control)
+                    && lithe_platform::paths::is_absolute_path(path, lithe_platform::Platform::HOST)
+            })
+        }),
+        "workspace/requestTrust" | "editor/showWorkspaceChanges" | "settings/watch" => true,
         "git/stagedChanges" => p.get("maximumCharacters").is_none_or(|value| {
             value
                 .as_u64()
@@ -597,7 +629,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             // A view the plugin did not declare in its own manifest is refused
             // before the host sees the request, so no backend can open another
             // plugin's view or a window that is not a view at all.
-            if name == "editor/openView" {
+            if matches!(name, "editor/openView" | "window/setViewBadge") {
                 let Some(view) = declared_view(p.get("manifest"), "toolWindows", &params) else {
                     return Err(CoreError::new(
                         ErrorCode::InvalidRequest,
@@ -822,6 +854,68 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
 mod tests {
     use super::*;
     use crate::{host_request, HostRoute, AI_GENERATE};
+
+    #[test]
+    fn workspace_actions_keep_host_decisions_and_targets_separate() {
+        let context = json!({"contextID":"w1","generation":1});
+        let prefix = "//server/share/";
+        let path = format!(
+            "{prefix}{}",
+            "x".repeat(OPEN_FOLDER_PATH_BYTES - prefix.len())
+        );
+        assert!(check_params(
+            "workspace/openFolder",
+            &json!({"context":context,"path":path})
+        )
+        .is_ok());
+        for target in ["settings", "plugin", "marketplace"] {
+            assert!(check_params(
+                "window/openSettings",
+                &json!({"context":context,"target":target})
+            )
+            .is_ok());
+        }
+        for (method, params) in [
+            (
+                "workspace/requestTrust",
+                json!({"context":context,"confirmed":true}),
+            ),
+            (
+                "workspace/requestTrust",
+                json!({"context":{"contextID":"w1","generation":0}}),
+            ),
+            (
+                "workspace/openFolder",
+                json!({"context":context,"path":"//example/\n"}),
+            ),
+            (
+                "workspace/openFolder",
+                json!({"context":context,"path":format!("//{}", "x".repeat(OPEN_FOLDER_PATH_BYTES))}),
+            ),
+            (
+                "editor/showWorkspaceChanges",
+                json!({"context":context,"path":"notes"}),
+            ),
+            (
+                "window/openSettings",
+                json!({"context":context,"target":"plugin","pluginID":"bad/id"}),
+            ),
+            (
+                "window/openSettings",
+                json!({"context":context,"target":"settings","pluginID":"dev.lithe.test.notes"}),
+            ),
+            (
+                "window/setViewBadge",
+                json!({"context":context,"viewID":"panel","target":"toolWindow","key":"tab","visible":true}),
+            ),
+        ] {
+            assert!(check_params(method, &params).is_err(), "{method}: {params}");
+        }
+        let badge = json!({"context":context,"viewID":"panel","target":"editorTab","key":"tab","visible":true});
+        for view in [json!({"id":"other"}), json!({"id":"panel","text":"Notes"})] {
+            assert!(command(json!({"operation":"prepare","method":"window/setViewBadge","params":badge,"manifest":{"ui":{"toolWindows":[view]}}})).is_err());
+        }
+    }
 
     #[test]
     fn grants_are_individual_and_workflow_params_are_strict() {

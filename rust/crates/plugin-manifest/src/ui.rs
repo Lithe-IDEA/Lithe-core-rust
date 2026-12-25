@@ -131,6 +131,12 @@ impl DeclarativePluginManifest {
 /// without reading any file or loading native code.
 fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) -> Validation<()> {
     let field = format!("ui.toolWindows[{index}]");
+    if window.header == ToolWindowHeader::Plugin && window.process_view.is_none() {
+        return Err(invalid(
+            format!("{field}.header"),
+            "Only a process view can draw the tool window header.",
+        ));
+    }
     match (
         &window.text,
         &window.web,

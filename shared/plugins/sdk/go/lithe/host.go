@@ -900,6 +900,21 @@ func (s *Subscriptions) Dispose(subscriptionID string) error {
 // JSON-serializable object, nil for none.
 type Workspace struct{ host *Host }
 
+// RequestTrust asks the host to confirm trust and answers {trusted}. No decision is sent.
+func (w *Workspace) RequestTrust(context WorkspaceContext) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceRequestTrust, context, nil)
+}
+
+// OpenFolder offers an absolute path for confirmation, or uses the host picker with nil params.
+func (w *Workspace) OpenFolder(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceOpenFolder, context, params)
+}
+
+// WatchSettings answers {revision, values}. Register OnSettingsChanged before calling.
+func (w *Workspace) WatchSettings(context WorkspaceContext) (json.RawMessage, error) {
+	return w.host.scoped(methodSettingsWatch, context, nil)
+}
+
 // ListContexts answers { revision, contexts }.
 func (w *Workspace) ListContexts() (json.RawMessage, error) {
 	return w.host.objectOrNull(methodListContexts, map[string]any{})
@@ -1293,6 +1308,11 @@ func (d *Documents) Close(context WorkspaceContext, params any) (json.RawMessage
 // Editor is the text editor.
 type Editor struct{ host *Host }
 
+// ShowWorkspaceChanges opens the host's workspace-wide changes UI without reading any diff.
+func (e *Editor) ShowWorkspaceChanges(context WorkspaceContext) (json.RawMessage, error) {
+	return e.host.scoped(methodEditorShowWorkspaceChanges, context, nil)
+}
+
 // GetActive answers the foreground text tab's document summary, or null.
 func (e *Editor) GetActive(context WorkspaceContext) (json.RawMessage, error) {
 	return e.host.scoped(methodEditorActive, context, nil)
@@ -1362,6 +1382,16 @@ func (b *Browser) OpenExternal(context WorkspaceContext, params any) (json.RawMe
 // Window is messages in the window. params: text, actions?; each method
 // answers { selectedIndex }, null on dismissal.
 type Window struct{ host *Host }
+
+// OpenSettings takes target (settings, plugin or marketplace) and optionally pluginID for plugin.
+func (w *Window) OpenSettings(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWindowOpenSettings, context, params)
+}
+
+// SetViewBadge sets visible on this plugin's toolWindow or editorTab (viewID, optional tab key).
+func (w *Window) SetViewBadge(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWindowSetViewBadge, context, params)
+}
 
 // ShowInformation shows an information message.
 func (w *Window) ShowInformation(context WorkspaceContext, params any) (json.RawMessage, error) {
