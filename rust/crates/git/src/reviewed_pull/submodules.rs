@@ -3,7 +3,7 @@
 
 use super::*;
 use lithe_platform::{paths::invalid_entry_path, Platform};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn failed() -> CoreError {
     CoreError::new(
@@ -33,7 +33,6 @@ struct Checkout {
 
 #[derive(Default)]
 struct Checkouts {
-    literal_pathspecs: bool,
     stack: Vec<Checkout>,
     discovered: usize,
 }
@@ -86,7 +85,7 @@ fn registered(root: &str, tree: &str) -> Result<BTreeMap<String, String>, CoreEr
         "-z".into(),
         "--list".into(),
     ];
-    let output = capture_git_with_options(root, &args, None, true)?;
+    let output = capture_explicit_config(root, &args)?;
     if output.exit_code != 0 {
         return Err(failed().with_details(String::from_utf8_lossy(&output.stderr).into_owned()));
     }
@@ -131,63 +130,50 @@ fn recorded(root: &str, path: &str) -> Result<Option<String>, CoreError> {
     Ok(None)
 }
 
-/// Let Git parse its own environment boolean once per recursive update.
-/// --config-env keeps the value out of the process arguments.
-fn literal_pathspecs(root: &str) -> Result<bool, CoreError> {
-    if std::env::var_os("GIT_LITERAL_PATHSPECS").is_none() {
-        return Ok(false);
-    }
-    match probe(
-        root,
-        &[
-            "--config-env=lithe.literalPathspecs=GIT_LITERAL_PATHSPECS",
-            "config",
-            "--type=bool",
-            "--get",
-            "lithe.literalPathspecs",
-        ],
-        false,
-    )?
-    .as_deref()
-    {
-        Some("true") => Ok(true),
-        Some("false") => Ok(false),
-        _ => Err(failed()),
-    }
-}
-
-/// Keep the inherited mode for submodule.active patterns. Only escape
-/// the filename when Git would otherwise interpret it as a pathspec.
-fn active(root: &str, path: &str, literal: bool) -> Result<bool, CoreError> {
-    let spec = if literal {
-        path.to_owned()
-    } else {
-        commits::format_literal_pathspec(path, false)
+/// Let Git on the execution host match the complete list. Splitting it
+/// across commands would change the meaning of exclusion pathspecs.
+fn selected_paths<'a>(
+    root: &str,
+    target: &'a BTreeMap<String, String>,
+) -> Result<Option<BTreeSet<&'a str>>, CoreError> {
+    let Some(patterns) = command_config_value(root, &["--get-all", "submodule.active"])? else {
+        return Ok(None);
     };
-    let text = records(root, &["submodule", "status", "--", &spec])?;
-    match text.as_bytes().first() {
-        Some(b'-') => Ok(false),
-        Some(b' ') => Ok(true),
-        Some(b'+') => Err(stale()),
-        _ => Err(failed()),
+    if patterns.len() >= LS_FILES_PATHSPEC_BUDGET {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Submodule activity patterns exceed the pathspec limit",
+        ));
     }
+    let mut args = vec![
+        "ls-files".into(),
+        "--no-recurse-submodules".into(),
+        "--cached".into(),
+        "-z".into(),
+        "--".into(),
+    ];
+    args.extend(patterns.split('\0').map(str::to_owned));
+    let max_path = target.keys().map(String::len).max().unwrap_or_default();
+    let mut matches = BTreeSet::new();
+    file_context::visit_index_paths(root, &args, max_path, |bytes| {
+        if let Ok(name) = std::str::from_utf8(bytes) {
+            if let Some((path, _)) = target.get_key_value(name) {
+                matches.insert(path.as_str());
+            }
+        }
+    })?;
+    // A checkout can change .gitattributes before the submodule command
+    // runs. A negative attribute match in today's index cannot exclude it.
+    if patterns
+        .split('\0')
+        .any(|pattern| pattern.starts_with(":(") && pattern.contains("attr:"))
+    {
+        matches.extend(target.keys().map(String::as_str));
+    }
+    Ok(Some(matches))
 }
 
-/// A changed name has no status in the old checkout. Git falls back to
-/// pathspecs and then a configured URL if the name has no active setting.
-/// Treat a possible pathspec match conservatively until that tree is live.
-fn newly_active(root: &str, section: &str) -> Result<bool, CoreError> {
-    if let Some(value) = commits::git_bool_or_str_config(root, &format!("{section}.active"))? {
-        return Ok(value != "false");
-    }
-    let configured = |key: &str| probe(root, &["config", "--get", key], true);
-    Ok(configured("submodule.active")?.is_some()
-        || configured(&format!("{section}.url"))?.is_some())
-}
-
-/// Only query submodule status for a mapped gitlink in the current index.
-/// Git uses the current name to decide activity, so a new mapping cannot
-/// inherit a disabled state from the old one.
+/// A new mapping cannot inherit a disabled state from the previous name.
 fn children(
     root: &Path,
     tip: Option<&str>,
@@ -215,14 +201,25 @@ fn children(
         ));
     }
     pending.discovered += target.len();
-    for (path, key) in target {
-        if invalid_entry_path(&path, Platform::HOST) {
+    let selected = std::cell::LazyCell::new(|| selected_paths(name, &target));
+    let active = |key: &str, path: &str, indexed: bool| -> Result<bool, CoreError> {
+        if let Some(value) = command_config_bool(name, &format!("{key}.active"))? {
+            return Ok(value);
+        }
+        if let Some(paths) = selected.as_ref().map_err(Clone::clone)? {
+            // The old index cannot rule out a match for a first gitlink.
+            return Ok(!indexed || paths.contains(path));
+        }
+        Ok(command_config_value(name, &["--get", &format!("{key}.url")])?.is_some())
+    };
+    for (path, key) in &target {
+        if invalid_entry_path(path, Platform::HOST) {
             return Err(failed());
         }
         let child_tip = if let Some(tree) = tip {
             let entry = records(
                 name,
-                &["--literal-pathspecs", "ls-tree", "-z", tree, "--", &path],
+                &["--literal-pathspecs", "ls-tree", "-z", tree, "--", path],
             )?;
             let Some(rest) = entry.strip_prefix("160000 commit ") else {
                 continue;
@@ -231,15 +228,12 @@ fn children(
         } else {
             None
         };
-        let Some(child) = checkout(root, &path)? else {
+        let Some(child) = checkout(root, path)? else {
             continue;
         };
-        let indexed = recorded(name, &path)?;
-        if indexed.is_some() && current.get(&path) == Some(&key) {
-            if !active(name, &path, pending.literal_pathspecs)? {
-                continue;
-            }
-        } else if !replays_registrations && !newly_active(name, &key)? {
+        let indexed = recorded(name, path)?;
+        let unchanged = indexed.is_some() && current.get(path) == Some(key);
+        if (unchanged || !replays_registrations) && !active(key, path, indexed.is_some())? {
             continue;
         }
         let head = probe(
@@ -280,10 +274,7 @@ fn unfetched(root: &Path, pending: &mut Checkouts) -> Result<(), CoreError> {
 }
 
 pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Result<(), CoreError> {
-    let mut pending = Checkouts {
-        literal_pathspecs: literal_pathspecs(root)?,
-        ..Checkouts::default()
-    };
+    let mut pending = Checkouts::default();
     let top = repository_root(root)?;
     for tree in &trees.candidates {
         children(&top, Some(tree), trees.replays_registrations, &mut pending)?;
@@ -318,7 +309,7 @@ pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Resu
             children(&child, Some(&tip), false, &mut pending)?;
             continue;
         }
-        let mut added = std::collections::BTreeSet::new();
+        let mut added = BTreeSet::new();
         if rebase {
             push::replay_paths(
                 root,

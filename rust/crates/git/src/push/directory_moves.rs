@@ -88,8 +88,8 @@ pub(super) fn check(
     let mut entries = raw.split_terminator('\0');
     let mut removed = BTreeSet::new();
     let mut added = BTreeSet::new();
-    let ignore_case = commits::git_bool_config(root, "core.ignorecase")?;
-    let precompose = commits::git_bool_config(root, "core.precomposeunicode")?;
+    let ignore_case = command_config_bool(root, "core.ignorecase")?.unwrap_or_default();
+    let precompose = command_config_bool(root, "core.precomposeunicode")?.unwrap_or_default();
     let key = |path| {
         commits::canonical_comparison_key(
             path,

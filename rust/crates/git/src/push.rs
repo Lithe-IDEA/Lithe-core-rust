@@ -512,7 +512,12 @@ pub(super) fn replay_paths(
     let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
     // A normal rebase drops merge commits. Only inspect their parent
     // diffs when Git is configured to recreate the merges.
-    let merges = match commits::git_bool_or_str_config(root, "rebase.rebaseMerges")?.as_deref() {
+    let merges = match command_config_value(
+        root,
+        &["--type=bool-or-str", "--get", "rebase.rebaseMerges"],
+    )?
+    .as_deref()
+    {
         None | Some("false") => "--no-merges",
         Some(_) => "-m",
     };
@@ -679,8 +684,8 @@ pub(super) fn check_ignored_paths(
     // Limit ignore discovery to paths at risk. Literal pathspecs keep names
     // such as "cache[1]" from matching other directories.
     let top_level = top_level.to_string_lossy();
-    let ignore_case =
-        !present.is_empty() && commits::git_bool_config(&top_level, "core.ignorecase")?;
+    let ignore_case = !present.is_empty()
+        && command_config_bool(&top_level, "core.ignorecase")?.unwrap_or_default();
     let paths: Vec<_> = present
         .into_iter()
         .map(|path| commits::format_literal_pathspec(&path, ignore_case))

@@ -2119,10 +2119,16 @@ that writes `.gitmodules` can restore local registrations, so the check
 includes both the base and the current mappings in that case. A changed
 module name cannot hide a difference between the current index gitlink
 and the child HEAD. A registration without a populated checkout needs
-no initialization. Core skips inactive and unregistered modules and
-checks uncertain activity conservatively. If a needed
-submodule commit is unavailable locally, ignored
-files in the affected checkout or its populated descendants block the
+no initialization. Core skips inactive and unregistered modules. Git on
+the execution host evaluates the complete `submodule.active` pathspec
+list, limited to 16 KiB including separators. A first gitlink or a rule
+that depends on changing attributes can require a conservative check.
+Safety checks read settings in the same scope as the Git command they
+guard. Locally this leaves `GIT_CONFIG` in effect for ordinary queries
+but excludes it for configuration blobs and those checks. A remote
+login environment with a conflicting `GIT_CONFIG` blocks the operation
+before writing. If a needed submodule commit is unavailable locally,
+ignored files in the affected checkout or its populated descendants block the
 update until that commit is fetched. A scan exceeding 10,000 registered
 submodules stops. Locally recorded submodule changes block recursive
 rebase. A failed submodule update is reported even though the parent

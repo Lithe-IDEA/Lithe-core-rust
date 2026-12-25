@@ -863,7 +863,9 @@ fn recursive_rebase_checks_registrations_restored_by_local_commits() {
 
 #[test]
 fn recursive_update_rejects_drift_hidden_by_the_previous_submodule_name() {
-    for setting in ["unset", "pattern", "disabled", "url"] {
+    for setting in [
+        "unset", "pattern", "disabled", "url", "other", "mixed", "exclude",
+    ] {
         let repo = Repo::new();
         let module = Repo::new();
         repo.add_module(&module);
@@ -890,7 +892,17 @@ fn recursive_update_rejects_drift_hidden_by_the_previous_submodule_name() {
         if setting == "disabled" {
             repo.git(&["config", "submodule.renamed.active", "false"]);
         }
-        if setting == "url" {
+        if matches!(setting, "other" | "mixed") {
+            repo.git(&["config", "submodule.active", "other"]);
+        }
+        if setting == "mixed" {
+            repo.git(&["config", "--add", "submodule.active", "dep*"]);
+        }
+        if setting == "exclude" {
+            repo.git(&["config", "submodule.active", "dep*"]);
+            repo.git(&["config", "--add", "submodule.active", ":(exclude)dep"]);
+        }
+        if matches!(setting, "url" | "other" | "exclude") {
             repo.git(&["config", "submodule.renamed.url", "./local"]);
         }
         repo.git(&["config", "submodule.recurse", "true"]);
@@ -902,7 +914,7 @@ fn recursive_update_rejects_drift_hidden_by_the_previous_submodule_name() {
             before,
             "{result:?}"
         );
-        if matches!(setting, "unset" | "disabled") {
+        if matches!(setting, "unset" | "disabled" | "other" | "exclude") {
             assert_eq!(result.unwrap().exit_code, 0);
             assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
             continue;
@@ -971,9 +983,91 @@ fn recursive_update_can_add_the_first_gitlink_for_an_empty_registration() {
     }
 }
 
+/// Run the real write with an isolated, inherited Git environment. Use the
+/// same bounded process-tree cleanup as other Git integration tests.
+fn isolated(test: &mut std::process::Command, case: &str) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let result = lithe_git_host::run(test, None, || Instant::now() >= deadline, || {}, |_, _| {});
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.failure.is_none()
+            && result.status.is_some_and(|status| status.success())
+            && stdout.contains("test result: ok. 1 passed;"),
+        "{case}: {stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn recursive_update_reads_caller_configuration_and_incoming_gitmodules() {
+    const REQUEST: &str = "LITHE_TEST_SELECTED_CONFIG_UPDATE";
+    if let Ok(request) = std::env::var(REQUEST) {
+        let (request, protect): (Value, bool) = serde_json::from_str(&request).unwrap();
+        let result = write(test_request(request).unwrap()).unwrap();
+        if protect {
+            assert!(
+                matches!(
+                    result.operation_error.as_ref().map(|error| &error.code),
+                    Some(ErrorCode::InvalidRequest)
+                ),
+                "{result:?}"
+            );
+            return;
+        }
+        assert!(
+            result.operation_error.is_none() && result.exit_code == 0,
+            "{result:?}"
+        );
+        return;
+    }
+    for (literal, protect) in [(true, false), (false, false), (false, true)] {
+        let repo = Repo::new();
+        let module = Repo::new();
+        repo.add_module(&module);
+        let secret = protect.then(|| repo.ignore_secret("dep"));
+        // On case-insensitive hosts this spelling would replace the local file.
+        let incoming = if repo.0.join("dep/SECRET.txt").exists() {
+            repo.git(&["-C", "dep", "config", "core.ignorecase", "true"]);
+            "SECRET.txt"
+        } else {
+            "secret.txt"
+        };
+        module.commit(incoming);
+        let next = module.git(&["rev-parse", "HEAD"]);
+        repo.advance_module(&next);
+        repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+        // Repo::new disables recursion. Only this explicitly selected file
+        // enables it. A successful update must also move the checkout.
+        let config = repo.0.join(".git/selected-config");
+        // Git's actual submodule command ignores GIT_CONFIG for activity.
+        fs::write(&config, "[submodule]\n  recurse = true\n  active = other\n").unwrap();
+        let target = repo.target();
+        let request = json!({"root":repo.0, "operation":"pullReviewed", "expectedUpdate":target, "mode":"ffOnly"});
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["--exact", "tests::reviewed_pull::recursive_update_reads_caller_configuration_and_incoming_gitmodules"]);
+        test.env(REQUEST, json!([request, protect]).to_string())
+            .env("GIT_CONFIG", &config)
+            .env_remove("GIT_LITERAL_PATHSPECS");
+        if literal {
+            test.env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        isolated(
+            &mut test,
+            &format!("selected configuration, literal={literal}, protect={protect}"),
+        );
+        if let Some(secret) = secret {
+            assert_eq!(fs::read_to_string(secret).unwrap(), "local");
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+            continue;
+        }
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+        assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), next);
+    }
+}
+
 #[test]
 fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
-    use std::time::{Duration, Instant};
     const EXPECTED: &str = "LITHE_TEST_DEP_ACTIVITY";
     // Give each Git invocation the same inherited setting as its preflight.
     // Never change the parent test process's environment.
@@ -986,6 +1080,9 @@ fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
             (Some("off"), "protect"),
             (Some("2"), "skip"),
             (Some("1"), "explicit"),
+            (None, "excluded"),
+            (None, "oversized"),
+            (None, "attribute"),
         ] {
             let mut test = std::process::Command::new(std::env::current_exe().unwrap());
             test.args(["--exact", "tests::reviewed_pull::recursive_updates_keep_activity_patterns_when_protecting_ignored_files"]);
@@ -994,21 +1091,9 @@ fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
             if let Some(value) = mode {
                 test.env("GIT_LITERAL_PATHSPECS", value);
             }
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let result = lithe_git_host::run(
+            isolated(
                 &mut test,
-                None,
-                || Instant::now() >= deadline,
-                || {},
-                |_, _| {},
-            );
-            let stdout = String::from_utf8_lossy(&result.stdout);
-            assert!(
-                result.failure.is_none()
-                    && result.status.is_some_and(|status| status.success())
-                    && stdout.contains("test result: ok. 1 passed;"),
-                "literal mode {mode:?} should {expected}: {stdout}\n{}",
-                String::from_utf8_lossy(&result.stderr)
+                &format!("literal mode {mode:?} should {expected}"),
             );
         }
         return;
@@ -1020,22 +1105,32 @@ fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
     module.commit("secret.txt");
     repo.advance_module(&module.git(&["rev-parse", "HEAD"]));
     repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+    if expected == "attribute" {
+        repo.git(&["switch", "-q", "new-tip"]);
+        fs::write(repo.0.join(".gitattributes"), "dep incoming\n").unwrap();
+        repo.git(&["add", ".gitattributes"]);
+        repo.git(&["commit", "-qm", "activate dep on the incoming tree"]);
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["switch", "-q", "main"]);
+    }
     // Remove the per-module override so Git evaluates submodule.active.
     repo.git(&["config", "submodule.dep.active", "true"]);
     repo.git(&["config", "--unset", "submodule.dep.active"]);
-    let selector = if expected == "explicit" {
-        "dep"
-    } else {
-        "dep*"
+    let selector = match expected.as_str() {
+        "explicit" => "dep".to_owned(),
+        "excluded" => ":(exclude)dep".to_owned(),
+        "oversized" => "x".repeat(crate::LS_FILES_PATHSPEC_BUDGET),
+        "attribute" => ":(attr:incoming)dep".to_owned(),
+        _ => "dep*".to_owned(),
     };
-    repo.git(&["config", "submodule.active", selector]);
+    repo.git(&["config", "submodule.active", &selector]);
     repo.git(&["config", "submodule.recurse", "true"]);
     let before = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
     let target = repo.target();
     let result = repo.apply(&target, "ffOnly");
     assert_eq!(fs::read_to_string(secret).unwrap(), "local", "{result:?}");
     assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), before);
-    if expected == "skip" {
+    if matches!(expected.as_str(), "skip" | "excluded") {
         assert_eq!(result.unwrap().exit_code, 0);
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
         return;

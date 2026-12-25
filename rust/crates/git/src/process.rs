@@ -26,6 +26,8 @@ type IndexStdout<'a> = &'a mut dyn FnMut(&[u8]);
 #[derive(Default)]
 pub(super) struct CaptureOptions<'a> {
     pub(super) disable_optional_locks: bool,
+    /// Read a blob or mirror a Git command that ignores GIT_CONFIG.
+    pub(super) ignore_config_file: bool,
     pub(super) environment: &'a [(String, String)],
     pub(super) visible: bool,
     pub(super) suppress_invocation: bool,
@@ -324,6 +326,59 @@ pub(crate) fn capture_git_with_options(
     capture_git_with_environment(root, arguments, input, disable_optional_locks, &[])
 }
 
+/// GIT_CONFIG selects a file for git config only. It conflicts with
+/// --blob and can mask the settings used by git submodule update. Keep
+/// ordinary queries unchanged. Remote hosts refuse a conflicting login
+/// setting because their process API cannot remove a variable.
+pub(super) fn capture_explicit_config(
+    root: &str,
+    arguments: &[String],
+) -> Result<GitProcessOutput, CoreError> {
+    capture_git_attempt_at(
+        Path::new(root),
+        arguments,
+        None,
+        CaptureOptions {
+            disable_optional_locks: true,
+            ignore_config_file: true,
+            ..CaptureOptions::default()
+        },
+    )
+    .map(|attempt| attempt.output)
+}
+
+/// Query a setting in the same scope as a Git command other than
+/// `config`. Preserve NUL separators between multiple values.
+pub(super) fn command_config_value(
+    root: &str,
+    query: &[&str],
+) -> Result<Option<String>, CoreError> {
+    let mut args = vec!["config".into(), "-z".into()];
+    args.extend(query.iter().map(|arg| arg.to_string()));
+    let mut result = capture_explicit_config(root, &args)?;
+    let failed = || CoreError::new(ErrorCode::ProcessFailed, "Could not read Git configuration");
+    match result.exit_code {
+        0 if result.stdout.pop() == Some(0) => String::from_utf8(result.stdout)
+            .map(Some)
+            .map_err(|_| failed()),
+        1 => Ok(None),
+        _ => Err(failed().with_details(into_utf8_lossy(result.stderr))),
+    }
+}
+
+/// Distinguish an unset key from an explicit false for configuration fallbacks.
+pub(super) fn command_config_bool(root: &str, key: &str) -> Result<Option<bool>, CoreError> {
+    match command_config_value(root, &["--type=bool", "--get", key])?.as_deref() {
+        Some("true") => Ok(Some(true)),
+        Some("false") => Ok(Some(false)),
+        None => Ok(None),
+        _ => Err(CoreError::new(
+            ErrorCode::ParseFailed,
+            "Invalid Git boolean",
+        )),
+    }
+}
+
 /// Captures a read-only query and Git's setup for that same invocation.
 pub(crate) fn capture_git_with_repository_setup(
     root: &str,
@@ -516,6 +571,9 @@ fn capture_local_git_process(
         .envs(environment.iter().map(|(key, value)| (key, value)));
     if options.disable_optional_locks {
         process.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    if options.ignore_config_file {
+        process.env_remove("GIT_CONFIG");
     }
     let temporary_config = if execution_policy::command_index(arguments)
         .is_some_and(|index| arguments[index] != "config")
