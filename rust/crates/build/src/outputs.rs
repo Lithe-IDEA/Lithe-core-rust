@@ -1098,42 +1098,51 @@ pub(crate) struct SyncFingerprintRequest {
 }
 
 /// `build.syncFingerprint`: a digest of the markers, the static model file,
-/// the declared watch files of the root and every project, and the options.
-/// A changed digest means the model is stale. `watch` lists every path,
-/// present or not, so the host also notices a file being created.
+/// the declared watch files of the root, and the options. A changed digest
+/// means the model is stale. `watch` lists the root's watch files plus the
+/// watch files of every reported project, present or not, so the host also
+/// notices a file being created or changed in a project directory.
+///
+/// The digest intentionally excludes project-derived paths: `projects` comes
+/// from the model itself, so hashing those paths made a freshly loaded model
+/// invalidate its own fingerprint and schedule another sync.
 pub(crate) fn sync_fingerprint(
     build_system: &BuildSystemDeclaration,
     request: &SyncFingerprintRequest,
 ) -> Validation<Value> {
     let workspace = Workspace::new(&request.workspace_root)?;
     let root = decode::request_path(&request.root, "root")?;
-    let mut directories = BTreeSet::from([root.clone()]);
-    for project in request.projects.iter().take(MAX_SYNC_FILES) {
-        let project = decode::request_path(project, "project")?;
-        if decode::contains(&root, &project) {
-            directories.insert(project);
-        }
-    }
-    let mut files = BTreeSet::new();
+    let mut identity_files = BTreeSet::new();
     for marker in &build_system.detection.markers {
-        files.insert(join_relative(&root, marker));
+        identity_files.insert(join_relative(&root, marker));
     }
     if let Some(ModelSource::Static { file, .. }) = &build_system.model {
-        files.insert(join_relative(&root, file));
+        identity_files.insert(join_relative(&root, file));
     }
+    let mut files = identity_files.clone();
     if let Some(sync) = &build_system.sync {
+        for file in &sync.watch {
+            identity_files.insert(join_relative(&root, file));
+        }
+        let mut directories = BTreeSet::from([root.clone()]);
+        for project in request.projects.iter().take(MAX_SYNC_FILES) {
+            let project = decode::request_path(project, "project")?;
+            if decode::contains(&root, &project) {
+                directories.insert(project);
+            }
+        }
         for directory in &directories {
             for file in &sync.watch {
                 files.insert(join_relative(directory, file));
             }
         }
     }
-    let files: Vec<String> = files.into_iter().take(MAX_SYNC_FILES).collect();
+    let watch: Vec<String> = files.into_iter().take(MAX_SYNC_FILES).collect();
     let resolved = options::resolve(build_system, &request.options, None);
     let mut hasher = Sha256::new();
-    hasher.update(b"lithe.build.sync/1\0");
+    hasher.update(b"lithe.build.sync/2\0");
     hasher.update(options::fingerprint(build_system, &resolved).as_bytes());
-    for file in &files {
+    for file in &identity_files {
         hasher.update([0]);
         hasher.update(file.as_bytes());
         hasher.update([0]);
@@ -1147,7 +1156,7 @@ pub(crate) fn sync_fingerprint(
     }
     Ok(json!({
         "fingerprint": format!("{:x}", hasher.finalize()),
-        "watch": files,
+        "watch": watch,
     }))
 }
 
@@ -1197,5 +1206,65 @@ mod junit_tests {
         assert_eq!(cases[0].message.as_deref(), Some("A & B"));
         assert_eq!(cases[1].status, TestStatus::Failed);
         assert_eq!(cases[1].message.as_deref(), Some("less < more & !"));
+    }
+}
+
+#[cfg(test)]
+mod sync_fingerprint_tests {
+    use super::*;
+
+    fn declaration() -> BuildSystemDeclaration {
+        let manifest: Value = serde_json::from_str(include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/build-systems/build-static-file.plugin.json"
+        ))
+        .unwrap();
+        serde_json::from_value(manifest["buildSystems"][0].clone()).unwrap()
+    }
+
+    fn request(root: &str, projects: Vec<String>) -> SyncFingerprintRequest {
+        SyncFingerprintRequest {
+            workspace_root: root.to_string(),
+            root: ".".into(),
+            projects,
+            options: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn sync_fingerprint_ignores_model_projects_but_watches_them() {
+        let root = std::env::temp_dir().join(format!("lithe-sync-fp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mod-a")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+        std::fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();
+        std::fs::write(root.join("mod-a/Cargo.toml"), "[package]\nname = \"mod-a\"\n").unwrap();
+
+        let declaration = declaration();
+        let root = root.to_string_lossy().into_owned();
+        let before = sync_fingerprint(&declaration, &request(&root, vec![])).unwrap();
+        let after = sync_fingerprint(
+            &declaration,
+            &request(&root, vec![".".into(), "mod-a".into()]),
+        )
+        .unwrap();
+        assert_eq!(before["fingerprint"], after["fingerprint"]);
+        assert!(after["watch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "mod-a/Cargo.toml"));
+
+        std::fs::write(
+            std::path::Path::new(&root).join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"2\"\n",
+        )
+        .unwrap();
+        let changed = sync_fingerprint(
+            &declaration,
+            &request(&root, vec![".".into(), "mod-a".into()]),
+        )
+        .unwrap();
+        assert_ne!(changed["fingerprint"], after["fingerprint"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
