@@ -1,5 +1,7 @@
 //! Push previews, push target resolution and expectation checks, and publishing a branch.
 
+mod directory_moves;
+
 use super::*;
 use crate::contracts::{GitOperationStateResponse, GitPushUpdateOutcome, GitPushUpdateResponse};
 
@@ -504,6 +506,7 @@ pub(super) struct Replay<'a> {
 pub(super) fn replay_paths(
     root: &str,
     replay: Replay<'_>,
+    onto: &str,
     paths: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), CoreError> {
     let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
@@ -573,7 +576,7 @@ pub(super) fn replay_paths(
             paths.insert(path.to_owned());
         }
     }
-    Ok(())
+    directory_moves::check(root, replay, onto, paths)
 }
 
 /// Protect ignored files wherever the integration may write a path.
@@ -596,11 +599,11 @@ pub(super) fn check_update_paths(
     branch: &str,
     tracking: &str,
     replay: Option<Replay<'_>>,
-) -> Result<(), CoreError> {
+) -> Result<Vec<String>, CoreError> {
     let mut checked_out = Vec::new();
     let mut added = std::collections::BTreeSet::new();
     if let Some(replay) = replay {
-        replay_paths(root, replay, &mut added)?;
+        replay_paths(root, replay, tracking, &mut added)?;
         checked_out.push(tracking.to_string());
     } else {
         let preview = merge_result_tree(root, tracking)?;
@@ -610,14 +613,15 @@ pub(super) fn check_update_paths(
             checked_out.push(tracking.to_string());
         }
     }
-    for tree in checked_out {
+    for tree in &checked_out {
         added.extend(paths_added_by(root, tree)?);
     }
-    check_ignored_paths(root, added)
+    check_ignored_paths(root, added)?;
+    Ok(checked_out)
 }
 
 /// List ignored paths in this checkout. An empty path list covers the checkout.
-pub(super) fn ignored_query(paths: &[String]) -> Vec<String> {
+pub(super) fn ignored_query(paths: &[String], collapse_directories: bool) -> Vec<String> {
     // GIT_LITERAL_PATHSPECS would treat :(literal) as part of the name.
     let mut args = vec![
         "--no-literal-pathspecs".into(),
@@ -625,11 +629,12 @@ pub(super) fn ignored_query(paths: &[String]) -> Vec<String> {
         "--others".into(),
         "--ignored".into(),
         "--exclude-standard".into(),
-        "--directory".into(),
-        "--no-empty-directory".into(),
         "-z".into(),
-        "--".into(),
     ];
+    if collapse_directories {
+        args.extend(["--directory".into(), "--no-empty-directory".into()]);
+    }
+    args.push("--".into());
     args.extend_from_slice(paths);
     args
 }
@@ -671,7 +676,7 @@ pub(super) fn check_ignored_paths(
         .collect();
     let mut blocked = Vec::new();
     for batch in pathspec_batches(&paths, LS_FILES_PATHSPEC_BUDGET) {
-        let args = ignored_query(batch);
+        let args = ignored_query(batch, true);
         let ignored = execute_git_readonly(&top_level, &args, None)?;
         if ignored.exit_code != 0 {
             return Err(CoreError::new(
@@ -693,7 +698,7 @@ pub(super) fn check_ignored_paths(
 }
 
 /// Paths `tree` tracks and HEAD does not.
-fn paths_added_by(root: &str, tree: String) -> Result<Vec<String>, CoreError> {
+pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, CoreError> {
     let added = capture_git_with_options(
         root,
         &[
@@ -704,7 +709,7 @@ fn paths_added_by(root: &str, tree: String) -> Result<Vec<String>, CoreError> {
             "--no-renames".into(),
             "--diff-filter=A".into(),
             "HEAD".into(),
-            tree,
+            tree.to_owned(),
         ],
         None,
         true,

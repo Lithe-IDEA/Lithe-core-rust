@@ -617,12 +617,14 @@ fn typed_config(root: &str, key: &str, kind: &str) -> Result<Option<String>, Cor
                 .with_details(configured.output),
         );
     }
-    Ok(Some(configured.stdout.trim().to_owned()))
+    Ok(Some(
+        configured.stdout.trim_end_matches(['\r', '\n']).to_owned(),
+    ))
 }
 
 /// Builds the exact-comparison lookup key matching the repository's configured
 /// case sensitivity and Unicode composition behavior.
-fn canonical_comparison_key(
+pub(super) fn canonical_comparison_key(
     path: &str,
     platform: lithe_platform::Platform,
     ignore_case: bool,

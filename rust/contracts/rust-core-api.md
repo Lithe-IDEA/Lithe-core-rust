@@ -2094,8 +2094,12 @@ block it, including file-to-directory and directory-to-file replacements.
 Rebase checks intermediate commit destinations too, even when a later
 commit deletes the path. It includes merge-parent differences only if
 `rebase.rebaseMerges` asks Git to recreate merges. This check also
-applies to `pushUpdate`. An incomplete scan, including one exceeding
-the Git output budget or 100,000 commit records, stops the operation. The lease orders Lithe
+applies to `pushUpdate`. If the upstream removed an entire directory,
+the scan also checks for ignored files where Git could relocate a
+replayed addition, even when the upstream moved the directory several
+times. An ambiguous collision or incomplete scan stops the operation.
+The scan respects the Git output budget, 100,000 commit records and
+a 32 MiB budget for comparisons of nested directory paths. The lease orders Lithe
 writes only. Other Git clients can still race Git's own checkout and
 index locks.
 
@@ -2108,10 +2112,13 @@ branches at their existing commits. With `submodule.recurse` enabled,
 a successful integration updates populated submodules recursively with
 checkout or rebase. Before moving the parent, Core rejects changed
 submodule checkouts, including changes hidden by `submodule.*.ignore`,
-and checks ignored destinations in moving submodules and their nested
-checkouts. If a needed submodule commit is unavailable locally, ignored
+and checks ignored destinations in active, registered submodules and
+their nested checkouts. The checks use the merge result tree when Git
+can preview it faithfully and the checkout base for rebase. Skipped
+gitlinks include inactive and unregistered submodules. If a needed
+submodule commit is unavailable locally, ignored
 files in the affected checkout or its populated descendants block the
-update until that commit is fetched. A scan exceeding 10,000 populated
+update until that commit is fetched. A scan exceeding 10,000 registered
 submodules stops. Locally recorded submodule changes block recursive
 rebase. A failed submodule update is reported even though the parent
 may have advanced. See the

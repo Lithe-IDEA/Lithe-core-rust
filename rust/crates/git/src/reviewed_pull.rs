@@ -201,9 +201,11 @@ pub(super) fn integrate(
         head: &expected.head,
         recursive,
     });
-    push::check_update_paths(root, &branch, tip, replay)?;
+    let checkout_trees = push::check_update_paths(root, &branch, tip, replay)?;
     if recursive {
-        submodules::check(root, tip, mode == "rebase")?;
+        for tree in checkout_trees {
+            submodules::check(root, &tree, mode == "rebase")?;
+        }
     }
     let args = arguments(root, tip, mode, boundary)?;
     // External Git clients do not share the lease. Repeat the comparisons

@@ -749,7 +749,7 @@ fn is_directory_included_or_ancestor(
     })
 }
 
-pub(super) fn parse_tracked_gitlinks(ls_files_stage_stdout: &str) -> Vec<String> {
+fn parse_tracked_gitlinks(ls_files_stage_stdout: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for record in ls_files_stage_stdout.split('\0').filter(|r| !r.is_empty()) {
         let Some((header, path)) = record.split_once('\t') else {
