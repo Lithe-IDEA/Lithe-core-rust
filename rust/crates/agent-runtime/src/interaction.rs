@@ -340,14 +340,6 @@ pub(crate) fn worker(
     receiver: mpsc::Receiver<Delivery>,
 ) {
     while let Ok(delivery) = receiver.recv() {
-        let (Some(runtime), Some(session)) = (runtime.upgrade(), session.upgrade()) else {
-            return;
-        };
-        // Check on every delivery, even if a full queue prevented the
-        // backend from enqueuing its shutdown signal.
-        if session.reap_if_worker_refused() {
-            return;
-        }
         let Delivery::Notify {
             method,
             params,
@@ -356,6 +348,9 @@ pub(crate) fn worker(
             ack,
         } = delivery
         else {
+            return;
+        };
+        let (Some(runtime), Some(session)) = (runtime.upgrade(), session.upgrade()) else {
             return;
         };
         // Publish the caller's reservation before the backend can answer it.

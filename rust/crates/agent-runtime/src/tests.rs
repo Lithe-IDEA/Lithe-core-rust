@@ -264,8 +264,34 @@ struct Launch {
     server: Arc<ScriptedServer>,
 }
 
+/// A final diagnostic is readable as soon as the CLI is killed. The
+/// inherited pipe stays open until the runtime interrupts its readers.
+struct TrailingError {
+    started: Option<std::sync::mpsc::SyncSender<()>>,
+    events: std::sync::mpsc::Receiver<()>,
+    closed: Arc<AtomicBool>,
+}
+
+impl std::io::Read for TrailingError {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(started) = self.started.take() {
+            started.send(()).unwrap();
+        }
+        self.events.recv_timeout(WAIT).unwrap();
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let message = b"final diagnostic";
+        buf[..message.len()].copy_from_slice(message);
+        Ok(message.len())
+    }
+}
+
 /// Makes a potentially slow native process-tree kill observable.
 struct HeldTermination {
+    // Some roots exit after EOF without closing an inherited pipe.
+    exited_on_eof: Option<Arc<ScriptedServer>>,
+    diagnostic: Option<(std::sync::mpsc::Sender<()>, Arc<AtomicBool>)>,
     handle: Arc<dyn LspProcessHandle>,
     entered: std::sync::mpsc::SyncSender<()>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
@@ -279,15 +305,29 @@ impl LspProcessHandle for HeldTermination {
         self.handle.close_input();
     }
     fn exit_status(&self) -> Option<Option<i32>> {
+        if self
+            .exited_on_eof
+            .as_ref()
+            .is_some_and(|server| server.input_was_closed())
+        {
+            return Some(Some(0));
+        }
         self.handle.exit_status()
     }
     fn terminate(&self) {
         self.entered.try_send(()).unwrap();
         self.release.lock().unwrap().recv_timeout(WAIT * 3).unwrap();
+        if let Some((ready, _)) = &self.diagnostic {
+            ready.send(()).unwrap();
+        }
         // Model an inherited output writer: killing the root alone
         // cannot wake the reader that finishes the CLI session.
     }
     fn close_output(&self) -> Result<(), CoreError> {
+        if let Some((ready, closed)) = &self.diagnostic {
+            closed.store(true, Ordering::Release);
+            ready.send(()).unwrap();
+        }
         self.handle.terminate();
         Ok(())
     }
@@ -304,6 +344,8 @@ type TestGate = (
 /// Starts a new scripted CLI for every launch and keeps what it was given.
 #[derive(Default)]
 struct RecordingLauncher {
+    exited_on_eof: AtomicBool,
+    diagnostic: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
     terminate_gate: Mutex<Option<TestGate>>,
     launches: Mutex<Vec<Launch>>,
     /// Whether the CLIs it starts refuse to be cleaned up, as a CLI that
@@ -324,7 +366,19 @@ impl LspProcessLauncher for RecordingLauncher {
         };
         let mut streams = server.launcher().launch(spec)?;
         if let Some((entered, release)) = self.terminate_gate.lock().unwrap().take() {
+            let diagnostic = self.diagnostic.lock().unwrap().take().map(|started| {
+                let (ready, events) = std::sync::mpsc::channel();
+                let closed = Arc::new(AtomicBool::new(false));
+                streams.errors = Box::new(TrailingError {
+                    started: Some(started),
+                    events,
+                    closed: closed.clone(),
+                });
+                (ready, closed)
+            });
             streams.handle = Arc::new(HeldTermination {
+                exited_on_eof: self.exited_on_eof.load(Ordering::Acquire).then_some(server),
+                diagnostic,
                 handle: streams.handle,
                 entered,
                 release: Mutex::new(release),
@@ -1714,8 +1768,11 @@ fn backend_cleanup_is_independent_of_a_blocked_interaction() {
     blocked
         .recv_timeout(WAIT)
         .expect("the interaction worker entered a write");
+    // Shutdown may occur when no new thread can be created.
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
     harness.host.backend_ended(BACKEND);
     harness.host.backend_ended(BACKEND);
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
     let terminated = killing.recv_timeout(WAIT);
     release.send(()).unwrap();
     resume.send(()).unwrap();
@@ -1728,7 +1785,7 @@ fn backend_cleanup_is_independent_of_a_blocked_interaction() {
 }
 
 #[test]
-fn the_interaction_worker_reaps_the_cli_when_a_cleanup_thread_is_refused() {
+fn backend_cleanup_still_runs_when_shutdown_cannot_start_threads() {
     let mut harness = Harness::new("backend-worker-refused", ALL_GRANTS);
     let session = harness.start();
     crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
@@ -1738,6 +1795,96 @@ fn the_interaction_worker_reaps_the_cli_when_a_cleanup_thread_is_refused() {
         harness.next_event(&session, "exited")["reason"],
         "backendEnded"
     );
+}
+
+#[test]
+fn backend_cleanup_is_reserved_before_the_cli_can_start() {
+    let harness = Harness::new("backend-reservation", ALL_GRANTS);
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
+    let result = crate::live::start(&harness.runtime, harness.start_payload());
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
+    assert_eq!(
+        result.unwrap_err().details.as_deref(),
+        Some("agents.processStartFailed")
+    );
+    assert_eq!(harness.link.launch_count(), 0);
+    assert!(harness.sessions().is_empty());
+    assert_eq!(harness.start(), "agent-1");
+}
+
+#[test]
+fn backend_cleanup_drains_the_last_diagnostic_despite_an_inherited_writer() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("backend-diagnostic", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let (started, reading) = sync_channel(1);
+    *harness.link.launcher.diagnostic.lock().unwrap() = Some(started);
+    let session = harness.start();
+    reading.recv_timeout(WAIT).unwrap();
+    harness.host.backend_ended(BACKEND);
+    killing.recv_timeout(WAIT).unwrap();
+    release.send(()).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "backendEnded");
+    assert_eq!(exited["stderrTail"], "final diagnostic");
+}
+
+#[test]
+fn inherited_output_is_interrupted_after_a_graceful_close() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("inherited-close", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (_release, gate) = sync_channel(1);
+    harness
+        .link
+        .launcher
+        .exited_on_eof
+        .store(true, Ordering::Release);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    harness.run("agents.close", json!({ "session": session }));
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "closed");
+    assert_eq!(exited["exitCode"], 0);
+    assert!(killing.try_recv().is_err(), "the root already exited");
+    assert!(harness.sessions().is_empty());
+}
+
+#[test]
+fn inherited_output_is_interrupted_when_the_grant_is_withdrawn() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("inherited-revoke", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    release.send(()).unwrap();
+    harness.grant(&["agents.sessions.read", "backend.launch"]);
+    killing.recv_timeout(WAIT).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "closed");
+    assert!(harness.sessions().is_empty());
+}
+
+#[test]
+fn inherited_output_close_and_backend_shutdown_share_one_kill() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("inherited-double", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    harness.run("agents.close", json!({ "session": session }));
+    harness.host.backend_ended(BACKEND);
+    killing.recv_timeout(WAIT).unwrap();
+    harness.host.backend_ended(BACKEND);
+    release.send(()).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "closed");
+    assert!(killing.try_recv().is_err());
+    assert!(harness.sessions().is_empty());
 }
 
 #[test]
