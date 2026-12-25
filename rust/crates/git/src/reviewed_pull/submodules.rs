@@ -33,6 +33,7 @@ struct Checkout {
 
 #[derive(Default)]
 struct Checkouts {
+    literal_pathspecs: bool,
     stack: Vec<Checkout>,
     discovered: usize,
 }
@@ -130,24 +131,46 @@ fn recorded(root: &str, path: &str) -> Result<Option<String>, CoreError> {
     Ok(None)
 }
 
-/// A global --literal-pathspecs also disables the patterns in
-/// submodule.active. Limit literal matching to the requested filename.
-/// If the caller set literal mode, also check its literal interpretation.
-fn active(root: &str, path: &str) -> Result<bool, CoreError> {
-    let status = |mode: &str, spec: &str| {
-        let text = records(root, &[mode, "submodule", "status", "--", spec])?;
-        match text.as_bytes().first() {
-            Some(b'-') => Ok(false),
-            Some(b' ') => Ok(true),
-            Some(b'+') => Err(stale()),
-            _ => Err(failed()),
-        }
-    };
-    let spec = commits::format_literal_pathspec(path, false);
-    if status("--no-literal-pathspecs", &spec)? {
-        return Ok(true);
+/// Let Git parse its own environment boolean once per recursive update.
+/// --config-env keeps the value out of the process arguments.
+fn literal_pathspecs(root: &str) -> Result<bool, CoreError> {
+    if std::env::var_os("GIT_LITERAL_PATHSPECS").is_none() {
+        return Ok(false);
     }
-    Ok(std::env::var_os("GIT_LITERAL_PATHSPECS").is_some() && status("--literal-pathspecs", path)?)
+    match probe(
+        root,
+        &[
+            "--config-env=lithe.literalPathspecs=GIT_LITERAL_PATHSPECS",
+            "config",
+            "--type=bool",
+            "--get",
+            "lithe.literalPathspecs",
+        ],
+        false,
+    )?
+    .as_deref()
+    {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        _ => Err(failed()),
+    }
+}
+
+/// Keep the inherited mode for submodule.active patterns. Only escape
+/// the filename when Git would otherwise interpret it as a pathspec.
+fn active(root: &str, path: &str, literal: bool) -> Result<bool, CoreError> {
+    let spec = if literal {
+        path.to_owned()
+    } else {
+        commits::format_literal_pathspec(path, false)
+    };
+    let text = records(root, &["submodule", "status", "--", &spec])?;
+    match text.as_bytes().first() {
+        Some(b'-') => Ok(false),
+        Some(b' ') => Ok(true),
+        Some(b'+') => Err(stale()),
+        _ => Err(failed()),
+    }
 }
 
 /// A changed name has no status in the old checkout. Git falls back to
@@ -213,7 +236,7 @@ fn children(
         };
         let indexed = recorded(name, &path)?;
         if indexed.is_some() && current.get(&path) == Some(&key) {
-            if !active(name, &path)? {
+            if !active(name, &path, pending.literal_pathspecs)? {
                 continue;
             }
         } else if !replays_registrations && !newly_active(name, &key)? {
@@ -257,7 +280,10 @@ fn unfetched(root: &Path, pending: &mut Checkouts) -> Result<(), CoreError> {
 }
 
 pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Result<(), CoreError> {
-    let mut pending = Checkouts::default();
+    let mut pending = Checkouts {
+        literal_pathspecs: literal_pathspecs(root)?,
+        ..Checkouts::default()
+    };
     let top = repository_root(root)?;
     for tree in &trees.candidates {
         children(&top, Some(tree), trees.replays_registrations, &mut pending)?;

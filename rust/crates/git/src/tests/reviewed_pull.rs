@@ -101,7 +101,15 @@ impl Repo {
         ]);
         let path = self.0.join(relative).join("secret.txt");
         fs::write(&path, "local").unwrap();
-        self.git(&["-C", relative, "check-ignore", "-q", "secret.txt"]);
+        // check-ignore rejects all pathspec magic, including inherited literal mode.
+        self.git(&[
+            "--no-literal-pathspecs",
+            "-C",
+            relative,
+            "check-ignore",
+            "-q",
+            "secret.txt",
+        ]);
         path
     }
 
@@ -965,6 +973,46 @@ fn recursive_update_can_add_the_first_gitlink_for_an_empty_registration() {
 
 #[test]
 fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
+    use std::time::{Duration, Instant};
+    const EXPECTED: &str = "LITHE_TEST_DEP_ACTIVITY";
+    // Give each Git invocation the same inherited setting as its preflight.
+    // Never change the parent test process's environment.
+    let Ok(expected) = std::env::var(EXPECTED) else {
+        for (mode, expected) in [
+            (Some("1"), "skip"),
+            (Some("0"), "protect"),
+            (None, "protect"),
+            (Some("on"), "skip"),
+            (Some("off"), "protect"),
+            (Some("2"), "skip"),
+            (Some("1"), "explicit"),
+        ] {
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            test.args(["--exact", "tests::reviewed_pull::recursive_updates_keep_activity_patterns_when_protecting_ignored_files"]);
+            test.env(EXPECTED, expected)
+                .env_remove("GIT_LITERAL_PATHSPECS");
+            if let Some(value) = mode {
+                test.env("GIT_LITERAL_PATHSPECS", value);
+            }
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let result = lithe_git_host::run(
+                &mut test,
+                None,
+                || Instant::now() >= deadline,
+                || {},
+                |_, _| {},
+            );
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.failure.is_none()
+                    && result.status.is_some_and(|status| status.success())
+                    && stdout.contains("test result: ok. 1 passed;"),
+                "literal mode {mode:?} should {expected}: {stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        return;
+    };
     let repo = Repo::new();
     let module = Repo::new();
     repo.add_module(&module);
@@ -975,11 +1023,23 @@ fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
     // Remove the per-module override so Git evaluates submodule.active.
     repo.git(&["config", "submodule.dep.active", "true"]);
     repo.git(&["config", "--unset", "submodule.dep.active"]);
-    repo.git(&["config", "submodule.active", "dep*"]);
+    let selector = if expected == "explicit" {
+        "dep"
+    } else {
+        "dep*"
+    };
+    repo.git(&["config", "submodule.active", selector]);
     repo.git(&["config", "submodule.recurse", "true"]);
+    let before = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
     let target = repo.target();
     let result = repo.apply(&target, "ffOnly");
     assert_eq!(fs::read_to_string(secret).unwrap(), "local", "{result:?}");
+    assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), before);
+    if expected == "skip" {
+        assert_eq!(result.unwrap().exit_code, 0);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+        return;
+    }
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
     assert!(matches!(
         result.unwrap_err().code,
