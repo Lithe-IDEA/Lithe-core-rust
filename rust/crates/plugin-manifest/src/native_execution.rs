@@ -107,6 +107,9 @@ struct OptionsRequest {
     isolable: BTreeSet<SurfaceKind>,
     #[serde(default)]
     trial: BTreeSet<SurfaceKind>,
+    /// The user's choice for plugins without a per-plugin override.
+    #[serde(default)]
+    default: Option<Preference>,
     #[serde(default)]
     crashes: Vec<Crash>,
 }
@@ -117,6 +120,26 @@ struct OptionsRequest {
 pub fn native_execution_options_command(payload: Value) -> Result<Value, CoreError> {
     let request: OptionsRequest = decode_payload(payload, "plugins.nativeExecution.options")?;
     Ok(outcome(options(request).map(|plan| ("options", plan))))
+}
+
+/// Whether `auto` isolates a library shared by `kinds` on a host with
+/// `isolable` and `trial`. Terminal providers isolate by default wherever the
+/// host can run them out of process; other native surfaces stay in process
+/// unless trialled.
+fn auto_isolates(
+    kinds: &BTreeSet<SurfaceKind>,
+    isolable: &BTreeSet<SurfaceKind>,
+    trial: &BTreeSet<SurfaceKind>,
+) -> Option<&'static str> {
+    if !kinds.is_disjoint(trial) {
+        Some("trial")
+    } else if kinds.contains(&SurfaceKind::TerminalProvider)
+        && isolable.contains(&SurfaceKind::TerminalProvider)
+    {
+        Some("automatic")
+    } else {
+        None
+    }
 }
 
 fn options(request: OptionsRequest) -> Validation<Value> {
@@ -136,13 +159,23 @@ fn options(request: OptionsRequest) -> Validation<Value> {
         vec![IN_PROCESS]
     };
     let protected = crashes_repeatedly(&manifest, &request.crashes);
+    let default_preference = request.default.unwrap_or(Preference::Auto);
     let automatic: BTreeSet<_> = surfaces
         .iter()
         .filter_map(|(kind, id, _)| Some((kind, kinds_sharing_library(&manifest, *kind, id)?)))
-        .map(|(kind, kinds)| match kinds.is_disjoint(&request.trial) {
-            true if protected => protected_mode(request.isolable.contains(kind)),
-            true => IN_PROCESS,
-            false => ISOLATED,
+        .map(|(kind, kinds)| {
+            let isolated = match default_preference {
+                Preference::Isolated => true,
+                Preference::InProcess => false,
+                Preference::Auto => {
+                    auto_isolates(&kinds, &request.isolable, &request.trial).is_some()
+                }
+            };
+            match isolated {
+                true => ISOLATED,
+                false if protected => protected_mode(request.isolable.contains(kind)),
+                false => IN_PROCESS,
+            }
         })
         .collect();
     let mut plan = json!({ "modes": modes });
@@ -190,8 +223,10 @@ fn resolve(request: Request) -> Validation<Value> {
     let (isolated, reason) = match preference {
         Preference::Isolated => (true, source),
         Preference::InProcess => (false, source),
-        Preference::Auto if !kinds.is_disjoint(&request.trial) => (true, "trial"),
-        Preference::Auto => (false, "automatic"),
+        Preference::Auto => match auto_isolates(&kinds, &request.isolable, &request.trial) {
+            Some(reason) => (true, reason),
+            None => (false, "automatic"),
+        },
     };
     let isolable = request.isolable.contains(&request.surface.kind);
     if isolated && !isolable {

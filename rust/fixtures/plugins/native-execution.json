@@ -65,6 +65,23 @@
       }]
     }
   },
+  "toolWindowManifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.test.panel",
+    "displayName": "Test Panel",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "ui": 0, "nativeUI": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["ui.contribute"],
+    "activationEvents": ["onView:dev.lithe.test.panel.main"],
+    "ui": {
+      "toolWindows": [{
+        "id": "dev.lithe.test.panel.main", "title": "Panel", "placement": "right",
+        "nativeView": { "library": "lib/panel.dylib", "sha256": "5555555555555555555555555555555555555555555555555555555555555555" }
+      }]
+    }
+  },
   "plainManifest": {
     "schemaVersion": 0,
     "id": "dev.lithe.test.plain",
@@ -81,19 +98,35 @@
   },
   "cases": [
     {
-      "name": "nothing chosen runs in the host's process",
+      "name": "a terminal library isolates automatically when the host can isolate terminals",
       "request": {
         "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
         "isolable": ["terminalProvider"]
+      },
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "automatic" } }
+    },
+    {
+      "name": "a terminal library stays in process when the host has no helper processes",
+      "request": {
+        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
+        "isolable": []
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
+    },
+    {
+      "name": "a non-terminal library runs in the host's process by default",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["terminalProvider", "toolWindow"]
       },
       "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
     },
     {
       "name": "a trial isolates the libraries of its kind",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
-        "trial": ["terminalProvider"]
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["terminalProvider", "toolWindow"],
+        "trial": ["toolWindow"]
       },
       "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "trial" } }
     },
@@ -107,20 +140,18 @@
       "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
     },
     {
-      "name": "another surface of an isolated library is isolated too",
+      "name": "another surface of an isolated terminal library is isolated too",
       "request": {
         "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
-        "isolable": ["terminalProvider", "toolWindow"],
-        "trial": ["terminalProvider"]
+        "isolable": ["terminalProvider", "toolWindow"]
       },
-      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "trial" } }
+      "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "automatic" } }
     },
     {
       "name": "a surface the host cannot isolate is refused, never run in its process",
       "request": {
         "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
-        "isolable": ["terminalProvider"],
-        "trial": ["terminalProvider"]
+        "isolable": ["terminalProvider"]
       },
       "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
     },
@@ -128,8 +159,7 @@
       "name": "importing an isolated library counts as loading it",
       "request": {
         "surface": { "kind": "settingRegion", "id": "importing" },
-        "isolable": ["terminalProvider"],
-        "trial": ["terminalProvider"]
+        "isolable": ["terminalProvider"]
       },
       "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
     },
@@ -137,8 +167,7 @@
       "name": "libraries chain through a view between them",
       "request": {
         "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.far" },
-        "isolable": ["terminalProvider"],
-        "trial": ["terminalProvider"]
+        "isolable": ["terminalProvider"]
       },
       "rejected": { "code": "plugin.host.unavailable", "field": "surface" }
     },
@@ -164,17 +193,26 @@
     {
       "name": "the default applies to a plugin without a choice",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["terminalProvider", "toolWindow"],
         "preferences": { "default": "isolated" }
       },
       "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "defaultPreference" } }
     },
     {
-      "name": "auto takes a plugin out of the default",
+      "name": "an in-process default also applies to a terminal without a choice",
       "request": {
         "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
         "isolable": ["terminalProvider"],
+        "preferences": { "default": "inProcess" }
+      },
+      "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "defaultPreference" } }
+    },
+    {
+      "name": "auto takes a plugin out of the default",
+      "request": {
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["terminalProvider", "toolWindow"],
         "preferences": { "plugin": "auto", "default": "isolated" }
       },
       "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
@@ -190,8 +228,8 @@
     {
       "name": "one crash changes nothing",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["toolWindow"],
         "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }]
       },
       "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
@@ -199,8 +237,8 @@
     {
       "name": "a version that crashed twice within a week is isolated",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["toolWindow"],
         "crashes": [{ "version": "1.0.0", "atMs": 1767225600000 }, { "version": "1.0.0", "atMs": 1766620800000 }]
       },
       "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "repeatedCrashes" } }
@@ -208,8 +246,8 @@
     {
       "name": "two crashes more than a week apart are not repeated",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["toolWindow"],
         "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1767268800000 }]
       },
       "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
@@ -217,8 +255,8 @@
     {
       "name": "two crashes close together count, whatever else is recorded",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["toolWindow"],
         "crashes": [{ "version": "1.0.0", "atMs": 1770076800000 }, { "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1768348800000 }, { "version": "1.0.0", "atMs": 1768435200000 }]
       },
       "response": { "status": "ok", "execution": { "mode": "isolated", "reason": "repeatedCrashes" } }
@@ -226,8 +264,8 @@
     {
       "name": "crashes of another version do not count",
       "request": {
-        "surface": { "kind": "terminalProvider", "id": "dev.lithe.test.native.terminal" },
-        "isolable": ["terminalProvider"],
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
+        "isolable": ["toolWindow"],
         "crashes": [{ "version": "0.9.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
       },
       "response": { "status": "ok", "execution": { "mode": "inProcess", "reason": "automatic" } }
@@ -245,7 +283,7 @@
     {
       "name": "a surface that cannot be isolated is paused after repeated crashes",
       "request": {
-        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.shared" },
+        "surface": { "kind": "toolWindow", "id": "dev.lithe.test.native.alone" },
         "isolable": ["terminalProvider"],
         "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
       },
@@ -274,16 +312,40 @@
   ],
   "options": [
     {
-      "name": "a plugin whose every native surface can be isolated offers both modes",
+      "name": "a terminal plugin isolates automatically when isolable and offers both modes",
       "manifest": "terminalManifest",
       "request": { "isolable": ["terminalProvider"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated" } }
+    },
+    {
+      "name": "a tool window plugin runs in process automatically and offers both modes when isolable",
+      "manifest": "toolWindowManifest",
+      "request": { "isolable": ["terminalProvider", "toolWindow"] },
       "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }
     },
     {
       "name": "the trial changes what auto gives, not the choice",
-      "manifest": "terminalManifest",
-      "request": { "isolable": ["terminalProvider"], "trial": ["terminalProvider"] },
+      "manifest": "toolWindowManifest",
+      "request": { "isolable": ["terminalProvider", "toolWindow"], "trial": ["toolWindow"] },
       "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated" } }
+    },
+    {
+      "name": "an in-process default changes what automatic gives for a terminal plugin",
+      "manifest": "terminalManifest",
+      "request": { "isolable": ["terminalProvider"], "default": "inProcess" },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }
+    },
+    {
+      "name": "an isolated default changes what automatic gives for a tool window and mixed plugin",
+      "manifest": "manifest",
+      "request": { "isolable": ["terminalProvider", "toolWindow", "settingRegion"], "default": "isolated" },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated" } }
+    },
+    {
+      "name": "an in-process default unifies a mixed plugin unless it crashed repeatedly",
+      "manifest": "manifest",
+      "request": { "isolable": ["terminalProvider", "toolWindow", "settingRegion"], "default": "inProcess" },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }
     },
     {
       "name": "a platform without helper processes offers no choice",
@@ -295,12 +357,12 @@
       "name": "one surface that cannot be isolated leaves no choice",
       "manifest": "manifest",
       "request": { "isolable": ["terminalProvider"] },
-      "response": { "status": "ok", "options": { "modes": ["inProcess"], "automatic": "inProcess" } }
+      "response": { "status": "ok", "options": { "modes": ["inProcess"] } }
     },
     {
       "name": "auto names no mode when the libraries differ",
       "manifest": "manifest",
-      "request": { "isolable": ["terminalProvider", "toolWindow", "settingRegion"], "trial": ["terminalProvider"] },
+      "request": { "isolable": ["terminalProvider", "toolWindow", "settingRegion"] },
       "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"] } }
     },
     {
@@ -311,9 +373,19 @@
     },
     {
       "name": "after repeated crashes auto isolates and both modes stay",
+      "manifest": "toolWindowManifest",
+      "request": {
+        "isolable": ["toolWindow"],
+        "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
+      },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated", "crashesRepeatedly": true } }
+    },
+    {
+      "name": "after repeated crashes a terminal with in-process default is still isolated",
       "manifest": "terminalManifest",
       "request": {
         "isolable": ["terminalProvider"],
+        "default": "inProcess",
         "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }, { "version": "1.0.0", "atMs": 1766707200000 }]
       },
       "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated", "crashesRepeatedly": true } }
@@ -338,9 +410,9 @@
     },
     {
       "name": "one crash is not reported",
-      "manifest": "terminalManifest",
+      "manifest": "toolWindowManifest",
       "request": {
-        "isolable": ["terminalProvider"],
+        "isolable": ["toolWindow"],
         "crashes": [{ "version": "1.0.0", "atMs": 1766620800000 }]
       },
       "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }

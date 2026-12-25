@@ -6326,7 +6326,9 @@ It returns `{ status: "ok", execution: { mode, reason } }` with `mode`
    `auto`. A plugin whose own choice is `auto` skips it;
 3. `trial`: `trial` lists the kind of a surface that loads the library, so it is
    isolated;
-4. `automatic`: the library runs in the host's process.
+4. `automatic`: libraries loaded by a `terminalProvider` run isolated whenever
+   `isolable` includes `terminalProvider`; other libraries run in the host's
+   process.
 
 A library that would run in the host's process by this order is kept out of it
 when the installed version crashed the host repeatedly, which is twice within
@@ -6354,15 +6356,17 @@ why. The answer is not a grant: the host still checks identity, signature,
 permissions and consent, and asks again before every load.
 
 `plugins.nativeExecution.options` tells a host what to offer the user for a whole
-plugin. It accepts `{ manifest, isolable, trial?, crashes? }` with the meanings
-above and returns `{ status: "ok", options: { modes, automatic?,
+plugin. It accepts `{ manifest, isolable, trial?, default?, crashes? }` with the
+meanings above and returns `{ status: "ok", options: { modes, automatic?,
 crashesRepeatedly? } }`. `modes` is `[]` for a
 plugin without a native surface, `["inProcess"]` when at least one of its surfaces
 cannot run in a helper process here, and otherwise `["inProcess", "isolated"]`. A
-host offers a choice only for two modes. `automatic` is the mode `auto` gives
-every library of the plugin, `paused` included; it is absent when they differ or
-there is none. `crashesRepeatedly` is `true` when the installed version crashed
-the host repeatedly, and absent otherwise.
+host offers a choice only for two modes (or when `default` requires isolation for
+an in-process-only plugin so the user can still override it). `automatic` is the
+mode a plugin without a per-plugin choice gets across every library of the
+plugin, `paused` included, taking `default`, `trial`, and `crashes` into account;
+it is absent when they differ or there is none. `crashesRepeatedly` is `true`
+when the installed version crashed the host repeatedly, and absent otherwise.
 Shared cases for both commands are in `rust/fixtures/plugins/native-execution.json`.
 
 `plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
