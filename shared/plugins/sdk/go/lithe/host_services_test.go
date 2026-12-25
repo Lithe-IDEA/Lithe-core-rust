@@ -854,7 +854,7 @@ func TestOpenViewAndAIGenerateCarryTheirParamsWithTheContext(t *testing.T) {
 		answer map[string]any
 		run    func(map[string]any) (json.RawMessage, error)
 	}{
-		{"editor/openView", map[string]any{"viewID": "dev.example.notes.panel", "title": "Notes"},
+		{"editor/openView", map[string]any{"viewID": "dev.example.notes.panel", "title": "Notes", "key": "today"},
 			map[string]any{"opened": true},
 			func(p map[string]any) (json.RawMessage, error) { return host.Editor().OpenView(testContext(), p) }},
 		{"ai/generate", map[string]any{"prompt": "Summarize the selection.", "system": "Be brief."},

@@ -177,7 +177,7 @@ class HostTest {
             Host.Editor editor = backend.host().editor();
             Host.Ai ai = backend.host().ai();
             Map<String, Object> calls = new LinkedHashMap<>();
-            calls.put(Protocol.HOST_EDITOR_OPEN_VIEW, map("viewID", "dev.example.notes.panel", "title", "Notes"));
+            calls.put(Protocol.HOST_EDITOR_OPEN_VIEW, map("viewID", "dev.example.notes.panel", "title", "Notes", "key", "today"));
             calls.put(Protocol.HOST_AI_GENERATE, map("prompt", "Summarize the selection.", "system", "Be brief."));
             Map<String, BiFunction<Map<String, ?>, Map<String, ?>, CompletableFuture<Map<String, Object>>>> wrappers =
                     new LinkedHashMap<>();

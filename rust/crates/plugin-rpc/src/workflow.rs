@@ -148,7 +148,7 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "originalTitle",
             "modifiedTitle",
         ],
-        "editor/openView" => &["context", "viewID", "title"],
+        "editor/openView" => &["context", "viewID", "title", "key"],
         "ai/generate" => &["context", "prompt", "system"],
         "git/stagedChanges" => &["context", "maximumCharacters"],
         "views/refresh" => &["context", "instance"],
@@ -269,7 +269,9 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
         // Whether `viewID` names a tool window of this plugin is a manifest
         // question, checked in `command`'s `prepare` before the host sees it.
         "editor/openView" => {
-            key(p, "viewID") && text(p, "title", OPEN_VIEW_TITLE_BYTES, false, true)
+            key(p, "viewID")
+                && text(p, "title", OPEN_VIEW_TITLE_BYTES, false, true)
+                && (!p.contains_key("key") || key(p, "key"))
         }
         // A prompt is free text and may span lines; a blank one is refused
         // here so the host never asks the provider for nothing.
@@ -543,14 +545,17 @@ fn cut_tail(text: &str, limit: usize) -> &str {
 }
 
 /// Whether `params.viewID` names an entry of the manifest's `ui.<section>`.
-fn declares_view(manifest: Option<&Value>, section: &str, params: &Value) -> bool {
-    let Some(id) = params.get("viewID").and_then(Value::as_str) else {
-        return false;
-    };
-    manifest
-        .and_then(|manifest| manifest.pointer(&format!("/ui/{section}")))
-        .and_then(Value::as_array)
-        .is_some_and(|entries| entries.iter().any(|entry| entry["id"].as_str() == Some(id)))
+fn declared_view<'a>(
+    manifest: Option<&'a Value>,
+    section: &str,
+    params: &Value,
+) -> Option<&'a Value> {
+    let id = params.get("viewID")?.as_str()?;
+    manifest?
+        .pointer(&format!("/ui/{section}"))?
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(id))
 }
 
 /// Plans native requests, filters bounded quick-pick candidates, and splits one
@@ -592,14 +597,23 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             // A view the plugin did not declare in its own manifest is refused
             // before the host sees the request, so no backend can open another
             // plugin's view or a window that is not a view at all.
-            if name == "editor/openView"
-                && !declares_view(p.get("manifest"), "toolWindows", &params)
-            {
-                return Err(CoreError::new(
-                    ErrorCode::InvalidRequest,
-                    "The view is not a tool window declared by this plugin.",
-                )
-                .with_details(codes::HOST_INVALID_PARAMS));
+            if name == "editor/openView" {
+                let Some(view) = declared_view(p.get("manifest"), "toolWindows", &params) else {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "The view is not a tool window declared by this plugin.",
+                    )
+                    .with_details(codes::HOST_INVALID_PARAMS));
+                };
+                // Only a process view learns the key, so tabs of any other
+                // view would all show the same.
+                if params.get("key").is_some() && view.get("processView").is_none() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Only a process view has a tab for each key.",
+                    )
+                    .with_details(codes::HOST_UNSUPPORTED_OPTION));
+                }
             }
             // A tool window is shown in the window of a workspace, so it takes
             // that workspace's context; an application window takes none.
@@ -609,7 +623,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
                 } else {
                     "windows"
                 };
-                if !declares_view(p.get("manifest"), section, &params) {
+                if declared_view(p.get("manifest"), section, &params).is_none() {
                     return Err(CoreError::new(
                         ErrorCode::InvalidRequest,
                         "The view is neither a tool window this plugin declares, given with a context, nor a window it declares, given without one.",
@@ -1021,6 +1035,33 @@ mod tests {
             request(unknown, &manifest).unwrap_err().details.as_deref(),
             Some(codes::HOST_UNSUPPORTED_OPTION)
         );
+    }
+
+    #[test]
+    fn editor_open_view_takes_a_key_only_for_a_process_view() {
+        let request = |view: &str, key: Value| {
+            command(json!({"operation":"prepare","method":"editor/openView",
+                "params":{"context":{"contextID":"workspace","generation":1},"viewID":view,"key":key},
+                "manifest":{"ui":{"toolWindows":[
+                    {"id":"com.example.db.table","processView":{"function":"table.open","protocol":1}},
+                    {"id":"com.example.db.panel","view":{"function":"panel.view"}}]}}}))
+        };
+        let refusal = |view: &str, key: Value| request(view, key).unwrap_err().details;
+        assert_eq!(
+            request("com.example.db.table", json!("orders")).unwrap()["params"]["key"],
+            "orders"
+        );
+        assert_eq!(
+            refusal("com.example.db.panel", json!("orders")).as_deref(),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+        for key in [json!(""), json!("a b"), json!("k".repeat(129)), json!(1)] {
+            assert_eq!(
+                refusal("com.example.db.table", key.clone()).as_deref(),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{key}"
+            );
+        }
     }
 
     #[test]
