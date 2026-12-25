@@ -381,6 +381,9 @@ impl LspEngine {
         session.active.store(false, Ordering::Release);
         session.process.close_input();
         session.wait_stderr_reader(STDERR_FLUSH_GRACE);
+        // A detached descendant can still hold either writer. Interrupt both
+        // reads only after the final stderr lines belong to this receipt.
+        session.process.close_output()?;
         let removed = self
             .lock_sessions()?
             .remove(session_id)

@@ -10,7 +10,7 @@
 //! that its launcher script started. On Windows the tree is a Job Object,
 //! which also ends it when the host crashes; on Unix it is a session.
 
-use lithe_git_host::ProcessTree;
+use lithe_git_host::{OutputShutdown, ProcessTree};
 use lithe_platform::Platform;
 use lithe_protocol::{CoreError, ErrorCode};
 use std::collections::BTreeMap;
@@ -54,6 +54,12 @@ pub trait LspProcessHandle: Send + Sync {
     /// Stop accepting input without waiting for a write to a full pipe.
     /// An in-flight writer drops its stream when it completes.
     fn close_input(&self);
+
+    /// Wake readers after final output has been drained. Scripted and remote
+    /// streams already wake on exit. Native streams may have other writers.
+    fn close_output(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
 
     /// `Some` once the process has exited. The inner value is absent when the
     /// platform reports no exit code, as it does for a signalled process.
@@ -128,12 +134,22 @@ pub struct LocalProcessLauncher;
 
 impl LspProcessLauncher for LocalProcessLauncher {
     fn launch(&self, spec: LspProcessSpec) -> Result<LspProcessStreams, CoreError> {
+        let pipe_error = |error: std::io::Error| {
+            CoreError::new(
+                ErrorCode::ProcessStartFailed,
+                "Could not open language-server output pipes.",
+            )
+            .with_details(error.to_string())
+        };
+        let output = OutputShutdown::new().map_err(pipe_error)?;
+        let (stdout, out) = output.pipe().map_err(pipe_error)?;
+        let (stderr, err) = output.pipe().map_err(pipe_error)?;
         let mut command = language_server_command(&spec);
         command
             .current_dir(&spec.working_directory)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(out)
+            .stderr(err);
         ProcessTree::prepare(&mut command);
         let mut child = command.spawn().map_err(|error| {
             CoreError::new(
@@ -150,17 +166,10 @@ impl LspProcessLauncher for LocalProcessLauncher {
             .with_details(error.to_string())
         })?;
         let stdin = child.stdin.take().ok_or_else(|| missing_stream("stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| missing_stream("stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| missing_stream("stderr"))?;
         Ok(LspProcessStreams {
             handle: Arc::new(SystemProcess {
                 input: NativeInput::new(stdin),
+                output,
                 child: Mutex::new(child),
                 termination_failure: Mutex::new(None),
                 tree,
@@ -350,6 +359,7 @@ impl<W: Write> NativeInput<W> {
 }
 
 struct SystemProcess {
+    output: OutputShutdown,
     input: NativeInput<ChildStdin>,
     child: Mutex<Child>,
     /// At most one pending cleanup category, transferred to the owning engine.
@@ -370,6 +380,16 @@ impl LspProcessHandle for SystemProcess {
 
     fn close_input(&self) {
         self.input.close_input();
+    }
+
+    fn close_output(&self) -> Result<(), CoreError> {
+        self.output.close().map_err(|error| {
+            CoreError::new(
+                ErrorCode::ProcessFailed,
+                "Could not release language-server output readers.",
+            )
+            .with_details(error.to_string())
+        })
     }
 
     fn exit_status(&self) -> Option<Option<i32>> {

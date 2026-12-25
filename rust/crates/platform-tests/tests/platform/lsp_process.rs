@@ -59,6 +59,24 @@ fn launch_parent(directory: &TempDir) -> Server {
 }
 
 #[test]
+fn closing_server_output_releases_readers_while_the_writer_is_alive() {
+    let directory = TempDir::new("lithe lsp held pipes");
+    let server = launch(
+        PathBuf::from(FIXTURE),
+        &[Mode::Hold.name()],
+        &directory,
+        BTreeMap::new(),
+    );
+    server.output.ready();
+    server.handle.close_output().unwrap();
+    server
+        .output
+        .wait_closed("a writer outside the tree must not keep the reader blocked");
+    assert!(server.handle.exit_status().is_none());
+    server.handle.close_output().unwrap();
+}
+
+#[test]
 fn terminating_a_language_server_ends_the_processes_it_started() {
     let directory = TempDir::new("lithe lsp terminate");
     let server = launch_parent(&directory);

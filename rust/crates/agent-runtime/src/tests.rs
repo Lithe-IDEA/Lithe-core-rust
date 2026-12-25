@@ -10,7 +10,9 @@ use crate::backend::{BackendLink, ProcessTable};
 use crate::{Host, Runtime};
 use lithe_diagnostics::core_events::capture;
 use lithe_lsp_engine::agent_host::{AgentBackend, AgentCallFailure, AgentHost, AgentHostFailure};
-use lithe_lsp_transport::process::{LspProcessLauncher, LspProcessSpec, LspProcessStreams};
+use lithe_lsp_transport::process::{
+    LspProcessHandle, LspProcessLauncher, LspProcessSpec, LspProcessStreams,
+};
 use lithe_lsp_transport::scripted::ScriptedServer;
 use lithe_plugin_rpc::{
     codes, AGENTS_DID_ANSWER_QUESTION, AGENTS_DID_CANCEL, AGENTS_DID_DECIDE_PERMISSION,
@@ -262,9 +264,47 @@ struct Launch {
     server: Arc<ScriptedServer>,
 }
 
+/// Makes a potentially slow native process-tree kill observable.
+struct HeldTermination {
+    handle: Arc<dyn LspProcessHandle>,
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl LspProcessHandle for HeldTermination {
+    fn write_input(&self, frame: &[u8]) -> Result<(), CoreError> {
+        self.handle.write_input(frame)
+    }
+    fn close_input(&self) {
+        self.handle.close_input();
+    }
+    fn exit_status(&self) -> Option<Option<i32>> {
+        self.handle.exit_status()
+    }
+    fn terminate(&self) {
+        self.entered.try_send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(WAIT * 3).unwrap();
+        // Model an inherited output writer: killing the root alone
+        // cannot wake the reader that finishes the CLI session.
+    }
+    fn close_output(&self) -> Result<(), CoreError> {
+        self.handle.terminate();
+        Ok(())
+    }
+    fn dispose(&self, timeout: Duration) -> Result<(), CoreError> {
+        self.handle.dispose(timeout)
+    }
+}
+
+type TestGate = (
+    std::sync::mpsc::SyncSender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
 /// Starts a new scripted CLI for every launch and keeps what it was given.
 #[derive(Default)]
 struct RecordingLauncher {
+    terminate_gate: Mutex<Option<TestGate>>,
     launches: Mutex<Vec<Launch>>,
     /// Whether the CLIs it starts refuse to be cleaned up, as a CLI that
     /// does not exit when stopped.
@@ -282,7 +322,14 @@ impl LspProcessLauncher for RecordingLauncher {
             environment: spec.environment.clone(),
             server: server.clone(),
         };
-        let streams = server.launcher().launch(spec)?;
+        let mut streams = server.launcher().launch(spec)?;
+        if let Some((entered, release)) = self.terminate_gate.lock().unwrap().take() {
+            streams.handle = Arc::new(HeldTermination {
+                handle: streams.handle,
+                entered,
+                release: Mutex::new(release),
+            });
+        }
         self.launches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -302,6 +349,7 @@ struct Notice {
 
 /// The engine as the runtime sees it, with one backend of [`PLUGIN`].
 struct FakeLink {
+    notify_gate: Mutex<Option<TestGate>>,
     backend: Mutex<Option<String>>,
     unavailable_functions: Mutex<BTreeSet<String>>,
     answer: Mutex<Answer>,
@@ -375,6 +423,7 @@ impl FakeLink {
             notices: Mutex::new(Vec::new()),
             notices_changed: Condvar::new(),
             refused: Mutex::new(None),
+            notify_gate: Mutex::new(None),
             stopping: AtomicBool::new(false),
             launcher: Arc::new(RecordingLauncher::default()),
             check_launcher: Mutex::new(Arc::new(lithe_mcp_probe::scripted::ScriptedLauncher::new(
@@ -528,6 +577,10 @@ impl BackendLink for FakeLink {
     }
 
     fn notify(&self, session_id: &str, method: &str, params: Value) -> Result<(), CoreError> {
+        if let Some((entered, release)) = self.notify_gate.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            release.recv_timeout(WAIT * 3).unwrap();
+        }
         if self
             .refused
             .lock()
@@ -1609,6 +1662,82 @@ fn an_agent_runs_at_most_four_sessions() {
         "agents.tooManySessions"
     );
     assert_eq!(harness.link.launch_count(), 4);
+}
+
+#[test]
+fn ending_a_backend_never_waits_for_its_agent_process() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("backend-stop-receipt", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    let host = Host(harness.runtime.clone());
+    let (returned, done) = sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        host.backend_ended(BACKEND);
+        returned.send(()).unwrap();
+    });
+    killing.recv_timeout(WAIT).unwrap();
+    let completed = done.recv_timeout(WAIT);
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    let event = harness.next_event(&session, "exited");
+    assert_eq!(event["reason"], "backendEnded");
+    completed.expect("the engine lock cannot wait for a CLI to terminate");
+}
+
+#[test]
+fn backend_cleanup_is_independent_of_a_blocked_interaction() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("backend-held-interaction", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    let (writing, blocked) = sync_channel(1);
+    let (resume, wait) = sync_channel(1);
+    *harness.link.notify_gate.lock().unwrap() = Some((writing, wait));
+    let owner = harness.runtime.live.session(&session).unwrap();
+    let (ack, delivered) = sync_channel(1);
+    crate::interaction::send(
+        &owner,
+        crate::interaction::Delivery::Notify {
+            method: AGENTS_DID_CANCEL,
+            params: json!({"session":session}),
+            input: None,
+            question: None,
+            ack: Some(ack),
+        },
+    )
+    .unwrap();
+    blocked
+        .recv_timeout(WAIT)
+        .expect("the interaction worker entered a write");
+    harness.host.backend_ended(BACKEND);
+    harness.host.backend_ended(BACKEND);
+    let terminated = killing.recv_timeout(WAIT);
+    release.send(()).unwrap();
+    resume.send(()).unwrap();
+    assert!(delivered.recv_timeout(WAIT).unwrap());
+    assert_eq!(
+        harness.next_event(&session, "exited")["reason"],
+        "backendEnded"
+    );
+    terminated.expect("the interaction did not delay the CLI kill");
+}
+
+#[test]
+fn the_interaction_worker_reaps_the_cli_when_a_cleanup_thread_is_refused() {
+    let mut harness = Harness::new("backend-worker-refused", ALL_GRANTS);
+    let session = harness.start();
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
+    harness.host.backend_ended(BACKEND);
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
+    assert_eq!(
+        harness.next_event(&session, "exited")["reason"],
+        "backendEnded"
+    );
 }
 
 #[test]

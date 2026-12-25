@@ -29,7 +29,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -127,6 +127,8 @@ pub(crate) struct LiveSession {
     pub turns: Mutex<TurnState>,
     pub interaction_sender: SyncSender<crate::interaction::Delivery>,
     end: Mutex<Option<EndReason>>,
+    /// Stopping and terminal lifecycle notifications can name the same CLI.
+    backend_reaper_started: OnceLock<bool>,
     stderr_tail: Mutex<VecDeque<u8>>,
 }
 
@@ -157,6 +159,26 @@ impl LiveSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .unwrap_or(EndReason::Exited)
+    }
+
+    /// Only the interaction worker uses this fallback, and only if the
+    /// system refused a separate cleanup worker.
+    pub(crate) fn reap_if_worker_refused(&self) -> bool {
+        if self.backend_reaper_started.get() != Some(&false) {
+            return false;
+        }
+        self.end_backend_cli();
+        true
+    }
+
+    fn end_backend_cli(&self) {
+        self.handle.terminate();
+        // No backend remains to translate output. A detached descendant
+        // may keep both pipes open and otherwise prevent finish from ever
+        // verifying disposal or releasing the CLI's session.
+        if let Err(error) = self.handle.close_output() {
+            log_cleanup_failed(&self.plugin_id, &self.agent_id, &self.id, &error);
+        }
     }
 
     fn owned_by(&self, backend: &AgentBackend<'_>) -> bool {
@@ -300,7 +322,21 @@ impl Live {
             .collect();
         for session in ending {
             session.mark_end(EndReason::BackendEnded, &self.queue);
-            session.handle.terminate();
+            // Delivery can itself be blocked writing to the backend. Never
+            // wait for that write or for an OS process-tree walk here.
+            let started = session.backend_reaper_started.get_or_init(|| {
+                let owner = session.clone();
+                spawn("agent-backend-end", move || owner.end_backend_cli())
+            });
+            if !started {
+                // Even on thread exhaustion leave the engine lock promptly.
+                // A full queue already has a delivery to check. A disconnected
+                // worker means startup failed or the CLI was already disposed.
+                // log-exempt: expected absence: shutdown needs no second wakeup.
+                let _ = session
+                    .interaction_sender
+                    .try_send(crate::interaction::Delivery::Shutdown);
+            }
         }
     }
 
@@ -688,6 +724,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         turns: Mutex::new(TurnState::default()),
         interaction_sender,
         end: Mutex::new(None),
+        backend_reaper_started: OnceLock::new(),
         stderr_tail: Mutex::new(VecDeque::new()),
     });
     if request.projection {

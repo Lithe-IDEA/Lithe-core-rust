@@ -7633,6 +7633,7 @@ struct ControlledStderrShared {
 
 #[derive(Default)]
 struct ControlledStderrState {
+    reader_dropped: bool,
     read_calls: usize,
     buffer: Vec<u8>,
     closed: bool,
@@ -7695,6 +7696,11 @@ impl LspProcessHandle for ControlledStderrProcess {
 
     fn close_input(&self) {}
 
+    fn close_output(&self) -> Result<(), CoreError> {
+        self.shared.close_stderr();
+        Ok(())
+    }
+
     fn exit_status(&self) -> Option<Option<i32>> {
         *self.shared.exit.lock().unwrap()
     }
@@ -7739,6 +7745,13 @@ impl Read for ControlledStdoutReader {
 
 struct ControlledStderrReader {
     shared: Arc<ControlledStderrShared>,
+}
+
+impl Drop for ControlledStderrReader {
+    fn drop(&mut self) {
+        self.shared.stderr_state.lock().unwrap().reader_dropped = true;
+        self.shared.stderr_changed.notify_all();
+    }
 }
 
 impl Read for ControlledStderrReader {
@@ -7791,7 +7804,22 @@ fn destroy_preserves_buffered_stderr_when_a_child_holds_the_pipe_open() {
     shared.exit(Some(1));
     wait_for_lifecycle_event(&session, LspLifecycleState::Failed);
     let receipt = engine.destroy(&started.session_id).unwrap();
+    let (state, _) = shared
+        .stderr_changed
+        .wait_timeout_while(
+            shared.stderr_state.lock().unwrap(),
+            Duration::from_secs(3),
+            |state| !state.reader_dropped,
+        )
+        .unwrap();
+    let released = state.reader_dropped;
+    drop(state);
+    // Release the inherited writer even if the regression returns.
     shared.close_stderr();
+    assert!(
+        released,
+        "destroy left a thread blocked on inherited stderr"
+    );
     assert_eq!(
         receipt
             .events
