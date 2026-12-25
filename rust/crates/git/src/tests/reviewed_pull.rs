@@ -67,6 +67,44 @@ impl Repo {
         self.git(&["switch", "-q", "main"]);
     }
 
+    fn add_module(&self, module: &Self) {
+        self.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &module.0.to_string_lossy().replace('\\', "/"),
+            "dep",
+        ]);
+        self.git(&["commit", "-qm", "add submodule"]);
+    }
+
+    fn advance_module(&self, next: &str) {
+        self.git(&["switch", "-qc", "new-tip"]);
+        self.git(&["update-index", "--cacheinfo", "160000", next, "dep"]);
+        self.git(&["commit", "-qm", "advance submodule"]);
+        self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        self.git(&["switch", "-q", "main"]);
+    }
+
+    fn ignore_secret(&self, relative: &str) -> PathBuf {
+        let excludes = self.0.join(".git/info/exclude");
+        fs::create_dir_all(excludes.parent().unwrap()).unwrap();
+        fs::write(&excludes, "secret.txt\n").unwrap();
+        self.git(&[
+            "-C",
+            relative,
+            "config",
+            "core.excludesFile",
+            &excludes.to_string_lossy(),
+        ]);
+        let path = self.0.join(relative).join("secret.txt");
+        fs::write(&path, "local").unwrap();
+        self.git(&["-C", relative, "check-ignore", "-q", "secret.txt"]);
+        path
+    }
+
     fn target(&self) -> Value {
         let preflight = pull_preflight(test_request(json!({"root":self.0})).unwrap()).unwrap();
         let target = json!(preflight)["updateTarget"].clone();
@@ -218,24 +256,11 @@ fn recursive_updates_checkout_or_rebase_the_populated_submodule_and_report_failu
     for (mode, missing) in [("ffOnly", false), ("rebase", false), ("merge", true)] {
         let repo = Repo::new();
         let module = Repo::new();
-        repo.git(&[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "-q",
-            &module.0.to_string_lossy().replace('\\', "/"),
-            "dep",
-        ]);
-        repo.git(&["commit", "-qm", "add submodule"]);
+        repo.add_module(&module);
         let before = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
         module.commit("dependency");
         let next = module.git(&["rev-parse", "HEAD"]);
-        repo.git(&["switch", "-qc", "new-tip"]);
-        repo.git(&["update-index", "--cacheinfo", "160000", &next, "dep"]);
-        repo.git(&["commit", "-qm", "advance submodule"]);
-        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        repo.git(&["switch", "-q", "main"]);
+        repo.advance_module(&next);
         if missing {
             repo.git(&["-C", "dep", "remote", "set-url", "origin", "./missing.git"]);
         } else {
@@ -260,6 +285,163 @@ fn recursive_updates_checkout_or_rebase_the_populated_submodule_and_report_failu
             if missing { before } else { next }
         );
     }
+}
+
+#[test]
+fn recursive_updates_preserve_ignored_files_before_moving_either_checkout() {
+    for (mode, fetched) in [("ffOnly", true), ("rebase", true), ("merge", false)] {
+        let repo = Repo::new();
+        let module = Repo::new();
+        repo.add_module(&module);
+        let secret = repo.ignore_secret("dep");
+        let before = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
+        module.commit("secret.txt");
+        repo.advance_module(&module.git(&["rev-parse", "HEAD"]));
+        if fetched {
+            repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+        }
+        repo.git(&["config", "submodule.recurse", "true"]);
+        let target = repo.target();
+        let result = repo.apply(&target, mode);
+        assert_eq!(
+            fs::read_to_string(&secret).unwrap(),
+            "local",
+            "{mode}: {result:?}"
+        );
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+        assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), before);
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::InvalidRequest
+        ));
+    }
+}
+
+#[test]
+fn recursive_updates_reject_hidden_checkout_drift_even_when_the_gitlink_is_unchanged() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    let secret = repo.ignore_secret("dep");
+    module.commit("secret.txt");
+    let next = module.git(&["rev-parse", "HEAD"]);
+    repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+    repo.git(&["update-index", "--cacheinfo", "160000", &next, "dep"]);
+    repo.git(&["commit", "-qm", "advance without updating child checkout"]);
+    repo.git(&["config", "submodule.dep.ignore", "all"]);
+    repo.advance();
+    repo.git(&["config", "submodule.recurse", "true"]);
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    let target = repo.target();
+    let result = repo.apply(&target, "ffOnly");
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "local", "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::GitCheckoutChanged
+    ));
+}
+
+#[test]
+fn recursive_updates_allow_unrelated_ignored_files_in_changed_and_unchanged_modules() {
+    for changed in [false, true] {
+        let repo = Repo::new();
+        let module = Repo::new();
+        repo.add_module(&module);
+        let secret = repo.ignore_secret("dep");
+        if changed {
+            module.commit("elsewhere");
+            repo.advance_module(&module.git(&["rev-parse", "HEAD"]));
+            repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+        } else {
+            repo.advance();
+        }
+        repo.git(&["config", "submodule.recurse", "true"]);
+        let target = repo.target();
+        assert_eq!(repo.apply(&target, "ffOnly").unwrap().exit_code, 0);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "local");
+    }
+}
+
+#[test]
+fn recursive_updates_check_nested_module_destinations() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    let nested = Repo::new();
+    module.add_module(&nested);
+    repo.add_module(&module);
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "-C",
+        "dep",
+        "submodule",
+        "update",
+        "--init",
+    ]);
+    let secret = repo.ignore_secret("dep/dep");
+    nested.commit("secret.txt");
+    let tip = nested.git(&["rev-parse", "HEAD"]);
+    module.git(&["update-index", "--cacheinfo", "160000", &tip, "dep"]);
+    module.git(&["commit", "-qm", "advance nested module"]);
+    repo.advance_module(&module.git(&["rev-parse", "HEAD"]));
+    repo.git(&["-C", "dep/dep", "fetch", "-q", "origin"]);
+    repo.git(&[
+        "-C",
+        "dep",
+        "fetch",
+        "--no-recurse-submodules",
+        "-q",
+        "origin",
+    ]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let target = repo.target();
+    let result = repo.apply(&target, "ffOnly");
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "local", "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    ));
+}
+
+#[test]
+fn recursive_rebase_scans_merge_parents_only_when_git_recreates_the_merge() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    repo.git(&["branch", "old-side"]);
+    module.commit("new-dependency");
+    repo.git(&["-C", "dep", "pull", "--ff-only"]);
+    repo.git(&["add", "dep"]);
+    repo.git(&["commit", "-qm", "upstream advances dependency"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    // Only the merge's second parent has the old gitlink. The two
+    // non-merge commits to replay both change ordinary files.
+    repo.git(&["switch", "-q", "old-side"]);
+    repo.commit("old-side.txt");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("local");
+    repo.git(&["merge", "--no-edit", "--no-ff", "old-side"]);
+    repo.git(&["switch", "-qc", "new-tip", "origin/main"]);
+    repo.commit("incoming");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let target = repo.target();
+
+    repo.git(&["config", "rebase.rebaseMerges", "true"]);
+    let error = repo.apply(&target, "rebase").unwrap_err();
+    assert!(error.message.contains("locally recorded"), "{error:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    repo.git(&["config", "rebase.rebaseMerges", "false"]);
+    let result = repo.apply(&target, "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(repo.git(&["rev-list", "--count", "origin/main..HEAD"]), "2");
+    assert_eq!(repo.git(&["show", "HEAD:local"]), "local");
+    assert_eq!(repo.git(&["show", "HEAD:old-side.txt"]), "old-side.txt");
 }
 
 #[test]
@@ -305,6 +487,27 @@ fn targets_cannot_weaken_legacy_or_explicit_writes() {
         assert!(matches!(error.code, ErrorCode::InvalidRequest), "{error:?}");
     }
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+}
+
+#[test]
+fn inherited_literal_pathspecs_cannot_hide_ignored_files() {
+    let repo = Repo::new();
+    fs::create_dir_all(repo.0.join(".git/info")).unwrap();
+    fs::write(repo.0.join(".git/info/exclude"), "cache*\n").unwrap();
+    fs::write(repo.0.join("cache[1]"), "local").unwrap();
+    fs::write(repo.0.join("cache1"), "other").unwrap();
+    let path = crate::commits::format_literal_pathspec("cache[1]", false);
+    let args = crate::push::ignored_query(&[path]);
+    let output = crate::capture_git_with_environment(
+        &repo.0.to_string_lossy(),
+        &args,
+        None,
+        true,
+        &[("GIT_LITERAL_PATHSPECS".into(), "1".into())],
+    )
+    .unwrap();
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    assert_eq!(output.stdout, b"cache[1]\0");
 }
 
 #[test]

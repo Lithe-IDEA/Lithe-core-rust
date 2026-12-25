@@ -2092,9 +2092,10 @@ checkout or upstream, a pending operation or tracked edits produce
 the old confirmation. Ignored files the integration would overwrite also
 block it, including file-to-directory and directory-to-file replacements.
 Rebase checks intermediate commit destinations too, even when a later
-commit deletes the path. This check also applies to `pushUpdate`. An
-incomplete scan, including one exceeding the Git output budget or
-100,000 commit records, stops the operation. The lease orders Lithe
+commit deletes the path. It includes merge-parent differences only if
+`rebase.rebaseMerges` asks Git to recreate merges. This check also
+applies to `pushUpdate`. An incomplete scan, including one exceeding
+the Git output budget or 100,000 commit records, stops the operation. The lease orders Lithe
 writes only. Other Git clients can still race Git's own checkout and
 index locks.
 
@@ -2104,10 +2105,16 @@ history. Rebase uses the upstream reflog fork point to avoid replaying
 commits dropped upstream, and fast-forwards a linear history. Rebase
 temporarily overrides `rebase.updateRefs` to keep all other local
 branches at their existing commits. With `submodule.recurse` enabled,
-a successful integration updates populated
-submodules recursively with checkout or rebase. Locally recorded
-submodule changes block recursive rebase. A failed submodule update
-is reported even though the parent may have advanced. See the
+a successful integration updates populated submodules recursively with
+checkout or rebase. Before moving the parent, Core rejects changed
+submodule checkouts, including changes hidden by `submodule.*.ignore`,
+and checks ignored destinations in moving submodules and their nested
+checkouts. If a needed submodule commit is unavailable locally, ignored
+files in the affected checkout or its populated descendants block the
+update until that commit is fetched. A scan exceeding 10,000 populated
+submodules stops. Locally recorded submodule changes block recursive
+rebase. A failed submodule update is reported even though the parent
+may have advanced. See the
 [write fixture](../fixtures/git/write.json).
 
 `pushUpdate` updates the checked-out branch whose push was rejected as

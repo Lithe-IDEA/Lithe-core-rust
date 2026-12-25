@@ -501,12 +501,18 @@ pub(super) struct Replay<'a> {
 /// destination, even if neither endpoint tracks it. The capture limit bounds
 /// the byte count. One extra commit detects overflow without truncating a
 /// safety check, including a range of empty commits.
-fn replay_paths(
+pub(super) fn replay_paths(
     root: &str,
     replay: Replay<'_>,
     paths: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), CoreError> {
     let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
+    // A normal rebase drops merge commits. Only inspect their parent
+    // diffs when Git is configured to recreate the merges.
+    let merges = match commits::git_bool_or_str_config(root, "rebase.rebaseMerges")?.as_deref() {
+        None | Some("false") => "--no-merges",
+        Some(_) => "-m",
+    };
     let log = capture_git_with_options(
         root,
         &[
@@ -518,7 +524,7 @@ fn replay_paths(
             "--no-color".into(),
             "--no-show-signature".into(),
             "--ignore-submodules=none".into(),
-            "-m".into(),
+            merges.into(),
             format!("--max-count={}", history::MAX_LOG_COMMITS + 1),
             format!("{}..{}", replay.boundary, replay.head),
             "--".into(),
@@ -607,6 +613,32 @@ pub(super) fn check_update_paths(
     for tree in checked_out {
         added.extend(paths_added_by(root, tree)?);
     }
+    check_ignored_paths(root, added)
+}
+
+/// List ignored paths in this checkout. An empty path list covers the checkout.
+pub(super) fn ignored_query(paths: &[String]) -> Vec<String> {
+    // GIT_LITERAL_PATHSPECS would treat :(literal) as part of the name.
+    let mut args = vec![
+        "--no-literal-pathspecs".into(),
+        "ls-files".into(),
+        "--others".into(),
+        "--ignored".into(),
+        "--exclude-standard".into(),
+        "--directory".into(),
+        "--no-empty-directory".into(),
+        "-z".into(),
+        "--".into(),
+    ];
+    args.extend_from_slice(paths);
+    args
+}
+
+/// Check the union of changed destinations against this checkout's ignore rules.
+pub(super) fn check_ignored_paths(
+    root: &str,
+    added: std::collections::BTreeSet<String>,
+) -> Result<(), CoreError> {
     // Paths from diff-tree are relative to the top level, whatever directory the
     // request named.
     let top_level = repository_root(root)?;
@@ -639,17 +671,7 @@ pub(super) fn check_update_paths(
         .collect();
     let mut blocked = Vec::new();
     for batch in pathspec_batches(&paths, LS_FILES_PATHSPEC_BUDGET) {
-        let mut args = vec![
-            "ls-files".into(),
-            "--others".into(),
-            "--ignored".into(),
-            "--exclude-standard".into(),
-            "--directory".into(),
-            "--no-empty-directory".into(),
-            "-z".into(),
-            "--".into(),
-        ];
-        args.extend_from_slice(batch);
+        let args = ignored_query(batch);
         let ignored = execute_git_readonly(&top_level, &args, None)?;
         if ignored.exit_code != 0 {
             return Err(CoreError::new(

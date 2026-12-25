@@ -1,6 +1,8 @@
 //! Integrate only the fetched history the user reviewed. Both the ordinary
 //! Pull dialog and background branch updates keep their original behavior.
 
+mod submodules;
+
 use super::*;
 use contracts::GitUpdateTarget;
 
@@ -142,11 +144,7 @@ fn arguments(
     if mode == "merge" {
         // An explicit --no-rebase overrides pull.ff=only. Omission leaves
         // merge.ff and the branch's own mergeOptions in effect.
-        let ff = probe(
-            root,
-            &["config", "--type=bool-or-str", "--get", "pull.ff"],
-            true,
-        )?;
+        let ff = commits::git_bool_or_str_config(root, "pull.ff")?;
         match ff.as_deref() {
             Some("false") => args.push("--no-ff".into()),
             Some("true" | "only") => args.push("--ff".into()),
@@ -204,6 +202,9 @@ pub(super) fn integrate(
         recursive,
     });
     push::check_update_paths(root, &branch, tip, replay)?;
+    if recursive {
+        submodules::check(root, tip, mode == "rebase")?;
+    }
     let args = arguments(root, tip, mode, boundary)?;
     // External Git clients do not share the lease. Repeat the comparisons
     // after any costly history and file inspection, then use only frozen IDs.
