@@ -910,7 +910,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.references.query` | Group Find Usages locations by file and lay out the References tool window's visible rows, selection, and previous/next usages |
 | `lsp.references.lines` | Show the lines of References tool-window usages with highlighted usage ranges, as search results show theirs |
 | `lsp.startServer` | Start one Rust-owned process/session and begin initialization |
-| `lsp.stopServer` | Gracefully shut down a session, with a bounded force-stop fallback |
+| `lsp.stopServer` | Gracefully shut down a session with an optional bounded terminal wait and return `{ state, disposable }` |
 | `lsp.updateWorkspaceConfiguration` | Replace the plugin configuration a running plugin-owned session answers `workspace/configuration` with, and announce it |
 | `lsp.documentUri` | Convert a native absolute path into a canonical file URI |
 | `lsp.documentPath` | Resolve `file:` URIs into the native paths a platform host opens |
@@ -935,7 +935,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.pollEvents` | Drain ordered typed lifecycle/feature/diagnostic/result/log events |
 | `lsp.setDetailedDiagnostics` | Toggle upstream verbose trace for one session |
 | `lsp.waitEvents` | Block until queued events exist or a timeout elapses, then drain them |
-| `lsp.destroyServer` | Remove a terminal session handle from the registry |
+| `lsp.destroyServer` | Dispose of a terminal session, flush buffered stderr, atomically remove it, and return `{ destroyed, state, events }` |
 | `runConfig.inspect` | Inspect `.lithe` run documents, versions, and staleness without writing files |
 | `runConfig.projectToolchain` | Read saved project tool paths for one Provider root, with the nearest path override |
 | `runConfig.generate` | Regenerate the provider run configurations |
@@ -4140,6 +4140,39 @@ most one bounded disposal and refuses to launch another process while cleanup
 remains incomplete. The original startup error is preserved. Native owners
 using the in-process registration callback retain their registered identity
 even when startup returns an error and retry `lsp.destroyServer` themselves.
+
+`lsp.stopServer` accepts `{ sessionId, waitMilliseconds? }` (rejecting unknown
+fields) and returns `{ state, disposable }`, where `disposable` is `true` only
+when `state` is a terminal state (`stopped` or `failed`). Omitted, `null`, or
+`0` `waitMilliseconds` initiates shutdown and returns the current lifecycle
+receipt immediately without blocking. The shutdown frame is queued for the
+session's outbound writer instead of written on the caller's thread, and a
+session that has not initialized yet is terminated by a session-owned worker
+rather than on the caller's thread, so a stalled stdin or a slow remote
+PROCESS_KILL never extends the wait; the shutdown deadline still terminates
+the process. Positive `waitMilliseconds` values are
+clamped to 60000 milliseconds, block until the session reaches a disposable
+terminal state or the bound elapses, honor cooperative cancellation, and never
+drain the session's event queue. Lifecycle transitions are monotonic: `stopped`
+and `failed` are absorbing, `stopping` advances only to `stopped` or `failed`,
+early-exit broken stdin/stdout pipes during shutdown degrade to forced process
+termination and finish `stopped` rather than `failed`, and late `initialize`
+replies arriving during or after shutdown never resurrect `ready`.
+
+`lsp.destroyServer` accepts `{ sessionId }` and rejects non-disposable sessions
+with `invalid_request`. For a terminal session (`stopped` or `failed`), Core
+verifies process-tree disposal, flushes buffered `stderr` output within a
+bounded grace window, atomically removes the session from the registry, and
+returns `{ destroyed: true, state, events }` with all remaining queued runtime
+events drained before removal. When a child keeps the pipe open, the final
+drain includes the partial line already buffered at the end of the grace window.
+For remote processes the receipt means the forced kill was acknowledged, the
+resource was already gone, or the connection closed and the remote session
+assumed cleanup. A pending request or an error on a live connection leaves
+the session available for another destroy attempt. Committed `lsp.stopServer`, `lsp.destroyServer`,
+`lsp.waitEvents`, and `lsp.pollEvents` successes are preserved across late
+mid-flight cancellation so callers never lose drained events or a disposal
+receipt. See `rust/fixtures/lsp/session-stop-destroy-v1.json`.
 
 `lsp.documentIdentity` accepts `{ workspaceRoot, input, platform }` with the same
 `posix | windows | auto` path syntax. It returns `{ document: { path, relativePath } | null }`.

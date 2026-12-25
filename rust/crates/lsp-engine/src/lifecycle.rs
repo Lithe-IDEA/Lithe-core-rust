@@ -7,70 +7,197 @@ use super::*;
 /// wakes a blocked caller promptly instead of waiting out a multi-second timeout.
 const WAIT_EVENTS_CANCEL_POLL_SLICE: Duration = Duration::from_millis(100);
 
+pub(crate) const STDERR_FLUSH_GRACE: Duration = Duration::from_millis(50);
+
+/// Keep the partial line reachable at the end of the grace period even if
+/// a child inherited the write end of the pipe and no EOF will arrive.
+#[derive(Default)]
+pub(super) struct SessionStderr {
+    capture: Mutex<Option<(Instant, StderrLines)>>,
+    finished: Condvar,
+}
+
 impl RuntimeSession {
-    pub(crate) fn stop(&self) -> Result<(), CoreError> {
-        let outbound_order = self.lock_outbound_order()?;
-        let (messages, force_kill) = {
+    #[cfg(test)]
+    pub(crate) fn stop(self: &Arc<Self>) -> Result<StopServerResponse, CoreError> {
+        self.stop_and_wait(None)
+    }
+
+    pub(crate) fn stop_and_wait(
+        self: &Arc<Self>,
+        wait_milliseconds: Option<u64>,
+    ) -> Result<StopServerResponse, CoreError> {
+        // The bound starts at entry: queueing the shutdown frame never waits on the
+        // outbound writer, so the whole call stays within waitMilliseconds.
+        let wait_ms = wait_milliseconds.unwrap_or(0).min(MAX_STOP_WAIT_MS);
+        let deadline = Instant::now().checked_add(Duration::from_millis(wait_ms));
+        self.initiate_stop()?;
+        let mut state = self.lock_state()?;
+        if wait_ms == 0 || state.lifecycle.is_disposable() {
+            return Ok(StopServerResponse {
+                state: state.lifecycle,
+                disposable: state.lifecycle.is_disposable(),
+            });
+        }
+        loop {
+            lithe_protocol::cancellation::check()?;
+            if state.lifecycle.is_disposable() {
+                return Ok(StopServerResponse {
+                    state: state.lifecycle,
+                    disposable: true,
+                });
+            }
+            let Some(remaining) = deadline.map(|d| d.saturating_duration_since(Instant::now()))
+            else {
+                return Ok(StopServerResponse {
+                    state: state.lifecycle,
+                    disposable: false,
+                });
+            };
+            if remaining.is_zero() {
+                return Ok(StopServerResponse {
+                    state: state.lifecycle,
+                    disposable: false,
+                });
+            }
+            let slice = remaining.min(WAIT_EVENTS_CANCEL_POLL_SLICE);
+            state = self
+                .event_signal
+                .wait_timeout(state, slice)
+                .map_err(|_| {
+                    CoreError::new(
+                        ErrorCode::Unknown,
+                        "Language-server stop wait lock was poisoned.",
+                    )
+                })?
+                .0;
+        }
+    }
+
+    /// Queues the shutdown frame for the session's outbound maintenance writer. Stop never
+    /// writes on the caller's thread: a stdin write can block until the process drains it, and
+    /// that must not hold a bounded `stopServer` past its wait. The monitor's shutdown and
+    /// maintenance-write deadlines terminate a process that cannot drain its queue.
+    ///
+    /// A session that has not initialized yet is terminated instead of shut down, and that
+    /// termination runs on a session-owned thread as well: terminating a remote process is a
+    /// bounded but blocking round trip, and the stop receipt must not wait for it.
+    fn initiate_stop(self: &Arc<Self>) -> Result<(), CoreError> {
+        let force_kill = {
             let mut state = self.lock_state()?;
-            if matches!(
-                state.lifecycle,
-                LspLifecycleState::Stopped | LspLifecycleState::Failed
-            ) {
-                return Ok(());
-            }
-            if state.lifecycle == LspLifecycleState::Stopping {
-                return Ok(());
-            }
-            fail_feature_requests(
-                self,
-                &mut state,
-                "requestCancelled",
-                "stop",
-                "Language-server session is stopping.",
-                None,
-            );
-            clear_function_registry(self, &mut state);
-            let mut messages = std::mem::take(&mut state.deadline_messages);
-            abandon_apply_edits(self, &mut state, Some(&mut messages));
-            clear_runtime_diagnostics(self, &mut state);
-            transition_locked(self, &mut state, LspLifecycleState::Stopping, None);
-            plugin_operations::abandon(&self.startup_attempt);
-            state.initialize_deadline = None;
-            state.shutdown_deadline = Some(Instant::now() + state.shutdown_timeout);
-            if state.client.initialized {
-                let response = client_shutdown(ClientShutdownRequest {
-                    state: state.client.clone(),
-                })?;
-                let request_id = (response.state.next_request_id - 1).to_string();
-                let now = Instant::now();
-                let shutdown_timeout = state.shutdown_timeout;
-                state.pending.insert(
-                    request_id,
-                    PendingRequest {
-                        kind: PendingKind::Shutdown,
-                        operation_id: None,
-                        method: "shutdown".to_string(),
-                        document_uri: None,
-                        document_version: None,
-                        hover: None,
-                        created_at: now,
-                        deadline: Some(now + shutdown_timeout),
-                    },
-                );
-                state.client = response.state;
-                messages.extend(response.messages);
-                (messages, false)
-            } else {
-                state.client.pending_requests.clear();
-                state.pending.clear();
-                (Vec::new(), true)
-            }
+            self.prepare_stop_locked(&mut state)?
         };
-        self.send_messages_or_fail(&outbound_order, messages, "shutdown")?;
         if force_kill {
-            self.kill_process();
+            let session = Arc::clone(self);
+            thread::spawn(move || session.kill_process());
         }
         Ok(())
+    }
+
+    fn prepare_stop_locked(&self, state: &mut SessionState) -> Result<bool, CoreError> {
+        if state.lifecycle.is_disposable() || state.lifecycle == LspLifecycleState::Stopping {
+            return Ok(false);
+        }
+        let shutdown = if state.client.initialized {
+            Some(client_shutdown(ClientShutdownRequest {
+                state: state.client.clone(),
+            })?)
+        } else {
+            None
+        };
+        let mut messages = Vec::new();
+        let shutdown_messages = if let Some(response) = shutdown {
+            let request_id = (response.state.next_request_id - 1).to_string();
+            let now = Instant::now();
+            let shutdown_timeout = state.shutdown_timeout;
+            state.client = response.state;
+            state.pending.insert(
+                request_id,
+                PendingRequest {
+                    kind: PendingKind::Shutdown,
+                    operation_id: None,
+                    method: "shutdown".to_string(),
+                    document_uri: None,
+                    document_version: None,
+                    hover: None,
+                    created_at: now,
+                    deadline: Some(now + shutdown_timeout),
+                },
+            );
+            Some(response.messages)
+        } else {
+            None
+        };
+        fail_feature_requests(
+            self,
+            state,
+            "requestCancelled",
+            "stop",
+            "Language-server session is stopping.",
+            None,
+        );
+        clear_function_registry(self, state);
+        abandon_apply_edits(self, state, Some(&mut messages));
+        clear_runtime_diagnostics(self, state);
+        transition_locked(self, state, LspLifecycleState::Stopping, None);
+        plugin_operations::abandon(&self.startup_attempt);
+        state.initialize_deadline = None;
+        state.shutdown_deadline = Some(Instant::now() + state.shutdown_timeout);
+        if let Some(shutdown_messages) = shutdown_messages {
+            messages.extend(shutdown_messages);
+            state.deadline_messages.extend(messages);
+            Ok(false)
+        } else {
+            state.client.pending_requests.clear();
+            state.pending.clear();
+            Ok(true)
+        }
+    }
+
+    fn emit_stderr(&self, fact: StderrFact) {
+        match fact {
+            StderrFact::Line {
+                diagnostic,
+                truncated,
+            } => self.log(
+                "debug",
+                EngineLog::StderrReceived
+                    .with_fields(json!({"diagnostic": diagnostic, "truncated": truncated})),
+                "Language-server stderr",
+                Some(diagnostic),
+            ),
+            StderrFact::Dropped(count) => self.log(
+                "warning",
+                EngineLog::Dropped.with_fields(json!({"count": count})),
+                "Engine stderr lines dropped",
+                Some(format!("count={count}")),
+            ),
+        }
+    }
+
+    /// Take and flush the capture exactly once, on EOF or after the grace
+    /// period. Framing and emission use the same lock as this final drain.
+    fn finish_stderr(&self, capture: &mut Option<(Instant, StderrLines)>) {
+        if let Some((started, mut lines)) = capture.take() {
+            lines.finish(started.elapsed().as_millis() as u64, |fact| {
+                self.emit_stderr(fact)
+            });
+            self.stderr.finished.notify_all();
+        }
+    }
+
+    pub(crate) fn wait_stderr_reader(&self, timeout: Duration) {
+        let capture = self
+            .stderr
+            .capture
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (mut capture, _) = self
+            .stderr
+            .finished
+            .wait_timeout_while(capture, timeout, |capture| capture.is_some())
+            .unwrap_or_else(|error| error.into_inner());
+        self.finish_stderr(&mut capture);
     }
 
     pub(crate) fn poll_events(&self) -> Result<Vec<LspRuntimeEvent>, CoreError> {
@@ -156,13 +283,25 @@ impl RuntimeSession {
         mut stdout: Box<dyn Read + Send>,
         mut stderr: Box<dyn Read + Send>,
     ) {
-        let output_session = self.clone();
+        // No strong session reference may span a blocked pipe read. An
+        // inherited descriptor can deliver a frame even after disposal.
+        let output_owner = Arc::downgrade(self);
         thread::spawn(move || {
-            let _host = lithe_workspace::enter(output_session.workspace_host.clone());
             let mut frame_buffer = Vec::new();
             let mut chunk = vec![0_u8; 8 * 1024];
-            while output_session.active.load(Ordering::Acquire) {
-                match stdout.read(&mut chunk) {
+            while output_owner
+                .upgrade()
+                .is_some_and(|owner| owner.active.load(Ordering::Acquire))
+            {
+                let read = stdout.read(&mut chunk);
+                let Some(output_session) = output_owner.upgrade() else {
+                    break;
+                };
+                if !output_session.active.load(Ordering::Acquire) {
+                    break;
+                }
+                let _host = lithe_workspace::enter(output_session.workspace_host.clone());
+                match read {
                     Ok(0) => break,
                     Ok(count) => {
                         match parse_server_messages(ParseServerMessagesRequest {
@@ -201,7 +340,7 @@ impl RuntimeSession {
                         }
                     }
                     Err(error) => {
-                        output_session.fail(
+                        output_session.fail_unless_stopping(
                             "transportFailed",
                             "transport",
                             "Could not read language-server stdout.",
@@ -215,49 +354,51 @@ impl RuntimeSession {
             }
         });
 
-        let error_session = self.clone();
+        *self
+            .stderr
+            .capture
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some((Instant::now(), StderrLines::default()));
+        // A blocked read must not keep the session, process and event queue alive.
+        let owner = Arc::downgrade(self);
         thread::spawn(move || {
             let mut chunk = [0_u8; 4096];
-            let mut lines = StderrLines::default();
-            let started = Instant::now();
-            let emit = |fact| match fact {
-                StderrFact::Line {
-                    diagnostic,
-                    truncated,
-                } => error_session.log(
-                    "debug",
-                    EngineLog::StderrReceived
-                        .with_fields(json!({"diagnostic": diagnostic, "truncated": truncated})),
-                    "Language-server stderr",
-                    Some(diagnostic),
-                ),
-                StderrFact::Dropped(count) => error_session.log(
-                    "warning",
-                    EngineLog::Dropped.with_fields(json!({"count": count})),
-                    "Engine stderr lines dropped",
-                    Some(format!("count={count}")),
-                ),
-            };
-            while error_session.active.load(Ordering::Acquire) {
-                match stderr.read(&mut chunk) {
-                    Ok(0) => break,
+            loop {
+                let read = stderr.read(&mut chunk);
+                let Some(session) = owner.upgrade() else {
+                    break;
+                };
+                let mut capture = session
+                    .stderr
+                    .capture
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let Some((started, lines)) = capture.as_mut() else {
+                    break;
+                };
+                match read {
+                    Ok(0) => {}
                     Ok(count) => {
-                        lines.feed(&chunk[..count], started.elapsed().as_millis() as u64, emit)
-                    }
-                    Err(error) => {
-                        error_session.log_issue(
-                            "warning",
-                            "stderr",
-                            "stderrReadFailed",
-                            EngineLog::StderrReadFailed,
-                            "Could not read language-server stderr",
-                            Some(error.to_string()),
+                        lines.feed(
+                            &chunk[..count],
+                            started.elapsed().as_millis() as u64,
+                            |fact| session.emit_stderr(fact),
                         );
-                        break;
+                        continue;
                     }
+                    Err(error) => session.log_issue(
+                        "warning",
+                        "stderr",
+                        "stderrReadFailed",
+                        EngineLog::StderrReadFailed,
+                        "Could not read language-server stderr",
+                        Some(error.to_string()),
+                    ),
                 }
+                session.finish_stderr(&mut capture);
+                break;
             }
-            lines.finish(started.elapsed().as_millis() as u64, emit);
         });
     }
 
@@ -453,7 +594,7 @@ impl RuntimeSession {
             }
         }
         if maintenance_write_timeout {
-            self.fail(
+            self.fail_unless_stopping(
                 "transportFailed",
                 "outboundMaintenance",
                 "Language-server stdin write timed out.",
@@ -463,7 +604,7 @@ impl RuntimeSession {
             self.kill_process();
         } else if relay_write_timeout {
             // Killing the process releases the relay lane's blocked stdin write.
-            self.fail(
+            self.fail_unless_stopping(
                 "transportFailed",
                 "relayWrite",
                 "Language-server stdin write timed out.",
@@ -576,9 +717,35 @@ impl RuntimeSession {
         underlying: Option<String>,
         exit_code: Option<i32>,
     ) {
+        self.fail_inner(code, stage, message, underlying, exit_code, false);
+    }
+
+    pub(crate) fn fail_unless_stopping(
+        &self,
+        code: &str,
+        stage: &str,
+        message: &str,
+        underlying: Option<String>,
+        exit_code: Option<i32>,
+    ) -> bool {
+        self.fail_inner(code, stage, message, underlying, exit_code, true)
+    }
+
+    fn fail_inner(
+        &self,
+        code: &str,
+        stage: &str,
+        message: &str,
+        underlying: Option<String>,
+        exit_code: Option<i32>,
+        suppress_while_stopping: bool,
+    ) -> bool {
         if let Ok(mut state) = self.lock_state() {
-            if state.terminal_event_emitted {
-                return;
+            if state.terminal_event_emitted
+                || state.lifecycle.is_disposable()
+                || (suppress_while_stopping && state.lifecycle == LspLifecycleState::Stopping)
+            {
+                return false;
             }
             // Timeouts were already taken by their caller; every other terminal
             // failure before `initialize` succeeded is a handshake failure.
@@ -596,7 +763,9 @@ impl RuntimeSession {
             );
             transition_locked(self, &mut state, LspLifecycleState::Failed, Some(error));
             state.terminal_event_emitted = true;
+            return true;
         }
+        false
     }
 
     pub(crate) fn transition(
@@ -679,13 +848,23 @@ impl RuntimeSession {
             return Ok(());
         }
         if let Err(error) = self.send_messages(outbound_order, messages) {
-            self.fail(
-                "transportFailed",
-                stage,
-                "Could not write to language-server stdin.",
-                Some(core_error_detail(&error)),
-                None,
-            );
+            if matches!(error.code, ErrorCode::ProcessFailed) {
+                self.fail_unless_stopping(
+                    "transportFailed",
+                    stage,
+                    "Could not write to language-server stdin.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            } else {
+                self.fail(
+                    "transportFailed",
+                    stage,
+                    "Could not write to language-server stdin.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            }
             self.kill_process();
             return Err(error);
         }
@@ -814,6 +993,9 @@ pub(crate) fn transition_locked(
     lifecycle: LspLifecycleState,
     error: Option<LspRuntimeError>,
 ) {
+    if !state.lifecycle.can_transition_to(lifecycle) {
+        return;
+    }
     state.lifecycle = lifecycle;
     relay_hub::observe_lifecycle(session, lifecycle);
     agent_host::observe_lifecycle(session, lifecycle);

@@ -64,8 +64,10 @@ fn commands_run_on_a_controlling_terminal() {
     let (session, _events) = connect();
     let terminal = session.open_terminal(plain_shell()).unwrap();
     terminal.write(b"echo result-$((6*7)); tty\n").unwrap();
-    let output = read_until(&terminal, "result-42");
-    let output = output + &read_until(&terminal, "/dev/");
+    // Both commands can arrive in one event. Wait for the second command's
+    // output, retaining everything the shell wrote before it.
+    let output = read_until(&terminal, "/dev/");
+    assert!(output.contains("result-42"), "{output}");
     assert!(!output.contains("not a tty"), "{output}");
 
     terminal.write(b"exit 7\n").unwrap();

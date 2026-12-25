@@ -328,7 +328,7 @@ impl EngineLog {
 const MAX_STDERR_LINE: usize = 4096;
 const MAX_STDERR_LINES_PER_SECOND: u64 = 200;
 
-/// Reader-owned framing and rate state. The caller supplies monotonic elapsed
+/// Per-stream framing and rate state. The caller supplies monotonic elapsed
 /// milliseconds, making window transitions testable without sleeps or timers.
 #[derive(Default)]
 pub(super) struct StderrLines {

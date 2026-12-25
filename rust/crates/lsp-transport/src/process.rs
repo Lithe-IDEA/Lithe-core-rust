@@ -10,7 +10,7 @@
 //! that its launcher script started. On Windows the tree is a Job Object,
 //! which also ends it when the host crashes; on Unix it is a session.
 
-use lithe_git_host::ProcessTree;
+use lithe_git_host::{OutputShutdown, ProcessTree};
 use lithe_platform::Platform;
 use lithe_protocol::{CoreError, ErrorCode};
 use std::collections::BTreeMap;
@@ -51,8 +51,15 @@ pub trait LspProcessHandle: Send + Sync {
     /// A delivery failure closes the streams and becomes a transport failure.
     fn write_input(&self, frame: &[u8]) -> Result<(), CoreError>;
 
-    /// Drops the input stream so the server observes EOF on stdin.
+    /// Stop accepting input without waiting for a write to a full pipe.
+    /// An in-flight writer drops its stream when it completes.
     fn close_input(&self);
+
+    /// Wake readers after final output has been drained. Scripted and remote
+    /// streams already wake on exit. Native streams may have other writers.
+    fn close_output(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
 
     /// `Some` once the process has exited. The inner value is absent when the
     /// platform reports no exit code, as it does for a signalled process.
@@ -127,12 +134,22 @@ pub struct LocalProcessLauncher;
 
 impl LspProcessLauncher for LocalProcessLauncher {
     fn launch(&self, spec: LspProcessSpec) -> Result<LspProcessStreams, CoreError> {
+        let pipe_error = |error: std::io::Error| {
+            CoreError::new(
+                ErrorCode::ProcessStartFailed,
+                "Could not open language-server output pipes.",
+            )
+            .with_details(error.to_string())
+        };
+        let output = OutputShutdown::new().map_err(pipe_error)?;
+        let (stdout, out) = output.pipe().map_err(pipe_error)?;
+        let (stderr, err) = output.pipe().map_err(pipe_error)?;
         let mut command = language_server_command(&spec);
         command
             .current_dir(&spec.working_directory)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(out)
+            .stderr(err);
         ProcessTree::prepare(&mut command);
         let mut child = command.spawn().map_err(|error| {
             CoreError::new(
@@ -149,17 +166,10 @@ impl LspProcessLauncher for LocalProcessLauncher {
             .with_details(error.to_string())
         })?;
         let stdin = child.stdin.take().ok_or_else(|| missing_stream("stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| missing_stream("stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| missing_stream("stderr"))?;
         Ok(LspProcessStreams {
             handle: Arc::new(SystemProcess {
-                input: Mutex::new(Some(stdin)),
+                input: NativeInput::new(stdin),
+                output,
                 child: Mutex::new(child),
                 termination_failure: Mutex::new(None),
                 tree,
@@ -285,31 +295,45 @@ fn batch_env_value(value: &str) -> String {
 /// Interval between exit checks while a native disposal waits for the root.
 const DISPOSAL_POLL: Duration = Duration::from_millis(10);
 
-struct SystemProcess {
-    input: Mutex<Option<ChildStdin>>,
-    child: Mutex<Child>,
-    /// At most one pending cleanup category, transferred to the owning engine.
-    termination_failure: Mutex<Option<std::io::Error>>,
-    /// The server and its descendants. On Windows dropping the handle also
-    /// ends all of them.
-    tree: ProcessTree,
+/// Detach the pipe on close without taking the writer lock. A descendant
+/// can keep a full pipe open until disposal kills the process tree, which
+/// requires the exit monitor to publish the terminal state first.
+struct NativeInput<W> {
+    stream: Mutex<Option<Arc<Mutex<W>>>>,
 }
 
-impl LspProcessHandle for SystemProcess {
-    fn process_id(&self) -> Option<u32> {
-        self.child.lock().ok().map(|child| child.id())
+impl<W: Write> NativeInput<W> {
+    fn new(stream: W) -> Self {
+        Self {
+            stream: Mutex::new(Some(Arc::new(Mutex::new(stream)))),
+        }
     }
 
     fn write_input(&self, frame: &[u8]) -> Result<(), CoreError> {
-        let mut input = self.input.lock().map_err(|_| {
+        let poisoned = |_| {
             CoreError::new(
                 ErrorCode::Unknown,
                 "Language-server stdin lock was poisoned.",
             )
+        };
+        let closed =
+            || CoreError::new(ErrorCode::ProcessFailed, "Language-server stdin is closed.");
+        let stream = self
+            .stream
+            .lock()
+            .map_err(poisoned)?
+            .clone()
+            .ok_or_else(closed)?;
+        let mut input = stream.lock().map_err(|_| {
+            CoreError::new(
+                ErrorCode::Unknown,
+                "Language-server writer lock was poisoned.",
+            )
         })?;
-        let input = input.as_mut().ok_or_else(|| {
-            CoreError::new(ErrorCode::ProcessFailed, "Language-server stdin is closed.")
-        })?;
+        // Another frame may have been in flight when we cloned the handle.
+        if self.stream.lock().map_err(poisoned)?.is_none() {
+            return Err(closed());
+        }
         input.write_all(frame).map_err(|error| {
             CoreError::new(
                 ErrorCode::ProcessFailed,
@@ -327,9 +351,45 @@ impl LspProcessHandle for SystemProcess {
     }
 
     fn close_input(&self) {
-        if let Ok(mut input) = self.input.lock() {
-            *input = None;
-        }
+        *self
+            .stream
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+}
+
+struct SystemProcess {
+    output: OutputShutdown,
+    input: NativeInput<ChildStdin>,
+    child: Mutex<Child>,
+    /// At most one pending cleanup category, transferred to the owning engine.
+    termination_failure: Mutex<Option<std::io::Error>>,
+    /// The server and its descendants. On Windows dropping the handle also
+    /// ends all of them.
+    tree: ProcessTree,
+}
+
+impl LspProcessHandle for SystemProcess {
+    fn process_id(&self) -> Option<u32> {
+        self.child.lock().ok().map(|child| child.id())
+    }
+
+    fn write_input(&self, frame: &[u8]) -> Result<(), CoreError> {
+        self.input.write_input(frame)
+    }
+
+    fn close_input(&self) {
+        self.input.close_input();
+    }
+
+    fn close_output(&self) -> Result<(), CoreError> {
+        self.output.close().map_err(|error| {
+            CoreError::new(
+                ErrorCode::ProcessFailed,
+                "Could not release language-server output readers.",
+            )
+            .with_details(error.to_string())
+        })
     }
 
     fn exit_status(&self) -> Option<Option<i32>> {
@@ -436,6 +496,52 @@ mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::path::PathBuf;
+
+    #[test]
+    fn closing_stdin_does_not_wait_for_a_blocked_write() {
+        use std::io::{Result, Write};
+        use std::sync::{mpsc, Arc};
+        use std::thread;
+        use std::time::Duration;
+
+        struct BlockedPipe {
+            writing: mpsc::SyncSender<()>,
+            resume: mpsc::Receiver<()>,
+        }
+
+        impl Write for BlockedPipe {
+            fn write(&mut self, frame: &[u8]) -> Result<usize> {
+                self.writing.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(frame.len())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let (writing, started) = mpsc::sync_channel(1);
+        let (resume, blocked) = mpsc::sync_channel(1);
+        let input = Arc::new(super::NativeInput::new(BlockedPipe {
+            writing,
+            resume: blocked,
+        }));
+        let writer = Arc::clone(&input);
+        let writing = thread::spawn(move || writer.write_input(b"shutdown"));
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, closed) = mpsc::sync_channel(1);
+        let closer = Arc::clone(&input);
+        let closing = thread::spawn(move || {
+            closer.close_input();
+            done.send(()).unwrap();
+        });
+        let outcome = closed.recv_timeout(Duration::from_secs(2));
+        resume.send(()).unwrap();
+        writing.join().unwrap().unwrap();
+        closing.join().unwrap();
+        outcome.expect("exit handling must not wait for a descendant to read stdin");
+        assert!(input.write_input(b"after close").is_err());
+    }
 
     fn spec(executable: &str, arguments: &[&str]) -> LspProcessSpec {
         LspProcessSpec {

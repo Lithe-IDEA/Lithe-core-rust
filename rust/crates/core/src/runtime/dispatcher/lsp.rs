@@ -143,7 +143,7 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
             }
         }
         LspCommand::StopServer => {
-            match serde_json::from_value::<lithe_lsp_engine::SessionRequest>(payload)
+            match serde_json::from_value::<lithe_lsp_engine::StopServerRequest>(payload)
                 .map_err(|error| {
                     CoreError::new(ErrorCode::InvalidRequest, "Invalid LSP stop-server request")
                         .with_details(error.to_string())

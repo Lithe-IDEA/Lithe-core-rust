@@ -59,6 +59,64 @@ fn launch_parent(directory: &TempDir) -> Server {
 }
 
 #[test]
+fn closing_server_output_drains_unread_bytes_after_the_root_exits() {
+    use std::io::Read;
+    use std::time::Instant;
+    let directory = TempDir::new("lithe lsp queued pipes");
+    let streams = SystemProcessLauncher
+        .launch(LspProcessSpec {
+            executable: PathBuf::from(FIXTURE),
+            arguments: vec![Mode::Burst.name().into(), "31".into(), "13".into()],
+            working_directory: directory.path().to_path_buf(),
+            environment: BTreeMap::new(),
+        })
+        .unwrap();
+    // Hold both readers back until the child has finished writing.
+    let deadline = Instant::now() + DEADLINE;
+    while streams.handle.exit_status().is_none() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let status = streams.handle.exit_status();
+    streams.handle.dispose(DEADLINE).unwrap();
+    assert_eq!(status, Some(Some(0)));
+    streams.handle.close_output().unwrap();
+    streams.handle.close_output().unwrap();
+    for (mut reader, expected) in [
+        (streams.output, vec![b'O'; 31]),
+        (streams.errors, vec![b'E'; 13]),
+    ] {
+        let mut bytes = Vec::new();
+        let mut small = [0; 3];
+        loop {
+            let count = reader.read(&mut small).unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&small[..count]);
+        }
+        assert_eq!(bytes, expected);
+    }
+}
+
+#[test]
+fn closing_server_output_releases_readers_while_the_writer_is_alive() {
+    let directory = TempDir::new("lithe lsp held pipes");
+    let server = launch(
+        PathBuf::from(FIXTURE),
+        &[Mode::Hold.name()],
+        &directory,
+        BTreeMap::new(),
+    );
+    server.output.ready();
+    server.handle.close_output().unwrap();
+    server
+        .output
+        .wait_closed("a writer outside the tree must not keep the reader blocked");
+    assert!(server.handle.exit_status().is_none());
+    server.handle.close_output().unwrap();
+}
+
+#[test]
 fn terminating_a_language_server_ends_the_processes_it_started() {
     let directory = TempDir::new("lithe lsp terminate");
     let server = launch_parent(&directory);
