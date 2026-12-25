@@ -6306,16 +6306,20 @@ installation starts as a first one. Shared cases are in
 `plugins.nativeExecution.resolve` is a pure host command, not a plugin API. It
 decides where the library behind one native surface runs and accepts
 `{ manifest, surface: { kind, id }, isolable, trial?, preferences?: { plugin?,
-default? } }`. `kind` is `toolWindow`, `terminalProvider` (its sessions and its
-settings page) or `settingRegion`, and `id` the identifier the manifest declares.
+default? }, crashes? }`. `kind` is `toolWindow`, `terminalProvider` (its sessions
+and its settings page) or `settingRegion`, and `id` the identifier the manifest
+declares.
 `isolable` lists the kinds this host can run in a helper process on this
 platform, `[]` for none. A preference is `auto`, `inProcess` or `isolated`. The
 manifest only says which surfaces share a library, never which mode the plugin
-wants, so a plugin cannot ask to be isolated less.
+wants, so a plugin cannot ask to be isolated less. `crashes` lists the crashes of
+the host that happened in this plugin's native code, in any order, as
+`{ version, atMs }`: the plugin version that ran and the Unix time in
+milliseconds.
 
 It returns `{ status: "ok", execution: { mode, reason } }` with `mode`
-`inProcess` or `isolated`. The first of these that applies decides, and `reason`
-names it:
+`inProcess`, `isolated` or `paused`. The first of these that applies decides, and
+`reason` names it:
 
 1. `pluginPreference`: the user's choice for the plugin, unless it is `auto`;
 2. `defaultPreference`: the user's choice for plugins without one, unless it is
@@ -6324,10 +6328,22 @@ names it:
    isolated;
 4. `automatic`: the library runs in the host's process.
 
+A library that would run in the host's process by this order is kept out of it
+when the installed version crashed the host repeatedly, which is twice within
+seven days; `reason` is then `repeatedCrashes`. The library runs isolated when
+the surface's kind is in `isolable`, and otherwise the surface is `paused`: the
+host loads nothing for it and tells the user why. This outranks a choice of
+`inProcess`, which the user made before the plugin crashed, but never a wish to
+isolate. It does not end by itself, because a library that is kept out cannot
+show that it got better. It ends with another version of the plugin, whose
+crashes are counted anew, or when the host drops the recorded crashes because the
+user allows the plugin again.
+
 The mode belongs to the library. Surfaces of the manifest that pin the same
 digest, as their library or as a dependency, directly or through a third surface,
 all get one answer, so a library that is isolated for one of them is never mapped
-into the host by another.
+into the host by another. After repeated crashes they can differ in whether they
+are isolated or paused; neither maps the library into the host.
 
 A mode that cannot be honoured is never replaced by the other one. An isolated
 library whose surface kind is not in `isolable` returns
@@ -6338,12 +6354,15 @@ why. The answer is not a grant: the host still checks identity, signature,
 permissions and consent, and asks again before every load.
 
 `plugins.nativeExecution.options` tells a host what to offer the user for a whole
-plugin. It accepts `{ manifest, isolable, trial? }` with the meanings above and
-returns `{ status: "ok", options: { modes, automatic? } }`. `modes` is `[]` for a
+plugin. It accepts `{ manifest, isolable, trial?, crashes? }` with the meanings
+above and returns `{ status: "ok", options: { modes, automatic?,
+crashesRepeatedly? } }`. `modes` is `[]` for a
 plugin without a native surface, `["inProcess"]` when at least one of its surfaces
 cannot run in a helper process here, and otherwise `["inProcess", "isolated"]`. A
 host offers a choice only for two modes. `automatic` is the mode `auto` gives
-every library of the plugin; it is absent when they differ or there is none.
+every library of the plugin, `paused` included; it is absent when they differ or
+there is none. `crashesRepeatedly` is `true` when the installed version crashed
+the host repeatedly, and absent otherwise.
 Shared cases for both commands are in `rust/fixtures/plugins/native-execution.json`.
 
 `plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
