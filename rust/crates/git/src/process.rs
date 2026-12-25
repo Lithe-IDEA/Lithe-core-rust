@@ -959,11 +959,26 @@ pub(super) fn read_head_config_value(root: &str, key: &str) -> Result<Option<Str
     read_config_query(root, &arguments)
 }
 
+/// Named Fetch reads the repository configuration, independently of a
+/// file selected for git config. Its remote name is a CLI argument.
+pub(super) fn fetch_remote_url(root: &str, remote: &str) -> Result<Option<String>, CoreError> {
+    let args = [
+        "config".into(),
+        "--get".into(),
+        format!("remote.{remote}.url"),
+    ];
+    checked_config_value(capture_explicit_config(root, &args)?.into_command_response(&args))
+}
+
 fn read_config_query(root: &str, arguments: &[String]) -> Result<Option<String>, CoreError> {
+    checked_config_value(
+        capture_git_with_options(root, arguments, None, true)?.into_command_response(arguments),
+    )
+}
+
+fn checked_config_value(configured: GitCommandResponse) -> Result<Option<String>, CoreError> {
     // A missing optional value returns 1 normally and must not appear
     // as a failed console action.
-    let configured =
-        capture_git_with_options(root, arguments, None, true)?.into_command_response(arguments);
     if configured.exit_code == 1 {
         return Ok(None);
     }

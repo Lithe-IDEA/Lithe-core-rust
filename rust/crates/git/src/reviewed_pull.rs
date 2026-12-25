@@ -61,18 +61,43 @@ pub(super) fn target(root: &str) -> Result<Option<(GitUpdateTarget, String)>, Co
     if *current != branch || upstream.is_empty() {
         return Ok(None);
     }
-    let Some(upstream_head) = probe(
+    // Even a fully qualified name passed to rev-parse can resolve to
+    // refs/tags/<name> after pruning. Compare the actual ref before
+    // peeling any annotated object by its immutable ID.
+    let record = probe(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(objecttype)",
+            "--count=1",
+            "--",
+            upstream,
+        ],
+        false,
+    )?
+    .unwrap_or_default();
+    let fields = record.split('\0').collect::<Vec<_>>();
+    let [name, oid, kind] = fields.as_slice() else {
+        return Ok(None);
+    };
+    if name != upstream {
+        return Ok(None);
+    }
+    let upstream_head = if *kind == "commit" {
+        (*oid).to_owned()
+    } else if let Some(commit) = probe(
         root,
         &[
             "rev-parse",
             "--verify",
             "--quiet",
             "--end-of-options",
-            &format!("{upstream}^{{commit}}"),
+            &format!("{oid}^{{commit}}"),
         ],
         true,
-    )?
-    else {
+    )? {
+        commit
+    } else {
         return Ok(None);
     };
     Ok(Some((
@@ -102,7 +127,9 @@ fn replay_boundary(root: &str, expected: &GitUpdateTarget) -> Result<String, Cor
         &[
             "merge-base",
             "--fork-point",
-            &expected.upstream,
+            // Ask Git for the upstream reflog, even when a tag makes
+            // the full spelling of the actual upstream ambiguous.
+            "@{upstream}",
             &expected.head,
         ],
         true,
@@ -145,7 +172,7 @@ fn arguments(
     if mode == "merge" {
         // An explicit --no-rebase overrides pull.ff=only. Omission leaves
         // merge.ff and the branch's own mergeOptions in effect.
-        let ff = commits::git_bool_or_str_config(root, "pull.ff")?;
+        let ff = command_config_value(root, &["--type=bool-or-str", "--get", "pull.ff"])?;
         match ff.as_deref() {
             Some("false") => args.push("--no-ff".into()),
             Some("true" | "only") => args.push("--ff".into()),
@@ -190,7 +217,7 @@ pub(super) fn integrate(
     }
     verify(root, expected)?;
     let branch = local_branch_name(&expected.branch)?;
-    let recursive = commits::git_bool_config(root, "submodule.recurse")?;
+    let recursive = command_config_bool(root, "submodule.recurse")?.unwrap_or_default();
     let tip = &expected.upstream_head;
     let boundary = if mode == "rebase" && !ancestor(root, &expected.head, tip)? {
         Some(replay_boundary(root, expected)?)

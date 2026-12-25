@@ -1,5 +1,7 @@
 //! Real repositories for the review-to-write boundary. Nothing contacts a server.
 
+mod safety;
+
 use crate::{pull_preflight, test_request, write, GitCommandResponse};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::{json, Value};
@@ -60,9 +62,21 @@ impl Repo {
     }
 
     fn commit(&self, name: &str) {
-        fs::write(self.0.join(name), name).unwrap();
+        self.commit_text(name, name);
+    }
+
+    fn commit_text(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).unwrap();
         self.git(&["add", "--", name]);
         self.git(&["commit", "-qm", name]);
+    }
+
+    fn transient_file(&self, name: &str) {
+        fs::write(self.0.join(name), "incoming").unwrap();
+        self.git(&["add", "-f", "--", name]);
+        self.git(&["commit", "-qm", "add temporary file"]);
+        self.git(&["rm", "-q", "--", name]);
+        self.git(&["commit", "-qm", "remove temporary file"]);
     }
 
     fn advance(&self) {
@@ -455,6 +469,7 @@ fn recursive_rebase_scans_merge_parents_only_when_git_recreates_the_merge() {
     repo.git(&["config", "submodule.recurse", "true"]);
     let target = repo.target();
 
+    repo.git(&["config", "log.diffMerges", "combined"]);
     repo.git(&["config", "rebase.rebaseMerges", "true"]);
     let error = repo.apply(&target, "rebase").unwrap_err();
     assert!(error.message.contains("locally recorded"), "{error:?}");
@@ -520,7 +535,7 @@ fn inherited_literal_pathspecs_cannot_hide_ignored_files() {
     fs::write(repo.0.join("cache[1]"), "local").unwrap();
     fs::write(repo.0.join("cache1"), "other").unwrap();
     let path = crate::commits::format_literal_pathspec("cache[1]", false);
-    let args = crate::push::ignored_query(&[path], true);
+    let args = crate::push::LocalFiles::Ignored.query(&[path], true);
     let output = crate::capture_git_with_environment(
         &repo.0.to_string_lossy(),
         &args,
@@ -729,7 +744,7 @@ fn unicode_remote_check_uses_the_same_argument_as_git_fetch() {
     // ls-remote --get-url resolves the CLI name without contacting a server.
     let native = repo.git(&["ls-remote", "--get-url", remote]);
     assert_eq!(
-        crate::read_git_config_value(&repo.0.to_string_lossy(), &key).unwrap(),
+        crate::fetch_remote_url(&repo.0.to_string_lossy(), remote).unwrap(),
         Some(native)
     );
 }
@@ -1174,7 +1189,11 @@ fn update_checks_use_the_settings_of_the_git_command_they_guard() {
             &format!("selected configuration, mode={mode}, literal={literal}, protect={protect}"),
         );
     };
-    for (literal, protect) in [(true, false), (false, false), (false, true)] {
+    for (recursive, literal, protect) in [
+        (true, true, false),
+        (false, false, false),
+        (true, false, true),
+    ] {
         let repo = Repo::new();
         let module = Repo::new();
         repo.add_module(&module);
@@ -1190,25 +1209,29 @@ fn update_checks_use_the_settings_of_the_git_command_they_guard() {
         let next = module.git(&["rev-parse", "HEAD"]);
         repo.advance_module(&next);
         repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
-        // Repo::new disables recursion. Only this explicitly selected file
-        // enables it. A successful update must also move the checkout.
-        // Git's actual submodule command ignores GIT_CONFIG for activity.
+        let old = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
+        // Git pull ignores the file selected only for git config.
+        let chosen = if recursive {
+            repo.git(&["config", "submodule.recurse", "true"]);
+            repo.git(&["config", "pull.ff", "false"]);
+            "[submodule]\n  recurse = false\n  active = other\n[pull]\n  ff = true\n"
+        } else {
+            "[submodule]\n  recurse = true\n[pull]\n  ff = false\n"
+        };
         let target = repo.target();
-        apply(
-            &repo,
-            &target,
-            "ffOnly",
-            "[submodule]\n  recurse = true\n  active = other\n",
-            literal,
-            protect,
-        );
+        apply(&repo, &target, "merge", chosen, literal, protect);
         if let Some(secret) = secret {
             assert_eq!(fs::read_to_string(secret).unwrap(), "local");
             assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
             continue;
         }
-        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
-        assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), next);
+        if recursive {
+            assert_eq!(repo.git(&["rev-parse", "HEAD^2"]), target["upstreamHead"]);
+            assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), next);
+        } else {
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+            assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), old);
+        }
     }
     // A selected file cannot disable a directory move that rebase will
     // carry out using the repository's own settings.

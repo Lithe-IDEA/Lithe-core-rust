@@ -2,7 +2,7 @@
 //! upstream. Its final name need not occur in either tip or in the patch.
 
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Limit work on deeply nested paths independently of Git's capture limit.
 const MAX_PATH_WORK: usize = 32 * 1024 * 1024;
@@ -22,29 +22,23 @@ fn capture(root: &str, args: &[String]) -> Result<String, CoreError> {
     String::from_utf8(output.stdout).map_err(|_| failed())
 }
 
-fn contains_prefix(paths: &BTreeSet<String>, prefix: &str) -> bool {
-    use std::ops::Bound::{Included, Unbounded};
-    paths
-        .range::<str, _>((Included(prefix), Unbounded))
-        .next()
-        .is_some_and(|path| path.starts_with(prefix))
+/// Directory moves can change the casing of any component independently
+/// of core.ignorecase. Fold only to find candidates, then check the actual
+/// destination spelling on the workspace filesystem.
+fn key(path: &str) -> String {
+    commits::canonical_comparison_key(path, lithe_platform::Platform::HOST, true, true)
+        .to_uppercase()
 }
 
-/// A file can block a directory and a directory can contain a local file.
-fn overlaps(paths: &BTreeSet<String>, path: &str) -> bool {
-    path.is_empty()
-        || paths.contains(path)
-        || contains_prefix(paths, &format!("{path}/"))
-        || path
-            .match_indices('/')
-            .any(|(at, _)| paths.contains(&path[..at]))
+fn starts(path: &str) -> impl Iterator<Item = usize> + '_ {
+    std::iter::once(0).chain(path.match_indices('/').map(|(at, _)| at + 1))
 }
 
 /// Compare the original replay base directly with the actual destination,
 /// including histories with several renames or a rewritten upstream. Avoid
 /// relying on similarity thresholds or pairing every old and new pathname:
 /// a moved directory has a deleted descendant and an added descendant.
-/// Only suffixes of replayed writes can collide with local ignored paths.
+/// Only suffixes of replayed writes can collide with local untracked paths.
 pub(super) fn check(
     root: &str,
     replay: Replay<'_>,
@@ -77,6 +71,7 @@ pub(super) fn check(
         root,
         &[
             "diff-tree".into(),
+            "--no-relative".into(),
             "-r".into(),
             "-t".into(),
             "-z".into(),
@@ -91,25 +86,15 @@ pub(super) fn check(
     )?;
     let mut entries = raw.split_terminator('\0');
     let mut removed = BTreeSet::new();
-    let mut added = BTreeSet::new();
-    let ignore_case = command_config_bool(root, "core.ignorecase")?.unwrap_or_default();
-    let precompose = command_config_bool(root, "core.precomposeunicode")?.unwrap_or_default();
-    let key = |path| {
-        commits::canonical_comparison_key(
-            path,
-            lithe_platform::Platform::HOST,
-            ignore_case,
-            precompose,
-        )
-    };
+    let mut added = Vec::new();
     while let Some(status) = entries.next() {
-        let path = key(entries.next().ok_or_else(failed)?);
+        let path = entries.next().ok_or_else(failed)?;
         // -t reports the tree itself. A single file moving out of
         // a directory that still exists cannot relocate its siblings.
         if status.starts_with(":040000 000000 ") {
-            removed.insert(path);
+            removed.insert(key(path));
         } else if status.starts_with(":000000 ") {
-            added.insert(path);
+            added.push(path);
         } else if !status.ends_with(" D") {
             return Err(failed());
         }
@@ -122,13 +107,13 @@ pub(super) fn check(
         budget = budget.checked_sub(amount).ok_or_else(failed)?;
         Ok::<_, CoreError>(())
     };
-    let mut suffixes = BTreeSet::new();
+    let mut suffixes = BTreeMap::<String, BTreeSet<&str>>::new();
     for path in paths {
-        let path = key(path);
         for (at, _) in path.match_indices('/') {
             spend(path.len())?;
-            if removed.contains(&path[..at]) {
-                suffixes.insert(path[at + 1..].to_owned());
+            if removed.contains(&key(&path[..at])) {
+                let rest = &path[at + 1..];
+                suffixes.entry(key(rest)).or_default().insert(rest);
             }
         }
     }
@@ -136,23 +121,54 @@ pub(super) fn check(
         return Ok(());
     }
 
+    let mut destinations = BTreeMap::<String, BTreeSet<&str>>::new();
+    for path in added {
+        for start in starts(path) {
+            spend(path.len())?;
+            let prefix = &path[..start];
+            destinations.entry(key(prefix)).or_default().insert(prefix);
+        }
+    }
+
     let top = repository_root(root)?;
-    // --directory can collapse an ignored child to its parent, losing
-    // precisely the suffix needed here. Only expand names after proving a
-    // replayed path intersects a potentially moved source directory.
-    let ignored = capture(top.to_str().ok_or_else(failed)?, &ignored_query(&[], false))?;
-    for path in ignored.split_terminator('\0') {
-        let name = key(path.trim_end_matches('/'));
-        for start in std::iter::once(0).chain(name.match_indices('/').map(|(at, _)| at + 1)) {
-            spend(name.len())?;
-            if contains_prefix(&added, &name[..start]) && overlaps(&suffixes, &name[start..]) {
-                return Err(CoreError::new(
-                    ErrorCode::InvalidRequest,
-                    "A directory move could overwrite an ignored file while rebasing",
-                )
-                .with_details(path.to_owned()));
+    // --directory can collapse a local child to its parent, losing
+    // precisely the suffix needed here. Expand only when a replayed
+    // write intersects a potentially moved source directory.
+    let local = capture(
+        top.to_str().ok_or_else(failed)?,
+        &LocalFiles::Untracked.query(&[], false),
+    )?;
+    let mut candidates = BTreeSet::new();
+    for path in local.split_terminator('\0') {
+        let path = path.trim_end_matches('/');
+        for start in starts(path) {
+            spend(path.len())?;
+            let Some(prefixes) = destinations.get(&key(&path[..start])) else {
+                continue;
+            };
+            // A file can block a directory, and a directory can contain
+            // a local file. Look up only the overlapping suffixes.
+            let rest = key(&path[start..]);
+            let ancestors = rest
+                .match_indices('/')
+                .map(|(at, _)| at)
+                .chain([rest.len()])
+                .filter_map(|at| suffixes.get(&rest[..at]));
+            let prefix = format!("{rest}/");
+            let children = suffixes
+                .range(prefix.clone()..)
+                .take_while(|(name, _)| name.starts_with(&prefix))
+                .map(|(_, paths)| paths);
+            for suffix in ancestors.chain(children).flatten() {
+                for destination in prefixes {
+                    spend(destination.len() + suffix.len())?;
+                    candidates.insert(format!("{destination}{suffix}"));
+                }
             }
         }
     }
-    Ok(())
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    LocalFiles::Untracked.check(root, candidates)
 }

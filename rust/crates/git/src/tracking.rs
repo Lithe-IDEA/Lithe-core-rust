@@ -127,7 +127,7 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         root,
         &[
             "for-each-ref",
-            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00",
+            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(upstream:remotename)%00%(upstream:remoteref)%00",
             "refs/heads",
         ],
         &[0],
@@ -144,21 +144,33 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         if name.is_empty() {
             break;
         }
-        let (Some(head), Some(upstream), Some(track)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
+        let (Some(head), Some(upstream), Some(track), Some(remote), Some(merge)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
             return Err(invalid_output());
         };
         let config = configs.get(name);
-        let upstream_remote = config.and_then(|config| config.remote.clone());
-        let upstream_branch = config
-            .and_then(|config| config.merge.as_deref())
-            .map(|merge| {
-                merge
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(merge)
-                    .to_owned()
-            });
+        // Fetch follows Git's actual upstream, even when GIT_CONFIG selects
+        // a different file for config queries. Keep the raw fallback for a
+        // missing remote or an unresolved fetch refspec.
+        let (upstream_remote, merge) = if !remote.is_empty() && !merge.is_empty() {
+            (Some(remote.to_owned()), Some(merge))
+        } else {
+            (
+                config.and_then(|c| c.remote.clone()),
+                config.and_then(|c| c.merge.as_deref()),
+            )
+        };
+        let upstream_branch = merge.map(|merge| {
+            merge
+                .strip_prefix("refs/heads/")
+                .unwrap_or(merge)
+                .to_owned()
+        });
         let mut resolved_upstream = upstream.to_owned();
         let mut ahead_behind = counts(track);
         let state = match (&upstream_remote, &upstream_branch) {

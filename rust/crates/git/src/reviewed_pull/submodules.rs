@@ -183,11 +183,20 @@ fn children(
     pending: &mut Checkouts,
 ) -> Result<(), CoreError> {
     let name = root.to_str().ok_or_else(failed)?;
-    let current = registered(name, "HEAD")?;
-    let mut target = if let Some(tree) = tip {
-        registered(name, tree)?
+    let (current, mut target) = if let Some(tree) = tip {
+        (registered(name, "HEAD")?, registered(name, tree)?)
     } else {
-        current.clone()
+        // An unseen tree can register a previously inactive or unnamed
+        // gitlink. The parent's ls-files --others never enters one.
+        let mut links = BTreeMap::new();
+        let entries = records(name, &["ls-files", "--stage", "-z"])?;
+        for entry in entries.split_terminator('\0') {
+            if entry.starts_with("160000 ") {
+                let (_, path) = entry.split_once('\t').ok_or_else(failed)?;
+                links.insert(path.to_owned(), String::new());
+            }
+        }
+        (BTreeMap::new(), links)
     };
     if replays_registrations {
         // A local commit can restore a registration without changing the
@@ -235,7 +244,10 @@ fn children(
         };
         let indexed = recorded(name, path)?;
         let unchanged = indexed.is_some() && current.get(path) == Some(key);
-        if (unchanged || !replays_registrations) && !active(key, path, indexed.is_some())? {
+        if tip.is_some()
+            && (unchanged || !replays_registrations)
+            && !active(key, path, indexed.is_some())?
+        {
             continue;
         }
         let head = probe(
@@ -260,16 +272,17 @@ fn children(
 /// If Git must first fetch an unseen submodule commit, its destinations
 /// cannot be checked. Permit that only without ignored files at risk in
 /// this checkout or its populated descendants.
-fn unfetched(root: &Path, pending: &mut Checkouts) -> Result<(), CoreError> {
+fn unfetched(root: &Path, rebase: bool, pending: &mut Checkouts) -> Result<(), CoreError> {
     let name = root.to_str().ok_or_else(failed)?;
-    let ignored = execute_git_readonly(name, &push::ignored_query(&[], true), None)?;
-    if ignored.exit_code != 0 {
-        return Err(failed().with_details(ignored.output));
-    }
-    if !ignored.stdout.is_empty() {
+    let files = if rebase {
+        push::LocalFiles::Untracked
+    } else {
+        push::LocalFiles::Ignored
+    };
+    if !files.list(name)?.is_empty() {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
-            "Fetch the submodule before checking updates over ignored files",
+            "Fetch the submodule before checking updates over untracked or ignored files",
         ));
     }
     children(root, None, false, pending)
@@ -289,6 +302,11 @@ pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Resu
     {
         lithe_protocol::cancellation::check()?;
         let root = child.to_str().ok_or_else(failed)?;
+        // The parent's status may conceal both staged and unstaged edits
+        // under submodule.<name>.ignore. Check each active checkout itself.
+        if has_tracked_changes(root)? {
+            return Err(stale());
+        }
         let tip = match target {
             Some(id) => probe(
                 root,
@@ -304,16 +322,15 @@ pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Resu
             None => None,
         };
         let Some(tip) = tip else {
-            unfetched(&child, &mut pending)?;
+            unfetched(&child, rebase, &mut pending)?;
             continue;
         };
         if head == tip {
             children(&child, Some(&tip), false, &mut pending)?;
             continue;
         }
-        let mut added = BTreeSet::new();
-        if rebase {
-            push::replay_paths(
+        let registrations = rebase
+            && push::check_replay_paths(
                 root,
                 push::Replay {
                     boundary: &tip,
@@ -321,17 +338,10 @@ pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Resu
                     recursive: true,
                 },
                 &tip,
-                &mut added,
             )?;
-        }
-        children(
-            &child,
-            Some(&tip),
-            added.contains(".gitmodules"),
-            &mut pending,
-        )?;
-        added.extend(push::paths_added_by(root, &tip)?);
-        push::check_ignored_paths(root, added)?;
+        children(&child, Some(&tip), registrations, &mut pending)?;
+        let added = push::paths_added_by(root, &tip)?;
+        push::LocalFiles::Ignored.check(root, added)?;
     }
     Ok(())
 }

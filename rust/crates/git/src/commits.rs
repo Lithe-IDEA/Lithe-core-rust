@@ -590,26 +590,17 @@ pub(super) fn format_literal_pathspec(pathspec: &str, ignore_case: bool) -> Stri
 
 /// Reads one Git boolean, treating an unset key as false.
 pub(super) fn git_bool_config(root: &str, key: &str) -> Result<bool, CoreError> {
-    Ok(typed_config(root, key, "--type=bool")?.as_deref() == Some("true"))
-}
-
-/// Recognize Git's own boolean spellings and preserve named modes.
-pub(super) fn git_bool_or_str_config(root: &str, key: &str) -> Result<Option<String>, CoreError> {
-    typed_config(root, key, "--type=bool-or-str")
-}
-
-fn typed_config(root: &str, key: &str, kind: &str) -> Result<Option<String>, CoreError> {
     let root = validate_root(root)?;
     let arguments = [
         "config".to_string(),
-        kind.to_string(),
+        "--type=bool".to_string(),
         "--get".to_string(),
         key.to_string(),
     ];
     let configured =
         capture_git_with_options(&root, &arguments, None, true)?.into_command_response(&arguments);
     if configured.exit_code == 1 {
-        return Ok(None);
+        return Ok(false);
     }
     if configured.exit_code != 0 {
         return Err(
@@ -617,9 +608,7 @@ fn typed_config(root: &str, key: &str, kind: &str) -> Result<Option<String>, Cor
                 .with_details(configured.output),
         );
     }
-    Ok(Some(
-        configured.stdout.trim_end_matches(['\r', '\n']).to_owned(),
-    ))
+    Ok(configured.stdout.trim() == "true")
 }
 
 /// Builds the exact-comparison lookup key matching the repository's configured

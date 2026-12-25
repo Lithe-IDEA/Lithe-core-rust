@@ -332,13 +332,10 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             }
             let options = configuration::fetch_options(&root, request.fetch_options)?;
             arguments = fetch::arguments(&options)?;
-            if let Some(remote) = &options.remote {
-                if read_git_config_value(&root, &format!("remote.{remote}.url"))?.is_none() {
-                    return Err(CoreError::new(
-                        ErrorCode::InvalidRequest,
-                        "Fetch remote is not configured",
-                    ));
-                }
+            if options.remote.is_some() {
+                // Validate named remotes in the same scope as the preview
+                // and the per-remote execution path.
+                fetch_execution::remote_names(&root, &options)?;
             }
         }
         // Strategy comes from the caller because only the user can decide whether a

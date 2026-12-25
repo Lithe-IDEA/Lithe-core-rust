@@ -2086,18 +2086,26 @@ the unmodified `updateTarget` from that preflight. An explicit source,
 no target must stop instead of falling back to an unguarded pull.
 
 Core compares both full ref names and both commit IDs under the write
-lease and repeats the check immediately before integration. A changed
-checkout or upstream, a pending operation or tracked edits produce
+lease and repeats the check immediately before integration. The full
+upstream ref must still exist. A tag whose short name is that entire
+ref cannot stand in for a pruned upstream or select the fork point.
+A changed checkout or upstream, a pending operation or tracked edits produce
 `git_checkout_changed` (possibly in `operationError`). The host discards
 the old confirmation. Ignored files the integration would overwrite also
 block it, including file-to-directory and directory-to-file replacements.
-Rebase checks intermediate commit destinations too, even when a later
-commit deletes the path. It includes merge-parent differences only if
-`rebase.rebaseMerges` asks Git to recreate merges. This check also
-applies to `pushUpdate`. If the upstream removed an entire directory,
-the scan also checks for ignored files where Git could relocate a
-replayed addition, even when the upstream moved the directory several
-times. An ambiguous collision or incomplete scan stops the operation.
+At initial checkout Git retains its own refusal for visible untracked
+files. A new base or an intermediate commit can change `.gitignore`.
+Rebase therefore protects **all untracked files** at replay destinations,
+including additions removed later and additions Git can relocate after
+one or more upstream directory moves. Unrelated untracked files remain
+allowed. Core checks existing entries against the index and verifies the
+identity of a tracked alias before permitting a case-only rename.
+The replay scan covers the entire repository, including root commits
+and requests from a subdirectory, regardless of Git log preferences.
+It includes separate merge-parent differences only if
+`rebase.rebaseMerges` asks Git to recreate merges. These checks also
+apply to `pushUpdate`. An ambiguous collision or incomplete scan stops
+the operation.
 The scan respects the Git output budget, 100,000 commit records and
 a 32 MiB budget for comparisons of nested directory paths. The lease orders Lithe
 writes only. Other Git clients can still race Git's own checkout and
@@ -2111,9 +2119,10 @@ temporarily overrides `rebase.updateRefs` to keep all other local
 branches at their existing commits. With `submodule.recurse` enabled,
 a successful integration updates populated submodules recursively with
 checkout or rebase. Before moving the parent, Core rejects changed
-submodule checkouts, including changes hidden by `submodule.*.ignore`,
-and checks ignored destinations in active, registered submodules and
-their nested checkouts. The checks use the merge result tree when Git
+submodule checkouts. Each selected checkout is checked independently
+for staged and unstaged edits, including changes hidden by
+`submodule.*.ignore`. The same initial checkout and replay checks
+protect files in active, registered submodules and their nested checkouts. The checks use the merge result tree when Git
 can preview it faithfully and the checkout base for rebase. A replay
 that writes `.gitmodules` can restore local registrations, so the check
 includes both the base and the current mappings in that case. A changed
@@ -2128,12 +2137,16 @@ normal filesystem behavior. A first gitlink or a rule that depends on
 changing attributes can require a conservative check.
 Safety checks read settings in the same scope as the Git command they
 guard. Locally this leaves `GIT_CONFIG` in effect for ordinary queries
-but excludes it for configuration blobs and those checks. A remote
-login environment with a conflicting `GIT_CONFIG` blocks the operation
-before writing. If a needed submodule commit is unavailable locally,
-ignored files in the affected checkout or its populated descendants block the
-update until that commit is fetched. A scan exceeding 10,000 registered
-submodules stops. Locally recorded submodule changes block recursive
+but excludes it for configuration blobs, named Fetch validation, and
+the settings Git uses during integration, including `pull.ff` and
+`submodule.recurse`. A remote login environment with a conflicting
+`GIT_CONFIG` blocks the operation before writing.
+If a needed submodule commit is unavailable locally, its destinations
+and registrations are unknown. Core checks every populated index gitlink
+below it even when its current registration is missing or inactive.
+Ignored files in these checkouts block the update until the commit is
+fetched. For submodule rebase any untracked file there can be at risk
+and blocks the update. A scan exceeding 10,000 submodules stops. Locally recorded submodule changes block recursive
 rebase. A failed submodule update is reported even though the parent
 may have advanced. See the
 [write fixture](../fixtures/git/write.json).
@@ -2165,10 +2178,14 @@ For `rebase` every path the remote branch tracks counts, because Git checks
 that branch out before replaying local commits. For `merge` only the paths the
 merge result adds count, computed with `merge-tree --write-tree`, so a file a
 local commit stopped tracking is kept unless the remote changed it too.
-`merge-tree` reads the `merge.*` configuration but not
-`branch.<name>.mergeOptions`; when that is set, or Git is older than 2.38 and
-cannot compute the result, the remote branch's paths count as well, since a
-merge without rename detection writes only paths that branch tracks. `autoStash` passes Git's `--autostash`, so Git keeps the stash
+The preview passes simple `-X` strategy options in
+`branch.<name>.mergeOptions` to `merge-tree` and includes the remote
+tree as an additional candidate when branch options are set.
+A custom `pull.twohead` strategy, options that cannot be interpreted
+safely, or an older Git may prevent a faithful preview. In that case
+an update over ignored files or with recursive submodules stops before
+integration. The same preview rules apply to `pullReviewed`.
+`autoStash` passes Git's `--autostash`, so Git keeps the stash
 through a conflict and restores it when the operation is continued or aborted.
 A failed Fetch or integration returns Git's own result and exit code, including
 an integration Git refuses before any conflict, such as one that would
@@ -2838,8 +2855,12 @@ commands own Git output parsing and return errors for malformed output.
 branches}`. `remotes` lists configured remote names and `pushDefault` is
 `remote.pushDefault`. Each branch is `{name, current, state, upstreamRemote?,
 upstreamBranch?, upstream?, ahead, behind, pushRemote?, effectivePushRemote?,
-pushSource?, candidates}`. `upstreamRemote` and `upstreamBranch` are the raw
-`branch.<name>.remote` and `branch.<name>.merge` (without `refs/heads/`), and
+pushSource?, candidates}`. `upstreamRemote` and `upstreamBranch` identify
+the remote and source ref Git resolves for the upstream (without
+`refs/heads/`). This keeps the Fetch target aligned with Git even when
+`GIT_CONFIG` selects another file for ordinary configuration reads.
+When Git cannot resolve the upstream, the raw `branch.<name>.remote`
+and `branch.<name>.merge` values remain the fallback.
 `upstream` is the display name such as `origin/main`. `state` is `tracking`,
 `gone` (the remote exists but its tracking branch does not), `remoteMissing`
 (the configured remote is not defined), `local` (the branch tracks a local

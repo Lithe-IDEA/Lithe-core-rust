@@ -1,6 +1,9 @@
 //! Push previews, push target resolution and expectation checks, and publishing a branch.
 
 mod directory_moves;
+mod local_files;
+
+pub(super) use local_files::LocalFiles;
 
 use super::*;
 use crate::contracts::{GitOperationStateResponse, GitPushUpdateOutcome, GitPushUpdateResponse};
@@ -503,12 +506,12 @@ pub(super) struct Replay<'a> {
 /// destination, even if neither endpoint tracks it. The capture limit bounds
 /// the byte count. One extra commit detects overflow without truncating a
 /// safety check, including a range of empty commits.
-pub(super) fn replay_paths(
+pub(super) fn check_replay_paths(
     root: &str,
     replay: Replay<'_>,
     onto: &str,
-    paths: &mut std::collections::BTreeSet<String>,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
+    let mut paths = std::collections::BTreeSet::new();
     let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
     // A normal rebase drops merge commits. Only inspect their parent
     // diffs when Git is configured to recreate the merges.
@@ -519,13 +522,16 @@ pub(super) fn replay_paths(
     .as_deref()
     {
         None | Some("false") => "--no-merges",
-        Some(_) => "-m",
+        Some(_) => "--diff-merges=separate",
     };
     let log = capture_git_with_options(
         root,
         &[
             "log".into(),
             "--format=tformat:commit".into(),
+            "--root".into(),
+            "--no-relative".into(),
+            "--no-notes".into(),
             "--raw".into(),
             "-z".into(),
             "--no-renames".into(),
@@ -581,7 +587,10 @@ pub(super) fn replay_paths(
             paths.insert(path.to_owned());
         }
     }
-    directory_moves::check(root, replay, onto, paths)
+    directory_moves::check(root, replay, onto, &paths)?;
+    let registrations = paths.contains(".gitmodules");
+    LocalFiles::Untracked.check(root, paths)?;
+    Ok(registrations)
 }
 
 /// The same destinations must protect both the parent and its checkouts.
@@ -599,12 +608,8 @@ pub(super) struct UpdateTrees {
 /// writes what its result adds, which leaves such a path alone unless the
 /// remote changed it too.
 ///
-/// The merge result comes from `merge-tree`, which reads the same `merge.*`
-/// configuration as `git merge` but not `branch.<name>.mergeOptions`. Where
-/// those options are set, or Git cannot compute the result, the remote
-/// branch's paths count as well: a merge without rename detection writes only
-/// paths that branch tracks. That can refuse a merge that was safe, never one
-/// the preview would place elsewhere.
+/// A merge preview must also account for strategy options: a directory
+/// rename can place a new file at a path in neither input tree.
 pub(super) fn check_update_paths(
     root: &str,
     branch: &str,
@@ -615,102 +620,41 @@ pub(super) fn check_update_paths(
     let mut replays_registrations = false;
     let mut added = std::collections::BTreeSet::new();
     if let Some(replay) = replay {
-        replay_paths(root, replay, tracking, &mut added)?;
-        replays_registrations = added.contains(".gitmodules");
+        replays_registrations = check_replay_paths(root, replay, tracking)?;
         candidates.push(tracking.to_string());
     } else {
-        let preview = merge_result_tree(root, tracking)?;
-        let faithful = preview.is_some() && !has_merge_options(root, branch)?;
-        candidates.extend(preview);
-        if !faithful {
+        let options =
+            command_config_value(root, &["--get", &format!("branch.{branch}.mergeOptions")])?
+                .unwrap_or_default();
+        let preview = merge_result_tree(root, tracking, &options)?;
+        if preview.is_none() {
+            // Older Git and custom strategies may offer no faithful tree.
+            // The incoming tree alone cannot predict relocated additions.
+            let top = repository_root(root)?;
+            let local = LocalFiles::Ignored.list(&top.to_string_lossy())?;
+            if !local.is_empty()
+                || command_config_bool(root, "submodule.recurse")?.unwrap_or_default()
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Cannot preview this merge over ignored files or recursive submodules",
+                )
+                .with_details(local.replace('\0', "\n")));
+            }
+        }
+        if preview.is_none() || !options.trim().is_empty() {
             candidates.push(tracking.to_string());
         }
+        candidates.extend(preview);
     }
     for tree in &candidates {
         added.extend(paths_added_by(root, tree)?);
     }
-    check_ignored_paths(root, added)?;
+    LocalFiles::Ignored.check(root, added)?;
     Ok(UpdateTrees {
         candidates,
         replays_registrations,
     })
-}
-
-/// List ignored paths in this checkout. An empty path list covers the checkout.
-pub(super) fn ignored_query(paths: &[String], collapse_directories: bool) -> Vec<String> {
-    // GIT_LITERAL_PATHSPECS would treat :(literal) as part of the name.
-    let mut args = vec![
-        "--no-literal-pathspecs".into(),
-        "ls-files".into(),
-        "--others".into(),
-        "--ignored".into(),
-        "--exclude-standard".into(),
-        "-z".into(),
-    ];
-    if collapse_directories {
-        args.extend(["--directory".into(), "--no-empty-directory".into()]);
-    }
-    args.push("--".into());
-    args.extend_from_slice(paths);
-    args
-}
-
-/// Check the union of changed destinations against this checkout's ignore rules.
-pub(super) fn check_ignored_paths(
-    root: &str,
-    added: std::collections::BTreeSet<String>,
-) -> Result<(), CoreError> {
-    // Paths from diff-tree are relative to the top level, whatever directory the
-    // request named.
-    let top_level = repository_root(root)?;
-    // An incoming file can replace a directory with ignored descendants.
-    // An incoming directory can also replace an ignored file or symlink.
-    // Stop at the first such component without following links outside Git.
-    let mut present = std::collections::BTreeSet::new();
-    for path in added {
-        for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
-            let part = &path[..end];
-            match fs::symlink_metadata(top_level.join(part)) {
-                Ok(info) if info.is_dir() && end < path.len() => continue,
-                Ok(_) => {
-                    present.insert(part.to_owned());
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    // Limit ignore discovery to paths at risk. Literal pathspecs keep names
-    // such as "cache[1]" from matching other directories.
-    let top_level = top_level.to_string_lossy();
-    let ignore_case = !present.is_empty()
-        && command_config_bool(&top_level, "core.ignorecase")?.unwrap_or_default();
-    let paths: Vec<_> = present
-        .into_iter()
-        .map(|path| commits::format_literal_pathspec(&path, ignore_case))
-        .collect();
-    let mut blocked = Vec::new();
-    for batch in pathspec_batches(&paths, LS_FILES_PATHSPEC_BUDGET) {
-        let args = ignored_query(batch, true);
-        let ignored = execute_git_readonly(&top_level, &args, None)?;
-        if ignored.exit_code != 0 {
-            return Err(CoreError::new(
-                ErrorCode::ProcessFailed,
-                "Could not check which local files are ignored",
-            )
-            .with_details(ignored.output));
-        }
-        blocked.extend(ignored.stdout.split_terminator('\0').map(String::from));
-    }
-    if !blocked.is_empty() {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            "The update would replace files that are ignored here; move them aside before updating",
-        )
-        .with_details(blocked.join("\n")));
-    }
-    Ok(())
 }
 
 /// Paths `tree` tracks and HEAD does not.
@@ -719,6 +663,7 @@ pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, Core
         root,
         &[
             "diff-tree".into(),
+            "--no-relative".into(),
             "-r".into(),
             "-z".into(),
             "--name-only".into(),
@@ -751,26 +696,35 @@ pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, Core
         .collect())
 }
 
-/// Whether `branch.<name>.mergeOptions` gives `git merge` options of its own.
-fn has_merge_options(root: &str, branch: &str) -> Result<bool, CoreError> {
-    let options = command_config_value(root, &["--get", &format!("branch.{branch}.mergeOptions")])?;
-    Ok(options.is_some_and(|value| !value.trim().is_empty()))
-}
-
-/// The tree a merge of the remote branch would leave, conflicted paths
-/// included, computed without touching the working tree. `None` when Git
-/// cannot compute it, as before 2.38.
-fn merge_result_tree(root: &str, tracking: &str) -> Result<Option<String>, CoreError> {
-    let merged = execute_git_readonly(
-        root,
-        &[
-            "merge-tree".into(),
-            "--write-tree".into(),
-            "HEAD".into(),
-            tracking.to_string(),
-        ],
-        None,
-    )?;
+/// Pass simple strategy options to merge-tree as individual arguments.
+/// If the selected strategy is different or the value requires Git's
+/// shell-style quoting, the default preview is not trustworthy.
+fn merge_result_tree(
+    root: &str,
+    tracking: &str,
+    options: &str,
+) -> Result<Option<String>, CoreError> {
+    let strategy = command_config_value(root, &["--get", "pull.twohead"])?;
+    if !matches!(strategy.as_deref(), None | Some("ort")) || options.contains(['\\', '\'', '"']) {
+        return Ok(None);
+    }
+    let mut arguments = vec!["merge-tree".into(), "--write-tree".into()];
+    for option in options.split_ascii_whitespace() {
+        match option {
+            "--ff" | "--no-ff" | "--ff-only" | "--edit" | "--no-edit" | "--stat" | "--no-stat"
+            | "-q" | "--quiet" | "-v" | "--verbose" | "--log" | "--no-log" | "--signoff"
+            | "--no-signoff" => {}
+            value
+                if (value.starts_with("-X") && value.len() > 2)
+                    || value.starts_with("--strategy-option=") =>
+            {
+                arguments.push(value.to_owned());
+            }
+            _ => return Ok(None),
+        }
+    }
+    arguments.extend(["HEAD".into(), tracking.to_owned()]);
+    let merged = execute_git_readonly(root, &arguments, None)?;
     // Exit 1 is a merge with conflicts, whose tree comes first all the same;
     // errors exit with other codes or print no tree.
     if merged.exit_code > 1 {
