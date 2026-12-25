@@ -206,6 +206,30 @@ test('a required tool resolves for a workspace or the machine', async () => {
   await host.close();
 });
 
+test('workspace actions send the reference only and preserve cancellation results', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  const { workspace, window, editor } = backend.host;
+  const context = { ...CONTEXT, trusted: true };
+  for (const [method, call, params, result] of [
+    ['workspace/requestTrust', workspace.requestTrust, {}, { trusted: false }],
+    ['workspace/openFolder', workspace.openFolder, { path: '/projects/notes' }, { opened: false }],
+    ['window/openSettings', window.openSettings, { target: 'plugin', pluginID: 'dev.lithe.test.notes' }, { opened: true }],
+    ['editor/showWorkspaceChanges', editor.showWorkspaceChanges, {}, { opened: true }],
+    ['window/setViewBadge', window.setViewBadge, { viewID: 'notes', target: 'editorTab', key: 'one', visible: false }, null],
+    ['settings/watch', workspace.watchSettings, {}, { revision: 1, values: {} }],
+  ]) {
+    const pending = method === 'workspace/requestTrust'
+      ? call(context, { trusted: true, prompt: 'Example' })
+      : call(context, params);
+    const request = await nextRequest(host, `lithe/host/${method}`, taken);
+    assert.deepEqual(request.params, { context: CONTEXT, ...params });
+    host.send({ id: request.id, result });
+    assert.deepEqual(await pending, result);
+  }
+  await host.close();
+});
+
 test('showView names a context only for a tool window', async () => {
   const { backend, host } = await session();
   const taken = new Set();
@@ -506,6 +530,10 @@ test('commands, context changes, and later host notifications reach their handle
   // A method gets one generic handler, however many fixture cases use it.
   for (const method of new Set(delivered.map((entry) => entry.method))) {
     if (method === COMMAND_DID_RUN || method === CONTEXTS_DID_CHANGE) continue;
+    if (method === 'lithe/host/settings/didChange') {
+      backend.onSettingsChanged((params) => record([method, params]));
+      continue;
+    }
     backend.onHostNotification(method, (params) => record([method, params]));
   }
   assert.throws(() => backend.onHostNotification('lithe/host/commands/didRun', () => {}), (error) => error.code === 'sdk.method.reserved');

@@ -38,6 +38,7 @@
 | [宿主负责的工作台界面](../../contract/v1/README.md#host-owned-workbench-ui) | 工具窗口、命令、ID、限制、宿主负责的部分 |
 | [网页内容](../../contract/v1/README.md#web-content) | 包内网页、桥接、状态和生命周期 |
 | [插件进程画的视图](../../contract/v1/README.md#process-views) · [独立窗口](../../contract/v1/README.md#application-windows) | `processView` 的声明、打开、存续和关闭，`ui.windows` |
+| [标题和提醒](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) | `processView` 工具窗口可用 `header: "plugin"` 自绘标题行。用 `window/setViewBadge` 在本插件工具窗口按钮或已有编辑器标签上显示或清除圆点 |
 | [打开自己的窗口](../../contract/v1/README.md#showing-a-window) | 后端用 `window/showView` 打开自己的工具窗口或独立窗口 |
 | [插件视图](../../contract/v1/README.md#plugin-views) | 事件、结果与补丁、宿主控件、画布、预算、生命周期与失败 |
 | [设置区域](../../contract/v1/README.md#settings-regions) | 设置页上的插件视图和搜索关键词（`settingRegions`），见[设置](settings.md) |
@@ -106,6 +107,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | [Host-owned workbench UI](../../contract/v1/README.md#host-owned-workbench-ui) | Tool windows, commands, IDs, limits, and what the host owns |
 | [Web content](../../contract/v1/README.md#web-content) | Packaged pages, bridge, state, and lifecycle |
 | [Process views](../../contract/v1/README.md#process-views) · [Application windows](../../contract/v1/README.md#application-windows) | How a `processView` is declared, opened, kept and closed, and `ui.windows` |
+| [Headers and badges](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) | A `processView` tool window can draw its title row with `header: "plugin"`. `window/setViewBadge` toggles a dot on an owned tool-window button or existing editor tab |
 | [Showing a window](../../contract/v1/README.md#showing-a-window) | A backend opens its own tool window or application window with `window/showView` |
 | [Plugin views](../../contract/v1/README.md#plugin-views) | Events, results and patches, host controls, canvas, budgets, lifecycle and failure |
 | [Settings regions](../../contract/v1/README.md#settings-regions) | Plugin views and search keywords on settings pages (`settingRegions`); see [Settings](settings.md) |

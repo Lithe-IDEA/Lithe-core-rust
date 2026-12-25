@@ -170,6 +170,34 @@ class HostTest {
     }
 
     @Test
+    void workspaceActionsPreserveContextAndCancellation() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            Host api = backend.host();
+            Map<String, Object> folder = map("path", "/projects/notes");
+            Map<String, Object> settings = map("target", "plugin", "pluginID", "dev.lithe.test.notes");
+            Map<String, Object> badge = map("target", "editorTab", "viewID", "notes", "key", "one", "visible", false);
+            checkAction(host, "workspace/requestTrust", api.workspace().requestTrust(CONTEXT), map(), map("trusted", false));
+            checkAction(host, "workspace/openFolder", api.workspace().openFolder(CONTEXT, folder), folder, map("opened", false));
+            checkAction(host, "window/openSettings", api.window().openSettings(CONTEXT, settings), settings, map("opened", true));
+            checkAction(host, "editor/showWorkspaceChanges", api.editor().showWorkspaceChanges(CONTEXT), map(), map("opened", true));
+            checkAction(host, "window/setViewBadge", api.window().setViewBadge(CONTEXT, badge), badge, null);
+            checkAction(host, "settings/watch", api.workspace().watchSettings(CONTEXT), map(), map("revision", 1L, "values", map()));
+        } finally { host.close(); }
+    }
+
+    private void checkAction(TestHost host, String method, CompletableFuture<Map<String, Object>> pending,
+                             Map<String, Object> params, Map<String, Object> result) {
+        Map<String, Object> request = nextRequest(host, "lithe/host/" + method);
+        Map<String, Object> expected = new LinkedHashMap<>(params);
+        expected.put("context", CONTEXT);
+        assertEquals(expected, request.get("params"), method);
+        host.send(map("id", request.get("id"), "result", result));
+        assertEquals(result, value(pending), method);
+    }
+
+    @Test
     void openViewAndAiGenerateCarryTheirParamsWithTheContext() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);
@@ -595,6 +623,11 @@ class HostTest {
                     seen.add(Arrays.asList("later", params));
                     all.countDown();
                 });
+        assertTrue(otherMethods.remove("lithe/host/settings/didChange"));
+        backend.onSettingsChanged(params -> {
+            seen.add(Arrays.asList("host", "lithe/host/settings/didChange", params));
+            all.countDown();
+        });
         for (String otherMethod : otherMethods) {
             backend.onHostNotification(otherMethod, params -> {
                 seen.add(Arrays.asList("host", otherMethod, params));

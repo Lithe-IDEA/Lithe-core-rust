@@ -238,6 +238,9 @@ impl Catalog {
             }
             if let Some(process_view) = &window.process_view {
                 entry["processView"] = json!(process_view);
+                if window.header == ToolWindowHeader::Plugin {
+                    entry["header"] = json!(window.header);
+                }
             }
             if let Some(icon) = &window.icon {
                 entry["icon"] = json!(icon);
@@ -683,8 +686,47 @@ fn interfaces(manifest: &DeclarativePluginManifest) -> Vec<Value> {
 }
 
 #[cfg(test)]
-mod theme_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_actions_and_process_header_survive_manifest_validation() {
+        let mut manifest: Value = serde_json::from_str(include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/ui/process-view.plugin.json"
+        ))
+        .unwrap();
+        let project_view = |manifest: &Value| {
+            installed_contributions_command(json!({
+                "plugins":[{"pluginID":manifest["id"],"manifest":manifest}]
+            }))
+            .unwrap()
+        };
+        let grants = validate_manifest_value(manifest.clone())
+            .unwrap()
+            .backend_host_services();
+        for method in [
+            "lithe/host/workspace/requestTrust",
+            "lithe/host/workspace/openFolder",
+            "lithe/host/editor/showWorkspaceChanges",
+            "lithe/host/window/openSettings",
+            "lithe/host/window/setViewBadge",
+            "lithe/host/settings/watch",
+        ] {
+            assert!(grants.contains(&method), "{method}");
+        }
+        let catalog = project_view(&manifest);
+        assert_eq!(catalog["rejected"], json!([]), "{catalog}");
+        assert_eq!(catalog["toolWindows"][0]["header"], "plugin");
+        manifest["ui"]["toolWindows"][0]["header"] = json!("host");
+        assert!(project_view(&manifest)["toolWindows"][0]
+            .get("header")
+            .is_none());
+        manifest["ui"]["toolWindows"][0]["header"] = json!("plugin");
+        let window = manifest["ui"]["toolWindows"][0].as_object_mut().unwrap();
+        window.remove("processView");
+        window.insert("text".into(), json!("Notes"));
+        assert_ne!(project_view(&manifest)["rejected"], json!([]));
+    }
 
     fn project(manifest: Value) -> Value {
         installed_contributions_command(

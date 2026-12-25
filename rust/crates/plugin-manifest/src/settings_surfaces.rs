@@ -277,6 +277,9 @@ struct DeliveryRequest {
     same_workspace: bool,
     same_version: bool,
     enabled: bool,
+    /// The receiving session has an active watch for this context generation.
+    #[serde(default)]
+    backend_watching: bool,
     effects: Vec<String>,
 }
 
@@ -304,6 +307,12 @@ pub fn settings_delivery_command(payload: Value) -> Result<Value, CoreError> {
         } else {
             BTreeSet::new()
         };
-        Ok(("delivery", json!({"refresh":refresh,"effects":effects})))
+        let mut delivery = json!({"refresh":refresh,"effects":effects});
+        // A backend watch replaces only that session's settings restart.
+        // Language servers and build providers still need their own effects.
+        if request.backend_watching && !effects.is_empty() {
+            delivery["notifyBackend"] = json!(true);
+        }
+        Ok(("delivery", delivery))
     })()))
 }

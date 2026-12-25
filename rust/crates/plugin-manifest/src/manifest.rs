@@ -137,6 +137,21 @@ pub(crate) struct UIContributions {
     pub(crate) terminal_providers: Vec<TerminalProvider>,
 }
 
+/// Who draws the title row in a docked tool window.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ToolWindowHeader {
+    #[default]
+    Host,
+    Plugin,
+}
+
+impl ToolWindowHeader {
+    fn is_host(&self) -> bool {
+        *self == Self::Host
+    }
+}
+
 /// A stable tool-window identity and exactly one body declaration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -167,6 +182,9 @@ pub(crate) struct UIToolWindow {
     /// Body the plugin's own process draws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) process_view: Option<ProcessView>,
+    /// Only a process view can draw its own header.
+    #[serde(default, skip_serializing_if = "ToolWindowHeader::is_host")]
+    pub(crate) header: ToolWindowHeader,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<UIIcon>,
 }

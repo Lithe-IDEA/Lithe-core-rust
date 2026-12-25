@@ -136,8 +136,8 @@ pub(crate) struct HostMethod {
 
 /// Every backend-to-host method Core admits. A method missing here is
 /// `plugin.host.unavailable` whatever the host could do, so a new host
-/// service adds its rows here, its grant to `GRANTABLE_HOST_SERVICES` and
-/// the manifest permission, and its handler to the host's dispatcher.
+/// service adds its rows here, its manifest permissions and a handler in
+/// the host's dispatcher. Aggregate grants are reserved for whole services.
 pub(crate) const HOST_METHODS: &[HostMethod] = &[
     HostMethod {
         method: "lithe/host/window/showQuickPick",
@@ -149,6 +149,42 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         method: "lithe/host/window/showInputBox",
         service: "window",
         permission: Some("window.input"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WORKSPACE_REQUEST_TRUST,
+        service: "workspace",
+        permission: Some("workspace.requestTrust"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WORKSPACE_OPEN_FOLDER,
+        service: "workspace",
+        permission: Some("workspace.openFolder"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WINDOW_OPEN_SETTINGS,
+        service: "window",
+        permission: Some("window.openSettings"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WINDOW_SET_VIEW_BADGE,
+        service: "window",
+        permission: Some(PERMISSION_WINDOW_SHOW),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: EDITOR_SHOW_WORKSPACE_CHANGES,
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: SETTINGS_WATCH,
+        service: "settings",
+        permission: Some("settings.watch"),
         params: HostParams::Workflow,
     },
     // Plan API-42: what the user's next commit contains, bounded and read-only.

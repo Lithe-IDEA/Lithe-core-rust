@@ -85,6 +85,13 @@ pub(crate) mod methods {
     pub const TESTS_RESULTS: &str = "lithe/host/tests/results";
     pub const WINDOW_SHOW_QUICK_PICK: &str = "lithe/host/window/showQuickPick";
     pub const WINDOW_SHOW_INPUT_BOX: &str = "lithe/host/window/showInputBox";
+    pub const WORKSPACE_REQUEST_TRUST: &str = "lithe/host/workspace/requestTrust";
+    pub const WORKSPACE_OPEN_FOLDER: &str = "lithe/host/workspace/openFolder";
+    pub const WINDOW_OPEN_SETTINGS: &str = "lithe/host/window/openSettings";
+    pub const WINDOW_SET_VIEW_BADGE: &str = "lithe/host/window/setViewBadge";
+    pub const EDITOR_SHOW_WORKSPACE_CHANGES: &str = "lithe/host/editor/showWorkspaceChanges";
+    pub const SETTINGS_WATCH: &str = "lithe/host/settings/watch";
+    pub const SETTINGS_DID_CHANGE: &str = "lithe/host/settings/didChange";
     pub const WINDOW_SHOW_VIEW: &str = "lithe/host/window/showView";
     pub const PREVIEW_OPEN_MARKDOWN: &str = "lithe/host/preview/openMarkdown";
     pub const EDITOR_SHOW_DIFF: &str = "lithe/host/editor/showDiff";

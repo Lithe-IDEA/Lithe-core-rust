@@ -6435,12 +6435,14 @@ hasManagedRuntimes?, agentTools? }`.
   always present.
 
 `toolWindows[]` is `{ pluginIndex, pluginID, pluginName, id, title, placement,
-order, text?, web?, view?, nativeView?, processView?, icon? }` and `toolCommands[]` is `{ pluginIndex,
+order, text?, web?, view?, nativeView?, processView?, header?, icon? }` and `toolCommands[]` is `{ pluginIndex,
 pluginID, id, title, order, placements, toolWindowID?, windowID? }`; both are ordered by
 plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
 function and `icon` the declared icon. `nativeView` retains the manifest
 object `{ library, sha256, maxPending?, dependencies? }` and `processView` the
 manifest object `{ function, protocol }`; these five bodies are mutually exclusive.
+Only a `processView` tool window can project `header: "plugin"`, requesting
+that the host omit the redundant title row. Absence means host-drawn.
 `windows[]`, absent when no plugin declares one, lists the application windows
 ordered by plugin ID, then ID, as `{ pluginIndex, pluginID, pluginName, id, title,
 processView, size?, minimumSize? }`. `commitActions[]`, absent when no plugin
@@ -9904,6 +9906,12 @@ input are rejected.
 `plugins.settings.delivery` accepts `scope` (global/project), native equality
 facts `samePreferences`, `sameWorkspace`, `sameVersion`, current `enabled`, and
 at most four declared `effects`. It returns `delivery: {refresh, effects}`.
+An optional `backendWatching: true` reports a successful `settings/watch` on
+this receiving session and context generation, not just permission to watch.
+With nonempty routed effects Core adds `notifyBackend: true`. For that backend
+send its current effective snapshot via `lsp.hostNotify` (`lithe/host/settings/didChange`)
+instead of marking a settings-only restart. Preserve `effects` for other
+providers. Absent or inactive watches leave the previous response unchanged.
 Global changes reach matching preference stores and versions; project changes
 additionally require native workspace identity equality. Disabled plugins may
 refresh displayed sources but receive no runtime effects. Effects are sorted
@@ -10481,7 +10489,12 @@ registration is permitted. See [fixtures](../fixtures/application/file-associati
 `operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
 and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and
 preview defaults, resource preview types and status command declarations are resolved
-here. `manifest` is the validated calling session manifest when `commandID` is used. `quickPick` takes `{items,query}` and returns source `indices`;
+here. Pass the validated calling session's `manifest` for `commandID` and for
+`window/showView`, `editor/openView` and `window/setViewBadge`; never trust a
+plugin-supplied manifest. `prepare` checks the [workspace actions](../../shared/plugins/contract/v1/README.md#workspace-actions-and-live-plugin-settings)
+but does not establish trust or open anything. The host must revalidate the
+context generation and obtain any user confirmation before acting.
+`quickPick` takes `{items,query}` and returns source `indices`;
 `input` takes `{pick,value}` and returns `{valid}`. `status` takes bounded
 `items:[{id,priority}]` and returns ordered `ids`. `treePage` takes `{cursor,
 lastCursor,count,lastCount,rows,lastVisible}` and returns `{load}` only near the

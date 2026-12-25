@@ -157,7 +157,7 @@
           "languageServer.request",
           "documents.contentProvider",
           "documents.save",
-          "workspace.files.write", "window.input", "window.show", "views.refresh", "output.write", "window.progress", "statusBar.write", "clipboard.read", "clipboard.write", "workspace.reveal", "workspace.directoryMarks", "workspace.recentProjects.read", "workspace.recentProjects.write", "network.request", "agents.run", "agents.native", "agents.sessions.read", "agents.usage.read", "agents.configuration", "ai.generate", "git.staged.read"] }
+          "workspace.files.write", "window.input", "window.show", "window.openSettings", "workspace.openFolder", "workspace.requestTrust", "settings.watch", "views.refresh", "output.write", "window.progress", "statusBar.write", "clipboard.read", "clipboard.write", "workspace.reveal", "workspace.directoryMarks", "workspace.recentProjects.read", "workspace.recentProjects.write", "network.request", "agents.run", "agents.native", "agents.sessions.read", "agents.usage.read", "agents.configuration", "ai.generate", "git.staged.read"] }
     },
     "activationEvents": {
       "type": "array",
@@ -327,7 +327,10 @@
               { "required": ["nativeView"] },
               { "required": ["processView"] }
             ],
+            "if": { "required": ["header"], "properties": { "header": { "const": "plugin" } } },
+            "then": { "required": ["processView"] },
             "properties": {
+              "header": { "enum": ["host", "plugin"], "default": "host", "description": "Who draws the docked title row. Only processView may draw it." },
               "id": {
                 "type": "string",
                 "pattern": "^[a-z0-9.-]+$"

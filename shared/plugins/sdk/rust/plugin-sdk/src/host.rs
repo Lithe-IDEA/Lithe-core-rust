@@ -911,6 +911,28 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Asks the host to confirm trust, answering `{trusted}`. No decision is sent.
+    pub fn request_trust(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_REQUEST_TRUST, context, json!({}))
+    }
+
+    /// Offers an absolute `path` for confirmation, or uses the picker with `{}`.
+    pub fn open_folder(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_OPEN_FOLDER, context, params)
+    }
+
+    /// Answers `{revision, values}`. Register `on_settings_changed` first.
+    pub fn watch_settings(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::SETTINGS_WATCH, context, json!({}))
+    }
+
     /// Reveal a saved resource in the file manager. Permission `workspace.reveal`.
     pub fn reveal(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::WORKSPACE_REVEAL, context, params)
@@ -1600,6 +1622,12 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Opens the host's workspace-wide changes UI without reading any diff.
+    pub fn show_workspace_changes(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::EDITOR_SHOW_WORKSPACE_CHANGES, context, json!({}))
+    }
+
     /// Compare two read-only inline texts. Permission `editor.open`.
     pub fn show_diff(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::EDITOR_SHOW_DIFF, context, params)
@@ -1747,6 +1775,26 @@ pub struct Window {
 }
 
 impl Window {
+    /// Opens `target` (settings, plugin or marketplace), with optional `pluginID` for plugin.
+    pub fn open_settings(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_OPEN_SETTINGS, context, params)
+    }
+
+    /// Sets `visible` for this plugin's `viewID`, `target` and optional tab `key`.
+    pub fn set_view_badge(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_SET_VIEW_BADGE, context, params)
+    }
+
     /// Choose one or more stable item IDs. Permission `window.input`.
     pub fn show_quick_pick(
         &self,

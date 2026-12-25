@@ -95,6 +95,13 @@ public final class Protocol {
     public static final String HOST_TESTS_RESULTS = "lithe/host/tests/results";
     public static final String HOST_WINDOW_SHOW_QUICK_PICK = "lithe/host/window/showQuickPick";
     public static final String HOST_WINDOW_SHOW_INPUT_BOX = "lithe/host/window/showInputBox";
+    public static final String HOST_WORKSPACE_REQUEST_TRUST = "lithe/host/workspace/requestTrust";
+    public static final String HOST_WORKSPACE_OPEN_FOLDER = "lithe/host/workspace/openFolder";
+    public static final String HOST_WINDOW_OPEN_SETTINGS = "lithe/host/window/openSettings";
+    public static final String HOST_WINDOW_SET_VIEW_BADGE = "lithe/host/window/setViewBadge";
+    public static final String HOST_EDITOR_SHOW_WORKSPACE_CHANGES = "lithe/host/editor/showWorkspaceChanges";
+    public static final String HOST_SETTINGS_WATCH = "lithe/host/settings/watch";
+    public static final String HOST_SETTINGS_DID_CHANGE = "lithe/host/settings/didChange";
     public static final String HOST_WINDOW_SHOW_VIEW = "lithe/host/window/showView";
     public static final String HOST_PREVIEW_OPEN_MARKDOWN = "lithe/host/preview/openMarkdown";
     public static final String HOST_EDITOR_SHOW_DIFF = "lithe/host/editor/showDiff";

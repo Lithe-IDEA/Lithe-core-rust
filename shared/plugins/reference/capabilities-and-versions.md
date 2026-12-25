@@ -89,6 +89,8 @@ Core 列以本仓库 `main` 上的 Core 源码为准（[`capabilities.rs`](https
 
 ### 进程协议版本
 
+[工作区操作、提醒和设置更新](../contract/v1/README.md#workspace-actions-and-live-plugin-settings) 沿用 `litheFunctions` 0；以 `getCapabilities` 逐项发现，不代表桌面端已经注册。`header: "plugin"` 沿用 `ui` 0 和 `processView` 协议 1，旧宿主可能拒绝未知字段。
+
 这些协议在进程启动时协商，不写进清单。宿主在 `initialize` 的 `capabilities.experimental.<协议>` 里给出 `{ "versions": [0] }`，后端回答 `{ "version": 0 }`。回答了宿主没给出的版本，或格式不对，该协议整个不启用。每个协议的版本就是拥有它的能力的版本。
 
 | 版本 | 内容 | Core | Lithe 桌面端 | 详见 |
@@ -213,6 +215,8 @@ Each row is one capability. `requires` lists **exactly** the capabilities a mani
 - Backend host services: builds containing both API-06–08 Core and desktop changes provide local disk `workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, and `findText` once a window attaches. Remote workspaces are refused and older builds do not provide these methods. `preview/openHTML` is not registered, so a plugin that asks for one of those permissions is refused. `workspace/getHostPaths` is not registered either, so `supports` is false for it; it shares `workspace.metadata` with `listContexts`, so a plugin that declares that permission is not refused for it, see [remote workspaces](../guides/plugin-backend-remote-workspaces.md). At runtime, the reply of `lithe/host/getCapabilities` is authoritative; see the [API catalog](api-catalog.md).
 
 ### Process protocol versions
+
+[Workspace actions, badges and settings updates](../contract/v1/README.md#workspace-actions-and-live-plugin-settings) use `litheFunctions` 0. Discover each method with `getCapabilities`; Core support does not imply desktop registration. `header: "plugin"` uses `ui` 0 and `processView` protocol 1; older hosts may reject unknown fields.
 
 These protocols are negotiated when a process starts and never appear in the manifest. The host offers `{ "versions": [0] }` under `capabilities.experimental.<protocol>` in `initialize`; the backend answers `{ "version": 0 }`. An answer with a version the host did not offer, or a malformed answer, leaves the whole protocol disabled. A protocol's version is the version of the capability that owns it.
 

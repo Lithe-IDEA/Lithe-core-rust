@@ -8554,6 +8554,7 @@
                   {
                     "id": "dev.lithe.fixture.process-view.palette",
                     "title": "Palette",
+                    "header": "plugin",
                     "placement": "right",
                     "order": 400,
                     "processView": {
@@ -8626,6 +8627,7 @@
             "pluginName": "Palette Lab",
             "id": "dev.lithe.fixture.process-view.palette",
             "title": "Palette",
+            "header": "plugin",
             "placement": "right",
             "order": 400,
             "processView": {

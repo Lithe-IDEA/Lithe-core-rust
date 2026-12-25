@@ -303,6 +303,9 @@ export function createHost(channel, callSignal, parentOperationId) {
       dispose: async (subscriptionID) => channel.dispose(subscriptionID),
     }),
     workspace: Object.freeze({
+      requestTrust: (context, options) => request(HOST_METHODS.workspaceRequestTrust, { context: contextReference(context) }, options),
+      openFolder: scoped(HOST_METHODS.workspaceOpenFolder),
+      watchSettings: (context, options) => request(HOST_METHODS.settingsWatch, { context: contextReference(context) }, options),
       reveal: scoped(HOST_METHODS.workspaceReveal),
       setDirectoryTypes: scoped(HOST_METHODS.workspaceSetDirectoryTypes),
       setDirectoryMarks: scoped(HOST_METHODS.workspaceSetDirectoryMarks),
@@ -478,6 +481,7 @@ export function createHost(channel, callSignal, parentOperationId) {
     }),
     editor: Object.freeze({
       showDiff: scoped(HOST_METHODS.editorShowDiff),
+      showWorkspaceChanges: (context, options) => request(HOST_METHODS.editorShowWorkspaceChanges, { context: contextReference(context) }, options),
       /** Opens one of this plugin's declared tool window views in an editor tab; permission `editor.open`. */
       openView: scoped(HOST_METHODS.editorOpenView),
 
@@ -543,6 +547,8 @@ export function createHost(channel, callSignal, parentOperationId) {
       results: scoped(HOST_METHODS.testsResults),
     }),
     window: Object.freeze({
+      openSettings: scoped(HOST_METHODS.windowOpenSettings),
+      setViewBadge: scoped(HOST_METHODS.windowSetViewBadge),
       showQuickPick: scoped(HOST_METHODS.windowShowQuickPick),
       showInputBox: scoped(HOST_METHODS.windowShowInputBox),
       /** One of this plugin's own windows (plan API-13); a tool window needs the context of its workspace. */
