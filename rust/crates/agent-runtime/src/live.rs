@@ -198,8 +198,8 @@ impl LiveSession {
         let deadline = Instant::now() + CLOSE_GRACE;
         while !self.force_shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
             if self.handle.exit_status().is_some() {
-                // Allow the output worker to forward the CLI's final frames.
-                thread::sleep(Duration::from_millis(50));
+                // Local readers drain queued bytes even when shutdown
+                // races with delivery of a previous batch.
                 break;
             }
             thread::sleep(Duration::from_millis(50));

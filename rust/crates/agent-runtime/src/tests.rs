@@ -1832,6 +1832,29 @@ fn backend_cleanup_drains_the_last_diagnostic_despite_an_inherited_writer() {
 }
 
 #[test]
+fn graceful_close_delivers_queued_output_before_notifying_exit() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("close-queued", ALL_GRANTS);
+    let session = harness.start();
+    let server = harness.link.server(0);
+    let (writing, blocked) = sync_channel(1);
+    let (resume, wait) = sync_channel(1);
+    *harness.link.notify_gate.lock().unwrap() = Some((writing, wait));
+    server.send_raw(b"first\n");
+    blocked.recv_timeout(WAIT).unwrap();
+    harness.run("agents.close", json!({"session":session}));
+    assert!(server.input_was_closed());
+    server.send_raw(b"final\n");
+    server.exit(Some(0));
+    resume.send(()).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["exitCode"], 0);
+    assert_eq!(harness.link.await_output(&session, 2), ["first", "final"]);
+    let notices = harness.link.notices.lock().unwrap();
+    assert_eq!(notices.last().unwrap().method, AGENTS_DID_EXIT);
+}
+
+#[test]
 fn inherited_output_is_interrupted_after_a_graceful_close() {
     use std::sync::mpsc::sync_channel;
     let mut harness = Harness::new("inherited-close", ALL_GRANTS);
