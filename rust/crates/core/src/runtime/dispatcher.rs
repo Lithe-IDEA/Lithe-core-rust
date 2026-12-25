@@ -8,7 +8,9 @@ use crate::project::{
     HtmlPreviewSiteRequest, MarkdownOutlineRequest, MarkdownReferenceRequest,
     MarkdownRenderRequest,
 };
-use crate::protocol::{CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode, GitCommand};
+use crate::protocol::{
+    CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode, GitCommand, LspCommand,
+};
 use lithe_github::{NormalizeResponseRequest, ParseRemoteRequest, RequestPlanRequest};
 /// The manifest type every domain command validates plugin manifests with.
 use lithe_plugin_manifest::DeclarativePluginManifest as Manifest;
@@ -65,13 +67,6 @@ enum DispatchResponse {
 impl DispatchResponse {
     fn failure(id: Option<String>, error: CoreError) -> Self {
         Self::Standard(CoreResponse::failure(id, error))
-    }
-
-    fn is_success(&self) -> bool {
-        match self {
-            Self::Standard(response) => response.is_success(),
-            Self::EncodedSuccess(_) => true,
-        }
     }
 }
 
@@ -231,17 +226,48 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Di
         return DispatchResponse::failure(id, error);
     }
 
-    let preserve_workspace_outcome =
-        matches!(command, CoreCommand::Git(GitCommand::WorkspaceCommitStep));
-    let response = dispatch(command, parsed, document);
-    // Workspace steps already reconcile cancelled writes under a bounded cleanup
-    // deadline. Preserve that continuation so a retry cannot duplicate a commit.
-    if response.is_success() && !preserve_workspace_outcome {
-        if let Err(error) = crate::protocol::cancellation::check() {
-            return DispatchResponse::failure(id, error);
+    let preserve_committed_outcome = preserves_committed_outcome(&command);
+    match dispatch(command, parsed, document) {
+        DispatchResponse::Standard(response) => DispatchResponse::Standard(
+            reconcile_post_dispatch_cancellation(preserve_committed_outcome, id, response),
+        ),
+        DispatchResponse::EncodedSuccess(json) => {
+            if !preserve_committed_outcome {
+                if let Err(error) = crate::protocol::cancellation::check() {
+                    return DispatchResponse::failure(id, error);
+                }
+            }
+            DispatchResponse::EncodedSuccess(json)
         }
     }
-    response
+}
+
+fn preserves_committed_outcome(command: &CoreCommand) -> bool {
+    matches!(
+        command,
+        CoreCommand::Git(GitCommand::WorkspaceCommitStep)
+            | CoreCommand::Lsp(
+                LspCommand::DestroyServer
+                    | LspCommand::StopServer
+                    | LspCommand::WaitEvents
+                    | LspCommand::PollEvents
+            )
+    )
+}
+
+fn reconcile_post_dispatch_cancellation(
+    preserve_committed_outcome: bool,
+    response_id: Option<String>,
+    response: CoreResponse,
+) -> CoreResponse {
+    if response.is_success() && !preserve_committed_outcome {
+        match crate::protocol::cancellation::check() {
+            Ok(()) => response,
+            Err(error) => CoreResponse::failure(response_id, error),
+        }
+    } else {
+        response
+    }
 }
 
 fn dispatch(
@@ -1045,5 +1071,95 @@ mod tests {
         assert_eq!(invalid_locale["ok"], false);
         assert_eq!(invalid_locale["error"]["code"], "invalid_request");
         assert_eq!(invalid_locale["error"]["details"], "locale");
+
+        let stop_with_wait: Value = serde_json::from_str(&execute_json(
+            &json!({
+                "command": "lsp.stopServer",
+                "payload": {
+                    "sessionId": unknown_session,
+                    "waitMilliseconds": 250
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(stop_with_wait["ok"], false);
+        assert_eq!(stop_with_wait["error"]["code"], "invalid_request");
+        assert_eq!(stop_with_wait["error"]["details"], unknown_session);
+
+        let stop_unknown_field: Value = serde_json::from_str(&execute_json(
+            &json!({
+                "command": "lsp.stopServer",
+                "payload": {
+                    "sessionId": unknown_session,
+                    "unexpected": true
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(stop_unknown_field["ok"], false);
+        assert_eq!(stop_unknown_field["error"]["code"], "invalid_request");
+    }
+
+    #[test]
+    fn preserve_committed_outcome_keeps_success_after_mid_flight_cancellation() {
+        use super::{preserves_committed_outcome, reconcile_post_dispatch_cancellation};
+        use crate::protocol::{CoreCommand, CoreResponse, ErrorCode, GitCommand, LspCommand};
+
+        let _scope = crate::protocol::cancellation::Scope::begin(
+            Some("preserve-committed-outcome".to_string()),
+            None,
+        );
+        assert!(crate::protocol::cancellation::cancel(
+            "preserve-committed-outcome"
+        ));
+
+        for command in [
+            CoreCommand::Git(GitCommand::WorkspaceCommitStep),
+            CoreCommand::Lsp(LspCommand::DestroyServer),
+            CoreCommand::Lsp(LspCommand::StopServer),
+            CoreCommand::Lsp(LspCommand::WaitEvents),
+            CoreCommand::Lsp(LspCommand::PollEvents),
+        ] {
+            let committed =
+                CoreResponse::success(Some("req-1".into()), json!({ "committed": true }));
+            let reconciled = reconcile_post_dispatch_cancellation(
+                preserves_committed_outcome(&command),
+                Some("req-1".into()),
+                committed,
+            );
+            assert!(
+                reconciled.is_success(),
+                "{command:?} should preserve committed success after cancellation"
+            );
+            let encoded = serde_json::to_value(&reconciled).unwrap();
+            assert_eq!(encoded["ok"], true);
+            assert_eq!(encoded["data"]["committed"], true);
+        }
+
+        for command in [
+            CoreCommand::Ping,
+            CoreCommand::Lsp(LspCommand::Request),
+            CoreCommand::Lsp(LspCommand::StartServer),
+        ] {
+            let committed =
+                CoreResponse::success(Some("req-2".into()), json!({ "committed": true }));
+            let reconciled = reconcile_post_dispatch_cancellation(
+                preserves_committed_outcome(&command),
+                Some("req-2".into()),
+                committed,
+            );
+            assert!(
+                !reconciled.is_success(),
+                "{command:?} should still surface cancellation"
+            );
+            let encoded = serde_json::to_value(&reconciled).unwrap();
+            assert_eq!(encoded["ok"], false);
+            assert_eq!(
+                encoded["error"]["code"],
+                serde_json::to_value(ErrorCode::Cancelled).unwrap()
+            );
+        }
     }
 }

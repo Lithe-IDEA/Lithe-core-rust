@@ -63,7 +63,7 @@ impl LspEngine {
         let mut failed = self.lock_failed_starts()?;
         if let Some(id) = failed.first().cloned() {
             if self.lock_sessions()?.contains_key(&id) {
-                self.destroy(&id)?;
+                let _ = self.destroy(&id)?;
             }
             failed.remove(&id);
         }
@@ -269,6 +269,7 @@ impl LspEngine {
             event_signal: Condvar::new(),
             process: process.handle,
             active: AtomicBool::new(true),
+            stderr: SessionStderr::default(),
             relay: Arc::clone(&self.relay),
         });
         session.transition(LspLifecycleState::Created, None)?;
@@ -367,21 +368,31 @@ impl LspEngine {
             .ok_or_else(|| unknown_session(session_id))
     }
 
-    pub(crate) fn destroy(&self, session_id: &str) -> Result<(), CoreError> {
+    pub(crate) fn destroy(&self, session_id: &str) -> Result<DestroyServerResponse, CoreError> {
         let session = self.session(session_id)?;
         let lifecycle = session.lock_state()?.lifecycle;
-        if !matches!(
-            lifecycle,
-            LspLifecycleState::Stopped | LspLifecycleState::Failed
-        ) {
+        if !lifecycle.is_disposable() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "A running language-server session cannot be destroyed.",
             ));
         }
         session.process.dispose(Duration::from_secs(2))?;
-        self.lock_sessions()?.remove(session_id);
-        Ok(())
+        session.active.store(false, Ordering::Release);
+        session.process.close_input();
+        session.wait_stderr_reader(STDERR_FLUSH_GRACE);
+        let removed = self
+            .lock_sessions()?
+            .remove(session_id)
+            .ok_or_else(|| unknown_session(session_id))?;
+        let mut state = removed.lock_state()?;
+        let state_value = state.lifecycle;
+        let events = state.events.drain(..).collect();
+        Ok(DestroyServerResponse {
+            destroyed: true,
+            state: state_value,
+            events,
+        })
     }
 
     pub(crate) fn lock_sessions(

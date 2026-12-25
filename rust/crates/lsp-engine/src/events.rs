@@ -611,6 +611,7 @@ pub(crate) fn clear_runtime_state(session: &RuntimeSession, state: &mut SessionS
     state.pending.clear();
     state.request_by_operation.clear();
     state.function_by_operation.clear();
+    state.host_requests.clear();
     abandon_apply_edits(session, state, None);
     clear_function_registry(session, state);
     state.client.vcs_provider = None;

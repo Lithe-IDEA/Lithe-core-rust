@@ -248,18 +248,30 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let request = json!({ "id": "sdk-cleanup", "command": "lsp.stopServer", "payload": { "sessionId": self.id } });
-        let _ = execute_json(&request.to_string());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            let destroy = json!({ "id": "sdk-cleanup", "command": "lsp.destroyServer", "payload": { "sessionId": self.id } });
-            let response: Value =
+        let stop = json!({
+            "id": "sdk-cleanup",
+            "command": "lsp.stopServer",
+            "payload": { "sessionId": self.id, "waitMilliseconds": 10_000 }
+        });
+        let response: Value =
+            serde_json::from_str(&execute_json(&stop.to_string())).unwrap_or(Value::Null);
+        if response["ok"] == true && response["data"]["disposable"] == true {
+            let destroy = json!({
+                "id": "sdk-cleanup",
+                "command": "lsp.destroyServer",
+                "payload": { "sessionId": self.id }
+            });
+            let receipt: Value =
                 serde_json::from_str(&execute_json(&destroy.to_string())).unwrap_or(Value::Null);
-            if response["ok"] == true {
-                return;
+            // Preserve any earlier test panic while still attempting cleanup.
+            if !std::thread::panicking() {
+                assert!(
+                    receipt["ok"] == true && receipt["data"]["destroyed"] == true,
+                    "destroying the SDK session failed: {receipt}"
+                );
             }
-            let wait = json!({ "id": "sdk-cleanup", "command": "lsp.waitEvents", "payload": { "sessionId": self.id, "timeoutMilliseconds": 200 } });
-            let _ = execute_json(&wait.to_string());
+        } else if !std::thread::panicking() {
+            panic!("SDK session did not become disposable: {response}");
         }
     }
 }
