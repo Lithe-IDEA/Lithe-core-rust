@@ -12,6 +12,8 @@ pub mod authentication;
 pub mod configuration;
 #[cfg(windows)]
 mod job_members;
+mod output;
+pub use output::OutputShutdown;
 pub mod private_directory;
 
 use std::fs::{File, OpenOptions};
@@ -805,87 +807,96 @@ mod platform {
         eof: bool,
     }
 
-    impl OverlappedPipeReader {
-        fn new_pair(stream_tag: &str) -> io::Result<(Self, OwnedHandle)> {
-            let descriptor = owner_only_descriptor()?;
-            // SAFETY: Manual-reset unsignaled event owned for the lifetime of this reader.
-            let event_raw =
-                unsafe { CreateEventW(std::ptr::null(), TRUE, FALSE, std::ptr::null()) };
-            if event_raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `CreateEventW` returned an owned, non-null handle.
-            let event = unsafe { OwnedHandle::from_raw_handle(event_raw) };
+    pub(super) fn manual_event() -> io::Result<OwnedHandle> {
+        // SAFETY: Manual-reset unsignaled event owned for the lifetime of this reader.
+        let event_raw = unsafe { CreateEventW(std::ptr::null(), TRUE, FALSE, std::ptr::null()) };
+        if event_raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `CreateEventW` returned an owned, non-null handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(event_raw) })
+    }
 
-            let pipe_sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: descriptor.as_ptr(),
-                bInheritHandle: FALSE,
-            };
-            let mut last_error = io::Error::from(io::ErrorKind::AlreadyExists);
-            let mut server = None;
-            let mut wide_name = Vec::new();
-            for _ in 0..PIPE_CREATE_ATTEMPTS {
-                let seq = PIPE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-                let name = format!(
-                    r"\\.\pipe\lithe-git-host-{}-{seq}-{stream_tag}",
-                    std::process::id()
-                );
-                wide_name = name.encode_utf16().chain([0]).collect();
-                // SAFETY: `wide_name` is NUL-terminated and `pipe_sa` outlives the call.
-                let raw = unsafe {
-                    CreateNamedPipeW(
-                        wide_name.as_ptr(),
-                        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                        PIPE_TYPE_BYTE
-                            | PIPE_READMODE_BYTE
-                            | PIPE_WAIT
-                            | PIPE_REJECT_REMOTE_CLIENTS,
-                        1,
-                        0,
-                        PIPE_BUFFER_BYTES,
-                        0,
-                        &pipe_sa,
-                    )
-                };
-                if raw != INVALID_HANDLE_VALUE {
-                    // SAFETY: `CreateNamedPipeW` returned a new owned server handle.
-                    server = Some(unsafe { OwnedHandle::from_raw_handle(raw) });
-                    break;
-                }
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-                    last_error = error;
-                    continue;
-                }
-                return Err(error);
-            }
-            let pipe = server.ok_or(last_error)?;
-
-            let write_sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: std::ptr::null_mut(),
-                bInheritHandle: TRUE,
-            };
-            // Immediately bind the single allowed instance as synchronous write-only for the child.
-            // SAFETY: `wide_name` and `write_sa` stay valid for the call.
-            let write_raw = unsafe {
-                CreateFileW(
+    /// The Git launcher inherits the writer directly. A standard Command
+    /// duplicates a non-inheritable writer only while spawning the child.
+    pub(super) fn output_pair(
+        stream_tag: &str,
+        inherit: bool,
+    ) -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let descriptor = owner_only_descriptor()?;
+        let pipe_sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.as_ptr(),
+            bInheritHandle: FALSE,
+        };
+        let mut last_error = io::Error::from(io::ErrorKind::AlreadyExists);
+        let mut server = None;
+        let mut wide_name = Vec::new();
+        for _ in 0..PIPE_CREATE_ATTEMPTS {
+            let seq = PIPE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let name = format!(
+                r"\\.\pipe\lithe-git-host-{}-{seq}-{stream_tag}",
+                std::process::id()
+            );
+            wide_name = name.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide_name` is NUL-terminated and `pipe_sa` outlives the call.
+            let raw = unsafe {
+                CreateNamedPipeW(
                     wide_name.as_ptr(),
-                    GENERIC_WRITE,
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
                     0,
-                    &write_sa,
-                    OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
-                    std::ptr::null_mut(),
+                    PIPE_BUFFER_BYTES,
+                    0,
+                    &pipe_sa,
                 )
             };
-            if write_raw == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
+            if raw != INVALID_HANDLE_VALUE {
+                // SAFETY: `CreateNamedPipeW` returned a new owned server handle.
+                server = Some(unsafe { OwnedHandle::from_raw_handle(raw) });
+                break;
             }
-            // SAFETY: `CreateFileW` returned an owned, inheritable handle.
-            let write_end = unsafe { OwnedHandle::from_raw_handle(write_raw) };
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                last_error = error;
+                continue;
+            }
+            return Err(error);
+        }
+        let pipe = server.ok_or(last_error)?;
 
+        let write_sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: if inherit { TRUE } else { FALSE },
+        };
+        // Immediately bind the single allowed instance as synchronous write-only for the child.
+        // SAFETY: `wide_name` and `write_sa` stay valid for the call.
+        let write_raw = unsafe {
+            CreateFileW(
+                wide_name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &write_sa,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if write_raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `CreateFileW` returned an owned handle.
+        let write_end = unsafe { OwnedHandle::from_raw_handle(write_raw) };
+
+        Ok((pipe, write_end))
+    }
+
+    impl OverlappedPipeReader {
+        fn new_pair(stream_tag: &str) -> io::Result<(Self, OwnedHandle)> {
+            let event = manual_event()?;
+            let (pipe, write_end) = output_pair(stream_tag, true)?;
             // SAFETY: zero-initialized `OVERLAPPED` with the owned event handle.
             let mut overlapped: Box<OVERLAPPED> = Box::new(unsafe { std::mem::zeroed() });
             overlapped.hEvent = event.as_raw_handle();

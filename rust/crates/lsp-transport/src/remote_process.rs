@@ -12,7 +12,6 @@ use serde_json::json;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -278,13 +277,67 @@ impl Input {
     }
 }
 
+/// A kill in progress closes input immediately, but only its reply releases
+/// ownership. A failed request may be retried without reopening the streams.
+#[derive(Default, PartialEq, Eq)]
+enum CleanupPhase {
+    #[default]
+    Idle,
+    Running,
+    Retry,
+    Done,
+}
+
+#[derive(Default)]
+struct Cleanup {
+    phase: Mutex<CleanupPhase>,
+    complete: Condvar,
+}
+
+impl Cleanup {
+    fn started(&self) -> bool {
+        *self.phase.lock().unwrap_or_else(|error| error.into_inner()) != CleanupPhase::Idle
+    }
+
+    /// Waiters share the in-flight receipt and their own deadline. Never hold
+    /// the mutex across a remote call or let a timed-out waiter start a kill.
+    fn run(&self, timeout: Duration, terminate: impl FnOnce(Duration) -> bool) -> bool {
+        let started = Instant::now();
+        let phase = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        let (mut phase, _) = self
+            .complete
+            .wait_timeout_while(phase, timeout.saturating_sub(started.elapsed()), |phase| {
+                *phase == CleanupPhase::Running
+            })
+            .unwrap_or_else(|error| error.into_inner());
+        if *phase == CleanupPhase::Done {
+            return true;
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if *phase == CleanupPhase::Running || remaining.is_zero() {
+            return false;
+        }
+        *phase = CleanupPhase::Running;
+        drop(phase);
+        let complete = terminate(remaining);
+        let mut phase = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        *phase = if complete {
+            CleanupPhase::Done
+        } else {
+            CleanupPhase::Retry
+        };
+        self.complete.notify_all();
+        complete
+    }
+}
+
 struct RemoteProcess {
     connection: Arc<Connection>,
     id: u64,
     stdout: Arc<Pipe>,
     stderr: Arc<Pipe>,
     exit: Mutex<Option<Option<i32>>>,
-    stopped: AtomicBool,
+    cleanup: Cleanup,
     input: Arc<Input>,
 }
 
@@ -299,27 +352,36 @@ impl RemoteProcess {
     }
 
     fn cleanup(&self) {
-        if self.stopped.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        self.cleanup
+            .run(CLEANUP_TIMEOUT, |timeout| self.terminate_remote(timeout));
+    }
+
+    fn terminate_remote(&self, timeout: Duration) -> bool {
         self.input.stop();
         self.connection.session.unsubscribe("process", self.id);
         let result = self.connection.session.request_value(
             methods::PROCESS_KILL,
             json!({"processId": self.id, "force": true}),
-            CLEANUP_TIMEOUT,
+            timeout,
         );
-        if let Err(error) = result {
-            if !matches!(&error, ClientError::Remote(remote) if remote.code == lithe_remote::protocol::ErrorCode::UnknownResource)
-                && !self.connection.session.is_closed()
+        let complete = match result {
+            Ok(_) => true,
+            // A closed connection transfers cleanup to the remote session owner.
+            Err(error)
+                if error.is_resource_already_gone() || self.connection.session.is_closed() =>
             {
+                true
+            }
+            Err(error) => {
                 lithe_diagnostics::core_events::cleanup_failed(
                     "remote.process.cleanup_failed",
                     &error.failure_category(),
                 );
+                false
             }
-        }
+        };
         self.finish(None, None);
+        complete
     }
 
     fn event(&self, event: Event) -> Result<bool, CoreError> {
@@ -369,7 +431,7 @@ impl RemoteProcess {
         let deadline = Instant::now() + WRITE_TIMEOUT;
         for chunk in frame.chunks(32 * 1024) {
             loop {
-                if self.stopped.load(Ordering::Acquire) {
+                if self.cleanup.started() {
                     return Err(CoreError::new(
                         ErrorCode::ProcessFailed,
                         "Remote backend stdin is closed",
@@ -392,7 +454,7 @@ impl RemoteProcess {
                     )
                     .map_err(|error| request_error("", error))?;
                 let outcome = loop {
-                    if self.stopped.load(Ordering::Acquire) {
+                    if self.cleanup.started() {
                         return Err(CoreError::new(
                             ErrorCode::ProcessFailed,
                             "Remote backend stopped",
@@ -435,12 +497,20 @@ impl LspProcessHandle for RemoteProcess {
     fn terminate(&self) {
         self.cleanup();
     }
-    /// The backend owns the remote process tree, so the bounded forced kill
-    /// request is the final local receipt; it also records the exit. Without
-    /// it a failed session that never terminated could not be destroyed.
-    fn dispose(&self, _timeout: Duration) -> Result<(), CoreError> {
-        self.cleanup();
-        Ok(())
+    /// Retain the local owner until the remote cleanup request completes or
+    /// connection teardown assumes responsibility for the remote process tree.
+    fn dispose(&self, timeout: Duration) -> Result<(), CoreError> {
+        if self
+            .cleanup
+            .run(timeout, |timeout| self.terminate_remote(timeout))
+        {
+            Ok(())
+        } else {
+            Err(CoreError::new(
+                ErrorCode::ProcessFailed,
+                "Remote backend cleanup is incomplete.",
+            ))
+        }
     }
 }
 
@@ -454,7 +524,7 @@ pub(crate) fn launch(host: Host, spec: LspProcessSpec) -> Result<LspProcessStrea
         stdout: Arc::default(),
         stderr: Arc::default(),
         exit: Mutex::new(None),
-        stopped: AtomicBool::new(false),
+        cleanup: Cleanup::default(),
         input: Arc::default(),
     });
     let parameters = SpawnParams {
@@ -571,7 +641,7 @@ pub(crate) fn launch(host: Host, spec: LspProcessSpec) -> Result<LspProcessStrea
             let Some(process) = weak.upgrade() else {
                 break;
             };
-            if process.stopped.load(Ordering::Acquire) {
+            if process.cleanup.started() {
                 break;
             }
             let result = match events.recv_timeout(POLL) {
@@ -614,6 +684,29 @@ pub(crate) fn launch(host: Host, spec: LspProcessSpec) -> Result<LspProcessStrea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disposal_cannot_acknowledge_an_in_flight_remote_kill() {
+        let cleanup = Cleanup::default();
+        assert!(cleanup.run(CLEANUP_TIMEOUT, |_| {
+            // A second owner reaches dispose after PROCESS_KILL was sent, before its reply.
+            assert!(!cleanup.run(Duration::ZERO, |_| panic!("duplicate kill")));
+            true
+        }));
+        assert!(cleanup.run(Duration::ZERO, |_| panic!("already disposed")));
+    }
+
+    #[test]
+    fn failed_remote_kill_can_be_retried_by_the_disposing_owner() {
+        let cleanup = Cleanup::default();
+        assert!(!cleanup.run(CLEANUP_TIMEOUT, |_| false));
+        let mut retried = false;
+        assert!(cleanup.run(CLEANUP_TIMEOUT, |_| {
+            retried = true;
+            true
+        }));
+        assert!(retried);
+    }
 
     #[test]
     fn input_preserves_frames_and_counts_in_flight_bytes_until_acknowledged() {

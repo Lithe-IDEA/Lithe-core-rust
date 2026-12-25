@@ -152,6 +152,9 @@ pub(crate) struct RuntimeSession {
     pub(crate) event_signal: Condvar,
     pub(crate) process: Arc<dyn LspProcessHandle>,
     pub(crate) active: AtomicBool,
+    /// The reader and destroy share framing state. Acquire before session
+    /// state, and release before blocking on the pipe. None seals the stream.
+    pub(super) stderr: SessionStderr,
     /// The engine's cross-plugin function relay; see `engine_function_relay`.
     pub(crate) relay: Arc<RelayHub>,
 }

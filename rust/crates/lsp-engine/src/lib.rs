@@ -137,9 +137,11 @@ pub fn start_server(request: StartServerRequest) -> Result<StartServerResponse, 
     engine().start_server(request)
 }
 
-/// Performs a bounded graceful shutdown while retaining the session record.
-pub fn stop_server(request: SessionRequest) -> Result<(), CoreError> {
-    engine().session(&request.session_id)?.stop()
+/// Initiates a bounded graceful shutdown and optionally waits for a terminal state.
+pub fn stop_server(request: StopServerRequest) -> Result<StopServerResponse, CoreError> {
+    engine()
+        .session(&request.session_id)?
+        .stop_and_wait(request.wait_milliseconds)
 }
 
 /// Opens or replaces the synchronized contents of one document.
@@ -350,8 +352,8 @@ pub fn wait_events(request: WaitEventsRequest) -> Result<PollEventsResponse, Cor
     Ok(PollEventsResponse { events })
 }
 
-/// Stops a session if necessary and removes all state owned by it.
-pub fn destroy_server(request: SessionRequest) -> Result<(), CoreError> {
+/// Disposes of a terminal session, drains its remaining events, and removes it from the registry.
+pub fn destroy_server(request: SessionRequest) -> Result<DestroyServerResponse, CoreError> {
     engine().destroy(&request.session_id)
 }
 

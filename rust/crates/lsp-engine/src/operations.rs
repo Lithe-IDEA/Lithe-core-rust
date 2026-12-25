@@ -476,6 +476,9 @@ impl RuntimeSession {
         let outbound_order = self.lock_outbound_order()?;
         let message = {
             let mut state = self.lock_state()?;
+            if state.lifecycle.is_disposable() {
+                return Ok(());
+            }
             let backend_id = state
                 .host_requests
                 .remove(&response.host_request_id)
@@ -882,13 +885,23 @@ impl RuntimeSession {
                 Some(core_error_detail(&error)),
                 None,
             );
-            self.fail(
-                "transportFailed",
-                "request",
-                "Language-server stdin failed.",
-                Some(core_error_detail(&error)),
-                None,
-            );
+            if matches!(error.code, ErrorCode::ProcessFailed) {
+                self.fail_unless_stopping(
+                    "transportFailed",
+                    "request",
+                    "Language-server stdin failed.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            } else {
+                self.fail(
+                    "transportFailed",
+                    "request",
+                    "Language-server stdin failed.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            }
             self.kill_process();
             return Err(error);
         }
