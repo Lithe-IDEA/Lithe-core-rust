@@ -8930,13 +8930,14 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `window/openSettings` | `window.openSettings` | `target` (`settings`, `plugin` or `marketplace`), `pluginID?` (only for `plugin`, defaults to caller) | `{opened:true}` |
 | `editor/showWorkspaceChanges` | `editor.open` | none | `{opened:true}`; show changes across the workspace, not a single diff |
 | `window/setViewBadge` | `window.show` | `viewID`, `target` (`toolWindow` or `editorTab`), `key?` (editor tab only), `visible:boolean` | `null` |
-| `window/showView` | `window.show` | `viewID`; the only method here that may omit `context` | `{shown:true}`; see [Showing a window](#showing-a-window) |
+| `window/showView` | `window.show` | `viewID`; may omit `context` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openMarkdown`, `preview/openHTML` | `preview.open` | exactly one of `resource` or `text`; inline also requires `id,title`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation` |
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
 | `editor/openView` | `editor.open` | `viewID`, `title?`, `key?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
 | `ai/generate` | `ai.generate` | `prompt`, `system?` | `{text}`; see [One-shot text generation](#one-shot-text-generation) |
 | `git/stagedChanges` | `git.staged.read` | `maximumCharacters?` | `{repositories,token}`; see [Staged changes and commit actions](#staged-changes-and-commit-actions) |
 | `views/refresh` | `views.refresh` | `instance` of an open view | `{refreshed:true}` |
+| `views/notify` | `views.refresh` | `topic`, optional `payload` (non-null JSON ≤4 KiB); may omit `context` | `{notified:integer}` |
 | `output/create` | `output.write` | `name` | `{channelID}` |
 | `output/append` | `output.write` | `channelID,text` | `null` |
 | `output/clear`, `output/show`, `output/dispose` | `output.write` | `channelID` | `null` |
@@ -9030,7 +9031,32 @@ remains after the plugin stops.
 
 `views/refresh` only invalidates that plugin/session/context's visible instance;
 unknown or closed instances return `notFound`. Refreshes coalesce with in-flight
-calls and retain the old view until a valid result arrives. Tree items may set
+calls and retain the old view until a valid result arrives.
+
+`views/notify` (API-13) broadcasts a lightweight state-change or invalidation
+notification from a plugin's backend to that plugin's own open
+[native library views](#native-library-views). It requires the existing
+`views.refresh` permission and its own individual method grant
+(`lithe/host/views/notify`). `topic` is a credential-key string (1–128 ASCII
+letters, digits, `.`, `_`, `:`, `-`, such as `account`, `auth`, or
+`preferences`). `payload` is optional: when omitted, views receive an empty
+payload; when present, it must be a non-null JSON value whose compact UTF-8
+encoding is at most 4096 bytes (`plugin.host.invalidParams` otherwise). Unknown
+fields fail with `plugin.host.unsupportedOption`. When `context` is omitted, the
+host notifies every open native view of the calling plugin across workspaces and
+settings regions; when `context` is provided, the host verifies the workspace
+context and notifies only open native views of that plugin scoped to that
+workspace. The result `{notified}` is the count of open native views that
+accepted the notification (`0` when none are open or none export the optional
+notification hook; this is not an error). Hosts coalesce pending notifications
+per view by `topic` (keeping the latest payload for up to 32 distinct pending
+topics, dropping the oldest topic on overflow) and deliver them on the view's UI
+thread before its next draw without waking hidden pages. Notification payloads
+never enter host logs. Older hosts that do not register `lithe/host/views/notify`
+omit it from `lithe/host/getCapabilities` and return `plugin.host.unavailable`
+(`-32601`).
+
+Tree items may set
 `hasChildren:true` before their children are available. Expanding/collapsing
 sends `{event:"expand",node,item,value:boolean}`. A tree may set an opaque
 `cursor` (at most 256 bytes). Near its last eight visible rows, the host sends
@@ -10763,8 +10789,10 @@ preserves the existing body and keyword rules.
   nor install review grants load permission. Core only validates metadata
   and never opens a library.
 - The desktop adapter uses Viva's `viva_plugin_open` and may adapt
-  `lithe_native_bind_v1`. Backend functions still use the existing same-plugin
-  protocol. No raw Core handle, new RPC or SDK view event is exposed.
+  `lithe_native_bind_v1`, `lithe_native_bind_v2`, and optional presentation or
+  notification hooks (`lithe_native_notify` for `lithe/host/views/notify`).
+  Backend functions still use the existing same-plugin protocol. No raw Core
+  handle is exposed.
   Report load failures through the host's unified plugin diagnostics with
   installed plugin ID, operation, stage and stable reason. Never log library
   bytes, paths, digests or payloads; do not log each draw.

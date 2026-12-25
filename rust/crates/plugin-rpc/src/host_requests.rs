@@ -238,6 +238,14 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some("views.refresh"),
         params: HostParams::Workflow,
     },
+    // Plan API-13: broadcasts a bounded topic notification to this plugin's
+    // open native views, optionally scoped to one workspace context.
+    HostMethod {
+        method: VIEWS_NOTIFY,
+        service: "views",
+        permission: Some("views.refresh"),
+        params: HostParams::Workflow,
+    },
     HostMethod {
         method: "lithe/host/output/create",
         service: "output",

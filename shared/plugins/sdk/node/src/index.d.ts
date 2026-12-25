@@ -550,6 +550,13 @@ export interface Host {
   /** Permission `views.refresh`. */
   readonly views: {
     refresh: Scoped<{instance:string},{refreshed:true}>;
+    /** Broadcast a bounded topic notification to this plugin's open native views (plan API-13). Omit `context` to notify across all workspaces and settings regions. */
+    notify(
+      topic: string,
+      payload?: Exclude<JsonValue, null>,
+      context?: ContextReference | null,
+      options?: HostRequestOptions,
+    ): Promise<{ notified: number }>;
   };
   readonly output: {
     create: Scoped<{name:string},{channelID:string}>;
@@ -1435,6 +1442,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'editorOpen' | 'editorReveal' | 'previewOpenHTML' | 'browserOpenExternal'
   | 'workspaceRequestTrust' | 'workspaceOpenFolder' | 'windowOpenSettings' | 'windowSetViewBadge' | 'editorShowWorkspaceChanges' | 'settingsWatch'
   | 'windowShowView' | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
+  | 'viewsRefresh' | 'viewsNotify'
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
   | 'agentsWrite' | 'agentsReport' | 'agentsUsage'

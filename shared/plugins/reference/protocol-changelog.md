@@ -163,6 +163,7 @@
 | API-12 | `editor/showDiff` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-12 | `documents/registerContentProvider` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-13 | `views/refresh` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
+| API-13 | `views/notify` | 0 | 待合入 | 本 PR |
 | API-13 | `window/showView` | 0 | 2026-12-24 | [#406](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/406) |
 | API-14 | `ui.themeChanged`（网页桥事件，无 `lithe/host/` 前缀） | `ui` 0（同模式更新和失效变量清理） | 2026-12-20 | [#378](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/378) |
 | API-15 | `editor/open` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -271,6 +272,7 @@
 
 | PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
 | --- | --- | --- | --- | --- |
+| 本 PR | [@1lck](https://github.com/1lck) | API-13 | `litheFunctions` 0 内的补充（无版本升版） | 新增宿主方法 [`views/notify`](../contract/v1/README.md#workflow-host-methods)（复用现有权限 `views.refresh`，独立方法授权，不新增清单权限或提升任何系统版本）：插件后端按 `topic`（1–128 字节凭据键格式）及可选非 `null` JSON `payload`（紧凑编码 ≤4 KiB）向本插件已打开的原生库视图广播状态变更或失效通知，返回 `{notified}`；省略 `context` 时通知全部工作区与设置区域里的本插件原生视图，提供 `context` 时限定该工作区。宿主对隐藏页面按 `topic` 覆盖合并（每视图上限 32 个待投递 `topic`），待下次绘制前在 UI 线程经可选原生钩子 `lithe_native_notify` 投递；通知载荷不入日志。不新增错误码；契约 README、fixture、API 总表中英、指南与 Rust/Go/Node/Java 四语官方 SDK 同 PR 补齐。 |
 | [#416](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/416) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-13、API-28 | `ui` 0、`litheFunctions` 0 内的补充 | `editor/openView` 新增可选参数 `key`（1–128 个 ASCII 字母、数字、`.`、`_`、`:`、`-`）：[`processView`](../contract/v1/README.md#process-views) 的每个 `key` 有自己的编辑器标签，再次打开同一个 `key` 选中原来的标签，带 `title` 时改名；其他视图带 `key` 为 `plugin.host.unsupportedOption`。编辑器标签里的 `processView` 打开时 `surface` 是 `{toolWindowID, editorTab: {key?}}`，标签开着就保持连接，插件断开连接时标签关闭。规定宿主在连接上发送的 JSON 消息：`theme`（`theme.resolve` 格式的当前主题和 `editorFont`）和 `visibility`（`visible`），双方忽略不认识的 `type` 和字段。没有新增错误码、方法或能力版本。四语 SDK 同步说明和类型。 |
 
 ### 2026-12-24

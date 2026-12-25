@@ -246,6 +246,23 @@ test('showView names a context only for a tool window', async () => {
   await host.close();
 });
 
+test('views.notify broadcasts with optional payload and optional context', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  for (const [topic, payload, context, params, notified] of [
+    ['account.changed', { revision: 2 }, undefined, { topic: 'account.changed', payload: { revision: 2 } }, 2],
+    ['preferences', undefined, { ...CONTEXT, name: 'orders' }, { topic: 'preferences', context: CONTEXT }, 1],
+    ['auth.revoked', undefined, null, { topic: 'auth.revoked' }, 0],
+  ]) {
+    const notifying = backend.host.views.notify(topic, payload, context);
+    const request = await nextRequest(host, 'lithe/host/views/notify', taken);
+    assert.deepEqual(request.params, params);
+    host.send({ id: request.id, result: { notified } });
+    assert.deepEqual(await notifying, { notified });
+  }
+  await host.close();
+});
+
 test('recent projects methods round-trip and keep their bounds', async () => {
   const { backend, host } = await session();
   const taken = new Set();

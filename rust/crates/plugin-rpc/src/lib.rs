@@ -237,6 +237,10 @@ pub const SETTINGS_WATCH: &str = "lithe/host/settings/watch";
 /// windows (plan API-13).
 pub const WINDOW_SHOW_VIEW: &str = "lithe/host/window/showView";
 
+/// Broadcasts a bounded topic notification to this plugin's open native views
+/// (plan API-13), optionally scoped to one workspace context.
+pub const VIEWS_NOTIFY: &str = "lithe/host/views/notify";
+
 /// Opens one of the plugin's own tool window views in an editor tab of the
 /// host (plan API-28).
 pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";

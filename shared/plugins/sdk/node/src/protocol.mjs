@@ -55,6 +55,7 @@ export const HOST_METHODS = Object.freeze({
   editorShowDiff: 'lithe/host/editor/showDiff',
   editorOpenView: 'lithe/host/editor/openView',
   viewsRefresh: 'lithe/host/views/refresh',
+  viewsNotify: 'lithe/host/views/notify',
   outputCreate: 'lithe/host/output/create',
   outputAppend: 'lithe/host/output/append',
   outputClear: 'lithe/host/output/clear',

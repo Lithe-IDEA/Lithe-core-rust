@@ -266,6 +266,11 @@ async function windows(context: WorkspaceContext) {
   await backend.host.window.showView('dev.example.notes.panel', context);
   // @ts-expect-error A window is named by its declared ID.
   await backend.host.window.showView();
+  const { notified }: { notified: number } = await backend.host.views.notify('account.changed', { revision: 2 });
+  await backend.host.views.notify('preferences', undefined, context);
+  // @ts-expect-error A view notification requires a topic.
+  await backend.host.views.notify();
+  void notified;
   return shown;
 }
 void windows;

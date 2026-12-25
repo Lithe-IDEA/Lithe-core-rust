@@ -1602,6 +1602,20 @@ func (w *Views) Refresh(context WorkspaceContext, params any) (json.RawMessage, 
 	return w.host.scoped(methodViewsRefresh, context, params)
 }
 
+// Notify broadcasts a bounded topic notification to this plugin's open native
+// views (plan API-13). Pass a nil payload to omit it, and a nil context to
+// notify across all workspaces and settings regions. Permission views.refresh.
+func (w *Views) Notify(topic string, payload any, context *WorkspaceContext) (json.RawMessage, error) {
+	params := map[string]any{"topic": topic}
+	if payload != nil {
+		params["payload"] = payload
+	}
+	if context != nil {
+		params["context"] = context.toValue()
+	}
+	return w.host.objectOrNull(methodViewsNotify, params)
+}
+
 // Output provides context-scoped output services.
 type Output struct{ host *Host }
 

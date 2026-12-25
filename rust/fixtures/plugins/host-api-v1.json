@@ -26,6 +26,8 @@
     {"name":"git/stagedChanges requires its own grant","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["git"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"the staged-changes grant admits git/stagedChanges","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["lithe/host/git/stagedChanges"]},"expected":{"allowed":true}},
     {"name":"views/refresh requires its own grant","input":{"method":"lithe/host/views/refresh","service":"views","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"views/notify requires its own grant","input":{"method":"lithe/host/views/notify","service":"views","grants":["lithe/host/views/refresh"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the notify grant admits views/notify","input":{"method":"lithe/host/views/notify","service":"views","grants":["lithe/host/views/notify"]},"expected":{"allowed":true}},
     {"name":"output/create requires its own grant","input":{"method":"lithe/host/output/create","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"output/append requires its own grant","input":{"method":"lithe/host/output/append","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"output/clear requires its own grant","input":{"method":"lithe/host/output/clear","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
