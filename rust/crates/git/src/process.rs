@@ -26,7 +26,7 @@ type IndexStdout<'a> = &'a mut dyn FnMut(&[u8]);
 #[derive(Default)]
 pub(super) struct CaptureOptions<'a> {
     pub(super) disable_optional_locks: bool,
-    /// Read a blob or mirror a Git command that ignores GIT_CONFIG.
+    /// Use an explicit config source or mirror a Git command that ignores GIT_CONFIG.
     pub(super) ignore_config_file: bool,
     pub(super) environment: &'a [(String, String)],
     pub(super) visible: bool,
@@ -503,6 +503,10 @@ fn capture_git_attempt(
             disable_optional_locks,
             environment,
             visible,
+            // The Settings reader and the visible Save command must use the same
+            // file. Git rejects a second file selector from the login environment.
+            ignore_config_file: matches!(arguments, [cmd, scope, ..]
+                if cmd == "config" && matches!(scope.as_str(), "--local" | "--global")),
             ..CaptureOptions::default()
         },
     )

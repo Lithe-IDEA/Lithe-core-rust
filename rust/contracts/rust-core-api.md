@@ -2105,7 +2105,10 @@ including additions removed later. Git can relocate local additions
 after an upstream directory move or upstream additions during a local
 directory move, even if a later patch restores the original name.
 Both directions share one bounded search for possible destinations.
-It includes files inside untracked nested repositories, which Git can
+A move into the repository root can retain nested directory names.
+For example, moving `src/lib/file` to `lib/file` can also move `src/note`
+to `note`. Moving `src/file` to `dest/file` leaves a root `note` alone.
+The search includes files inside untracked nested repositories, which Git can
 report as a single directory. Unrelated untracked files remain allowed.
 Core checks existing entries against the index and verifies the identity
 of a tracked alias before permitting a case-only rename.
@@ -2133,7 +2136,12 @@ a successful integration updates populated submodules recursively with
 checkout or rebase. Even without recursion, a file, symlink or tree
 that would replace a gitlink or one of its parent directories requires
 an empty or absent checkout. Other gitlink updates and plain removals
-do not trigger this restriction.
+do not trigger this restriction. A nonrecursive replay may remove and
+restore a gitlink at the same path if no intermediate write replaces
+the checkout. When comparing the target tree with HEAD, Core requires
+UTF-8 names for writes and removed gitlinks. An ordinary file deletion
+alone needs no path decoding.
+
 Before moving the parent, Core rejects changed submodule checkouts. Each selected checkout is checked independently
 for staged and unstaged edits, including changes hidden by
 `submodule.*.ignore`. The same initial checkout and replay checks
@@ -2153,8 +2161,8 @@ changing attributes can require a conservative check.
 Safety checks read settings in the same scope as the Git command they
 guard. On both local and SSH hosts, `GIT_CONFIG` remains in effect for
 ordinary queries. Only the relevant child process drops it for explicit
-`--local` and `--global` configuration
-reads (including repository Fetch preferences), configuration blobs,
+`--local` and `--global` configuration reads and saves (including
+repository Fetch preferences), configuration blobs,
 named Fetch validation, and the settings Git uses during integration,
 including `pull.ff` and `submodule.recurse`. The SSH login environment is
 unchanged. A named Fetch still requires a configured, nonempty URL.

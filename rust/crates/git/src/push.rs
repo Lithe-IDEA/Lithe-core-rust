@@ -724,22 +724,31 @@ pub(super) fn paths_added_by(
         )
         .with_details(String::from_utf8_lossy(&added.stderr).into_owned()));
     }
-    // A lossy path cannot prove that the user's ignored copy is safe.
-    let paths = std::str::from_utf8(&added.stdout).map_err(|_| {
+    let decode_error = |_| {
         CoreError::new(
             ErrorCode::ProcessFailed,
             "Could not decode paths in the update",
         )
-    })?;
-    let mut entries = paths.split_terminator('\0');
+    };
+    let mut entries = added.stdout.split_inclusive(|&byte| byte == 0);
     let mut destinations = local_files::Destinations::default();
     while let Some(header) = entries.next() {
-        let (before, after) = raw_modes(header)?;
+        let (before, after) = raw_modes(std::str::from_utf8(header).map_err(decode_error)?)?;
         let path = entries
             .next()
+            .and_then(|entry| entry.strip_suffix(b"\0"))
             .filter(|path| !path.is_empty())
             .ok_or_else(|| CoreError::new(ErrorCode::ParseFailed, "Missing path in Git update"))?;
-        destinations.record(before, after, path);
+        // Ordinary deletions add no destination. Only a deleted gitlink
+        // requires the old name to protect a populated checkout.
+        if after == "000000" && before != "160000" {
+            continue;
+        }
+        destinations.record(
+            before,
+            after,
+            std::str::from_utf8(path).map_err(decode_error)?,
+        );
     }
     destinations.checked(root)
 }

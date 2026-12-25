@@ -1145,6 +1145,67 @@ fn isolated(test: &mut std::process::Command, case: &str) {
 }
 
 #[test]
+fn explicit_pull_settings_use_the_same_file_for_inspection_and_save() {
+    const ROOT: &str = "LITHE_TEST_SCOPED_PULL_SETTINGS";
+    if let Ok(root) = std::env::var(ROOT) {
+        for scope in ["local", "global"] {
+            let update = |expected: &str, value: Option<&str>| {
+                crate::configuration::dispatch(
+                    json!({
+                        "root": root, "scope": scope, "key": "pull.ff",
+                        "expectedValues": [expected], "value": value,
+                    }),
+                    true,
+                )
+            };
+            let values = |view: Value| {
+                view["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|field| field["key"] == "pull.ff")
+                    .unwrap()["configuredValues"]
+                    .clone()
+            };
+            let view =
+                crate::configuration::dispatch(json!({"root":root,"scope":scope}), false).unwrap();
+            assert_eq!(values(view), json!(["true"]));
+            assert_eq!(
+                values(update("true", Some("only")).unwrap()),
+                json!(["only"])
+            );
+            let stale = update("true", Some("false")).unwrap_err();
+            assert!(matches!(stale.code, ErrorCode::InvalidRequest));
+            assert_eq!(values(update("only", None).unwrap()), json!([]));
+        }
+        return;
+    }
+    let repo = Repo::new();
+    let selected = repo.0.join(".git/selected-config");
+    let global = repo.0.join(".git/test-global");
+    let inherited = "[pull]\nff = false\n";
+    fs::write(&selected, inherited).unwrap();
+    fs::write(&global, "[pull]\nff = true\n").unwrap();
+    let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+    test.args([
+        "--exact",
+        "tests::reviewed_pull::explicit_pull_settings_use_the_same_file_for_inspection_and_save",
+    ])
+    .env(ROOT, &repo.0)
+    .env("HOME", &repo.0)
+    .env("USERPROFILE", &repo.0)
+    .env("XDG_CONFIG_HOME", &repo.0)
+    .env("GIT_CONFIG", &selected)
+    .env("GIT_CONFIG_GLOBAL", &global);
+    isolated(&mut test, "scoped pull configuration under GIT_CONFIG");
+    assert_eq!(fs::read_to_string(selected).unwrap(), inherited);
+    assert!(!fs::read_to_string(global).unwrap().contains("ff ="));
+    assert!(!repo
+        .git(&["config", "--local", "--list"])
+        .contains("pull.ff="));
+}
+
+#[test]
 fn update_checks_use_the_settings_of_the_git_command_they_guard() {
     const REQUEST: &str = "LITHE_TEST_SELECTED_CONFIG_UPDATE";
     if let Ok(request) = std::env::var(REQUEST) {

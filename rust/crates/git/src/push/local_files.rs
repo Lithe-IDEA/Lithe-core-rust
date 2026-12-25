@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(super) struct Destinations<'a> {
     files: BTreeSet<String>,
+    links_only: BTreeSet<&'a str>,
     removed_links: BTreeSet<&'a str>,
 }
 
@@ -19,7 +20,14 @@ impl<'a> Destinations<'a> {
             self.removed_links.insert(path);
         }
         if !matches!(after, "000000" | "040000") {
-            self.files.insert(path.to_owned());
+            // Replay records arrive newest first. A pointer restoration
+            // must never hide an ordinary write in an earlier commit.
+            let first = self.files.insert(path.to_owned());
+            if after != "160000" {
+                self.links_only.remove(path);
+            } else if first {
+                self.links_only.insert(path);
+            }
         }
     }
 
@@ -30,13 +38,12 @@ impl<'a> Destinations<'a> {
         let top = repository_root(root)?;
         'links: for name in self.removed_links {
             let prefix = format!("{name}/");
-            // A new file can replace the checkout, one of its parents
-            // or a child within it. Plain removals keep the checkout.
-            let replaced = name
-                .match_indices('/')
-                .map(|(at, _)| at)
-                .chain([name.len()])
-                .any(|end| self.files.contains(&name[..end]))
+            // A pointer at the same path leaves the checkout in place.
+            // A different pointer above or below it can still replace it.
+            let replaced = (self.files.contains(name) && !self.links_only.contains(name))
+                || name
+                    .match_indices('/')
+                    .any(|(at, _)| self.files.contains(&name[..at]))
                 || self
                     .files
                     .range(prefix.clone()..)

@@ -92,15 +92,8 @@ struct Entry {
 }
 
 fn read(root: &str, args: &[&str]) -> Result<(i32, Vec<u8>), CoreError> {
-    // Explicit scopes select a file and conflict with GIT_CONFIG. Keep
-    // unscoped display queries in the caller's selected configuration.
-    let scoped = matches!(args, ["config", "--local" | "--global", ..]);
     let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let output = if scoped {
-        super::capture_explicit_config(root, &args)?
-    } else {
-        capture_git_with_options(root, &args, None, true)?
-    };
+    let output = capture_git_with_options(root, &args, None, true)?;
     if ![0, 1].contains(&output.exit_code) {
         return Err(CoreError::new(
             ErrorCode::ProcessFailed,

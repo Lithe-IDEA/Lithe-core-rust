@@ -154,9 +154,22 @@ pub(super) fn check(
         if suffixes.is_empty() {
             continue;
         }
+        // Git strips matching trailing directories when inferring a
+        // rename. Both src/file -> file and src/nest/file -> nest/file
+        // can move src/note to the root, but src/file -> dest/file cannot.
+        let mut lifted = BTreeSet::new();
+        for dir in &moved.removed {
+            for (at, _) in dir.match_indices('/') {
+                spend(dir.len())?;
+                lifted.insert(&dir[at + 1..]);
+            }
+        }
         let mut destinations = BTreeMap::<String, BTreeSet<&str>>::new();
         for path in &moved.added {
-            for start in starts(path) {
+            let to_root = path
+                .rsplit_once('/')
+                .is_none_or(|(parent, _)| lifted.contains(key(parent).as_str()));
+            for start in starts(path).filter(|&at| at != 0 || to_root) {
                 spend(path.len())?;
                 let prefix = &path[..start];
                 destinations.entry(key(prefix)).or_default().insert(prefix);

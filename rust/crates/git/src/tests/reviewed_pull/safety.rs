@@ -461,6 +461,153 @@ fn replacing_a_parent_of_a_gitlink_protects_the_checkout() {
 }
 
 #[test]
+fn restoring_a_gitlink_during_nonrecursive_replay_keeps_the_checkout() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    repo.advance();
+    let oid = repo.git(&["rev-parse", "HEAD:dep"]);
+    repo.git(&["rm", "-q", "--cached", "dep"]);
+    repo.git(&["commit", "-qm", "remove only the pointer"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000",
+        &oid,
+        "dep",
+    ]);
+    repo.git(&["commit", "-qm", "restore only the pointer"]);
+    let secret = repo.ignore_secret("dep");
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD:dep"]), oid);
+    assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), oid);
+    assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), target["upstreamHead"]);
+    assert_eq!(fs::read_to_string(secret).unwrap(), "local");
+}
+
+#[test]
+fn restoring_a_gitlink_cannot_hide_an_intermediate_file_or_child_gitlink() {
+    for (mode, source, destination) in [
+        ("100644", "HEAD:base", "dep"),
+        ("160000", "HEAD:dep", "dep/child"),
+    ] {
+        let repo = Repo::new();
+        let module = Repo::new();
+        repo.add_module(&module);
+        repo.advance();
+        let oid = repo.git(&["rev-parse", source]);
+        // Stage both changes without touching the populated checkout.
+        repo.git(&["rm", "-q", "--cached", "dep"]);
+        repo.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            mode,
+            &oid,
+            destination,
+        ]);
+        repo.git(&["commit", "-qm", "temporary replacement"]);
+        repo.git(&["read-tree", "HEAD^"]);
+        repo.git(&["commit", "-qm", "restore the pointer"]);
+        let secret = repo.ignore_secret("dep");
+        let target = repo.target();
+        let result = repo.apply(&target, "rebase");
+        assert_eq!(
+            repo.git(&["rev-parse", "HEAD"]),
+            target["head"],
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(secret).unwrap(), "local");
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::InvalidRequest
+        ));
+    }
+}
+
+#[test]
+fn directory_move_leaves_an_unrelated_root_file_of_the_same_name_alone() {
+    let repo = Repo::new();
+    fs::create_dir(repo.0.join("src")).unwrap();
+    repo.commit("src/tracked");
+    repo.git(&["switch", "-qc", "new-tip"]);
+    repo.commit_text("src/note.txt", "incoming");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["mv", "src", "dest"]);
+    repo.git(&["commit", "-qm", "move to another directory"]);
+    repo.git(&["config", "merge.directoryRenames", "true"]);
+    let note = repo.0.join("note.txt");
+    fs::write(&note, "local").unwrap();
+    let result = repo.apply(&repo.target(), "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "local");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("dest/note.txt")).unwrap(),
+        "incoming"
+    );
+}
+
+#[test]
+fn directory_move_checks_the_root_even_when_a_nested_suffix_survives() {
+    for (source, destination) in [
+        ("src/tracked", "tracked"),
+        ("src/nested/tracked", "nested/tracked"),
+        ("src/nested/deeper/tracked", "nested/deeper/renamed"),
+    ] {
+        let repo = Repo::new();
+        fs::create_dir_all(repo.0.join(source).parent().unwrap()).unwrap();
+        repo.commit(source);
+        repo.git(&["switch", "-qc", "new-tip"]);
+        repo.commit("src/secret.txt");
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["switch", "-q", "main"]);
+        fs::create_dir_all(repo.0.join(destination).parent().unwrap()).unwrap();
+        repo.git(&["mv", source, destination]);
+        repo.git(&["commit", "-qm", "lift contents of src"]);
+        assert_protected_relocation(&repo, "secret.txt");
+    }
+}
+
+#[test]
+fn ordinary_deletion_needs_no_utf8_name_but_writes_and_removed_gitlinks_do() {
+    // Build byte-exact trees without requiring a filesystem that can
+    // materialize a legacy filename. Only the direction of the diff varies.
+    for gitlink in [false, true] {
+        let repo = Repo::new();
+        let root = repo.0.to_str().unwrap();
+        let clean = repo.git(&["rev-parse", "HEAD"]);
+        let base = repo.git(&["rev-parse", "HEAD:base"]);
+        let entry = if gitlink {
+            format!("160000 commit {clean}")
+        } else {
+            format!("100644 blob {base}")
+        };
+        let tree = crate::execute_git(
+            root,
+            &["mktree".into()],
+            Some(format!(
+                "100644 blob {base}\tbase\n{entry}\t\"legacy-\\351\"\n"
+            )),
+        )
+        .unwrap();
+        assert_eq!(tree.exit_code, 0, "{tree:?}");
+        let old = repo.git(&["commit-tree", tree.stdout.trim(), "-m", "legacy name"]);
+        assert!(crate::push::paths_added_by(root, &old).is_err());
+        repo.git(&["update-ref", "HEAD", &old]);
+        let deleted = crate::push::paths_added_by(root, &clean);
+        if gitlink {
+            assert!(deleted.is_err());
+        } else {
+            assert!(deleted.unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
 fn missing_upstream_cannot_resolve_to_a_tag_with_its_full_name() {
     let repo = Repo::new();
     let remote = Repo::new();
