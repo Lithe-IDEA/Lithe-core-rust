@@ -14,6 +14,8 @@
 
 ## 待合入
 
+- API-23：`commandInstallers[]`（`commandInstallers` 0/1，不升版）可服务于插件自身在 `toolDefinitions[]` 中声明且列入 `requiresTools` 的工具命令；未被 `agents[]` 覆盖时在 `plugins.commandInstallers.requirements` 中以消费者类型 `"tool"`（`id` 为工具定义 ID）报告。
+
 - API-05、API-12、API-13、API-19：[工作区操作和设置更新](../contract/v1/README.md#workspace-actions-and-live-plugin-settings)。`litheFunctions` 0 新增 `workspace/requestTrust`（只由宿主确认）、`workspace/openFolder`、`editor/showWorkspaceChanges`、`window/setViewBadge`、`window/openSettings`、`settings/watch` 和通知 `settings/didChange`；`ui` 0 的 `processView` 工具窗口可声明 `header: "plugin"`。四语 SDK 同步，不升版，宿主按实际实现注册。
 
 - API-13、API-24：`ui` / `nativeUI` 0 新增可选 [原生终端提供者](../contract/v1/README.md#native-terminal-providers) `ui.terminalProviders[]`、独立权限 `terminal.provide`、按需事件 `onTerminalProvider:<id>` 和宿主观测 `terminalProvider/open`。复用整行解析，逐次核验授权；不增加后端方法或通知，不改变 `terminal.create`。
