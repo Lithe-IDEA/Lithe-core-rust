@@ -6,6 +6,10 @@
 //! the same answer, so a library that runs isolated for one of them is never
 //! mapped into the host by another. A mode that cannot be honoured is a
 //! rejection; Core never answers with the other mode instead.
+//!
+//! A plugin version that crashed the host repeatedly loses the host's process:
+//! its libraries run isolated where the host can do that and not at all where it
+//! cannot, until the user allows it again or another version is installed.
 
 use super::*;
 
@@ -56,6 +60,36 @@ struct Request {
     trial: BTreeSet<SurfaceKind>,
     #[serde(default)]
     preferences: Preferences,
+    #[serde(default)]
+    crashes: Vec<Crash>,
+}
+
+/// A crash of the host that happened in the plugin's native code.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Crash {
+    /// The plugin version that ran. Another version says nothing about this one.
+    version: String,
+    at_ms: i64,
+}
+
+/// Two crashes no further apart than this are not a coincidence any more. Each
+/// one costs the user the whole host, so there is no waiting for a third.
+const REPEATED_CRASH_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Whether the version of the manifest crashed the host repeatedly. The answer
+/// does not depend on the current time: a crash that no longer happens because
+/// the library is kept out of the host is no evidence that it got better.
+fn crashes_repeatedly(manifest: &DeclarativePluginManifest, crashes: &[Crash]) -> bool {
+    let mut times: Vec<_> = crashes
+        .iter()
+        .filter(|crash| crash.version == manifest.version)
+        .map(|crash| crash.at_ms)
+        .collect();
+    times.sort_unstable();
+    times
+        .windows(2)
+        .any(|pair| pair[1].saturating_sub(pair[0]) <= REPEATED_CRASH_WINDOW_MS)
 }
 
 /// Decide where the library behind one surface runs
@@ -73,6 +107,8 @@ struct OptionsRequest {
     isolable: BTreeSet<SurfaceKind>,
     #[serde(default)]
     trial: BTreeSet<SurfaceKind>,
+    #[serde(default)]
+    crashes: Vec<Crash>,
 }
 
 /// List the modes a user can choose for a whole plugin
@@ -95,28 +131,41 @@ fn options(request: OptionsRequest) -> Validation<Value> {
         .iter()
         .all(|(kind, _, _)| request.isolable.contains(kind));
     let modes = if isolable {
-        vec![mode(false), mode(true)]
+        vec![IN_PROCESS, ISOLATED]
     } else {
-        vec![mode(false)]
+        vec![IN_PROCESS]
     };
+    let protected = crashes_repeatedly(&manifest, &request.crashes);
     let automatic: BTreeSet<_> = surfaces
         .iter()
-        .filter_map(|(kind, id, _)| kinds_sharing_library(&manifest, *kind, id))
-        .map(|kinds| mode(!kinds.is_disjoint(&request.trial)))
+        .filter_map(|(kind, id, _)| Some((kind, kinds_sharing_library(&manifest, *kind, id)?)))
+        .map(|(kind, kinds)| match kinds.is_disjoint(&request.trial) {
+            true if protected => protected_mode(request.isolable.contains(kind)),
+            true => IN_PROCESS,
+            false => ISOLATED,
+        })
         .collect();
     let mut plan = json!({ "modes": modes });
     if automatic.len() == 1 {
         plan["automatic"] = json!(automatic.first());
     }
+    if protected {
+        plan["crashesRepeatedly"] = json!(true);
+    }
     Ok(plan)
 }
 
-/// The name of an effective mode.
-fn mode(isolated: bool) -> &'static str {
-    if isolated {
-        "isolated"
+const IN_PROCESS: &str = "inProcess";
+const ISOLATED: &str = "isolated";
+/// The library is not loaded at all. Only the crash protection answers this.
+const PAUSED: &str = "paused";
+
+/// Where a library runs that is kept out of the host's process.
+fn protected_mode(isolable: bool) -> &'static str {
+    if isolable {
+        ISOLATED
     } else {
-        "inProcess"
+        PAUSED
     }
 }
 
@@ -144,14 +193,21 @@ fn resolve(request: Request) -> Validation<Value> {
         Preference::Auto if !kinds.is_disjoint(&request.trial) => (true, "trial"),
         Preference::Auto => (false, "automatic"),
     };
-    if isolated && !request.isolable.contains(&request.surface.kind) {
+    let isolable = request.isolable.contains(&request.surface.kind);
+    if isolated && !isolable {
         return Err(PluginRejection::at(
             lithe_plugin_rpc::codes::HOST_UNAVAILABLE,
             "surface",
             "The library has to run in a process of its own, which this host cannot do for this surface.",
         ));
     }
-    Ok(json!({ "mode": mode(isolated), "reason": reason }))
+    // Below a wish to isolate, which protects as well and must not become a pause,
+    // and above every other choice, which was made before the plugin crashed.
+    if !isolated && crashes_repeatedly(&manifest, &request.crashes) {
+        return Ok(json!({ "mode": protected_mode(isolable), "reason": "repeatedCrashes" }));
+    }
+    let mode = if isolated { ISOLATED } else { IN_PROCESS };
+    Ok(json!({ "mode": mode, "reason": reason }))
 }
 
 /// The kinds of all surfaces that load a library the surface `kind` and `id`
