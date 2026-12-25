@@ -460,7 +460,7 @@ pub(crate) fn has_tracked_changes(root: &str) -> Result<bool, CoreError> {
 /// running `git pull`, so Git would not apply that precedence by itself.
 fn configured_pull_strategy(root: &str) -> Result<Option<&'static str>, CoreError> {
     let branch_rebase = match optional_current_branch(root)? {
-        Some(branch) => read_git_config_value(root, &format!("branch.{branch}.rebase"))?,
+        Some(branch) => read_head_config_value(root, &format!("branch.{branch}.rebase"))?,
         None => None,
     };
     let rebase = match branch_rebase {

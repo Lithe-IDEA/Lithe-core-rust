@@ -54,6 +54,11 @@ impl Repo {
             .to_owned()
     }
 
+    // Store the fixture's metadata exactly as another host could write it.
+    fn raw_git(&self, args: &[&str]) -> String {
+        self.git(&[&["-c", "core.precomposeunicode=false"][..], args].concat())
+    }
+
     fn commit(&self, name: &str) {
         fs::write(self.0.join(name), name).unwrap();
         self.git(&["add", "--", name]);
@@ -68,21 +73,31 @@ impl Repo {
     }
 
     fn add_module(&self, module: &Self) {
-        self.git(&[
+        self.add_module_at(module, "dep", "dep");
+    }
+
+    fn add_module_at(&self, module: &Self, name: &str, path: &str) {
+        self.raw_git(&[
             "-c",
             "protocol.file.allow=always",
             "submodule",
             "add",
+            "--name",
+            name,
             "-q",
             &module.0.to_string_lossy().replace('\\', "/"),
-            "dep",
+            path,
         ]);
         self.git(&["commit", "-qm", "add submodule"]);
     }
 
     fn advance_module(&self, next: &str) {
+        self.advance_module_at(next, "dep");
+    }
+
+    fn advance_module_at(&self, next: &str, path: &str) {
         self.git(&["switch", "-qc", "new-tip"]);
-        self.git(&["update-index", "--cacheinfo", "160000", next, "dep"]);
+        self.raw_git(&["update-index", "--cacheinfo", "160000", next, path]);
         self.git(&["commit", "-qm", "advance submodule"]);
         self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         self.git(&["switch", "-q", "main"]);
@@ -692,30 +707,143 @@ fn recursive_updates_accept_the_host_spelling_of_a_submodule_path() {
     } else {
         r"vendor\dep"
     };
-    repo.git(&[
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        "--name",
-        "dep",
-        "-q",
-        &module.0.to_string_lossy().replace('\\', "/"),
-        child,
-    ]);
-    repo.git(&["commit", "-qm", "dependency with native path"]);
+    repo.add_module_at(&module, "dep", child);
     module.commit("incoming");
     let next = module.git(&["rev-parse", "HEAD"]);
-    repo.git(&["switch", "-qc", "new-tip"]);
-    repo.git(&["update-index", "--cacheinfo", "160000", &next, child]);
-    repo.git(&["commit", "-qm", "advance dependency"]);
-    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    repo.git(&["switch", "-q", "main"]);
+    repo.advance_module_at(&next, child);
     repo.git(&["-C", child, "fetch", "-q", "origin"]);
     repo.git(&["config", "submodule.recurse", "true"]);
     let result = repo.apply(&repo.target(), "ffOnly").unwrap();
     assert_eq!(result.exit_code, 0, "{result:?}");
     assert_eq!(repo.git(&["-C", child, "rev-parse", "HEAD"]), next);
+}
+
+#[test]
+fn unicode_remote_check_uses_the_same_argument_as_git_fetch() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.precomposeunicode", "true"]);
+    let remote = "Cafe\u{301}";
+    let key = format!("remote.{remote}.url");
+    repo.raw_git(&["config", &key, "./decomposed"]);
+    repo.raw_git(&["config", "remote.Café.url", "./composed"]);
+    // ls-remote --get-url resolves the CLI name without contacting a server.
+    let native = repo.git(&["ls-remote", "--get-url", remote]);
+    assert_eq!(
+        crate::read_git_config_value(&repo.0.to_string_lossy(), &key).unwrap(),
+        Some(native)
+    );
+}
+
+#[test]
+fn reviewed_unicode_branch_uses_its_own_ref_and_configuration() {
+    let repo = Repo::new();
+    repo.advance();
+    repo.git(&["config", "core.precomposeunicode", "true"]);
+    let branch = "Cafe\u{301}";
+    repo.raw_git(&["branch", "-m", branch]);
+    repo.raw_git(&["pack-refs", "--all"]);
+    repo.raw_git(&["config", "branch.Café.rebase", "false"]);
+    repo.raw_git(&["config", &format!("branch.{branch}.rebase"), "true"]);
+    repo.raw_git(&[
+        "config",
+        &format!("branch.{branch}.mergeOptions"),
+        "--no-ff",
+    ]);
+
+    let preflight = pull_preflight(test_request(json!({"root":repo.0})).unwrap()).unwrap();
+    assert_eq!(preflight.configured_strategy, Some("rebase"));
+    let target = preflight.update_target.unwrap();
+    assert_eq!(target.branch, format!("refs/heads/{branch}"));
+    // A branch-specific option requires checking upstream destinations
+    // in addition to Git's default merge preview.
+    let trees = crate::push::check_update_paths(
+        &repo.0.to_string_lossy(),
+        branch,
+        &target.upstream_head,
+        None,
+    )
+    .unwrap();
+    assert!(trees.candidates.contains(&target.upstream_head));
+}
+
+// Git reads the stored bytes directly when updating. macOS may compose
+// argv first when those same names are passed to a separate probe.
+fn check_unicode_module(name: &str, path: &str, settings: &[(&str, &str)], active: bool) {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.git(&["config", "core.precomposeunicode", "true"]);
+    repo.add_module_at(&module, name, path);
+    let secret = repo.ignore_secret(path);
+    module.commit("secret.txt");
+    repo.advance_module_at(&module.git(&["rev-parse", "HEAD"]), path);
+    repo.git(&["-C", path, "fetch", "-q", "origin"]);
+    let before = repo.git(&["-C", path, "rev-parse", "HEAD"]);
+    repo.raw_git(&["config", "--remove-section", &format!("submodule.{name}")]);
+    for (key, value) in settings {
+        repo.raw_git(&["config", "--add", key, value]);
+    }
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let target = repo.target();
+    let result = repo.apply(&target, "ffOnly");
+    assert_eq!(fs::read_to_string(secret).unwrap(), "local", "{result:?}");
+    assert_eq!(repo.git(&["-C", path, "rev-parse", "HEAD"]), before);
+    if active {
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::InvalidRequest
+        ));
+    } else {
+        assert_eq!(result.unwrap().exit_code, 0);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+    }
+}
+
+#[test]
+fn recursive_unicode_pathspec_preserves_both_exclusions_and_inclusions() {
+    check_unicode_module(
+        "dep",
+        "Café",
+        &[
+            ("submodule.active", "."),
+            ("submodule.active", ":(exclude)Cafe\u{301}"),
+        ],
+        true,
+    );
+    check_unicode_module("dep", "Café", &[("submodule.active", "Cafe\u{301}")], false);
+}
+
+#[test]
+fn recursive_unicode_name_does_not_inherit_another_sections_active_flag() {
+    check_unicode_module(
+        "Cafe\u{301}",
+        "dep",
+        &[
+            ("submodule.Cafe\u{301}.active", "true"),
+            ("submodule.Café.active", "false"),
+        ],
+        true,
+    );
+}
+
+#[test]
+fn recursive_unicode_name_preserves_url_fallback() {
+    check_unicode_module(
+        "Cafe\u{301}",
+        "dep",
+        &[("submodule.Cafe\u{301}.url", "./local")],
+        true,
+    );
+}
+
+#[test]
+fn recursive_unicode_path_matches_the_exact_tree_and_index_spelling() {
+    check_unicode_module(
+        "dep",
+        "Cafe\u{301}",
+        &[("submodule.dep.active", "true")],
+        true,
+    );
 }
 
 fn moved_directory(source: &str, destination: &str) -> Repo {
@@ -1000,7 +1128,7 @@ fn isolated(test: &mut std::process::Command, case: &str) {
 }
 
 #[test]
-fn recursive_update_reads_caller_configuration_and_incoming_gitmodules() {
+fn update_checks_use_the_settings_of_the_git_command_they_guard() {
     const REQUEST: &str = "LITHE_TEST_SELECTED_CONFIG_UPDATE";
     if let Ok(request) = std::env::var(REQUEST) {
         let (request, protect): (Value, bool) = serde_json::from_str(&request).unwrap();
@@ -1021,6 +1149,31 @@ fn recursive_update_reads_caller_configuration_and_incoming_gitmodules() {
         );
         return;
     }
+    let apply = |repo: &Repo,
+                 target: &Value,
+                 mode: &str,
+                 config_text: &str,
+                 literal: bool,
+                 protect: bool| {
+        let config = repo.0.join(".git/selected-config");
+        fs::write(&config, config_text).unwrap();
+        let request = json!({"root":repo.0, "operation":"pullReviewed", "expectedUpdate":target, "mode":mode});
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args([
+            "--exact",
+            "tests::reviewed_pull::update_checks_use_the_settings_of_the_git_command_they_guard",
+        ]);
+        test.env(REQUEST, json!([request, protect]).to_string())
+            .env("GIT_CONFIG", &config)
+            .env_remove("GIT_LITERAL_PATHSPECS");
+        if literal {
+            test.env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        isolated(
+            &mut test,
+            &format!("selected configuration, mode={mode}, literal={literal}, protect={protect}"),
+        );
+    };
     for (literal, protect) in [(true, false), (false, false), (false, true)] {
         let repo = Repo::new();
         let module = Repo::new();
@@ -1039,22 +1192,15 @@ fn recursive_update_reads_caller_configuration_and_incoming_gitmodules() {
         repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
         // Repo::new disables recursion. Only this explicitly selected file
         // enables it. A successful update must also move the checkout.
-        let config = repo.0.join(".git/selected-config");
         // Git's actual submodule command ignores GIT_CONFIG for activity.
-        fs::write(&config, "[submodule]\n  recurse = true\n  active = other\n").unwrap();
         let target = repo.target();
-        let request = json!({"root":repo.0, "operation":"pullReviewed", "expectedUpdate":target, "mode":"ffOnly"});
-        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
-        test.args(["--exact", "tests::reviewed_pull::recursive_update_reads_caller_configuration_and_incoming_gitmodules"]);
-        test.env(REQUEST, json!([request, protect]).to_string())
-            .env("GIT_CONFIG", &config)
-            .env_remove("GIT_LITERAL_PATHSPECS");
-        if literal {
-            test.env("GIT_LITERAL_PATHSPECS", "1");
-        }
-        isolated(
-            &mut test,
-            &format!("selected configuration, literal={literal}, protect={protect}"),
+        apply(
+            &repo,
+            &target,
+            "ffOnly",
+            "[submodule]\n  recurse = true\n  active = other\n",
+            literal,
+            protect,
         );
         if let Some(secret) = secret {
             assert_eq!(fs::read_to_string(secret).unwrap(), "local");
@@ -1064,6 +1210,24 @@ fn recursive_update_reads_caller_configuration_and_incoming_gitmodules() {
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
         assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), next);
     }
+    // A selected file cannot disable a directory move that rebase will
+    // carry out using the repository's own settings.
+    let repo = moved_directory("a", "b");
+    repo.commit("a/secret.txt");
+    repo.git(&["config", "merge.directoryRenames", "true"]);
+    fs::create_dir_all(repo.0.join("b")).unwrap();
+    let secret = repo.ignore_secret("b");
+    let target = repo.target();
+    apply(
+        &repo,
+        &target,
+        "rebase",
+        "[merge]\n  directoryRenames = false\n",
+        false,
+        true,
+    );
+    assert_eq!(fs::read_to_string(secret).unwrap(), "local");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
 }
 
 #[test]

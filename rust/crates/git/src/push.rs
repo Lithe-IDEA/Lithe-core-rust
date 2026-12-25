@@ -753,24 +753,8 @@ pub(super) fn paths_added_by(root: &str, tree: &str) -> Result<Vec<String>, Core
 
 /// Whether `branch.<name>.mergeOptions` gives `git merge` options of its own.
 fn has_merge_options(root: &str, branch: &str) -> Result<bool, CoreError> {
-    let options = execute_git_readonly(
-        root,
-        &[
-            "config".into(),
-            "--get".into(),
-            format!("branch.{branch}.mergeOptions"),
-        ],
-        None,
-    )?;
-    match options.exit_code {
-        0 => Ok(!options.stdout.trim().is_empty()),
-        1 => Ok(false),
-        _ => Err(CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Could not read the branch's merge options",
-        )
-        .with_details(options.output)),
-    }
+    let options = command_config_value(root, &["--get", &format!("branch.{branch}.mergeOptions")])?;
+    Ok(options.is_some_and(|value| !value.trim().is_empty()))
 }
 
 /// The tree a merge of the remote branch would leave, conflicted paths

@@ -326,6 +326,15 @@ pub(crate) fn capture_git_with_options(
     capture_git_with_environment(root, arguments, input, disable_optional_locks, &[])
 }
 
+/// Git on macOS can compose Unicode in argv. Match the original spelling
+/// of names from Git metadata, including config values reused as pathspecs.
+/// Leave filesystem queries and all writes in their native mode.
+pub(super) fn preserve_metadata_spelling(arguments: &mut Vec<String>) {
+    if arguments.iter().any(|arg| !arg.is_ascii()) {
+        arguments.splice(0..0, ["-c".into(), "core.precomposeunicode=false".into()]);
+    }
+}
+
 /// GIT_CONFIG selects a file for git config only. It conflicts with
 /// --blob and can mask the settings used by git submodule update. Keep
 /// ordinary queries unchanged. Remote hosts refuse a conflicting login
@@ -355,6 +364,7 @@ pub(super) fn command_config_value(
 ) -> Result<Option<String>, CoreError> {
     let mut args = vec!["config".into(), "-z".into()];
     args.extend(query.iter().map(|arg| arg.to_string()));
+    preserve_metadata_spelling(&mut args);
     let mut result = capture_explicit_config(root, &args)?;
     let failed = || CoreError::new(ErrorCode::ProcessFailed, "Could not read Git configuration");
     match result.exit_code {
@@ -935,12 +945,25 @@ pub(crate) fn failed_git_result(error: CoreError) -> GitCommandResponse {
     }
 }
 
+/// A remote or branch supplied on the command line follows the same
+/// argument conversion as the Git command that consumes it.
 pub(crate) fn read_git_config_value(root: &str, key: &str) -> Result<Option<String>, CoreError> {
-    // This is an internal preflight, not a user command. A missing optional
-    // value returns 1 normally and must not appear as a failed console action.
-    let arguments = ["config".into(), "--get".into(), key.to_string()];
+    read_config_query(root, &["config".into(), "--get".into(), key.to_string()])
+}
+
+/// A key built from HEAD must use its stored spelling while still honoring
+/// the caller's selected configuration file.
+pub(super) fn read_head_config_value(root: &str, key: &str) -> Result<Option<String>, CoreError> {
+    let mut arguments = vec!["config".into(), "--get".into(), key.to_string()];
+    preserve_metadata_spelling(&mut arguments);
+    read_config_query(root, &arguments)
+}
+
+fn read_config_query(root: &str, arguments: &[String]) -> Result<Option<String>, CoreError> {
+    // A missing optional value returns 1 normally and must not appear
+    // as a failed console action.
     let configured =
-        capture_git_with_options(root, &arguments, None, true)?.into_command_response(&arguments);
+        capture_git_with_options(root, arguments, None, true)?.into_command_response(arguments);
     if configured.exit_code == 1 {
         return Ok(None);
     }

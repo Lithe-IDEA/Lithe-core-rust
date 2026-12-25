@@ -2121,8 +2121,11 @@ module name cannot hide a difference between the current index gitlink
 and the child HEAD. A registration without a populated checkout needs
 no initialization. Core skips inactive and unregistered modules. Git on
 the execution host evaluates the complete `submodule.active` pathspec
-list, limited to 16 KiB including separators. A first gitlink or a rule
-that depends on changing attributes can require a conservative check.
+list, limited to 16 KiB including separators. Configuration keys, refs,
+index entries and tree paths retain their stored Unicode spelling during
+these queries, even on macOS. Worktree checks and writes keep Git's
+normal filesystem behavior. A first gitlink or a rule that depends on
+changing attributes can require a conservative check.
 Safety checks read settings in the same scope as the Git command they
 guard. Locally this leaves `GIT_CONFIG` in effect for ordinary queries
 but excludes it for configuration blobs and those checks. A remote

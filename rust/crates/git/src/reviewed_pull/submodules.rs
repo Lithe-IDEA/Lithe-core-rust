@@ -14,7 +14,8 @@ fn failed() -> CoreError {
 
 /// Read NUL-delimited names without losing bytes on the way to the workspace.
 fn records(root: &str, args: &[&str]) -> Result<String, CoreError> {
-    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let mut args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    preserve_metadata_spelling(&mut args);
     let result = capture_git_with_options(root, &args, None, true)?;
     if result.exit_code != 0 {
         return Err(failed().with_details(String::from_utf8_lossy(&result.stderr).into_owned()));
@@ -153,6 +154,7 @@ fn selected_paths<'a>(
         "--".into(),
     ];
     args.extend(patterns.split('\0').map(str::to_owned));
+    preserve_metadata_spelling(&mut args);
     let max_path = target.keys().map(String::len).max().unwrap_or_default();
     let mut matches = BTreeSet::new();
     file_context::visit_index_paths(root, &args, max_path, |bytes| {

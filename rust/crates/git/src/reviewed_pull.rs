@@ -15,7 +15,8 @@ fn stale() -> CoreError {
 
 /// Only the explicitly optional probes use exit 1 for an absent value.
 fn probe(root: &str, args: &[&str], optional: bool) -> Result<Option<String>, CoreError> {
-    let arguments = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut arguments = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    preserve_metadata_spelling(&mut arguments);
     let result = execute_git_readonly(root, &arguments, None)?;
     match result.exit_code {
         0 => Ok(Some(

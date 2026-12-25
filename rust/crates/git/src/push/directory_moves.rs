@@ -52,7 +52,11 @@ pub(super) fn check(
     paths: &BTreeSet<String>,
 ) -> Result<(), CoreError> {
     if !paths.iter().any(|path| path.contains('/'))
-        || commits::git_bool_or_str_config(root, "merge.directoryRenames")?.as_deref()
+        || command_config_value(
+            root,
+            &["--type=bool-or-str", "--get", "merge.directoryRenames"],
+        )?
+        .as_deref()
             == Some("false")
     {
         return Ok(());
