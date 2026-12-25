@@ -1607,7 +1607,8 @@ impl Editor {
 
     /// Opens one of this plugin's declared tool window views in an editor tab,
     /// answering `{ opened: true }`. Permission `editor.open`; `viewID` must be
-    /// a `ui.toolWindows` entry of this plugin's manifest.
+    /// a `ui.toolWindows` entry of this plugin's manifest. A `processView` has
+    /// a tab for each `key`.
     pub fn open_view(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::EDITOR_OPEN_VIEW, context, params)
     }

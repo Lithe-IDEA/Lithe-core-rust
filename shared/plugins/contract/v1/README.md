@@ -8725,7 +8725,7 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | `workspace/findText` | `workspace.search` | root `resource,pattern,fileMask?,caseSensitive?,wholeWords?,regularExpression?,cursor?,limit?` | same envelope, matches `{resource,line,preview,range:null}`; the upstream search owner currently reports lines, not exact match spans |
 | `workspace/registerSearchProvider` | `workspace.searchProviders` | `id,title,function,icon?,includeInAll?` | `{subscriptionID}`; registers a custom Search Everywhere provider for the workspace context (local only; see below) |
 | `editor/open`, `editor/reveal` | `editor.open` | `resource,activation?` (`select` or `background`), `range?,tab?` (`regular` only) | document identity/version and state, `wasAlreadyOpen,windowIsForeground,appliedSelection` |
-| `editor/openView` | `editor.open` | `viewID` of a tool window this plugin declares, `title?` | `{opened:true}`; see [Workflow host methods](#workflow-host-methods) |
+| `editor/openView` | `editor.open` | `viewID` of a tool window this plugin declares, `title?`, `key?` | `{opened:true}`; see [Workflow host methods](#workflow-host-methods) |
 | `window/showView` | `window.show` | `viewID` of a tool window this plugin declares, or, without `context`, of a window in `ui.windows` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openHTML`, `preview/openMarkdown` | `preview.open` | `resource` or inline `id,title,text`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation`; see [Workflow host methods](#workflow-host-methods) |
 | `browser/openExternal` | `browser.open` | exactly one of HTTP(S) `url` or HTML `resource`; `unsaved?` (`openSavedFile` or `requireSaved`) for a resource | `{opened:true,source:"web"|"disk",hasUnsavedChanges?}` |
@@ -8922,7 +8922,7 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `window/showView` | `window.show` | `viewID`; the only method here that may omit `context` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openMarkdown`, `preview/openHTML` | `preview.open` | exactly one of `resource` or `text`; inline also requires `id,title`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation` |
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
-| `editor/openView` | `editor.open` | `viewID`, `title?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
+| `editor/openView` | `editor.open` | `viewID`, `title?`, `key?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
 | `ai/generate` | `ai.generate` | `prompt`, `system?` | `{text}`; see [One-shot text generation](#one-shot-text-generation) |
 | `git/stagedChanges` | `git.staged.read` | `maximumCharacters?` | `{repositories,token}`; see [Staged changes and commit actions](#staged-changes-and-commit-actions) |
 | `views/refresh` | `views.refresh` | `instance` of an open view | `{refreshed:true}` |
@@ -9089,9 +9089,10 @@ for example from a button in another window of the plugin.
 `editor/openView` (API-28) opens one of the plugin's own tool window views in an
 editor tab of the window that owns the context, so the same view function or
 `nativeView` a user reaches from the tool window can be shown beside the code it
-describes. No new manifest field is needed: the view is one of the
-`ui.toolWindows[]` entries the plugin already declares, and the permission is the
-`editor.open` grant of `editor/open` and `editor/showDiff`.
+describes. A [`processView`](#process-views) opens the same way. No new manifest
+field is needed: the view is one of the `ui.toolWindows[]` entries the plugin
+already declares, and the permission is the `editor.open` grant of `editor/open`
+and `editor/showDiff`.
 
 - `viewID` is the `id` of a tool window the calling plugin's own manifest
   declares. Core checks it before the host sees the request: an undeclared ID, a
@@ -9099,6 +9100,12 @@ describes. No new manifest field is needed: the view is one of the
   without a manifest are `plugin.host.invalidParams` (-32602).
 - `title` is optional. A given title is single-line, at most 256 bytes and free
   of control characters; without one the tab uses the tool window's title.
+- `key` is optional and only for a `processView`: the plugin's own name for what
+  the tab shows, 1 to 128 ASCII letters, digits, `.`, `_`, `:` and `-`. Every key
+  has a tab of its own, so tables, documents or conversations can stand side by
+  side. Opening a key that has a tab selects it, and renames it when the call
+  has a `title`. Without a key the view has one tab. For another kind of view a
+  key is `plugin.host.unsupportedOption`.
 - The tab draws the view like its tool window does, with the same events,
   results, patches and budgets, and its own instance ID. Opening a tab is not
   activation: the plugin needs no extra command, and the backend still answers
@@ -10735,7 +10742,7 @@ backend if it is not running. A tool window is called with its workspace as
 | --- | --- |
 | `event` | `open`. A backend ignores any other event, which a later host may add. |
 | `instance` | Host-chosen string naming this showing of the window |
-| `surface` | `{toolWindowID}` or `{windowID}`: the declaration being shown |
+| `surface` | `{toolWindowID}` or `{windowID}`: the declaration being shown. In an editor tab, `{toolWindowID, editorTab: {key?}}` with the `key` of [`editor/openView`](#editor-views-of-a-plugin-window) |
 | `language` | Interface language tag, such as `en` or `zh-Hans` |
 | `endpoint` | Absolute path of the socket: a Unix domain socket (`AF_UNIX`, `SOCK_STREAM`) on every platform, Windows included |
 
@@ -10754,9 +10761,31 @@ window keeps its backend running, however long it is idle.
 host does so when the user closes the window, its workspace closes, or the plugin
 is disabled, updated or removed. It may also do so for a tool window that stays
 hidden, so a backend keeps what the user would miss, such as a draft, and shows
-it again on the next `open`. When the backend exits, every window it drew shows
-that it stopped, with a way to start it again; the host never restarts it in a
-loop.
+it again on the next `open`. An editor tab keeps its connection as long as it is
+open, also behind another tab, and shows the title its window has, if any. When
+the plugin closes the connection, the tab closes. When the backend exits, every
+window it drew shows that it stopped, with a way to start it again; the host
+never restarts it in a loop.
+
+**Messages.** Beside the pictures the connection carries messages of the two
+applications, in Viva `View.Send` and `Window.OnMessage`. Each is a JSON object in
+UTF-8 with a `type`. Either side ignores a type and a field it does not know. The
+host sends:
+
+| `type` | Fields | Sent |
+| --- | --- | --- |
+| `theme` | `theme`, `editorFont` | Right after the opening, and again when one of them changed |
+| `visibility` | `visible` | When the window goes out of sight or comes back, such as behind another tab. A window starts out visible |
+
+- `theme` is what the host draws with: `{name, dark, colors, origins, tokens,
+  semantic}`, as a slot of [`theme.resolve`](../../../../rust/contracts/themes.md)
+  has them. `colors` has every color of the
+  [registry](../../../../rust/crates/theme/src/colors.json) by its ID, such as
+  `ui.text` and `syntax.keyword`, as `#RRGGBB` or `#RRGGBBAA`.
+- `editorFont` is the font of the code editor, `{family?, size}` with `size` in
+  points. Without `family` it is the system's fixed-pitch font.
+- A window that got no `theme`, from an older host, follows the light or dark
+  look the connection tells.
 
 **Trust.** Running outside the host protects the host from the plugin's
 mistakes. It is not a sandbox: a backend is a program with the user's rights, as

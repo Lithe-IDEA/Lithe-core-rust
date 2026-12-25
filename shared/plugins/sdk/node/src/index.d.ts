@@ -518,9 +518,9 @@ export interface Host {
      * Permission `editor.open`. Opens one of this plugin's declared
      * `ui.toolWindows` views in an editor tab of the window that owns the
      * context; an undeclared or foreign `viewID` is refused before the host
-     * sees it.
+     * sees it. A `processView` has a tab for each `key`.
      */
-    openView: Scoped<{viewID:string;title?:string},{opened:true}>;
+    openView: Scoped<{viewID:string;title?:string;key?:string},{opened:true}>;
 
     getActive: ScopedOptional<JsonObject, DocumentSummary | null>;
     getSelections: Scoped<{ documentID: string }, { documentID: string; version: number; selections: TextSelection[]; primaryIndex: number }>;

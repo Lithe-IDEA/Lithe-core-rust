@@ -1555,7 +1555,8 @@ func (w *Editor) ShowDiff(context WorkspaceContext, params any) (json.RawMessage
 
 // OpenView: Open one of this plugin's declared tool window views in an editor
 // tab, answering { opened: true }. Permission editor.open; viewID must be a
-// ui.toolWindows entry of this plugin's manifest.
+// ui.toolWindows entry of this plugin's manifest. A processView has a tab for
+// each key.
 func (w *Editor) OpenView(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return w.host.scoped(methodEditorOpenView, context, params)
 }

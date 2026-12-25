@@ -11,6 +11,11 @@
       "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel","title":"Notes"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
     },
     {
+      "name": "a process view opens in an editor tab of its key",
+      "request": {"operation":"prepare","method":"editor/openView","params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.db.table","key":"orders"},"manifest":{"ui":{"toolWindows":[{"id":"com.example.db.table","processView":{"function":"table.open","protocol":1}}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.db.table","key":"orders"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
       "name": "show view opens a tool window of the plugin in the context's workspace",
       "request": {"operation":"prepare","method":"window/showView","params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel"},"manifest":{"ui":{"toolWindows":[{"id":"com.example.notes.panel"}]}}},
       "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}

@@ -845,7 +845,7 @@ fn open_view_and_ai_generate_carry_their_params_with_the_context() {
     for (method, params, answer) in [
         (
             "editor/openView",
-            json!({ "viewID": "dev.example.notes.panel", "title": "Notes" }),
+            json!({ "viewID": "dev.example.notes.panel", "title": "Notes", "key": "today" }),
             json!({ "opened": true }),
         ),
         (

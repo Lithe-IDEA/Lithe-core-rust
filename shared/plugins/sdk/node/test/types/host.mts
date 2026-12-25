@@ -123,7 +123,7 @@ async function edit(context: ContextReference) {
   await backend.host.editor.applyEdits(context, { documentID: 'd1', edits: [] });
   // @ts-expect-error A credential secret is a string.
   await backend.host.credentials.set('key', 42);
-  const view = await backend.host.editor.openView(context, { viewID: 'dev.example.notes.panel', title: 'Notes' });
+  const view = await backend.host.editor.openView(context, { viewID: 'dev.example.notes.panel', title: 'Notes', key: 'today' });
   const opened: true = view.opened;
   void opened;
   // @ts-expect-error Opening a view names the view.

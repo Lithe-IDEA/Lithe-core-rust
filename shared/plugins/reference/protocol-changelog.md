@@ -212,6 +212,7 @@
 | API-27 | `editor/registerActions` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-27 | `editor/registerActions` | 0（`actionIcons` 新增 4 个导航图标 token） | 2026-11-24 | [#198](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/198) |
 | API-28 | `editor/openView` | 0 | 2026-12-19 | [#377](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/377) |
+| API-28 | `editor/openView` | 0（`processView` 新增可选参数 `key`） | 2026-12-25 | [#416](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/416) |
 | API-29 | `tests/start` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `tests/results` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
@@ -261,6 +262,12 @@
 | — | `keymapImport/readChunk` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 
 ## 时间线（新的在上）
+
+### 2026-12-25
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#416](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/416) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-13、API-28 | `ui` 0、`litheFunctions` 0 内的补充 | `editor/openView` 新增可选参数 `key`（1–128 个 ASCII 字母、数字、`.`、`_`、`:`、`-`）：[`processView`](../contract/v1/README.md#process-views) 的每个 `key` 有自己的编辑器标签，再次打开同一个 `key` 选中原来的标签，带 `title` 时改名；其他视图带 `key` 为 `plugin.host.unsupportedOption`。编辑器标签里的 `processView` 打开时 `surface` 是 `{toolWindowID, editorTab: {key?}}`，标签开着就保持连接，插件断开连接时标签关闭。规定宿主在连接上发送的 JSON 消息：`theme`（`theme.resolve` 格式的当前主题和 `editorFont`）和 `visibility`（`visible`），双方忽略不认识的 `type` 和字段。没有新增错误码、方法或能力版本。四语 SDK 同步说明和类型。 |
 
 ### 2026-12-24
 

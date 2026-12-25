@@ -855,7 +855,8 @@ public final class Host {
          * Opens one of this plugin's declared tool window views in an editor
          * tab, answering {@code { opened: true }}. Permission editor.open;
          * {@code viewID} must be a {@code ui.toolWindows} entry of this
-         * plugin's manifest.
+         * plugin's manifest. A {@code processView} has a tab for each
+         * {@code key}.
          */
         public CompletableFuture<Map<String,Object>> openView(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_EDITOR_OPEN_VIEW,context,params);}
 

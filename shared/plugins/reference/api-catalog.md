@@ -164,7 +164,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-25 | `languageServer/request` | 向本插件自己的语言服务器发 JSON-RPC 请求，受会话策略检查，返回 `{value}` | `languageServer.request` | 0 |
 | API-25 | `languageServer/notify` | 向本插件自己的语言服务器发通知，返回 `{delivered}` | `languageServer.request` | 0 |
 | API-27 | `editor/registerActions` | 注册编辑器动作：把后端的普通函数绑定到文件范围（`selector`），返回 `subscriptionID` | `editor.actions`（同时需要 `documents.read`） | 0 |
-| API-28 | `editor/openView` | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则 `plugin.host.invalidParams` | `editor.open` | 0 |
+| API-28 | `editor/openView` | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`processView` 可以用 `key` 同时开几个标签；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则 `plugin.host.invalidParams` | `editor.open` | 0 |
 | API-29 | `tests/start` | 插件启动原生测试，完成及重跑时回调原会话 | `tests.start` | 0 |
 | API-29 | `tests/results` | 完成回调期间分页读取本次用例结果 | `tests.start` | 0 |
 | API-29 | `build/getOptions` | 读取本插件构建实例的生效选项 | `build.options.read` | 0 |
@@ -407,7 +407,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-25 | `languageServer/request` | Sends a JSON-RPC request to the plugin's own language server, checked against the session policy, and returns `{value}` | `languageServer.request` | 0 |
 | API-25 | `languageServer/notify` | Sends a notification to the plugin's own language server and returns `{delivered}` | `languageServer.request` | 0 |
 | API-27 | `editor/registerActions` | Registers editor actions that bind an ordinary backend function to file ranges (`selector`) and returns a `subscriptionID` | `editor.actions` (also needs `documents.read`) | 0 |
-| API-28 | `editor/openView` | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise `plugin.host.invalidParams` | `editor.open` | 0 |
+| API-28 | `editor/openView` | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; a `processView` has a tab for each `key`; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise `plugin.host.invalidParams` | `editor.open` | 0 |
 | API-29 | `tests/start` | Starts a native Tests run with session-owned completion and rerun routing | `tests.start` | 0 |
 | API-29 | `tests/results` | Reads a page of per-case statuses during completion | `tests.start` | 0 |
 | API-29 | `build/getOptions` | Reads effective options of the calling plugin’s build instance | `build.options.read` | 0 |
