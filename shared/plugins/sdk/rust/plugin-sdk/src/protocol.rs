@@ -98,6 +98,7 @@ pub(crate) mod methods {
     pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";
     pub const AI_GENERATE: &str = "lithe/host/ai/generate";
     pub const VIEWS_REFRESH: &str = "lithe/host/views/refresh";
+    pub const VIEWS_NOTIFY: &str = "lithe/host/views/notify";
     pub const OUTPUT_CREATE: &str = "lithe/host/output/create";
     pub const OUTPUT_APPEND: &str = "lithe/host/output/append";
     pub const OUTPUT_CLEAR: &str = "lithe/host/output/clear";

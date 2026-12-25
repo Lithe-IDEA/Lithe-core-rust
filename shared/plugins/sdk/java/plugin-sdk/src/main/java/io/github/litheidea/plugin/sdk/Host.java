@@ -1348,6 +1348,37 @@ public final class Host {
     public final class Views {
         /** Invalidate a visible owned view instance. Permission views.refresh. */
         public CompletableFuture<Map<String,Object>> refresh(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_VIEWS_REFRESH,context,params);}
+
+        /** Broadcast a bounded topic notification to every open native view of this plugin; see {@link #notify(String, Object, Map)}. */
+        public CompletableFuture<Map<String, Object>> notify(String topic) {
+            return notify(topic, null, null);
+        }
+
+        /** Broadcast a bounded topic notification with an optional payload to every open native view of this plugin; see {@link #notify(String, Object, Map)}. */
+        public CompletableFuture<Map<String, Object>> notify(String topic, Object payload) {
+            return notify(topic, payload, null);
+        }
+
+        /**
+         * Broadcast a bounded topic notification to this plugin's open native
+         * views (plan API-13). Pass null {@code payload} to omit it, and null
+         * {@code context} to notify across all workspaces and settings regions.
+         * Permission views.refresh.
+         */
+        public CompletableFuture<Map<String, Object>> notify(String topic, Object payload, Map<String, ?> context) {
+            Map<String, Object> message = params("topic", topic);
+            if (payload != null) {
+                message.put("payload", payload);
+            }
+            if (context != null) {
+                try {
+                    message.put("context", contextReference(context));
+                } catch (PluginSdkError error) {
+                    return failed(error);
+                }
+            }
+            return object(Protocol.HOST_VIEWS_NOTIFY, channel.request(Protocol.HOST_VIEWS_NOTIFY, message, scope));
+        }
     }
     /** Native output services. */
     public Output output() {return new Output();}

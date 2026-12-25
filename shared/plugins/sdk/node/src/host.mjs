@@ -497,6 +497,13 @@ export function createHost(channel, callSignal, parentOperationId) {
     }),
     views: Object.freeze({
       refresh: scoped(HOST_METHODS.viewsRefresh),
+      /** Broadcast a bounded topic notification to this plugin's open native views (plan API-13). */
+      notify: async (topic, payload, context, options) => {
+        const body = { topic };
+        if (payload !== undefined) body.payload = payload;
+        if (context != null) body.context = contextReference(context);
+        return request(HOST_METHODS.viewsNotify, body, options);
+      },
     }),
     output: Object.freeze({
       create: scoped(HOST_METHODS.outputCreate),

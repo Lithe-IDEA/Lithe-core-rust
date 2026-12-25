@@ -83,6 +83,7 @@ const (
 	methodEditorOpenView                  = "lithe/host/editor/openView"
 	methodAIGenerate                      = "lithe/host/ai/generate"
 	methodViewsRefresh                    = "lithe/host/views/refresh"
+	methodViewsNotify                     = "lithe/host/views/notify"
 	methodOutputCreate                    = "lithe/host/output/create"
 	methodOutputAppend                    = "lithe/host/output/append"
 	methodOutputClear                     = "lithe/host/output/clear"

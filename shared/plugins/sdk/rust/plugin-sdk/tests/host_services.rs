@@ -1735,6 +1735,39 @@ fn show_view_names_a_context_only_for_a_tool_window() {
     }
 }
 
+/// A backend broadcasts a topic notification globally or to one workspace.
+#[test]
+fn views_notify_sends_optional_payload_and_optional_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    for (topic, payload, context, params, notified) in [
+        (
+            "account.changed",
+            Some(json!({ "revision": 2 })),
+            None,
+            json!({ "topic": "account.changed", "payload": { "revision": 2 } }),
+            2,
+        ),
+        (
+            "preferences",
+            None,
+            Some(context()),
+            json!({ "topic": "preferences", "context": context().to_value() }),
+            1,
+        ),
+    ] {
+        let notifying = {
+            let host = host.clone();
+            background(move || host.views().notify(topic, payload, context.as_ref()))
+        };
+        let request = session.take("lithe/host/views/notify");
+        assert_eq!(request["params"], params);
+        session.reply(&request, json!({ "notified": notified }));
+        assert_eq!(done(&notifying).unwrap(), json!({ "notified": notified }));
+    }
+}
+
 /// A commit action reads what is staged and says which state it read.
 #[test]
 fn staged_changes_list_the_next_commit() {

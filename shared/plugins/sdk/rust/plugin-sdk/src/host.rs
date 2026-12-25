@@ -2033,6 +2033,26 @@ impl Views {
     pub fn refresh(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::VIEWS_REFRESH, context, params)
     }
+
+    /// Broadcast a bounded topic notification to this plugin's open native
+    /// views (plan API-13). Pass `None` for `payload` to omit it, and `None`
+    /// for `context` to notify across all workspaces and settings regions.
+    /// Permission `views.refresh`.
+    pub fn notify(
+        &self,
+        topic: &str,
+        payload: Option<Value>,
+        context: Option<&WorkspaceContext>,
+    ) -> Result<Value, SdkError> {
+        let mut params = json!({ "topic": topic });
+        if let Some(payload) = payload {
+            params["payload"] = payload;
+        }
+        if let Some(context) = context {
+            params["context"] = context.to_value();
+        }
+        self.host.request(methods::VIEWS_NOTIFY, params)
+    }
 }
 
 /// Native output services with session-owned resources.

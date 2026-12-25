@@ -108,6 +108,7 @@ public final class Protocol {
     public static final String HOST_EDITOR_OPEN_VIEW = "lithe/host/editor/openView";
     public static final String HOST_AI_GENERATE = "lithe/host/ai/generate";
     public static final String HOST_VIEWS_REFRESH = "lithe/host/views/refresh";
+    public static final String HOST_VIEWS_NOTIFY = "lithe/host/views/notify";
     public static final String HOST_OUTPUT_CREATE = "lithe/host/output/create";
     public static final String HOST_OUTPUT_APPEND = "lithe/host/output/append";
     public static final String HOST_OUTPUT_CLEAR = "lithe/host/output/clear";

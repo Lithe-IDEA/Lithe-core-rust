@@ -42,6 +42,8 @@ pub const STAGED_CHANGES_CHARACTERS: std::ops::RangeInclusive<u64> = 1_000..=120
 /// Maximum UTF-8 bytes of the optional tab title of `editor/openView`, the
 /// bound every other single-line workflow title uses.
 pub const OPEN_VIEW_TITLE_BYTES: usize = 256;
+/// Maximum compact UTF-8 JSON bytes in a `lithe/host/views/notify` payload.
+pub const VIEW_NOTIFY_PAYLOAD_BYTES: usize = 4 * 1024;
 /// Icon names a plugin directory type may use. They match the icons
 /// `workspace.resolveDirectoryPresentation` accepts, so a type the host
 /// stores never makes the resolver refuse the whole request.
@@ -158,6 +160,7 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
         "ai/generate" => &["context", "prompt", "system"],
         "git/stagedChanges" => &["context", "maximumCharacters"],
         "views/refresh" => &["context", "instance"],
+        "views/notify" => &["context", "topic", "payload"],
         "output/create" => &["context", "name"],
         "output/append" => &["context", "channelID", "text"],
         "output/clear" | "output/show" | "output/dispose" => &["context", "channelID"],
@@ -186,9 +189,9 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
     let p = object(params, fields)?;
     let context_valid = match p.get("context") {
         Some(context) => is_context_reference(context),
-        // An application window belongs to no workspace. Which of the two the
-        // ID names is a manifest question, checked in `prepare`.
-        None => name == "window/showView",
+        // An application window belongs to no workspace, and a view notification
+        // without a context targets every open native view of this plugin.
+        None => matches!(name, "window/showView" | "views/notify"),
     };
     if !context_valid {
         return Err(invalid());
@@ -318,6 +321,14 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
                 .is_some_and(|count| STAGED_CHANGES_CHARACTERS.contains(&count))
         }),
         "views/refresh" => key(p, "instance"),
+        "views/notify" => {
+            key(p, "topic")
+                && p.get("payload").is_none_or(|value| {
+                    !value.is_null()
+                        && serde_json::to_vec(value)
+                            .is_ok_and(|bytes| bytes.len() <= VIEW_NOTIFY_PAYLOAD_BYTES)
+                })
+        }
         "output/create" => text(p, "name", 256, true, true),
         "output/append" => {
             key(p, "channelID")
@@ -853,7 +864,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{host_request, HostRoute, AI_GENERATE};
+    use crate::{host_request, HostRoute, AI_GENERATE, VIEWS_NOTIFY};
 
     #[test]
     fn workspace_actions_keep_host_decisions_and_targets_separate() {
@@ -1242,6 +1253,67 @@ mod tests {
         // The permission is its own grant, not part of an aggregate service.
         assert_eq!(
             host_request(AI_GENERATE, Some(&valid), Some(0), &BTreeSet::new())
+                .unwrap_err()
+                .code,
+            codes::HOST_PERMISSION_DENIED
+        );
+    }
+
+    #[test]
+    fn views_notify_validates_topic_optional_context_and_bounded_payload() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let grants = [VIEWS_NOTIFY.to_owned()].into_iter().collect();
+        let global = json!({"topic":"account.changed","payload":{"revision":2}});
+        let scoped = json!({"context":context,"topic":"preferences"});
+        for valid in [&global, &scoped] {
+            assert_eq!(
+                host_request(VIEWS_NOTIFY, Some(valid), Some(0), &grants).unwrap(),
+                HostRoute::Forward("views")
+            );
+            assert_eq!(
+                command(json!({"operation":"prepare","method":"views/notify","params":valid}))
+                    .unwrap()["params"],
+                *valid
+            );
+        }
+        // Compact payload at the exact 4 KiB budget passes; one byte more fails.
+        let exact = json!({"topic":"sync","payload":"a".repeat(VIEW_NOTIFY_PAYLOAD_BYTES - 2)});
+        assert!(check_params("views/notify", &exact).is_ok());
+        let oversized = json!({"topic":"sync","payload":"a".repeat(VIEW_NOTIFY_PAYLOAD_BYTES - 1)});
+        assert_eq!(
+            check_params("views/notify", &oversized).unwrap_err().code,
+            codes::HOST_INVALID_PARAMS
+        );
+        for (invalid, code) in [
+            (json!({}), codes::HOST_INVALID_PARAMS),
+            (json!({"topic":""}), codes::HOST_INVALID_PARAMS),
+            (json!({"topic":"has space"}), codes::HOST_INVALID_PARAMS),
+            (json!({"topic":"a".repeat(129)}), codes::HOST_INVALID_PARAMS),
+            (
+                json!({"topic":"account","payload":null}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"topic":"account","context":"workspace"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"topic":"account","instance":"v1"}),
+                codes::HOST_UNSUPPORTED_OPTION,
+            ),
+        ] {
+            assert_eq!(
+                check_params("views/notify", &invalid).unwrap_err().code,
+                code,
+                "{invalid}"
+            );
+        }
+        // views/refresh grant does not authorize views/notify.
+        let refresh_only = ["lithe/host/views/refresh".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            host_request(VIEWS_NOTIFY, Some(&global), Some(0), &refresh_only)
                 .unwrap_err()
                 .code,
             codes::HOST_PERMISSION_DENIED

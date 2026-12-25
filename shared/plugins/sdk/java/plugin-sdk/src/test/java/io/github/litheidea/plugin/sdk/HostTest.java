@@ -740,6 +740,31 @@ class HostTest {
     }
 
     @Test
+    void viewsNotifySendsOptionalPayloadAndContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Set<Object> taken = new HashSet<>();
+
+        CompletableFuture<Map<String, Object>> notifying = backend.host().views().notify("account.changed", map("revision", 2L));
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_VIEWS_NOTIFY, taken);
+        assertEquals(map("topic", "account.changed", "payload", map("revision", 2L)), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("notified", 2L)));
+        assertEquals(map("notified", 2L), value(notifying));
+
+        notifying = backend.host().views().notify("preferences", null, CONTEXT);
+        request = nextRequest(host, Protocol.HOST_VIEWS_NOTIFY, taken);
+        assertEquals(map("topic", "preferences", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("notified", 1L)));
+        assertEquals(map("notified", 1L), value(notifying));
+
+        notifying = backend.host().views().notify("auth.revoked");
+        request = nextRequest(host, Protocol.HOST_VIEWS_NOTIFY, taken);
+        assertEquals(map("topic", "auth.revoked"), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("notified", 0L)));
+        assertEquals(map("notified", 0L), value(notifying));
+    }
+
+    @Test
     void stagedChangesListTheNextCommit() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

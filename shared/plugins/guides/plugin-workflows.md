@@ -32,7 +32,7 @@ try {
 
 状态项的 `commandID` 只能引用本插件清单声明的命令。资源预览按 Markdown 或 HTML 的扩展名选择对应方法；省略呈现方式时显示编辑器和预览。浏览器打开资源默认要求缓冲区已保存；仅在明确希望打开磁盘旧内容时传 `unsaved: "openSavedFile"`，宿主不会自动保存。
 
-树先返回已加载条目和 `cursor`。`expand` 再加载某父节点的子项；`loadMore` 返回累积范围或补丁，并更新 cursor。`views.refresh(workspace,{instance:event.instance})` 使当前显示失效；刷新后使用稳定 item ID 保留选择和展开。不要把每页当成新的整棵树而丢掉先前条目。
+树先返回已加载条目和 `cursor`。`expand` 再加载某父节点的子项；`loadMore` 返回累积范围或补丁，并更新 cursor。`views.refresh(workspace,{instance:event.instance})` 使当前显示失效；刷新后使用稳定 item ID 保留选择和展开。不要把每页当成新的整棵树而丢掉先前条目。需要跨原生库视图同步状态（例如切换账号、撤销授权或修改偏好）时，由后端保存权威状态并调用 `views.notify(topic, payload?, context?)`（复用 `views.refresh` 权限）广播有界通知，视图在可见时经 `lithe_native_notify` 接收并按需刷新。
 
 ## English
 
@@ -59,3 +59,8 @@ For lazy trees, return retained items and an opaque cursor. On expand/loadMore,
 return the full accumulated range or patches and advance the cursor. A repeated
 cursor or non-growing range stops automatic paging. Refresh only an instance
 owned by your current session/context, and keep stable item IDs across refresh.
+To synchronize state across open native library views (such as account switches,
+revoked authorization, or updated preferences), keep authoritative state in the
+backend and call `views.notify(topic, payload?, context?)` (permission
+`views.refresh`); hidden views coalesce notifications by topic and receive them
+through the optional `lithe_native_notify` hook on their next draw.
