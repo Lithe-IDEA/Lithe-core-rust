@@ -823,3 +823,197 @@ fn rebase_directory_moves_do_not_infer_a_move_if_the_old_directory_still_exists(
         "local"
     );
 }
+
+#[test]
+fn recursive_rebase_checks_registrations_restored_by_local_commits() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    let registration = repo.0.join(".gitmodules");
+    let contents = fs::read(&registration).unwrap();
+    repo.git(&["rm", "-q", ".gitmodules"]);
+    repo.git(&["commit", "-qm", "base has only the gitlink"]);
+    let secret = repo.ignore_secret("dep");
+    let before = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
+    module.commit("secret.txt");
+    repo.advance_module(&module.git(&["rev-parse", "HEAD"]));
+    repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+    fs::write(registration, contents).unwrap();
+    repo.git(&["add", ".gitmodules"]);
+    repo.git(&["commit", "-qm", "register the existing checkout locally"]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase");
+    assert_eq!(fs::read_to_string(secret).unwrap(), "local", "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), before);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    ));
+}
+
+#[test]
+fn recursive_update_rejects_drift_hidden_by_the_previous_submodule_name() {
+    for setting in ["unset", "pattern", "disabled", "url"] {
+        let repo = Repo::new();
+        let module = Repo::new();
+        repo.add_module(&module);
+        repo.git(&["switch", "-qc", "new-tip"]);
+        repo.git(&[
+            "config",
+            "-f",
+            ".gitmodules",
+            "--rename-section",
+            "submodule.dep",
+            "submodule.renamed",
+        ]);
+        repo.git(&["commit", "-qam", "rename mapping without moving checkout"]);
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["switch", "-q", "main"]);
+        module.commit("local");
+        let before = module.git(&["rev-parse", "HEAD"]);
+        repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+        repo.git(&["-C", "dep", "checkout", "-q", "--detach", &before]);
+        repo.git(&["config", "submodule.dep.ignore", "all"]);
+        if matches!(setting, "pattern" | "disabled") {
+            repo.git(&["config", "submodule.active", "."]);
+        }
+        if setting == "disabled" {
+            repo.git(&["config", "submodule.renamed.active", "false"]);
+        }
+        if setting == "url" {
+            repo.git(&["config", "submodule.renamed.url", "./local"]);
+        }
+        repo.git(&["config", "submodule.recurse", "true"]);
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+        let target = repo.target();
+        let result = repo.apply(&target, "ffOnly");
+        assert_eq!(
+            repo.git(&["-C", "dep", "rev-parse", "HEAD"]),
+            before,
+            "{result:?}"
+        );
+        if matches!(setting, "unset" | "disabled") {
+            assert_eq!(result.unwrap().exit_code, 0);
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+            continue;
+        }
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::GitCheckoutChanged
+        ));
+    }
+}
+
+#[test]
+fn recursive_update_can_add_the_first_gitlink_for_an_empty_registration() {
+    for occupied in [false, true] {
+        let repo = Repo::new();
+        let module = Repo::new();
+        repo.git(&["config", "-f", ".gitmodules", "submodule.dep.path", "dep"]);
+        repo.git(&[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.dep.url",
+            &module.0.to_string_lossy().replace('\\', "/"),
+        ]);
+        repo.git(&["add", ".gitmodules"]);
+        repo.git(&["commit", "-qm", "register the path only"]);
+        let next = module.git(&["rev-parse", "HEAD"]);
+        repo.git(&["switch", "-qc", "new-tip"]);
+        repo.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            &next,
+            "dep",
+        ]);
+        repo.git(&["commit", "-qm", "add first gitlink"]);
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["switch", "-q", "main"]);
+        if occupied {
+            module.commit("unrelated");
+            repo.git(&["clone", "-q", &module.0.to_string_lossy(), "dep"]);
+            repo.git(&["config", "submodule.active", "."]);
+        }
+        repo.git(&["config", "submodule.recurse", "true"]);
+        let target = repo.target();
+        if occupied {
+            let result = repo.apply(&target, "ffOnly");
+            assert!(matches!(
+                result.unwrap_err().code,
+                ErrorCode::GitCheckoutChanged
+            ));
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+            assert_eq!(
+                repo.git(&["-C", "dep", "rev-parse", "HEAD"]),
+                module.git(&["rev-parse", "HEAD"])
+            );
+            continue;
+        }
+        let result = repo.apply(&target, "ffOnly").unwrap();
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["upstreamHead"]);
+        assert_eq!(repo.git(&["rev-parse", "HEAD:dep"]), next);
+        assert!(!repo.0.join("dep/.git").exists());
+    }
+}
+
+#[test]
+fn recursive_updates_keep_activity_patterns_when_protecting_ignored_files() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    let secret = repo.ignore_secret("dep");
+    module.commit("secret.txt");
+    repo.advance_module(&module.git(&["rev-parse", "HEAD"]));
+    repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+    // Remove the per-module override so Git evaluates submodule.active.
+    repo.git(&["config", "submodule.dep.active", "true"]);
+    repo.git(&["config", "--unset", "submodule.dep.active"]);
+    repo.git(&["config", "submodule.active", "dep*"]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let target = repo.target();
+    let result = repo.apply(&target, "ffOnly");
+    assert_eq!(fs::read_to_string(secret).unwrap(), "local", "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    ));
+}
+
+#[test]
+fn recursive_rebase_skips_registrations_removed_upstream_without_a_local_patch() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    let secret = repo.ignore_secret("dep");
+    let before = repo.git(&["-C", "dep", "rev-parse", "HEAD"]);
+    module.commit("secret.txt");
+    let next = module.git(&["rev-parse", "HEAD"]);
+    repo.git(&["-C", "dep", "fetch", "-q", "origin"]);
+    repo.git(&["switch", "-qc", "new-tip"]);
+    repo.git(&["rm", "-q", ".gitmodules"]);
+    repo.git(&["update-index", "--cacheinfo", "160000", &next, "dep"]);
+    repo.git(&[
+        "commit",
+        "-qm",
+        "remove registration and advance the embedded repository",
+    ]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("unrelated");
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD^"]), target["upstreamHead"]);
+    assert!(!repo.0.join(".gitmodules").exists());
+    assert_eq!(repo.git(&["-C", "dep", "rev-parse", "HEAD"]), before);
+    assert_eq!(fs::read_to_string(secret).unwrap(), "local");
+}

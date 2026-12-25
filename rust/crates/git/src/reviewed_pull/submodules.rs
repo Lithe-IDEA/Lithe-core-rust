@@ -25,38 +25,36 @@ fn records(root: &str, args: &[&str]) -> Result<String, CoreError> {
 // Match the workspace repository limit. Do not silently truncate a check.
 const MAX_SUBMODULES: usize = 10_000;
 
+struct Checkout {
+    path: PathBuf,
+    head: String,
+    tip: Option<String>,
+}
+
 #[derive(Default)]
 struct Checkouts {
-    stack: Vec<(PathBuf, Option<String>)>,
+    stack: Vec<Checkout>,
     discovered: usize,
 }
 
 /// A normal recursive update does not initialize absent checkouts. Never
 /// follow an incoming path through a link into an unrelated repository.
-fn enqueue(
-    root: &Path,
-    path: &str,
-    tip: Option<String>,
-    pending: &mut Checkouts,
-) -> Result<(), CoreError> {
+fn checkout(root: &Path, path: &str) -> Result<Option<PathBuf>, CoreError> {
     let mut child = root.to_owned();
     for part in path.split('/') {
         child.push(part);
         match fs::symlink_metadata(&child) {
             Ok(info) if info.file_type().is_symlink() => return Err(failed()),
             Ok(info) if info.is_dir() => {}
-            Ok(_) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
     }
     match fs::symlink_metadata(child.join(".git")) {
         Ok(info) if info.file_type().is_symlink() => Err(failed()),
-        Ok(_) => {
-            pending.stack.push((child, tip));
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Ok(Some(child)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -96,23 +94,97 @@ fn registered(root: &str, tree: &str) -> Result<BTreeMap<String, String>, CoreEr
         let Some((key, path)) = record.split_once('\n') else {
             continue;
         };
-        if key.starts_with("submodule.") && key.ends_with(".path") {
-            paths.insert(path.to_owned(), key.to_owned());
+        if let Some(section) = key
+            .strip_suffix(".path")
+            .filter(|s| s.starts_with("submodule."))
+        {
+            paths.insert(path.to_owned(), section.to_owned());
         }
     }
     Ok(paths)
 }
 
-/// Ask Git which mapped checkouts are active. Using one literal path at a
-/// time avoids parsing Git's quoted names or failing on embedded repositories.
-fn children(root: &Path, tip: Option<&str>, pending: &mut Checkouts) -> Result<(), CoreError> {
+/// Registration alone is not an index entry. Look up the recorded commit
+/// independently of the module name, which can change at the same path.
+fn recorded(root: &str, path: &str) -> Result<Option<String>, CoreError> {
+    let entries = records(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            path,
+        ],
+    )?;
+    for entry in entries.split_terminator('\0') {
+        let (metadata, name) = entry.split_once('\t').ok_or_else(failed)?;
+        if name == path {
+            let Some(rest) = metadata.strip_prefix("160000 ") else {
+                return Ok(None);
+            };
+            return Ok(Some(rest.strip_suffix(" 0").ok_or_else(stale)?.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// A global --literal-pathspecs also disables the patterns in
+/// submodule.active. Limit literal matching to the requested filename.
+/// If the caller set literal mode, also check its literal interpretation.
+fn active(root: &str, path: &str) -> Result<bool, CoreError> {
+    let status = |mode: &str, spec: &str| {
+        let text = records(root, &[mode, "submodule", "status", "--", spec])?;
+        match text.as_bytes().first() {
+            Some(b'-') => Ok(false),
+            Some(b' ') => Ok(true),
+            Some(b'+') => Err(stale()),
+            _ => Err(failed()),
+        }
+    };
+    let spec = commits::format_literal_pathspec(path, false);
+    if status("--no-literal-pathspecs", &spec)? {
+        return Ok(true);
+    }
+    Ok(std::env::var_os("GIT_LITERAL_PATHSPECS").is_some() && status("--literal-pathspecs", path)?)
+}
+
+/// A changed name has no status in the old checkout. Git falls back to
+/// pathspecs and then a configured URL if the name has no active setting.
+/// Treat a possible pathspec match conservatively until that tree is live.
+fn newly_active(root: &str, section: &str) -> Result<bool, CoreError> {
+    if let Some(value) = commits::git_bool_or_str_config(root, &format!("{section}.active"))? {
+        return Ok(value != "false");
+    }
+    let configured = |key: &str| probe(root, &["config", "--get", key], true);
+    Ok(configured("submodule.active")?.is_some()
+        || configured(&format!("{section}.url"))?.is_some())
+}
+
+/// Only query submodule status for a mapped gitlink in the current index.
+/// Git uses the current name to decide activity, so a new mapping cannot
+/// inherit a disabled state from the old one.
+fn children(
+    root: &Path,
+    tip: Option<&str>,
+    replays_registrations: bool,
+    pending: &mut Checkouts,
+) -> Result<(), CoreError> {
     let name = root.to_str().ok_or_else(failed)?;
     let current = registered(name, "HEAD")?;
-    let target = if let Some(tree) = tip {
+    let mut target = if let Some(tree) = tip {
         registered(name, tree)?
     } else {
         current.clone()
     };
+    if replays_registrations {
+        // A local commit can restore a registration without changing the
+        // gitlink. Its destination is still the link in the incoming tree.
+        for (path, key) in &current {
+            target.entry(path.clone()).or_insert_with(|| key.clone());
+        }
+    }
     if target.len() > MAX_SUBMODULES - pending.discovered {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -136,19 +208,32 @@ fn children(root: &Path, tip: Option<&str>, pending: &mut Checkouts) -> Result<(
         } else {
             None
         };
-        if current.get(&path) == Some(&key) {
-            let status = records(
-                name,
-                &["--literal-pathspecs", "submodule", "status", "--", &path],
-            )?;
-            match status.as_bytes().first() {
-                Some(b'-') => continue,
-                Some(b' ') => {}
-                Some(b'+') => return Err(stale()),
-                _ => return Err(failed()),
+        let Some(child) = checkout(root, &path)? else {
+            continue;
+        };
+        let indexed = recorded(name, &path)?;
+        if indexed.is_some() && current.get(&path) == Some(&key) {
+            if !active(name, &path)? {
+                continue;
             }
+        } else if !replays_registrations && !newly_active(name, &key)? {
+            continue;
         }
-        enqueue(root, &path, child_tip, pending)?;
+        let head = probe(
+            child.to_str().ok_or_else(failed)?,
+            &["rev-parse", "--verify", "HEAD"],
+            false,
+        )?
+        .ok_or_else(failed)?;
+        // A first gitlink must not repoint an existing repository either.
+        if indexed.as_ref().or(child_tip.as_ref()) != Some(&head) {
+            return Err(stale());
+        }
+        pending.stack.push(Checkout {
+            path: child,
+            head,
+            tip: child_tip,
+        });
     }
     Ok(())
 }
@@ -168,13 +253,21 @@ fn unfetched(root: &Path, pending: &mut Checkouts) -> Result<(), CoreError> {
             "Fetch the submodule before checking updates over ignored files",
         ));
     }
-    children(root, None, pending)
+    children(root, None, false, pending)
 }
 
-pub(super) fn check(root: &str, tree: &str, rebase: bool) -> Result<(), CoreError> {
+pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Result<(), CoreError> {
     let mut pending = Checkouts::default();
-    children(&repository_root(root)?, Some(tree), &mut pending)?;
-    while let Some((child, target)) = pending.stack.pop() {
+    let top = repository_root(root)?;
+    for tree in &trees.candidates {
+        children(&top, Some(tree), trees.replays_registrations, &mut pending)?;
+    }
+    while let Some(Checkout {
+        path: child,
+        tip: target,
+        head,
+    }) = pending.stack.pop()
+    {
         lithe_protocol::cancellation::check()?;
         let root = child.to_str().ok_or_else(failed)?;
         let tip = match target {
@@ -195,11 +288,11 @@ pub(super) fn check(root: &str, tree: &str, rebase: bool) -> Result<(), CoreErro
             unfetched(&child, &mut pending)?;
             continue;
         };
-        children(&child, Some(&tip), &mut pending)?;
-        if probe(root, &["rev-parse", "--verify", "HEAD"], false)?.as_ref() == Some(&tip) {
+        if head == tip {
+            children(&child, Some(&tip), false, &mut pending)?;
             continue;
         }
-        let mut added = push::paths_added_by(root, &tip)?.into_iter().collect();
+        let mut added = std::collections::BTreeSet::new();
         if rebase {
             push::replay_paths(
                 root,
@@ -212,6 +305,13 @@ pub(super) fn check(root: &str, tree: &str, rebase: bool) -> Result<(), CoreErro
                 &mut added,
             )?;
         }
+        children(
+            &child,
+            Some(&tip),
+            added.contains(".gitmodules"),
+            &mut pending,
+        )?;
+        added.extend(push::paths_added_by(root, &tip)?);
         push::check_ignored_paths(root, added)?;
     }
     Ok(())

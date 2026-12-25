@@ -579,6 +579,12 @@ pub(super) fn replay_paths(
     directory_moves::check(root, replay, onto, paths)
 }
 
+/// The same destinations must protect both the parent and its checkouts.
+pub(super) struct UpdateTrees {
+    pub(super) candidates: Vec<String>,
+    pub(super) replays_registrations: bool,
+}
+
 /// Protect ignored files wherever the integration may write a path.
 /// A merge commit ignores `--no-overwrite-ignore`, a rebase has no such
 /// option, and autostash never saves ignored files.
@@ -599,25 +605,30 @@ pub(super) fn check_update_paths(
     branch: &str,
     tracking: &str,
     replay: Option<Replay<'_>>,
-) -> Result<Vec<String>, CoreError> {
-    let mut checked_out = Vec::new();
+) -> Result<UpdateTrees, CoreError> {
+    let mut candidates = Vec::new();
+    let mut replays_registrations = false;
     let mut added = std::collections::BTreeSet::new();
     if let Some(replay) = replay {
         replay_paths(root, replay, tracking, &mut added)?;
-        checked_out.push(tracking.to_string());
+        replays_registrations = added.contains(".gitmodules");
+        candidates.push(tracking.to_string());
     } else {
         let preview = merge_result_tree(root, tracking)?;
         let faithful = preview.is_some() && !has_merge_options(root, branch)?;
-        checked_out.extend(preview);
+        candidates.extend(preview);
         if !faithful {
-            checked_out.push(tracking.to_string());
+            candidates.push(tracking.to_string());
         }
     }
-    for tree in &checked_out {
+    for tree in &candidates {
         added.extend(paths_added_by(root, tree)?);
     }
     check_ignored_paths(root, added)?;
-    Ok(checked_out)
+    Ok(UpdateTrees {
+        candidates,
+        replays_registrations,
+    })
 }
 
 /// List ignored paths in this checkout. An empty path list covers the checkout.

@@ -2114,8 +2114,13 @@ checkout or rebase. Before moving the parent, Core rejects changed
 submodule checkouts, including changes hidden by `submodule.*.ignore`,
 and checks ignored destinations in active, registered submodules and
 their nested checkouts. The checks use the merge result tree when Git
-can preview it faithfully and the checkout base for rebase. Skipped
-gitlinks include inactive and unregistered submodules. If a needed
+can preview it faithfully and the checkout base for rebase. A replay
+that writes `.gitmodules` can restore local registrations, so the check
+includes both the base and the current mappings in that case. A changed
+module name cannot hide a difference between the current index gitlink
+and the child HEAD. A registration without a populated checkout needs
+no initialization. Core skips inactive and unregistered modules and
+checks uncertain activity conservatively. If a needed
 submodule commit is unavailable locally, ignored
 files in the affected checkout or its populated descendants block the
 update until that commit is fetched. A scan exceeding 10,000 registered
