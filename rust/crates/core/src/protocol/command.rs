@@ -149,6 +149,8 @@ pub enum CoreCommand {
     MarkdownWindowCuts,
     /// Detects closed leading YAML Front Matter and GitHub Alerts (`markdown.nativeBlocks`).
     MarkdownNativeBlocks,
+    /// Resolves Markdown column width, split placement/ratios and view-mode memory (`markdown.resolveLayout`).
+    MarkdownResolveLayout,
     /// Outlines the headings of shared Markdown as document symbols (`markdown.outline`).
     MarkdownOutline,
     /// Plans bounded Markdown formatting and slash insertion ("markdown.editPlan").
@@ -2006,6 +2008,7 @@ impl CoreCommand {
             "markdown.render" => Some(Self::MarkdownRender),
             "markdown.windowCuts" => Some(Self::MarkdownWindowCuts),
             "markdown.nativeBlocks" => Some(Self::MarkdownNativeBlocks),
+            "markdown.resolveLayout" => Some(Self::MarkdownResolveLayout),
             "markdown.outline" => Some(Self::MarkdownOutline),
             "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),

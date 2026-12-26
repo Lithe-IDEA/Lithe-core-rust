@@ -749,6 +749,24 @@ fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        CoreCommand::MarkdownResolveLayout => {
+            match serde_json::from_value::<project::MarkdownLayoutRequest>(parsed.payload).map_err(
+                |error| {
+                    CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Invalid Markdown layout request",
+                    )
+                    .with_details(error.to_string())
+                },
+            ) {
+                Ok(request) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(project::markdown_resolve_layout(request))
+                        .expect("Markdown layout response should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         CoreCommand::MarkdownEditPlan => {
             match serde_json::from_value::<project::MarkdownEditRequest>(parsed.payload) {
                 Ok(request) => {

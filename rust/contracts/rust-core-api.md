@@ -9428,6 +9428,18 @@ Offsets are UTF-8 bytes within `source`.
 
 Shared examples: `rust/fixtures/editor/markdown-native-blocks-v1.json`.
 
+### Markdown layout and view-mode memory
+
+`markdown.resolveLayout` resolves readable column width (`narrow` 640 px, `standard`
+760 px, `wide` 960 px, `full` unconstrained, `custom` clamped to 360–2400 px) with
+centered `offsetX` and narrow-viewport adaptation, split placement (`right`, `left`,
+`bottom`, `top`) with independent horizontal/vertical ratios clamped to keep at least
+180 px on each side, and open-mode precedence (`rememberPerFile` overrides
+`defaultMode`, falling back to `defaultMode` when disabled, keeping at most 256
+remembered files in MRU order).
+
+Shared examples: `rust/fixtures/editor/markdown-layout-v1.json`.
+
 ### Markdown source editing
 
 `markdown.editPlan` accepts a line window `source`, optional preceding context

@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "standard-centered-width-and-per-file-override",
+      "request": {
+        "widthPreset": "standard",
+        "viewportWidth": 1200,
+        "padding": 12,
+        "splitPlacement": "left",
+        "horizontalRatio": 0.4,
+        "verticalRatio": 0.6,
+        "availableSpan": 1000,
+        "defaultMode": "split",
+        "rememberPerFile": true,
+        "fileKey": "/workspace/README.md",
+        "rememberedModes": [
+          { "path": "/workspace/README.md", "mode": "preview" }
+        ]
+      },
+      "expected": {
+        "widthPreset": "standard",
+        "maxWidth": 760,
+        "contentWidth": 760.0,
+        "offsetX": 208.0,
+        "splitPlacement": "left",
+        "vertical": false,
+        "previewFirst": true,
+        "horizontalRatio": 0.4,
+        "verticalRatio": 0.6,
+        "activeRatio": 0.4,
+        "defaultMode": "split",
+        "effectiveMode": "preview",
+        "modeFromFileMemory": true,
+        "rememberedModes": [
+          { "path": "/workspace/README.md", "mode": "preview" }
+        ]
+      }
+    },
+    {
+      "name": "narrow-viewport-adapts-and-memory-disabled-falls-back",
+      "request": {
+        "widthPreset": "custom",
+        "customWidth": 1000,
+        "viewportWidth": 524,
+        "padding": 12,
+        "splitPlacement": "bottom",
+        "horizontalRatio": 0.4,
+        "verticalRatio": 0.95,
+        "availableSpan": 400,
+        "defaultMode": "source",
+        "rememberPerFile": false,
+        "fileKey": "/workspace/README.md",
+        "rememberedModes": [
+          { "path": "/workspace/README.md", "mode": "preview" }
+        ]
+      },
+      "expected": {
+        "widthPreset": "custom",
+        "maxWidth": 1000,
+        "contentWidth": 500.0,
+        "offsetX": 0.0,
+        "splitPlacement": "bottom",
+        "vertical": true,
+        "previewFirst": false,
+        "horizontalRatio": 0.4,
+        "verticalRatio": 0.85,
+        "activeRatio": 0.55,
+        "defaultMode": "source",
+        "effectiveMode": "source",
+        "modeFromFileMemory": false,
+        "rememberedModes": [
+          { "path": "/workspace/README.md", "mode": "preview" }
+        ]
+      }
+    }
+  ]
+}
