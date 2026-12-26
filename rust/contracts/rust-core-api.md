@@ -2084,11 +2084,14 @@ the unmodified `updateTarget` from that preflight. An explicit source,
 `expectedBranch` or auto-stash is invalid. Other operations reject
 `expectedUpdate`. Older kernels reject this new operation. A host with
 no target must stop instead of falling back to an unguarded pull.
-Before planning, the host compares the preflight's `upstreamRemote`
-and `upstreamSourceRef` with the source selected from `git.trackingOverview`
-for this Fetch. A local upstream needs no Fetch. A changed source
-requires a fresh Update, even when both sources share the same
-remote-tracking ref.
+Before Fetch, the host records `upstreamRemote`, `upstreamSourceRef`
+and `upstreamRef` from the selected branch in `git.trackingOverview`.
+A local upstream needs no Fetch. Before planning an integration, the
+host compares all three fields with `updateTarget.upstreamRemote`,
+`updateTarget.upstreamSourceRef` and `updateTarget.upstream` from
+preflight. A changed source or destination requires a fresh Update.
+If the exact mapping is unavailable (including with older kernels),
+the host must not authorize integration by comparing display names.
 
 Core compares the source, both full ref names and both commit IDs
 under the write lease and again immediately before integration. The full
@@ -2895,7 +2898,7 @@ commands own Git output parsing and return errors for malformed output.
 `git.trackingOverview` accepts `{root}` and returns `{remotes, pushDefault?,
 branches}`. `remotes` lists configured remote names and `pushDefault` is
 `remote.pushDefault`. Each branch is `{name, current, state, upstreamRemote?,
-upstreamBranch?, upstreamSourceRef?, upstream?, ahead, behind, pushRemote?,
+upstreamBranch?, upstreamSourceRef?, upstreamRef?, upstream?, ahead, behind, pushRemote?,
 effectivePushRemote?, pushSource?, candidates}`. `upstreamRemote` and
 `upstreamSourceRef` preserve Git's `%(upstream:remotename)` and
 `%(upstream:remoteref)` exactly, including remote `.` for a local
@@ -2906,7 +2909,14 @@ aligned with Git even when `GIT_CONFIG` selects another file for
 ordinary configuration reads. When Git cannot resolve the source,
 `upstreamSourceRef` is absent and the raw `branch.<name>.remote`
 and `branch.<name>.merge` remain the fallback for display.
-`upstream` is the display name such as `origin/main`. `state` is `tracking`,
+`upstreamRef` is Git's full local destination (`%(upstream)`), including
+for a local upstream such as `refs/heads/main`. It is present even when
+the mapped ref is missing. Core omits it when Git reports no destination
+or a name outside `refs/`.
+`upstream` is the display name. For example, both `refs/remotes/origin/main`
+and `refs/tags/origin/main` can appear as `origin/main` in the
+[tracking examples](../fixtures/git/tracking-overview-v1.json).
+`state` is `tracking`,
 `gone` (the remote exists but its tracking branch does not), `remoteMissing`
 (the configured remote is not defined), `local` (the branch tracks a local
 branch), or `none`. `pushRemote` is `branch.<name>.pushRemote`;

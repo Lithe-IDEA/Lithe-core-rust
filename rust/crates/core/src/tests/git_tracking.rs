@@ -109,6 +109,7 @@ fn tracking_overview_reports_upstreams_push_remotes_and_stale_tracking() {
     assert_eq!(main["current"], true);
     assert_eq!(main["state"], "tracking");
     assert_eq!(main["upstream"], "origin/main");
+    assert_eq!(main["upstreamRef"], "refs/remotes/origin/main");
     assert_eq!(main["ahead"], 1);
     assert_eq!(main["effectivePushRemote"], "origin");
     assert_eq!(main["pushSource"], "upstream");
@@ -117,6 +118,7 @@ fn tracking_overview_reports_upstreams_push_remotes_and_stale_tracking() {
     let topic = branch(overview, "topic");
     assert_eq!(topic["state"], "gone");
     assert_eq!(topic["upstream"], "origin/topic");
+    assert_eq!(topic["upstreamRef"], "refs/remotes/origin/topic");
     assert_eq!(topic["candidates"], json!([]));
 
     let orphaned = branch(overview, "orphaned");
@@ -127,6 +129,7 @@ fn tracking_overview_reports_upstreams_push_remotes_and_stale_tracking() {
     let lonely = branch(overview, "lonely");
     assert_eq!(lonely["state"], "none");
     assert!(lonely.get("upstream").is_none());
+    assert!(lonely.get("upstreamRef").is_none());
     assert_eq!(lonely["pushSource"], "fallback");
     assert_eq!(lonely["effectivePushRemote"], "origin");
 
@@ -271,6 +274,8 @@ fn tracking_overview_handles_remote_only_multi_merge_and_narrowed_refspec() {
     let main = find("main");
     assert_eq!(main["state"], "tracking");
     assert_eq!(main["upstream"], "origin/main");
+    // A display fallback is not a fetch mapping for Update.
+    assert!(main.get("upstreamRef").is_none());
 }
 
 #[test]
