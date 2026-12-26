@@ -3,6 +3,53 @@
 use super::*;
 
 #[test]
+fn missing_upstreams_with_the_same_short_name_keep_their_exact_destination() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/git/tracking-overview-v1.json"
+    ))
+    .unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let repo = Repo::new();
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        repo.git(&[
+            "config",
+            "remote.origin.fetch",
+            case["fetch"].as_str().unwrap(),
+        ]);
+        let overview = || crate::tracking::command(json!({"root": repo.0})).unwrap();
+        let missing = &overview()["branches"][0];
+        for (key, expected) in case["missing"].as_object().unwrap() {
+            assert_eq!(&missing[key], expected, "{key}: {missing}");
+        }
+        let preflight = pull_preflight(test_request(json!({"root": repo.0})).unwrap()).unwrap();
+        assert!(preflight.update_target.is_none());
+
+        // Restoring the destination gives preflight a commit to review.
+        repo.git(&[
+            "update-ref",
+            missing["upstreamRef"].as_str().unwrap(),
+            "HEAD",
+        ]);
+        let restored = &overview()["branches"][0];
+        assert_eq!(restored["state"], "tracking");
+        assert_eq!(restored["upstreamRef"], missing["upstreamRef"]);
+        assert_eq!(repo.target()["upstream"], missing["upstreamRef"]);
+    }
+}
+
+#[test]
+fn tracking_never_promotes_an_unqualified_destination_to_a_full_ref() {
+    let repo = Repo::new();
+    repo.git(&["config", "remote.origin.fetch", "+refs/heads/main:main"]);
+    let overview = crate::tracking::command(json!({"root": repo.0})).unwrap();
+    let current = &overview["branches"][0];
+    assert_eq!(current["upstreamSourceRef"], "refs/heads/main");
+    assert!(current.get("upstreamRef").is_none(), "{current}");
+}
+
+#[test]
 fn switching_upstream_source_without_changing_the_tracking_ref_stops_the_write() {
     for (remote, source) in [("mirror", "main"), ("origin", "release/topic")] {
         let repo = Repo::new();
@@ -1394,6 +1441,7 @@ fn update_fetch_follows_the_real_upstream_when_a_config_file_is_selected() {
         assert_eq!(target["upstreamRemote"], branch["upstreamRemote"]);
         assert_eq!(target["upstreamSourceRef"], "refs/heads/upstream");
         assert_eq!(target["upstreamSourceRef"], branch["upstreamSourceRef"]);
+        assert_eq!(target["upstream"], branch["upstreamRef"]);
         let plan = crate::update_plan::command(json!({
             "stage":"inspect", "interactive":true, "preflight":preflight
         }))

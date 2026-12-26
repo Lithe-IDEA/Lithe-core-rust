@@ -62,6 +62,9 @@ pub(crate) struct TrackedBranch {
     /// Exact source reported by Git, preserving its namespace for Update.
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream_source_ref: Option<String>,
+    /// Git's full local destination, even before the first fetch or after pruning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_ref: Option<String>,
     /// Display name such as `origin/main`.
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream: Option<String>,
@@ -139,7 +142,7 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         root,
         &[
             "for-each-ref",
-            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(upstream:remotename)%00%(upstream:remoteref)%00",
+            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)%00",
             "refs/heads",
         ],
         &[0],
@@ -156,7 +159,8 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         if name.is_empty() {
             break;
         }
-        let (Some(head), Some(upstream), Some(track), Some(remote), Some(merge)) = (
+        let (Some(head), Some(upstream), Some(track), Some(remote), Some(merge), Some(destination)) = (
+            fields.next(),
             fields.next(),
             fields.next(),
             fields.next(),
@@ -249,6 +253,9 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
             upstream_remote,
             upstream_branch,
             upstream_source_ref,
+            upstream_ref: destination
+                .starts_with("refs/")
+                .then(|| destination.to_owned()),
             upstream,
             ahead,
             behind,
@@ -431,5 +438,6 @@ mod tests {
             .expect("feat branch present");
         assert_eq!(feat.state, TrackingState::Local);
         assert_eq!(feat.upstream.as_deref(), Some("main"));
+        assert_eq!(feat.upstream_ref.as_deref(), Some("refs/heads/main"));
     }
 }

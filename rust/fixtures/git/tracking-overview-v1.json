@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "fetch": "+refs/heads/main:refs/remotes/origin/main",
+      "missing": {
+        "state": "gone",
+        "upstream": "origin/main",
+        "upstreamRemote": "origin",
+        "upstreamSourceRef": "refs/heads/main",
+        "upstreamRef": "refs/remotes/origin/main"
+      }
+    },
+    {
+      "fetch": "+refs/heads/main:refs/tags/origin/main",
+      "missing": {
+        "state": "gone",
+        "upstream": "origin/main",
+        "upstreamRemote": "origin",
+        "upstreamSourceRef": "refs/heads/main",
+        "upstreamRef": "refs/tags/origin/main"
+      }
+    }
+  ]
+}
