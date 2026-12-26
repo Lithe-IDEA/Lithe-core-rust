@@ -813,6 +813,7 @@ or removing a command fails until the table changes in the same commit.
 | `history.snapshotBatch` | Snapshot, as one batch, the files a Git update, checkout, reset, rollback or a deletion may overwrite or remove |
 | `history.directoryEvents` | List a directory's history as change events, grouping each batch, and report which files no longer exist |
 | `diff.compareTexts` | Compare two host-supplied texts line by line into paired side-by-side rows and unified lines |
+| `diff.compareSelection` | Compare two host-supplied texts under LF-only line splitting, filter the diff to a 1-based line selection in `newText`, and return a minimal local-EOL restore edit plan |
 | `diff.mergeLayout` | Lay out a conflicted text against both merge sides: conflict blocks, side-to-result fragments, changes against the ancestor and automatic resolutions |
 | `execution.resolveEnvironment` | Merge native `inherited` string values and `overrides` into `{ environment }`; string overrides win. Core names no tool: a tool's runtime-home variable reaches a launch through the selected toolchain installation (`toolchains.*`), which the host applies before this merge, or as a literal override from the plugin that owns the toolchain. A structured `{ toolchain, property }` value the host could not resolve to text has no defined value and contributes nothing. `caseInsensitive: true` canonicalizes Windows keys to uppercase |
 | `execution.resolveSearchPath` | Preserve existing path precedence, sort platform candidates by priority and identity, and deduplicate using the requested case policy |
@@ -4860,6 +4861,39 @@ newLineCount, additions, deletions }`. `rows` are side-by-side
 `{ kind, content, oldLine, newLine }` with `kind` of `context`, `removed`, or
 `added`, each changed block listing its removals before its additions. See
 `rust/fixtures/diff/compare-texts-v1.json`.
+
+`diff.compareSelection` accepts `{ oldText, newText, startLine, endLine }`
+(each text at most 16 MiB of UTF-8; `startLine` and `endLine` are 1-based
+inclusive line numbers in `newText` with `endLine >= startLine`; oversized
+texts, invalid ranges, and unknown fields are `invalid_request`) and never
+reads files. Unlike `diff.compareTexts`, both texts are split strictly at `\n`:
+a `\r` immediately before `\n` is stripped as part of a CRLF terminator, while
+lone `\r` bytes stay inside line content so line counts and byte offsets match
+rope-based editors. One trailing `\n` ends the last line without adding an
+empty line, and empty text has no lines. The full patience comparison,
+similarity pairing, and UTF-16 `leftChanges`/`rightChanges` highlights are
+projected onto the requested range: `context` lines stay when `newLine` is in
+`[startLine, endLine]`; pure `added` blocks are filtered line by line;
+replacement blocks (both `removed` and `added`) are kept atomically when any
+`added` line falls in `[startLine, endLine]`, expanding the effective range to
+cover the whole block; pure `removed` blocks stay when their neighboring
+context anchors lie within the selected range (including file-start when
+`startLine == 1` and file-end when `endLine == newLineCount`). The response is
+`{ rows, lines, oldLineCount, newLineCount, additions, deletions, restore }`.
+`rows` keeps every row whose `oldLine` or `newLine` was kept, preserving
+original 1-based line numbers and inline highlights. `restore` is
+`{ valid, changed, startLine, endLine, edit? }`: out-of-bounds selections
+(including empty `newText`) return empty `rows`/`lines`, zero counts, and
+`valid: false` with zeroed range and no `edit`. When valid and restoring lines
+back to `oldText`, the replacement line ending is chosen locally from the
+effective range (strict CRLF majority uses `\r\n`, otherwise LF if present;
+when no line in the range has a terminator, it falls back to the preceding
+line, then the file majority, defaulting to `\n`). When restoring deletes only
+added lines, `edit` removes the line terminators (or the preceding terminator
+when deleting the final unterminated line, or the whole line when it is the
+only line). `edit` (`{ startByte, endByte, text }`, UTF-8 byte offsets in
+`newText`) is present only when `changed` is `true`. See
+`rust/fixtures/diff/compare-selection-v1.json`.
 
 `diff.mergeLayout` accepts `{ ours, theirs, base?, result, ignoreWhitespace? }`
 (each at most 16 MiB; larger input is `invalid_request`): the complete current

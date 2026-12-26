@@ -126,6 +126,9 @@ pub enum CoreCommand {
     History(HistoryCommand),
     /// Compares two host-supplied texts line by line (`diff.compareTexts`).
     DiffCompareTexts,
+    /// Compares two host-supplied texts and projects onto a selected line range
+    /// (`diff.compareSelection`).
+    DiffCompareSelection,
     /// Lays out a conflicted text against both merge sides (`diff.mergeLayout`).
     DiffMergeLayout,
     /// Resolve environment precedence after platform tool discovery.
@@ -1991,6 +1994,7 @@ impl CoreCommand {
             "history.snapshotBatch" => Some(Self::History(HistoryCommand::SnapshotBatch)),
             "history.directoryEvents" => Some(Self::History(HistoryCommand::DirectoryEvents)),
             "diff.compareTexts" => Some(Self::DiffCompareTexts),
+            "diff.compareSelection" => Some(Self::DiffCompareSelection),
             "diff.mergeLayout" => Some(Self::DiffMergeLayout),
             "execution.resolveEnvironment" => Some(Self::ExecutionResolveEnvironment),
             "execution.resolveSearchPath" => Some(Self::ExecutionResolveSearchPath),

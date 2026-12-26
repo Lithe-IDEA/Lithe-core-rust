@@ -13,9 +13,14 @@ use similar::{capture_diff_slices, Algorithm, DiffOp};
 
 pub mod merge;
 mod rewritten;
+mod selection;
 
 pub use merge::merge_layout_command;
 pub use rewritten::{closest_line, match_rewritten_lines, RewrittenLine};
+pub use selection::{
+    compare_selection, compare_selection_command, CompareSelectionRequest,
+    CompareSelectionResponse, SelectionRestorePlan, SelectionTextEdit,
+};
 
 /// Largest UTF-8 size accepted for each compared side. Local History snapshots
 /// are capped at 2 MiB, but the current buffer and agent proposals are not, so
@@ -198,19 +203,19 @@ pub fn compare_texts(request: &CompareTextsRequest) -> Result<CompareTextsRespon
 
 /// Accumulates one pending changed block between context runs.
 #[derive(Default)]
-struct ComparisonBuilder {
-    rows: Vec<TextDiffRow>,
-    lines: Vec<TextDiffLine>,
+pub(crate) struct ComparisonBuilder {
+    pub(crate) rows: Vec<TextDiffRow>,
+    pub(crate) lines: Vec<TextDiffLine>,
     /// Zero-based old-side indexes of the pending block, ascending.
-    removed: Vec<usize>,
+    pub(crate) removed: Vec<usize>,
     /// Zero-based new-side indexes of the pending block, ascending.
-    added: Vec<usize>,
-    additions: usize,
-    deletions: usize,
+    pub(crate) added: Vec<usize>,
+    pub(crate) additions: usize,
+    pub(crate) deletions: usize,
 }
 
 impl ComparisonBuilder {
-    fn context(&mut self, old_index: usize, new_index: usize, text: &str) {
+    pub(crate) fn context(&mut self, old_index: usize, new_index: usize, text: &str) {
         self.rows.push(TextDiffRow {
             old_line: Some(old_index + 1),
             new_line: Some(new_index + 1),
@@ -228,7 +233,7 @@ impl ComparisonBuilder {
         });
     }
 
-    fn flush(&mut self, old: &[&str], new: &[&str]) {
+    pub(crate) fn flush(&mut self, old: &[&str], new: &[&str]) {
         if self.removed.is_empty() && self.added.is_empty() {
             return;
         }
