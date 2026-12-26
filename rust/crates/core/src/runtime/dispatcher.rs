@@ -476,6 +476,9 @@ fn dispatch(
         CoreCommand::DiffCompareTexts => {
             plugin_response(id, parsed.payload, lithe_diff::compare_texts_command)
         }
+        CoreCommand::DiffCompareSelection => {
+            plugin_response(id, parsed.payload, lithe_diff::compare_selection_command)
+        }
         CoreCommand::DiffMergeLayout => {
             plugin_response(id, parsed.payload, lithe_diff::merge_layout_command)
         }

@@ -14,6 +14,7 @@ mod composer_commands;
 mod core_request_traces;
 mod declarative_plugins;
 mod diagnostics_dispatch;
+mod diff_selection;
 mod directory_actions;
 mod document_path;
 mod document_uri;

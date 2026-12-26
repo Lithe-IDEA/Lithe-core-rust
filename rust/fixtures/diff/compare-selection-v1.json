@@ -1,0 +1,898 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "single line edit preserves original line numbers and inline highlights",
+      "request": {
+        "oldText": "header\nlet value = oldName + 1;\nfooter\n",
+        "newText": "header\nlet value = newName + 1;\nfooter\n",
+        "startLine": 2,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "let value = oldName + 1;",
+            "right": "let value = newName + 1;",
+            "kind": "changed",
+            "leftChanges": [[12, 19]],
+            "rightChanges": [[12, 19]]
+          }
+        ],
+        "lines": [
+          {
+            "kind": "removed",
+            "content": "let value = oldName + 1;",
+            "oldLine": 2,
+            "newLine": null
+          },
+          {
+            "kind": "added",
+            "content": "let value = newName + 1;",
+            "oldLine": null,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 3,
+        "additions": 1,
+        "deletions": 1,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 2,
+          "endLine": 2,
+          "edit": {
+            "startByte": 7,
+            "endByte": 31,
+            "text": "let value = oldName + 1;"
+          }
+        }
+      }
+    },
+    {
+      "name": "multi line selection filters rows and preserves inline highlights",
+      "request": {
+        "oldText": "keep1\nlet count = 1;\nkeep2\nlet other = 2;\n",
+        "newText": "keep1\nlet count = 10;\nkeep2\nlet other = 20;\n",
+        "startLine": 1,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "keep1",
+            "kind": "context"
+          },
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "let count = 1;",
+            "right": "let count = 10;",
+            "kind": "changed",
+            "leftChanges": [[12, 13]],
+            "rightChanges": [[12, 14]]
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "keep1",
+            "oldLine": 1,
+            "newLine": 1
+          },
+          {
+            "kind": "removed",
+            "content": "let count = 1;",
+            "oldLine": 2,
+            "newLine": null
+          },
+          {
+            "kind": "added",
+            "content": "let count = 10;",
+            "oldLine": null,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 4,
+        "newLineCount": 4,
+        "additions": 1,
+        "deletions": 1,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 1,
+          "endLine": 2,
+          "edit": {
+            "startByte": 0,
+            "endByte": 21,
+            "text": "keep1\nlet count = 1;"
+          }
+        }
+      }
+    },
+    {
+      "name": "pure removal at top is kept when selection starts at line 1",
+      "request": {
+        "oldText": "gone\nalpha\nbeta\n",
+        "newText": "alpha\nbeta\n",
+        "startLine": 1,
+        "endLine": 1
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": null,
+            "left": "gone",
+            "kind": "removal"
+          },
+          {
+            "oldLine": 2,
+            "newLine": 1,
+            "left": "alpha",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "removed",
+            "content": "gone",
+            "oldLine": 1,
+            "newLine": null
+          },
+          {
+            "kind": "context",
+            "content": "alpha",
+            "oldLine": 2,
+            "newLine": 1
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 2,
+        "additions": 0,
+        "deletions": 1,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 1,
+          "endLine": 1,
+          "edit": {
+            "startByte": 0,
+            "endByte": 5,
+            "text": "gone\nalpha"
+          }
+        }
+      }
+    },
+    {
+      "name": "pure removal in middle is excluded when only one anchor is selected",
+      "request": {
+        "oldText": "alpha\ngone\nbeta\n",
+        "newText": "alpha\nbeta\n",
+        "startLine": 1,
+        "endLine": 1
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "alpha",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "alpha",
+            "oldLine": 1,
+            "newLine": 1
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 2,
+        "additions": 0,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": false,
+          "startLine": 1,
+          "endLine": 1
+        }
+      }
+    },
+    {
+      "name": "pure removal in middle is kept when both anchors are selected",
+      "request": {
+        "oldText": "alpha\ngone\nbeta\n",
+        "newText": "alpha\nbeta\n",
+        "startLine": 1,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "alpha",
+            "kind": "context"
+          },
+          {
+            "oldLine": 2,
+            "newLine": null,
+            "left": "gone",
+            "kind": "removal"
+          },
+          {
+            "oldLine": 3,
+            "newLine": 2,
+            "left": "beta",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "alpha",
+            "oldLine": 1,
+            "newLine": 1
+          },
+          {
+            "kind": "removed",
+            "content": "gone",
+            "oldLine": 2,
+            "newLine": null
+          },
+          {
+            "kind": "context",
+            "content": "beta",
+            "oldLine": 3,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 2,
+        "additions": 0,
+        "deletions": 1,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 1,
+          "endLine": 2,
+          "edit": {
+            "startByte": 0,
+            "endByte": 10,
+            "text": "alpha\ngone\nbeta"
+          }
+        }
+      }
+    },
+    {
+      "name": "pure removal at bottom is kept when selection ends at last line",
+      "request": {
+        "oldText": "alpha\nbeta\ngone\n",
+        "newText": "alpha\nbeta\n",
+        "startLine": 2,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "beta",
+            "kind": "context"
+          },
+          {
+            "oldLine": 3,
+            "newLine": null,
+            "left": "gone",
+            "kind": "removal"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "beta",
+            "oldLine": 2,
+            "newLine": 2
+          },
+          {
+            "kind": "removed",
+            "content": "gone",
+            "oldLine": 3,
+            "newLine": null
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 2,
+        "additions": 0,
+        "deletions": 1,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 2,
+          "endLine": 2,
+          "edit": {
+            "startByte": 6,
+            "endByte": 10,
+            "text": "beta\ngone"
+          }
+        }
+      }
+    },
+    {
+      "name": "replacement block crossing boundary expands effective range atomically",
+      "request": {
+        "oldText": "head\nold one\nold two\ntail\n",
+        "newText": "head\nnew one\nnew two\ntail\n",
+        "startLine": 3,
+        "endLine": 3
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "old one",
+            "right": "new one",
+            "kind": "changed",
+            "leftChanges": [[0, 3]],
+            "rightChanges": [[0, 3]]
+          },
+          {
+            "oldLine": 3,
+            "newLine": 3,
+            "left": "old two",
+            "right": "new two",
+            "kind": "changed",
+            "leftChanges": [[0, 3]],
+            "rightChanges": [[0, 3]]
+          }
+        ],
+        "lines": [
+          {
+            "kind": "removed",
+            "content": "old one",
+            "oldLine": 2,
+            "newLine": null
+          },
+          {
+            "kind": "removed",
+            "content": "old two",
+            "oldLine": 3,
+            "newLine": null
+          },
+          {
+            "kind": "added",
+            "content": "new one",
+            "oldLine": null,
+            "newLine": 2
+          },
+          {
+            "kind": "added",
+            "content": "new two",
+            "oldLine": null,
+            "newLine": 3
+          }
+        ],
+        "oldLineCount": 4,
+        "newLineCount": 4,
+        "additions": 2,
+        "deletions": 2,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 2,
+          "endLine": 3,
+          "edit": {
+            "startByte": 5,
+            "endByte": 20,
+            "text": "old one\nold two"
+          }
+        }
+      }
+    },
+    {
+      "name": "pure addition block filters line by line",
+      "request": {
+        "oldText": "alpha\ndelta\n",
+        "newText": "alpha\nbeta\ngamma\ndelta\n",
+        "startLine": 2,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": null,
+            "newLine": 2,
+            "left": null,
+            "right": "beta",
+            "kind": "addition"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "added",
+            "content": "beta",
+            "oldLine": null,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 2,
+        "newLineCount": 4,
+        "additions": 1,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 2,
+          "endLine": 2,
+          "edit": {
+            "startByte": 6,
+            "endByte": 11,
+            "text": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "pure addition at end without trailing newline deletes preceding newline",
+      "request": {
+        "oldText": "alpha\nbeta",
+        "newText": "alpha\nbeta\ngamma",
+        "startLine": 3,
+        "endLine": 3
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": null,
+            "newLine": 3,
+            "left": null,
+            "right": "gamma",
+            "kind": "addition"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "added",
+            "content": "gamma",
+            "oldLine": null,
+            "newLine": 3
+          }
+        ],
+        "oldLineCount": 2,
+        "newLineCount": 3,
+        "additions": 1,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 3,
+          "endLine": 3,
+          "edit": {
+            "startByte": 10,
+            "endByte": 16,
+            "text": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "pure addition of entire file without trailing newline deletes all content",
+      "request": {
+        "oldText": "",
+        "newText": "only",
+        "startLine": 1,
+        "endLine": 1
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": null,
+            "newLine": 1,
+            "left": null,
+            "right": "only",
+            "kind": "addition"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "added",
+            "content": "only",
+            "oldLine": null,
+            "newLine": 1
+          }
+        ],
+        "oldLineCount": 0,
+        "newLineCount": 1,
+        "additions": 1,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 1,
+          "endLine": 1,
+          "edit": {
+            "startByte": 0,
+            "endByte": 4,
+            "text": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "CRLF selection preserves CRLF line endings",
+      "request": {
+        "oldText": "alpha\r\nbeta\r\ngamma\r\n",
+        "newText": "alpha\r\nBETA\r\nGAMMA\r\n",
+        "startLine": 2,
+        "endLine": 3
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 2,
+            "newLine": null,
+            "left": "beta",
+            "kind": "removal"
+          },
+          {
+            "oldLine": 3,
+            "newLine": null,
+            "left": "gamma",
+            "kind": "removal"
+          },
+          {
+            "oldLine": null,
+            "newLine": 2,
+            "left": null,
+            "right": "BETA",
+            "kind": "addition"
+          },
+          {
+            "oldLine": null,
+            "newLine": 3,
+            "left": null,
+            "right": "GAMMA",
+            "kind": "addition"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "removed",
+            "content": "beta",
+            "oldLine": 2,
+            "newLine": null
+          },
+          {
+            "kind": "removed",
+            "content": "gamma",
+            "oldLine": 3,
+            "newLine": null
+          },
+          {
+            "kind": "added",
+            "content": "BETA",
+            "oldLine": null,
+            "newLine": 2
+          },
+          {
+            "kind": "added",
+            "content": "GAMMA",
+            "oldLine": null,
+            "newLine": 3
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 3,
+        "additions": 2,
+        "deletions": 2,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 2,
+          "endLine": 3,
+          "edit": {
+            "startByte": 7,
+            "endByte": 18,
+            "text": "beta\r\ngamma"
+          }
+        }
+      }
+    },
+    {
+      "name": "mixed LF and CRLF file keeps LF inside an LF selection",
+      "request": {
+        "oldText": "h1\r\nh2\r\nh3\r\nh4\r\noldA\noldB\nend\n",
+        "newText": "h1\r\nh2\r\nh3\r\nh4\r\nnewA\nnewB\nend\n",
+        "startLine": 5,
+        "endLine": 6
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 5,
+            "newLine": null,
+            "left": "oldA",
+            "kind": "removal"
+          },
+          {
+            "oldLine": 6,
+            "newLine": null,
+            "left": "oldB",
+            "kind": "removal"
+          },
+          {
+            "oldLine": null,
+            "newLine": 5,
+            "left": null,
+            "right": "newA",
+            "kind": "addition"
+          },
+          {
+            "oldLine": null,
+            "newLine": 6,
+            "left": null,
+            "right": "newB",
+            "kind": "addition"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "removed",
+            "content": "oldA",
+            "oldLine": 5,
+            "newLine": null
+          },
+          {
+            "kind": "removed",
+            "content": "oldB",
+            "oldLine": 6,
+            "newLine": null
+          },
+          {
+            "kind": "added",
+            "content": "newA",
+            "oldLine": null,
+            "newLine": 5
+          },
+          {
+            "kind": "added",
+            "content": "newB",
+            "oldLine": null,
+            "newLine": 6
+          }
+        ],
+        "oldLineCount": 7,
+        "newLineCount": 7,
+        "additions": 2,
+        "deletions": 2,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 5,
+          "endLine": 6,
+          "edit": {
+            "startByte": 16,
+            "endByte": 25,
+            "text": "oldA\noldB"
+          }
+        }
+      }
+    },
+    {
+      "name": "lone carriage return stays inside line content with exact restore edit",
+      "request": {
+        "oldText": "alpha\rbeta\ngamma\n",
+        "newText": "alpha\rBETA\ngamma\n",
+        "startLine": 1,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "alpha\rbeta",
+            "right": "alpha\rBETA",
+            "kind": "changed",
+            "leftChanges": [[6, 10]],
+            "rightChanges": [[6, 10]]
+          },
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "gamma",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "removed",
+            "content": "alpha\rbeta",
+            "oldLine": 1,
+            "newLine": null
+          },
+          {
+            "kind": "added",
+            "content": "alpha\rBETA",
+            "oldLine": null,
+            "newLine": 1
+          },
+          {
+            "kind": "context",
+            "content": "gamma",
+            "oldLine": 2,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 2,
+        "newLineCount": 2,
+        "additions": 1,
+        "deletions": 1,
+        "restore": {
+          "valid": true,
+          "changed": true,
+          "startLine": 1,
+          "endLine": 2,
+          "edit": {
+            "startByte": 0,
+            "endByte": 16,
+            "text": "alpha\rbeta\ngamma"
+          }
+        }
+      }
+    },
+    {
+      "name": "unchanged selection reports changed false and omits edit",
+      "request": {
+        "oldText": "alpha\nbeta\ngamma\n",
+        "newText": "alpha\nbeta\nGAMMA\n",
+        "startLine": 1,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "alpha",
+            "kind": "context"
+          },
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "beta",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "alpha",
+            "oldLine": 1,
+            "newLine": 1
+          },
+          {
+            "kind": "context",
+            "content": "beta",
+            "oldLine": 2,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 3,
+        "additions": 0,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": false,
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    },
+    {
+      "name": "unchanged mixed LF and CRLF selection does not produce a normalizing edit",
+      "request": {
+        "oldText": "a\r\nb\nc\n",
+        "newText": "a\r\nb\nc\n",
+        "startLine": 1,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "a",
+            "kind": "context"
+          },
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "b",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "a",
+            "oldLine": 1,
+            "newLine": 1
+          },
+          {
+            "kind": "context",
+            "content": "b",
+            "oldLine": 2,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 3,
+        "additions": 0,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": false,
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    },
+    {
+      "name": "out of bounds selection reports valid false",
+      "request": {
+        "oldText": "alpha\n",
+        "newText": "alpha\n",
+        "startLine": 2,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [],
+        "lines": [],
+        "oldLineCount": 1,
+        "newLineCount": 1,
+        "additions": 0,
+        "deletions": 0,
+        "restore": {
+          "valid": false,
+          "changed": false,
+          "startLine": 0,
+          "endLine": 0
+        }
+      }
+    },
+    {
+      "name": "empty new text reports valid false",
+      "request": {
+        "oldText": "alpha\n",
+        "newText": "",
+        "startLine": 1,
+        "endLine": 1
+      },
+      "expected": {
+        "rows": [],
+        "lines": [],
+        "oldLineCount": 1,
+        "newLineCount": 0,
+        "additions": 0,
+        "deletions": 0,
+        "restore": {
+          "valid": false,
+          "changed": false,
+          "startLine": 0,
+          "endLine": 0
+        }
+      }
+    }
+  ]
+}
