@@ -822,6 +822,7 @@ or removing a command fails until the table changes in the same commit.
 | `processMemory.summarize` | Sum a process table's memory, compressed memory, graphics memory and processor and graphics use by part of one Lithe instance: the host, language servers, plugin services, system helpers and other child processes |
 | `process.listeningPorts` | Filter, normalize, deduplicate, and format listening TCP ports for one run process tree |
 | `markdown.render` | Renders and sanitizes shared Markdown |
+| `markdown.windowCuts` | Indexes native Markdown preview windows over an immutable chunk reader |
 | `markdown.editPlan` | Plan Markdown formatting and slash insertions for an editable source window |
 | `markdown.outline` | Outlines the headings of shared Markdown as a document-symbol tree |
 | `markdown.resolveReference` | Decides what a link or an image of a rendered Markdown document points at |
@@ -9329,6 +9330,21 @@ one ordered request, split views share a mutation identity, and launch reads the
 current owner after all pending relocations complete.
 
 ## Markdown rendering
+
+`markdown.windowCuts` accepts an empty object through
+`lithe_core_execute_chunked_document_json` only. The worker borrows up to 2 GiB
+of immutable UTF-8, checking cancellation between 64 KiB reads. The response is
+an ordered list of line starts (`offset` in bytes, `line` one-based), starting
+at byte zero. Cuts are at least 64 KiB apart and prefer blank lines outside code.
+Only cuts inside fenced code carry `block`: the opening line number (`line`),
+its byte offset (`start`), the first byte after the opening line (`body`),
+and the exclusive end of the entire block including the closing line break
+(`end`, EOF for unclosed code). Offsets refer to the original snapshot, never
+to a synthetic opening line. A host can reparse exactly [start,end) on demand
+for copying, using the same native parser as a complete block. The index holds
+no source text. Oversize input and short reads return `invalid_request`
+with `source_too_large` and `source_read_failed` respectively. Discard the
+index when the revision changes. See [window cases](../fixtures/editor/markdown-window-cuts-v1.json).
 
 `markdown.render` accepts `{ "source": "<Markdown text>" }` and returns
 `{ "html": "<sanitized HTML fragment>" }`. The existing Comrak dialect and

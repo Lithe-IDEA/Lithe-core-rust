@@ -145,6 +145,8 @@ pub enum CoreCommand {
     ProcessListeningPorts,
     /// Renders and sanitizes shared Markdown (`markdown.render`).
     MarkdownRender,
+    /// Locates sparse preview boundaries in a borrowed Markdown snapshot.
+    MarkdownWindowCuts,
     /// Outlines the headings of shared Markdown as document symbols (`markdown.outline`).
     MarkdownOutline,
     /// Plans bounded Markdown formatting and slash insertion ("markdown.editPlan").
@@ -2000,6 +2002,7 @@ impl CoreCommand {
             "processMemory.summarize" => Some(Self::ProcessMemorySummarize),
             "process.listeningPorts" => Some(Self::ProcessListeningPorts),
             "markdown.render" => Some(Self::MarkdownRender),
+            "markdown.windowCuts" => Some(Self::MarkdownWindowCuts),
             "markdown.outline" => Some(Self::MarkdownOutline),
             "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),

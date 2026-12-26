@@ -22,6 +22,7 @@ mod markdown;
 mod markdown_edit;
 mod markdown_outline;
 mod markdown_reference;
+mod markdown_windows;
 mod name_matching;
 pub mod name_ranking;
 pub mod plugin_search;
@@ -43,6 +44,7 @@ pub use markdown::*;
 pub use markdown_edit::*;
 pub use markdown_outline::*;
 pub use markdown_reference::*;
+pub use markdown_windows::*;
 #[cfg(feature = "test-support")]
 pub use search_index::cached_indexes_for_session;
 pub use search_paging::{project_search_page, search_page, SearchPageRequest};
