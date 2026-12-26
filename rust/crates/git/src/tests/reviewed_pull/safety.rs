@@ -652,6 +652,65 @@ fn directory_move_protects_a_file_inside_a_removed_checkout() {
 }
 
 #[test]
+fn restoring_two_named_pointers_does_not_move_one_checkout_over_the_other() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    let paths = ["a/dep", "b/dep"];
+    repo.add_module_at(&module, "one", paths[0]);
+    repo.add_module_at(&module, "two", paths[1]);
+    repo.advance();
+    repo.git(&["rm", "-q", "--cached", paths[0], paths[1]]);
+    repo.git(&["commit", "-qm", "drop both pointers"]);
+    repo.git(&["read-tree", "HEAD^"]);
+    repo.git(&["commit", "-qm", "restore both pointers"]);
+    let notes = paths.map(|path| repo.ignore_secret(path));
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), target["upstreamHead"]);
+    for note in notes {
+        assert_eq!(fs::read_to_string(note).unwrap(), "local");
+    }
+}
+
+#[test]
+fn restoring_a_pointer_does_not_add_a_root_destination_to_another_patch() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    fs::create_dir(repo.0.join("src")).unwrap();
+    repo.commit("src/tracked");
+    repo.git(&["switch", "-qc", "new-tip"]);
+    repo.commit_text("src/dep", "incoming");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    let oid = repo.git(&["rev-parse", "HEAD:dep"]);
+    repo.git(&["rm", "-q", "--cached", "dep"]);
+    repo.git(&["commit", "-qm", "drop pointer"]);
+    repo.git(&["mv", "src", "dest"]);
+    repo.git(&["commit", "-qm", "move src to dest"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000",
+        &oid,
+        "dep",
+    ]);
+    repo.git(&["commit", "-qm", "restore pointer"]);
+    repo.git(&["config", "merge.directoryRenames", "true"]);
+    let note = repo.ignore_secret("dep");
+    let result = repo.apply(&repo.target(), "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD:dep"]), oid);
+    assert_eq!(
+        fs::read_to_string(repo.0.join("dest/dep")).unwrap(),
+        "incoming"
+    );
+    assert_eq!(fs::read_to_string(note).unwrap(), "local");
+}
+
+#[test]
 fn temporary_removal_of_a_nested_pointer_is_not_a_directory_move() {
     let repo = Repo::new();
     let module = Repo::new();

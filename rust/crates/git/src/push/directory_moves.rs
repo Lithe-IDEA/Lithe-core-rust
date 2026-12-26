@@ -57,6 +57,26 @@ impl<'a> Changes<'a> {
     }
 }
 
+/// Each replayed commit has its own diff. A patch that only restores
+/// a pointer cannot supply a destination for another patch's deletion.
+/// Keep its additions on the other side of a potential upstream move.
+#[derive(Default)]
+pub(super) struct Patches<'a> {
+    all: Changes<'a>,
+    moves: Changes<'a>,
+}
+
+impl<'a> Patches<'a> {
+    pub(super) fn append(&mut self, patch: Changes<'a>) {
+        if !patch.removed.is_empty() && !patch.added.is_empty() {
+            self.moves.added.extend(patch.added.iter().copied());
+            self.moves.removed.extend(patch.removed.iter().cloned());
+        }
+        self.all.added.extend(patch.added);
+        self.all.removed.extend(patch.removed);
+    }
+}
+
 /// Compare the original replay base directly with the actual destination,
 /// including histories with several renames or a rewritten upstream.
 /// The replay side includes additions and tree removals from every patch.
@@ -64,11 +84,15 @@ pub(super) fn check(
     root: &str,
     replay: Replay<'_>,
     onto: &str,
-    patches: Changes<'_>,
+    patches: Patches<'_>,
     skipped: Changes<'_>,
     has_merges: bool,
     removed_links: &BTreeSet<&str>,
 ) -> Result<(), CoreError> {
+    let Patches {
+        all: patches,
+        moves,
+    } = patches;
     if patches.added.is_empty()
         || (patches.removed.is_empty() && !patches.added.iter().any(|path| path.contains('/')))
         || command_config_value(
@@ -138,7 +162,10 @@ pub(super) fn check(
         Ok::<_, CoreError>(())
     };
     let mut checks = Vec::new();
-    for (moved, other) in [(&upstream, &patches), (&patches, &upstream)] {
+    // Recreating or flattening a merge can combine changes across
+    // parent edges. Only a linear replay has fixed patch boundaries.
+    let local_moves = if has_merges { &patches } else { &moves };
+    for (moved, other) in [(&upstream, &patches), (local_moves, &upstream)] {
         if moved.removed.is_empty() || moved.added.is_empty() {
             continue;
         }

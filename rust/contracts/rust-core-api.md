@@ -2104,6 +2104,9 @@ Rebase therefore protects **all untracked files** at replay destinations,
 including additions removed later. Git can relocate local additions
 after an upstream directory move or upstream additions during a local
 directory move, even if a later patch restores the original name.
+During a linear replay, only patches that both remove a directory and add a
+file or gitlink contribute possible local moves. A later patch that only
+restores a gitlink cannot supply a destination for a separate rename.
 Both directions share one bounded search for possible destinations.
 A move into the repository root can retain nested directory names.
 For example, moving `src/lib/file` to `lib/file` can also move `src/note`

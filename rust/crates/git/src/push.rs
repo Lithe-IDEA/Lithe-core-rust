@@ -565,7 +565,8 @@ fn check_replay_paths(
     let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
     let mut entries = raw.split_terminator('\0');
     let mut paths = checkout.for_replay();
-    let mut changes = directory_moves::Changes::default();
+    let mut changes = directory_moves::Patches::default();
+    let mut patch = directory_moves::Changes::default();
     let mut skipped = directory_moves::Changes::default();
     let mut has_merges = false;
     let mut merge = false;
@@ -577,6 +578,7 @@ fn check_replay_paths(
             continue;
         }
         if let Some(ids) = header.strip_prefix("commit ") {
+            changes.append(std::mem::take(&mut patch));
             let mut ids = ids.split_ascii_whitespace();
             let id = ids.next().ok_or_else(failure)?;
             merge = ids.nth(1).is_some();
@@ -621,9 +623,10 @@ fn check_replay_paths(
         }
         // Keep per-commit tree deletions even when a later patch restores
         // the old directory. Tree records are not file writes themselves.
-        changes.record(before, mode, path);
+        patch.record(before, mode, path);
         paths.record(before, mode, path);
     }
+    changes.append(patch);
     directory_moves::check(
         root,
         replay,
