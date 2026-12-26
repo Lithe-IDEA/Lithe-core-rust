@@ -16,6 +16,7 @@ pub use protocol::{CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode,
 
 /// The `ai.*` commands, kept in their own crate (`rust/crates/ai`); re-exported so the former
 /// `lithe_core::ai` paths keep resolving.
+#[cfg(feature = "builtin-ai")]
 pub use lithe_ai as ai;
 
 /// The cancellation scope of one request, for a host crate that answers some
