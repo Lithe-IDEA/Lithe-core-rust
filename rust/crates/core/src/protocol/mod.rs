@@ -10,6 +10,7 @@ pub(crate) use lithe_protocol::cancellation;
 pub use lithe_protocol::{CoreError, CoreResponse, ErrorCode, ResponseData};
 
 /// Maps an `ai.*` failure onto the Core error of the same category name.
+#[cfg(feature = "builtin-ai")]
 pub(crate) fn ai_error(error: lithe_ai::AiError) -> CoreError {
     let code = match error.code {
         lithe_ai::AiErrorCode::InvalidRequest => ErrorCode::InvalidRequest,
