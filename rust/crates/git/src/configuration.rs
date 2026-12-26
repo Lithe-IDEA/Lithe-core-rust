@@ -546,7 +546,7 @@ pub fn dispatch(payload: Value, save: bool) -> Result<Value, CoreError> {
 pub fn locate_executable() -> Result<Value, CoreError> {
     if let Some(host) = lithe_workspace::current() {
         let params =
-            super::remote_process::parameters(&host, "/", &["--version".into()], false, true, &[])?;
+            super::remote_process::read_only_parameters(&host, "/", &["--version".into()])?;
         return Ok(json!({"executable": params.argv.first(),
             "version": host.connection.git_tool.lock().unwrap_or_else(|error| error.into_inner()).as_ref().map(|(_, version)| version.clone())}));
     }

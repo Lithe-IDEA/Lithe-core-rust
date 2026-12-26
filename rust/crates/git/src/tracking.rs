@@ -59,6 +59,9 @@ pub(crate) struct TrackedBranch {
     /// Configured `branch.<name>.merge` without `refs/heads/`.
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream_branch: Option<String>,
+    /// Exact source reported by Git, preserving its namespace for Update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_source_ref: Option<String>,
     /// Display name such as `origin/main`.
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream: Option<String>,
@@ -104,6 +107,15 @@ pub fn command(payload: serde_json::Value) -> Result<serde_json::Value, CoreErro
     Ok(serde_json::to_value(overview).expect("tracking overview should encode"))
 }
 
+/// A display abbreviation cannot distinguish a tag from a branch
+/// whose short name is the full tag ref.
+fn upstream_branch_name(source: &str) -> String {
+    source
+        .strip_prefix("refs/heads/")
+        .unwrap_or(source)
+        .to_owned()
+}
+
 fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
     let remotes: Vec<String> = output(root, &["remote"], &[0])?
         .lines()
@@ -127,7 +139,7 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         root,
         &[
             "for-each-ref",
-            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00",
+            "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(upstream:remotename)%00%(upstream:remoteref)%00",
             "refs/heads",
         ],
         &[0],
@@ -144,21 +156,30 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
         if name.is_empty() {
             break;
         }
-        let (Some(head), Some(upstream), Some(track)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
+        let (Some(head), Some(upstream), Some(track), Some(remote), Some(merge)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
             return Err(invalid_output());
         };
         let config = configs.get(name);
-        let upstream_remote = config.and_then(|config| config.remote.clone());
-        let upstream_branch = config
-            .and_then(|config| config.merge.as_deref())
-            .map(|merge| {
-                merge
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(merge)
-                    .to_owned()
-            });
+        // Fetch follows Git's actual upstream, even when GIT_CONFIG selects
+        // a different file for config queries. Keep the raw fallback for a
+        // missing remote or an unresolved fetch refspec.
+        let upstream_source_ref =
+            (!remote.is_empty() && !merge.is_empty()).then(|| merge.to_owned());
+        let (upstream_remote, merge) = if upstream_source_ref.is_some() {
+            (Some(remote.to_owned()), Some(merge))
+        } else {
+            (
+                config.and_then(|c| c.remote.clone()),
+                config.and_then(|c| c.merge.as_deref()),
+            )
+        };
+        let upstream_branch = merge.map(upstream_branch_name);
         let mut resolved_upstream = upstream.to_owned();
         let mut ahead_behind = counts(track);
         let state = match (&upstream_remote, &upstream_branch) {
@@ -227,6 +248,7 @@ fn overview(root: &str) -> Result<TrackingOverview, CoreError> {
             state,
             upstream_remote,
             upstream_branch,
+            upstream_source_ref,
             upstream,
             ahead,
             behind,

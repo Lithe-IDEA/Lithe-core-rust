@@ -12,6 +12,8 @@ use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::Value;
 use std::path::PathBuf;
 
+mod reviewed_pull;
+
 #[test]
 fn local_branch_names_reject_colon_refspecs_on_every_platform() {
     assert_eq!(

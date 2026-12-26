@@ -71,6 +71,7 @@ mod remotes;
 mod repository;
 mod repository_colors;
 mod requests;
+mod reviewed_pull;
 mod rewrite;
 mod rollback;
 mod rollback_targets;

@@ -1091,7 +1091,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.comparison` | Return files changed between a reference and the working tree |
 | `git.stashes` | Return structured stash references and messages |
 | `git.checkoutPreflight` | Return local paths that would block switching to a reference |
-| `git.pullPreflight` | Report the configured upstream, ahead/behind counts, divergence, tracked local changes, and the strategy Git is configured for, without fetching |
+| `git.pullPreflight` | Report the configured upstream, exact update target, ahead/behind counts, divergence, tracked local changes, and the strategy Git is configured for, without fetching |
 | `git.integrationPreflight` | Return local paths that block a merge, rebase, cherry-pick, or revert |
 | `git.conflictMarkers` | Return staged text files that still contain conflict markers |
 | `git.operationState` | Report an interrupted merge, rebase, cherry-pick, or revert and its conflicted paths |
@@ -1531,16 +1531,18 @@ ordered only when their claims overlap:
 
 | Claim | Covers | Claimed by |
 | --- | --- | --- |
-| Checkout | this worktree's files, index, `HEAD`, in-progress operation and its current branch | staging, commit, discard, ignore, merge, rebase, cherry-pick, revert, reset, checkout, pull, stash push/apply/pop, operation continue/abort/skip, history rewrites, rebase sessions, patch and diff-block application, reviewed commit and deleted-file selections, `pushUpdate`, pull request checkout |
+| Checkout | this worktree's files, index, `HEAD`, in-progress operation and its current branch | staging, commit, discard, ignore, merge, rebase, cherry-pick, revert, reset, checkout, pull, stash push/apply/pop, operation continue/abort/skip, history rewrites, rebase sessions, patch and diff-block application, reviewed commit and deleted-file selections, `pullReviewed`, `pushUpdate`, pull request checkout |
 | Branch(name) | one local branch | branch create, rename, delete, upstream, update and push, checkout and worktree creation for that branch |
 | Remote(name) | that remote's tracking refs | fetch and pull of that remote, push, `pushUpdate`, `updateBranch` and remote branch deletion once Core resolved the remote, remote add, rename and remove |
 | Config / UserConfig | repository / global configuration | upstream changes, branch delete and rename, checkout, remotes, identity and settings writes |
 | Tags, Stash, FETCH_HEAD, worktrees, recovery refs, `info/exclude` | that state alone | tag writes and fetch; stash; fetch and pull; worktree operations; history rewrites; `exclude` |
 | Repository | everything | `git.command`, whose effect Core cannot name |
 
-A fetch with no remote claims every remote, removing or repairing a worktree
-claims every checkout, and a request whose branch Core cannot name before
-validation claims every branch. A writer whose claims overlap a running one
+A reviewed Update claims the checkout, the requested branch, the stash,
+configuration and all remotes. It also claims a local upstream branch when
+the checkout tracks one. A fetch with no remote claims every remote. Removing
+or repairing a worktree claims every checkout. A request whose branch Core
+cannot name before validation claims every branch. A writer whose claims overlap a running one
 waits for it, observing its cancellation and deadline and at most two minutes.
 Cancellation reports `cancelled`. When the deadline or the limit ends the wait,
 the request fails with `git_operation_conflict` and nothing changed; `details`
@@ -2016,13 +2018,13 @@ fetch is due (0 when `due`) and `null` while paused. Unknown fields return
 `reset`, `undoCommit`, `editCommitMessage`, `deleteCommit`, `squashCommits`, `createBranch`, `publishBranch`,
 `renameBranch`, `setUpstream`, `unsetUpstream`, `deleteBranch`, `updateBranch`, `merge`, `rebase`, `createWorktree`,
 `removeWorktree`, `lockWorktree`, `unlockWorktree`, `repairWorktrees`, `pruneWorktrees`,
-`fetch`, `pull`, `push`, `pushUpdate`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
+`fetch`, `pull`, `pullReviewed`, `push`, `pushUpdate`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
 `stashApply`, `stashPop`, `stashDrop`, `deleteRemoteBranch`, `operationContinue`,
 `operationAbort`, `operationSkip`, `createTag`, `deleteTag`, `addRemote`, `renameRemote`, `removeRemote`,
 `setRemoteUrl`, `setRemoteUrls`, `setPushRemote`, and `setPushDefault`. Optional fields are `paths`, `reference`, `referenceKind`,
 `gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `urls`, `pushUrls`, `destination`, `mode`,
 `includeUntracked`, `checkout`, `amend`, `author`, `signOff`, `force`, `pushTags`, `expectedPush`, `autoStash`,
-`worktreeMode`, `noCheckout`, `expectedBranch`, `expectedState`, `keepLocalCommits`, and `renameSources`.
+`worktreeMode`, `noCheckout`, `expectedBranch`, `expectedUpdate`, `expectedState`, `keepLocalCommits`, and `renameSources`.
 The four history actions require the reviewed `expectedState` described below.
 The remote operations edit the repository's remote configuration without touching the network:
 `addRemote` takes the new `name` and `url`, `renameRemote` the existing `remote` and the new `name`,
@@ -2075,6 +2077,115 @@ before invoking the guarded update, reporting `state-changed` if the checkout ch
 the request was waiting. The lease serializes Lithe writes, not external Git
 clients; the final check reduces the gap and is not an external checkout lock.
 
+The interactive current-branch Update uses `pullReviewed` after fetching
+the tracked remote and running `git.pullPreflight` and `git.updatePlan`.
+It requires `mode` (`ffOnly`, `merge` or `rebase`) and `expectedUpdate`,
+the unmodified `updateTarget` from that preflight. An explicit source,
+`expectedBranch` or auto-stash is invalid. Other operations reject
+`expectedUpdate`. Older kernels reject this new operation. A host with
+no target must stop instead of falling back to an unguarded pull.
+Before planning, the host compares the preflight's `upstreamRemote`
+and `upstreamSourceRef` with the source selected from `git.trackingOverview`
+for this Fetch. A local upstream needs no Fetch. A changed source
+requires a fresh Update, even when both sources share the same
+remote-tracking ref.
+
+Core compares the source, both full ref names and both commit IDs
+under the write lease and again immediately before integration. The full
+upstream ref must still exist. A tag whose short name is that entire
+ref cannot stand in for a pruned upstream or select the fork point.
+A changed checkout or upstream, a pending operation or tracked edits produce
+`git_checkout_changed` (possibly in `operationError`). The host discards
+the old confirmation. Ignored files the integration would overwrite also
+block it, including file-to-directory and directory-to-file replacements.
+At initial checkout Git retains its own refusal for visible untracked
+files. A new base or an intermediate commit can change `.gitignore`.
+Rebase therefore protects **all untracked files** at replay destinations,
+including additions removed later. Git can relocate local additions
+after an upstream directory move or upstream additions during a local
+directory move, even if a later patch restores the original name.
+During a linear replay, only patches that both remove a directory and add a
+file or gitlink contribute possible local moves. A later patch that only
+restores a gitlink cannot supply a destination for a separate rename.
+Both directions share one bounded search for possible destinations.
+A move into the repository root can retain nested directory names.
+For example, moving `src/lib/file` to `lib/file` can also move `src/note`
+to `note`. Moving `src/file` to `dest/file` leaves a root `note` alone.
+The search includes files inside untracked nested repositories, which Git can
+report as a single directory. Unrelated untracked files remain allowed.
+Core checks existing entries against the index and verifies the identity
+of a tracked alias before permitting a case-only rename.
+The replay scan covers the entire repository, including root commits
+and requests from a subdirectory, regardless of Git log preferences.
+Git can skip a duplicate patch or replay parallel histories in sequence.
+Core checks possible directory moves against the inverse changes of
+earlier patches and the differences along each merge parent, even if
+the final trees agree. On a linear branch a skipped patch can affect a
+later addition, but not its own additions or those of an earlier patch.
+The merge itself counts as a write only when
+`rebase.rebaseMerges` asks Git to recreate it. These checks also
+apply to `pushUpdate`. An ambiguous collision or incomplete scan stops
+the operation.
+The scan respects the Git output budget, 100,000 commit records and
+a 32 MiB budget for comparisons of nested directory paths. The lease orders Lithe
+writes only. Other Git clients can still race Git's own checkout and
+index locks.
+
+The integration uses the reviewed commit ID without fetching the parent
+repository again. Merge honors `pull.ff`, including `false` on a linear
+history. Rebase uses the upstream reflog fork point to avoid replaying
+commits dropped upstream, and fast-forwards a linear history. Rebase
+temporarily overrides `rebase.updateRefs` to keep all other local
+branches at their existing commits. With `submodule.recurse` enabled,
+a successful integration updates populated submodules recursively with
+checkout or rebase. Even without recursion, a file, symlink or tree
+that would replace a gitlink or one of its parent directories requires
+an empty or absent checkout. Other gitlink updates and plain removals
+do not trigger this restriction. A nonrecursive replay may remove and
+restore a gitlink at the same path if no intermediate write replaces
+the checkout. This includes inferred directory moves to the checkout,
+its parent, or a path inside it. A pointer removed by the initial checkout
+or by a replayed patch can leave files behind even though the parent's
+untracked-file listing still omits them.
+
+When comparing the target tree with HEAD, Core requires
+UTF-8 names for writes and removed gitlinks. An ordinary file deletion
+alone needs no path decoding.
+
+Before moving the parent, Core rejects changed submodule checkouts. Each selected checkout is checked independently
+for staged and unstaged edits, including changes hidden by
+`submodule.*.ignore`. The same initial checkout and replay checks
+protect files in active, registered submodules and their nested checkouts. The checks use the merge result tree when Git
+can preview it faithfully and the checkout base for rebase. A replay
+that writes `.gitmodules` can restore local registrations, so the check
+includes both the base and the current mappings in that case. A changed
+module name cannot hide a difference between the current index gitlink
+and the child HEAD. A registration without a populated checkout needs
+no initialization. Core skips inactive and unregistered modules. Git on
+the execution host evaluates the complete `submodule.active` pathspec
+list, limited to 16 KiB including separators. Configuration keys, refs,
+index entries and tree paths retain their stored Unicode spelling during
+these queries, even on macOS. Worktree checks and writes keep Git's
+normal filesystem behavior. A first gitlink or a rule that depends on
+changing attributes can require a conservative check.
+Safety checks read settings in the same scope as the Git command they
+guard. On both local and SSH hosts, `GIT_CONFIG` remains in effect for
+ordinary queries. Only the relevant child process drops it for explicit
+`--local` and `--global` configuration reads and saves (including
+repository Fetch preferences), configuration blobs,
+named Fetch validation, and the settings Git uses during integration,
+including `pull.ff` and `submodule.recurse`. The SSH login environment is
+unchanged. A named Fetch still requires a configured, nonempty URL.
+If a needed submodule commit is unavailable locally, its destinations
+and registrations are unknown. Core checks every populated index gitlink
+below it even when its current registration is missing or inactive.
+Ignored files in these checkouts block the update until the commit is
+fetched. For submodule rebase any untracked file there can be at risk
+and blocks the update. A scan exceeding 10,000 submodules stops. Locally recorded submodule changes block recursive
+rebase. A failed submodule update is reported even though the parent
+may have advanced. See the
+[write fixture](../fixtures/git/write.json).
+
 `pushUpdate` updates the checked-out branch whose push was rejected as
 `updatable`, then pushes it again, all under one writer lease. It requires the
 local branch as `gitReference` and `mode` `merge` or `rebase`, and accepts
@@ -2102,10 +2213,14 @@ For `rebase` every path the remote branch tracks counts, because Git checks
 that branch out before replaying local commits. For `merge` only the paths the
 merge result adds count, computed with `merge-tree --write-tree`, so a file a
 local commit stopped tracking is kept unless the remote changed it too.
-`merge-tree` reads the `merge.*` configuration but not
-`branch.<name>.mergeOptions`; when that is set, or Git is older than 2.38 and
-cannot compute the result, the remote branch's paths count as well, since a
-merge without rename detection writes only paths that branch tracks. `autoStash` passes Git's `--autostash`, so Git keeps the stash
+The preview passes simple `-X` strategy options in
+`branch.<name>.mergeOptions` to `merge-tree` and includes the remote
+tree as an additional candidate when branch options are set.
+A custom `pull.twohead` strategy, options that cannot be interpreted
+safely, or an older Git may prevent a faithful preview. In that case
+an update over ignored files or with recursive submodules stops before
+integration. The same preview rules apply to `pullReviewed`.
+`autoStash` passes Git's `--autostash`, so Git keeps the stash
 through a conflict and restores it when the operation is continued or aborted.
 A failed Fetch or integration returns Git's own result and exit code, including
 an integration Git refuses before any conflict, such as one that would
@@ -2516,7 +2631,14 @@ HEAD and the target, plus untracked paths that the target reference tracks.
 
 `git.pullPreflight` accepts `{ "root": string }` and returns `upstream` as a
 string or `null`, numeric `ahead` and `behind` counts, `diverged`, and
-`hasLocalChanges`. It reads the existing tracking reference without fetching;
+`hasLocalChanges`. When the current branch has a fetched upstream, it
+also returns `updateTarget` with the full local `branch` and `upstream`
+reference names and their respective full `head` and `upstreamHead`
+commit IDs. The target's `upstreamRemote` and `upstreamSourceRef` identify
+the source Git resolves for that upstream in the same form as
+`git.trackingOverview`. Git reports these fields together with the
+current branch and tracking ref. Core refuses undecodable identities.
+The counts compare those exact commits without fetching.
 `diverged` is true only when both counts are non-zero. `hasLocalChanges` checks
 tracked changes and excludes untracked files. A branch with no configured
 upstream returns `null`, zero counts, and `diverged: false`, and still reports
@@ -2534,6 +2656,11 @@ checked-out branch replaces `pull.rebase` when set, as it does for `git pull`.
 "preflight", "interactive", "explicitSource"?, "strategy"?, "confirmation"? }`
 returns `blocked` (`noUpstream`, `localChanges`, `upToDate`, `notFastForward`,
 `stateChanged`), `chooseStrategy`, or `pull` with the mode for `git.write`.
+When either preflight includes `updateTarget`, confirmation requires identical
+targets even if a force-push or amend left both counts unchanged. Older
+hosts that omit the field on both sides retain the previous comparison.
+The planner also accepts older targets without source information.
+They cannot confirm a target with a source or authorize `pullReviewed`.
 The strategy is the user's choice, else the preflight's `configuredStrategy`,
 else `ffOnly`; a diverged history that would need `ffOnly` asks when
 `interactive` and is refused otherwise. `{ "stage": "defaultStrategy",
@@ -2768,9 +2895,17 @@ commands own Git output parsing and return errors for malformed output.
 `git.trackingOverview` accepts `{root}` and returns `{remotes, pushDefault?,
 branches}`. `remotes` lists configured remote names and `pushDefault` is
 `remote.pushDefault`. Each branch is `{name, current, state, upstreamRemote?,
-upstreamBranch?, upstream?, ahead, behind, pushRemote?, effectivePushRemote?,
-pushSource?, candidates}`. `upstreamRemote` and `upstreamBranch` are the raw
-`branch.<name>.remote` and `branch.<name>.merge` (without `refs/heads/`), and
+upstreamBranch?, upstreamSourceRef?, upstream?, ahead, behind, pushRemote?,
+effectivePushRemote?, pushSource?, candidates}`. `upstreamRemote` and
+`upstreamSourceRef` preserve Git's `%(upstream:remotename)` and
+`%(upstream:remoteref)` exactly, including remote `.` for a local
+upstream. `upstreamBranch` omits `refs/heads/` for display. A branch
+named `refs/tags/release` and the tag `release` can have the same
+display value, so Update compares the exact source. This remains
+aligned with Git even when `GIT_CONFIG` selects another file for
+ordinary configuration reads. When Git cannot resolve the source,
+`upstreamSourceRef` is absent and the raw `branch.<name>.remote`
+and `branch.<name>.merge` remain the fallback for display.
 `upstream` is the display name such as `origin/main`. `state` is `tracking`,
 `gone` (the remote exists but its tracking branch does not), `remoteMissing`
 (the configured remote is not defined), `local` (the branch tracks a local

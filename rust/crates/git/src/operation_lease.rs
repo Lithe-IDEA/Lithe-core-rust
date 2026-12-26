@@ -480,6 +480,18 @@ pub(super) fn write_claims(request: &GitWriteRequest) -> Vec<Claim> {
                 .map_or(AllRemotes, Remote);
             vec![remote, Tags, FetchHead]
         }
+        "pullReviewed" => {
+            // Resolve the whole claim set before waiting. Another checkout can
+            // still be in progress when Checkout reads the current branch.
+            let mut claims = vec![Checkout, Config, Stash, AllRemotes];
+            if let Some(target) = &request.expected_update {
+                claims.push(Branch(target.branch.clone()));
+                if target.upstream.starts_with("refs/heads/") {
+                    claims.push(Branch(target.upstream.clone()));
+                }
+            }
+            claims
+        }
         "pull" if request.expected_branch.is_some() => vec![Checkout, Stash],
         "pull" => {
             let remote = request.remote.clone().map_or(AllRemotes, Remote);

@@ -1,5 +1,10 @@
 //! Push previews, push target resolution and expectation checks, and publishing a branch.
 
+mod directory_moves;
+mod local_files;
+
+pub(super) use local_files::LocalFiles;
+
 use super::*;
 use crate::contracts::{GitOperationStateResponse, GitPushUpdateOutcome, GitPushUpdateResponse};
 
@@ -357,14 +362,12 @@ pub(crate) fn push_update(
                 "Commit or stash the local changes before updating",
             ));
         }
-        let overwritten = ignored_files_overwritten_by(root, strategy, &branch, &tracking)?;
-        if !overwritten.is_empty() {
-            return Err(CoreError::new(
-                ErrorCode::InvalidRequest,
-                "The update would replace files that are ignored here; move them aside before updating",
-            )
-            .with_details(overwritten.join("\n")));
-        }
+        let replay = (strategy == "rebase").then_some(Replay {
+            boundary: &tracking,
+            head: "HEAD",
+            recursive: false,
+        });
+        check_update_paths(root, &branch, &tracking, replay)?;
         if request.auto_stash {
             stash_before = Some(stash_tip(root)?);
         }
@@ -456,7 +459,7 @@ pub(crate) fn push_update(
     Ok(pushed)
 }
 
-fn current_operation(root: &str) -> Result<GitOperationStateResponse, CoreError> {
+pub(super) fn current_operation(root: &str) -> Result<GitOperationStateResponse, CoreError> {
     operation_state(GitOperationStateRequest {
         root: root.to_string(),
     })
@@ -492,145 +495,310 @@ fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
     Ok((tip.exit_code == 0).then(|| tip.stdout.trim().to_string()))
 }
 
-/// Ignored files in the working tree at paths the integration checks out and
-/// the checked-out branch does not track. Git writes those paths over the
-/// files: a merge commit ignores `--no-overwrite-ignore`, a rebase has no such
-/// option, and autostash never saves ignored files, so the update stops before
-/// it starts.
+/// With rename detection off, every raw diff record starts with the
+/// old and new modes and names exactly one path.
+fn raw_modes(header: &str) -> Result<(&str, &str), CoreError> {
+    let failed = || CoreError::new(ErrorCode::ParseFailed, "Invalid Git update diff");
+    let mut fields = header
+        .strip_prefix(':')
+        .ok_or_else(failed)?
+        .split_whitespace();
+    fields.next().zip(fields.next()).ok_or_else(failed)
+}
+
+/// The local commits an integration may replay after checking out the target.
+pub(super) struct Replay<'a> {
+    pub(super) boundary: &'a str,
+    pub(super) head: &'a str,
+    pub(super) recursive: bool,
+}
+
+/// A commit can write a path a later commit removes. Check every replayed
+/// destination, even if neither endpoint tracks it. The capture limit bounds
+/// the byte count. One extra commit detects overflow without truncating a
+/// safety check, including a range of empty commits.
+fn check_replay_paths(
+    root: &str,
+    replay: Replay<'_>,
+    onto: &str,
+    checkout: &local_files::Destinations<'_>,
+) -> Result<bool, CoreError> {
+    let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
+    // Every merge parent can predate the common fork. Read each edge
+    // even if Git will drop the merge rather than recreate it.
+    let recreate_merges = !matches!(
+        command_config_value(
+            root,
+            &["--type=bool-or-str", "--get", "rebase.rebaseMerges"]
+        )?
+        .as_deref(),
+        None | Some("false")
+    );
+    let log = capture_git_with_options(
+        root,
+        &[
+            "log".into(),
+            "--format=tformat:commit %H %P".into(),
+            "--topo-order".into(),
+            "--root".into(),
+            "--no-relative".into(),
+            "--no-notes".into(),
+            "--raw".into(),
+            "-r".into(),
+            "-t".into(),
+            "-z".into(),
+            "--no-renames".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--ignore-submodules=none".into(),
+            "--diff-merges=separate".into(),
+            format!("--max-count={}", history::MAX_LOG_COMMITS + 1),
+            format!("{}..{}", replay.boundary, replay.head),
+            "--".into(),
+        ],
+        None,
+        true,
+    )?;
+    if log.exit_code != 0 {
+        return Err(failure().with_details(String::from_utf8_lossy(&log.stderr).into_owned()));
+    }
+    let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
+    let mut entries = raw.split_terminator('\0');
+    let mut paths = checkout.for_replay();
+    let mut changes = directory_moves::Patches::default();
+    let mut patch = directory_moves::Changes::default();
+    let mut skipped = directory_moves::Changes::default();
+    let mut has_merges = false;
+    let mut merge = false;
+    let mut last = None;
+    let mut count = 0;
+    while let Some(header) = entries.next() {
+        let header = header.trim_start_matches(['\r', '\n']);
+        if header.is_empty() {
+            continue;
+        }
+        if let Some(ids) = header.strip_prefix("commit ") {
+            changes.append(std::mem::take(&mut patch));
+            let mut ids = ids.split_ascii_whitespace();
+            let id = ids.next().ok_or_else(failure)?;
+            merge = ids.nth(1).is_some();
+            has_merges |= merge;
+            // --diff-merges=separate can emit one header per parent.
+            if last.replace(id) != Some(id) {
+                count += 1;
+            }
+            if count > history::MAX_LOG_COMMITS {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Too many commits to check before rebasing",
+                ));
+            }
+            continue;
+        }
+        // Never trim the path or interpret it as a commit marker.
+        let (before, mode) = raw_modes(header)?;
+        let path = entries
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(failure)?;
+        // Git can skip a patch already applied and then reverted upstream.
+        // Relative to the next patch's original parent this looks like the
+        // inverse of the skipped change, even when the tip trees agree.
+        // In newest-first order the tip needs no inverse unless its
+        // parent edges connect otherwise independent histories.
+        if count > 1 || merge {
+            skipped.record(mode, before, path, count);
+        }
+        if merge && !recreate_merges {
+            // This edge relates the merge parents but does not itself
+            // write files or gitlinks during a flattened replay.
+            skipped.record(before, mode, path, count);
+            continue;
+        }
+        if replay.recursive && mode == "160000" {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Cannot rebase with locally recorded submodule modifications",
+            ));
+        }
+        // Keep per-commit tree deletions even when a later patch restores
+        // the old directory. Tree records are not file writes themselves.
+        patch.record(before, mode, path, count);
+        paths.record(before, mode, path);
+    }
+    changes.append(patch);
+    directory_moves::check(
+        root,
+        replay,
+        onto,
+        changes,
+        skipped,
+        has_merges,
+        &paths.removed_links,
+    )?;
+    let paths = paths.checked(root)?;
+    let registrations = paths.contains(".gitmodules");
+    LocalFiles::Untracked.check(root, paths)?;
+    Ok(registrations)
+}
+
+/// The same destinations must protect both the parent and its checkouts.
+pub(super) struct UpdateTrees {
+    pub(super) candidates: Vec<String>,
+    pub(super) replays_registrations: bool,
+}
+
+/// Protect ignored files wherever the integration may write a path.
+/// A merge commit ignores `--no-overwrite-ignore`, a rebase has no such
+/// option, and autostash never saves ignored files.
 ///
 /// A rebase first checks out the remote branch, so every path that branch
 /// tracks counts, including one a local commit stopped tracking. A merge only
 /// writes what its result adds, which leaves such a path alone unless the
 /// remote changed it too.
 ///
-/// The merge result comes from `merge-tree`, which reads the same `merge.*`
-/// configuration as `git merge` but not `branch.<name>.mergeOptions`. Where
-/// those options are set, or Git cannot compute the result, the remote
-/// branch's paths count as well: a merge without rename detection writes only
-/// paths that branch tracks. That can refuse a merge that was safe, never one
-/// the preview would place elsewhere.
-fn ignored_files_overwritten_by(
+/// A merge preview must also account for strategy options: a directory
+/// rename can place a new file at a path in neither input tree.
+pub(super) fn check_update_paths(
     root: &str,
-    strategy: &str,
     branch: &str,
     tracking: &str,
-) -> Result<Vec<String>, CoreError> {
-    let mut checked_out = Vec::new();
-    if strategy == "merge" {
-        let preview = merge_result_tree(root, tracking)?;
-        let faithful = preview.is_some() && !has_merge_options(root, branch)?;
-        checked_out.extend(preview);
-        if !faithful {
-            checked_out.push(tracking.to_string());
-        }
+    replay: Option<Replay<'_>>,
+) -> Result<UpdateTrees, CoreError> {
+    let mut candidates = Vec::new();
+    let mut replays_registrations = false;
+    if let Some(replay) = replay {
+        replays_registrations = check_tree_paths(root, tracking, Some(replay))?;
+        candidates.push(tracking.to_string());
     } else {
-        checked_out.push(tracking.to_string());
+        let options =
+            command_config_value(root, &["--get", &format!("branch.{branch}.mergeOptions")])?
+                .unwrap_or_default();
+        let preview = merge_result_tree(root, tracking, &options)?;
+        if preview.is_none() {
+            // Older Git and custom strategies may offer no faithful tree.
+            // The incoming tree alone cannot predict relocated additions.
+            let top = repository_root(root)?;
+            let local = LocalFiles::Ignored.list(&top.to_string_lossy())?;
+            if !local.is_empty()
+                || command_config_bool(root, "submodule.recurse")?.unwrap_or_default()
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Cannot preview this merge over ignored files or recursive submodules",
+                )
+                .with_details(local.replace('\0', "\n")));
+            }
+        }
+        if preview.is_none() || !options.trim().is_empty() {
+            candidates.push(tracking.to_string());
+        }
+        candidates.extend(preview);
+        for tree in &candidates {
+            check_tree_paths(root, tree, None)?;
+        }
     }
-    let mut added = std::collections::BTreeSet::new();
-    for tree in checked_out {
-        added.extend(paths_added_by(root, tree)?);
-    }
-    // Paths from diff-tree are relative to the top level, whatever directory the
-    // request named.
-    let top_level = repository_root(root)?;
-    let present = added
-        .iter()
-        .filter(|path| fs::symlink_metadata(top_level.join(path)).is_ok())
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    if present.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut input = present.join("\0");
-    input.push('\0');
-    let ignored = execute_git_readonly(
-        &top_level.to_string_lossy(),
-        &["check-ignore".into(), "-z".into(), "--stdin".into()],
-        Some(input),
-    )?;
-    // Exit 1 means none of the paths is ignored.
-    match ignored.exit_code {
-        0 => Ok(ignored
-            .stdout
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .map(String::from)
-            .collect()),
-        1 => Ok(Vec::new()),
-        _ => Err(CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Could not check which local files are ignored",
-        )
-        .with_details(ignored.output)),
-    }
+    Ok(UpdateTrees {
+        candidates,
+        replays_registrations,
+    })
 }
 
-/// Paths `tree` tracks and HEAD does not.
-fn paths_added_by(root: &str, tree: String) -> Result<Vec<String>, CoreError> {
-    let added = execute_git_readonly(
+/// Check the initial tree and any patches applied on top of it. Report
+/// whether replay can change the submodule registrations.
+pub(super) fn check_tree_paths(
+    root: &str,
+    tree: &str,
+    replay: Option<Replay<'_>>,
+) -> Result<bool, CoreError> {
+    let added = capture_git_with_options(
         root,
         &[
             "diff-tree".into(),
+            "--no-relative".into(),
             "-r".into(),
             "-z".into(),
-            "--name-only".into(),
-            "--diff-filter=A".into(),
+            "--raw".into(),
+            "--abbrev=1".into(),
+            "--ignore-submodules=none".into(),
+            "--no-renames".into(),
+            "--diff-filter=ADT".into(),
             "HEAD".into(),
-            tree,
+            tree.to_owned(),
         ],
         None,
+        true,
     )?;
     if added.exit_code != 0 {
         return Err(CoreError::new(
             ErrorCode::ProcessFailed,
             "Could not list the files the remote branch adds",
         )
-        .with_details(added.output));
+        .with_details(String::from_utf8_lossy(&added.stderr).into_owned()));
     }
-    Ok(added
-        .stdout
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(String::from)
-        .collect())
-}
-
-/// Whether `branch.<name>.mergeOptions` gives `git merge` options of its own.
-fn has_merge_options(root: &str, branch: &str) -> Result<bool, CoreError> {
-    let options = execute_git_readonly(
-        root,
-        &[
-            "config".into(),
-            "--get".into(),
-            format!("branch.{branch}.mergeOptions"),
-        ],
-        None,
-    )?;
-    match options.exit_code {
-        0 => Ok(!options.stdout.trim().is_empty()),
-        1 => Ok(false),
-        _ => Err(CoreError::new(
+    let decode_error = |_| {
+        CoreError::new(
             ErrorCode::ProcessFailed,
-            "Could not read the branch's merge options",
+            "Could not decode paths in the update",
         )
-        .with_details(options.output)),
+    };
+    let mut entries = added.stdout.split_inclusive(|&byte| byte == 0);
+    let mut destinations = local_files::Destinations::default();
+    while let Some(header) = entries.next() {
+        let (before, after) = raw_modes(std::str::from_utf8(header).map_err(decode_error)?)?;
+        let path = entries
+            .next()
+            .and_then(|entry| entry.strip_suffix(b"\0"))
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| CoreError::new(ErrorCode::ParseFailed, "Missing path in Git update"))?;
+        // Ordinary deletions add no destination. Only a deleted gitlink
+        // requires the old name to protect a populated checkout.
+        if after == "000000" && before != "160000" {
+            continue;
+        }
+        destinations.record(
+            before,
+            after,
+            std::str::from_utf8(path).map_err(decode_error)?,
+        );
     }
+    let registrations = match replay {
+        Some(replay) => check_replay_paths(root, replay, tree, &destinations)?,
+        None => false,
+    };
+    LocalFiles::Ignored.check(root, destinations.checked(root)?)?;
+    Ok(registrations)
 }
 
-/// The tree a merge of the remote branch would leave, conflicted paths
-/// included, computed without touching the working tree. `None` when Git
-/// cannot compute it, as before 2.38.
-fn merge_result_tree(root: &str, tracking: &str) -> Result<Option<String>, CoreError> {
-    let merged = execute_git_readonly(
-        root,
-        &[
-            "merge-tree".into(),
-            "--write-tree".into(),
-            "HEAD".into(),
-            tracking.to_string(),
-        ],
-        None,
-    )?;
+/// Pass simple strategy options to merge-tree as individual arguments.
+/// If the selected strategy is different or the value requires Git's
+/// shell-style quoting, the default preview is not trustworthy.
+fn merge_result_tree(
+    root: &str,
+    tracking: &str,
+    options: &str,
+) -> Result<Option<String>, CoreError> {
+    let strategy = command_config_value(root, &["--get", "pull.twohead"])?;
+    if !matches!(strategy.as_deref(), None | Some("ort")) || options.contains(['\\', '\'', '"']) {
+        return Ok(None);
+    }
+    let mut arguments = vec!["merge-tree".into(), "--write-tree".into()];
+    for option in options.split_ascii_whitespace() {
+        match option {
+            "--ff" | "--no-ff" | "--ff-only" | "--edit" | "--no-edit" | "--stat" | "--no-stat"
+            | "-q" | "--quiet" | "-v" | "--verbose" | "--log" | "--no-log" | "--signoff"
+            | "--no-signoff" => {}
+            value
+                if (value.starts_with("-X") && value.len() > 2)
+                    || value.starts_with("--strategy-option=") =>
+            {
+                arguments.push(value.to_owned());
+            }
+            _ => return Ok(None),
+        }
+    }
+    arguments.extend(["HEAD".into(), tracking.to_owned()]);
+    let merged = execute_git_readonly(root, &arguments, None)?;
     // Exit 1 is a merge with conflicts, whose tree comes first all the same;
     // errors exit with other codes or print no tree.
     if merged.exit_code > 1 {

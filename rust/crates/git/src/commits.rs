@@ -613,7 +613,7 @@ pub(super) fn git_bool_config(root: &str, key: &str) -> Result<bool, CoreError> 
 
 /// Builds the exact-comparison lookup key matching the repository's configured
 /// case sensitivity and Unicode composition behavior.
-fn canonical_comparison_key(
+pub(super) fn canonical_comparison_key(
     path: &str,
     platform: lithe_platform::Platform,
     ignore_case: bool,

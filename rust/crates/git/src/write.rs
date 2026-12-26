@@ -81,6 +81,12 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             "Submodule publication checks require a push operation",
         ));
     }
+    if request.expected_update.is_some() && request.operation != "pullReviewed" {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Reviewed targets require a pullReviewed operation",
+        ));
+    }
     if request.expected_branch.is_some() && request.operation != "pull" {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -319,19 +325,17 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "repairWorktrees" => arguments = vec!["worktree".into(), "repair".into()],
         "updateBranch" => return update_local_branch(&root, &request),
+        "pullReviewed" => return reviewed_pull::integrate(&root, &request),
         "fetch" => {
             if execution_policy::current().detailed_fetch {
                 return fetch_execution::execute(&root, request.fetch_options);
             }
             let options = configuration::fetch_options(&root, request.fetch_options)?;
             arguments = fetch::arguments(&options)?;
-            if let Some(remote) = &options.remote {
-                if read_git_config_value(&root, &format!("remote.{remote}.url"))?.is_none() {
-                    return Err(CoreError::new(
-                        ErrorCode::InvalidRequest,
-                        "Fetch remote is not configured",
-                    ));
-                }
+            if options.remote.is_some() {
+                // Validate named remotes in the same scope as the preview
+                // and the per-remote execution path.
+                fetch_execution::remote_names(&root, &options)?;
             }
         }
         // Strategy comes from the caller because only the user can decide whether a

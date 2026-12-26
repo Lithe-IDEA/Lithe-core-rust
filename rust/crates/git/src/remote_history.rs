@@ -34,7 +34,7 @@ impl RemoteHistory {
         let Some(host) = workspace::current() else {
             return Ok(None);
         };
-        let params = super::remote_process::parameters(&host, root, arguments, false, true, &[])?;
+        let params = super::remote_process::read_only_parameters(&host, root, arguments)?;
         let id = host.connection.session.allocate_id();
         let events = host.connection.session.subscribe("process", id);
         let mut stream = Self {
