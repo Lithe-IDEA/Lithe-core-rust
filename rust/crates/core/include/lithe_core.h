@@ -16,7 +16,7 @@ char *lithe_core_execute_json(const char *request);
 /* Immutable source borrowed only until return; response uses lithe_core_free_string. */
 char *lithe_core_execute_document_json(const char *request, const uint8_t *bytes, size_t length);
 /* Reader copies at most capacity bytes from offset; synchronous, never retained.
-   Only editor.find accepts this source; replace-all is rejected atomically. */
+   Supports editor.find (except replace-all) and markdown.windowCuts. */
 char *lithe_core_execute_chunked_document_json(const char *request, size_t length,
     size_t (*reader)(size_t offset, uint8_t *buffer, size_t capacity, void *context), void *context);
 char *lithe_core_execute_json_with_events(const char *request, void (*callback)(const char *, void *), void *context);

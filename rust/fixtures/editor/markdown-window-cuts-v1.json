@@ -1,0 +1,22 @@
+{
+  "command": "markdown.windowCuts",
+  "prefix": "中文\n```go\r\n",
+  "fill": 65530,
+  "suffix": "\nend\r\n```\r\nnext",
+  "expected": [
+    {
+      "offset": 0,
+      "line": 1
+    },
+    {
+      "offset": 65545,
+      "line": 4,
+      "block": {
+        "start": 7,
+        "body": 14,
+        "end": 65555,
+        "line": 2
+      }
+    }
+  ]
+}

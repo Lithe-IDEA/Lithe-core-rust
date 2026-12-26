@@ -94,7 +94,7 @@ pub unsafe extern "C" fn lithe_core_execute_document_json(
     }
 }
 
-/// Executes `editor.find` over host-owned immutable chunks without flattening a document.
+/// Executes search or Markdown indexing over immutable chunks without flattening a document.
 /// The reader and context are borrowed synchronously and are never retained.
 /// The response is owned by the caller and released with `lithe_core_free_string`.
 ///
@@ -424,6 +424,23 @@ mod chunked_document_tests {
             unsafe { serde_json::from_str(CStr::from_ptr(pointer).to_str().unwrap()).unwrap() };
         unsafe { lithe_core_free_string(pointer) };
         result
+    }
+
+    #[test]
+    fn markdown_window_ranges_match_the_native_preview_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/editor/markdown-window-cuts-v1.json"
+        ))
+        .unwrap();
+        let source = format!(
+            "{}{}{}",
+            fixture["prefix"].as_str().unwrap(),
+            "x".repeat(fixture["fill"].as_u64().unwrap() as usize),
+            fixture["suffix"].as_str().unwrap()
+        );
+        let request = json!({"command":fixture["command"], "payload":{}});
+        let result = response(&request.to_string(), &source, true);
+        assert_eq!(result["data"], fixture["expected"], "{result}");
     }
 
     #[test]

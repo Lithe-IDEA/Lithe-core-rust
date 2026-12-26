@@ -210,13 +210,14 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Di
         && !matches!(
             command,
             CoreCommand::Editor(crate::protocol::EditorCommand::Find)
+                | CoreCommand::MarkdownWindowCuts
         )
     {
         return DispatchResponse::failure(
             id,
             CoreError::new(
                 ErrorCode::NotSupported,
-                "Chunked documents only support editor search",
+                "Unsupported chunked document command",
             )
             .with_details("unsupported_document_command"),
         );
@@ -701,6 +702,23 @@ fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        CoreCommand::MarkdownWindowCuts => match document {
+            Some(Document::Chunks(source)) if parsed.payload == json!({}) => {
+                match project::markdown_window_cuts(source.len(), |at, bytes| {
+                    source.read(at, bytes)
+                }) {
+                    Ok(cuts) => CoreResponse::success(id, json!(cuts)),
+                    Err(error) => CoreResponse::failure(id, error),
+                }
+            }
+            _ => CoreResponse::failure(
+                id,
+                CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Markdown window cuts require an immutable snapshot and empty payload",
+                ),
+            ),
+        },
         CoreCommand::MarkdownRender => {
             match serde_json::from_value::<MarkdownRenderRequest>(parsed.payload).map_err(|error| {
                 CoreError::new(ErrorCode::InvalidRequest, "Invalid Markdown render request")
