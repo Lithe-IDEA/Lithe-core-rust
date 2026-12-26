@@ -653,21 +653,41 @@ fn directory_move_protects_a_file_inside_a_removed_checkout() {
 
 #[test]
 fn restoring_two_named_pointers_does_not_move_one_checkout_over_the_other() {
+    rebase_restored_pointers(false);
+}
+
+#[test]
+fn restoring_two_pointers_also_allows_a_following_unrelated_commit() {
+    rebase_restored_pointers(true);
+}
+
+fn rebase_restored_pointers(follow_up: bool) {
     let repo = Repo::new();
     let module = Repo::new();
     let paths = ["a/dep", "b/dep"];
     repo.add_module_at(&module, "one", paths[0]);
     repo.add_module_at(&module, "two", paths[1]);
+    let links = paths.map(|path| repo.git(&["rev-parse", &format!("HEAD:{path}")]));
     repo.advance();
     repo.git(&["rm", "-q", "--cached", paths[0], paths[1]]);
     repo.git(&["commit", "-qm", "drop both pointers"]);
     repo.git(&["read-tree", "HEAD^"]);
     repo.git(&["commit", "-qm", "restore both pointers"]);
+    let base = if follow_up {
+        repo.commit("unrelated");
+        "HEAD~3"
+    } else {
+        "HEAD~2"
+    };
     let notes = paths.map(|path| repo.ignore_secret(path));
     let target = repo.target();
     let result = repo.apply(&target, "rebase").unwrap();
     assert_eq!(result.exit_code, 0, "{result:?}");
-    assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), target["upstreamHead"]);
+    assert_eq!(repo.git(&["rev-parse", base]), target["upstreamHead"]);
+    assert_eq!(
+        paths.map(|path| repo.git(&["rev-parse", &format!("HEAD:{path}")])),
+        links
+    );
     for note in notes {
         assert_eq!(fs::read_to_string(note).unwrap(), "local");
     }

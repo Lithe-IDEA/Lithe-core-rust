@@ -2120,7 +2120,9 @@ and requests from a subdirectory, regardless of Git log preferences.
 Git can skip a duplicate patch or replay parallel histories in sequence.
 Core checks possible directory moves against the inverse changes of
 earlier patches and the differences along each merge parent, even if
-the final trees agree. The merge itself counts as a write only when
+the final trees agree. On a linear branch a skipped patch can affect a
+later addition, but not its own additions or those of an earlier patch.
+The merge itself counts as a write only when
 `rebase.rebaseMerges` asks Git to recreate it. These checks also
 apply to `pushUpdate`. An ambiguous collision or incomplete scan stops
 the operation.

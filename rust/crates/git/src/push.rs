@@ -607,12 +607,12 @@ fn check_replay_paths(
         // In newest-first order the tip needs no inverse unless its
         // parent edges connect otherwise independent histories.
         if count > 1 || merge {
-            skipped.record(mode, before, path);
+            skipped.record(mode, before, path, count);
         }
         if merge && !recreate_merges {
             // This edge relates the merge parents but does not itself
             // write files or gitlinks during a flattened replay.
-            skipped.record(before, mode, path);
+            skipped.record(before, mode, path, count);
             continue;
         }
         if replay.recursive && mode == "160000" {
@@ -623,7 +623,7 @@ fn check_replay_paths(
         }
         // Keep per-commit tree deletions even when a later patch restores
         // the old directory. Tree records are not file writes themselves.
-        patch.record(before, mode, path);
+        patch.record(before, mode, path, count);
         paths.record(before, mode, path);
     }
     changes.append(patch);

@@ -39,18 +39,21 @@ fn starts(path: &str) -> impl Iterator<Item = usize> + '_ {
 /// that still exists cannot move its siblings.
 #[derive(Default)]
 pub(super) struct Changes<'a> {
-    removed: BTreeSet<String>,
-    added: BTreeSet<&'a str>,
+    // The log is newest first. Keep the oldest removal of a tree and
+    // the newest addition of a file, so we can tell whether any of
+    // those additions could follow a skipped patch on a linear branch.
+    removed: BTreeMap<String, usize>,
+    added: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Changes<'a> {
-    pub(super) fn record(&mut self, before: &str, after: &str, path: &'a str) {
+    pub(super) fn record(&mut self, before: &str, after: &str, path: &'a str, position: usize) {
         match (before, after) {
             ("040000", "000000") => {
-                self.removed.insert(key(path));
+                self.removed.insert(key(path), position);
             }
             ("000000", mode) if mode != "040000" => {
-                self.added.insert(path);
+                self.added.entry(path).or_insert(position);
             }
             _ => {}
         }
@@ -69,10 +72,14 @@ pub(super) struct Patches<'a> {
 impl<'a> Patches<'a> {
     pub(super) fn append(&mut self, patch: Changes<'a>) {
         if !patch.removed.is_empty() && !patch.added.is_empty() {
-            self.moves.added.extend(patch.added.iter().copied());
-            self.moves.removed.extend(patch.removed.iter().cloned());
+            self.moves.added.extend(&patch.added);
+            self.moves
+                .removed
+                .extend(patch.removed.iter().map(|(dir, &pos)| (dir.clone(), pos)));
         }
-        self.all.added.extend(patch.added);
+        for (path, position) in patch.added {
+            self.all.added.entry(path).or_insert(position);
+        }
         self.all.removed.extend(patch.removed);
     }
 }
@@ -94,7 +101,7 @@ pub(super) fn check(
         moves,
     } = patches;
     if patches.added.is_empty()
-        || (patches.removed.is_empty() && !patches.added.iter().any(|path| path.contains('/')))
+        || (patches.removed.is_empty() && !patches.added.keys().any(|path| path.contains('/')))
         || command_config_value(
             root,
             &["--type=bool-or-str", "--get", "merge.directoryRenames"],
@@ -140,8 +147,10 @@ pub(super) fn check(
     // sibling patch or a parent that forked before the shared base.
     // Include both directions of those edges in the possible baseline.
     if has_merges {
-        upstream.added.extend(patches.added.iter().copied());
-        upstream.removed.extend(patches.removed.iter().cloned());
+        upstream.added.extend(&patches.added);
+        upstream
+            .removed
+            .extend(patches.removed.iter().map(|(dir, &pos)| (dir.clone(), pos)));
     }
     while let Some(status) = entries.next() {
         let path = entries.next().ok_or_else(failed)?;
@@ -149,7 +158,8 @@ pub(super) fn check(
             return Err(failed());
         }
         let (before, after) = raw_modes(status)?;
-        upstream.record(before, after, path);
+        // The new base precedes every replayed patch.
+        upstream.record(before, after, path, usize::MAX);
     }
     let mut budget = MAX_PATH_WORK;
     let mut spend = |amount| {
@@ -165,15 +175,23 @@ pub(super) fn check(
     // Recreating or flattening a merge can combine changes across
     // parent edges. Only a linear replay has fixed patch boundaries.
     let local_moves = if has_merges { &patches } else { &moves };
-    for (moved, other) in [(&upstream, &patches), (local_moves, &upstream)] {
+    for (moved, other, ordered) in [
+        (&upstream, &patches, !has_merges),
+        (local_moves, &upstream, false),
+    ] {
         if moved.removed.is_empty() || moved.added.is_empty() {
             continue;
         }
         let mut suffixes = BTreeMap::<String, BTreeSet<(&str, &str)>>::new();
-        for path in &other.added {
+        for (&path, &added_at) in &other.added {
             for (at, _) in path.match_indices('/') {
                 spend(path.len())?;
-                if moved.removed.contains(&key(&path[..at])) {
+                if let Some(&removed_at) = moved.removed.get(&key(&path[..at])) {
+                    // A skipped patch cannot relocate its own additions
+                    // or the additions of an earlier patch.
+                    if ordered && removed_at <= added_at {
+                        continue;
+                    }
                     let rest = &path[at + 1..];
                     suffixes
                         .entry(key(rest))
@@ -189,14 +207,14 @@ pub(super) fn check(
         // rename. Both src/file -> file and src/nest/file -> nest/file
         // can move src/note to the root, but src/file -> dest/file cannot.
         let mut lifted = BTreeSet::new();
-        for dir in &moved.removed {
+        for dir in moved.removed.keys() {
             for (at, _) in dir.match_indices('/') {
                 spend(dir.len())?;
                 lifted.insert(&dir[at + 1..]);
             }
         }
         let mut destinations = BTreeMap::<String, BTreeSet<&str>>::new();
-        for path in &moved.added {
+        for &path in moved.added.keys() {
             let to_root = path
                 .rsplit_once('/')
                 .is_none_or(|(parent, _)| lifted.contains(key(parent).as_str()));
