@@ -329,19 +329,13 @@ pub(super) fn check(root: &str, trees: &push::UpdateTrees, rebase: bool) -> Resu
             children(&child, Some(&tip), false, &mut pending)?;
             continue;
         }
-        let registrations = rebase
-            && push::check_replay_paths(
-                root,
-                push::Replay {
-                    boundary: &tip,
-                    head: "HEAD",
-                    recursive: true,
-                },
-                &tip,
-            )?;
+        let replay = rebase.then_some(push::Replay {
+            boundary: &tip,
+            head: "HEAD",
+            recursive: true,
+        });
+        let registrations = push::check_tree_paths(root, &tip, replay)?;
         children(&child, Some(&tip), registrations, &mut pending)?;
-        let added = push::paths_added_by(root, &tip)?;
-        push::LocalFiles::Ignored.check(root, added)?;
     }
     Ok(())
 }

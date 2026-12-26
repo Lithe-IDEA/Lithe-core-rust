@@ -67,6 +67,7 @@ pub(super) fn check(
     patches: Changes<'_>,
     skipped: Changes<'_>,
     has_merges: bool,
+    removed_links: &BTreeSet<&str>,
 ) -> Result<(), CoreError> {
     if patches.added.is_empty()
         || (patches.removed.is_empty() && !patches.added.iter().any(|path| path.contains('/')))
@@ -141,13 +142,16 @@ pub(super) fn check(
         if moved.removed.is_empty() || moved.added.is_empty() {
             continue;
         }
-        let mut suffixes = BTreeMap::<String, BTreeSet<&str>>::new();
+        let mut suffixes = BTreeMap::<String, BTreeSet<(&str, &str)>>::new();
         for path in &other.added {
             for (at, _) in path.match_indices('/') {
                 spend(path.len())?;
                 if moved.removed.contains(&key(&path[..at])) {
                     let rest = &path[at + 1..];
-                    suffixes.entry(key(rest)).or_default().insert(rest);
+                    suffixes
+                        .entry(key(rest))
+                        .or_default()
+                        .insert((&path[..=at], rest));
                 }
             }
         }
@@ -191,27 +195,47 @@ pub(super) fn check(
     )?;
     let mut candidates = BTreeSet::new();
     for (suffixes, destinations) in checks {
-        for path in local.split_terminator('\0') {
-            // Even without --directory, Git reports only the root of
-            // an untracked nested repository. Try destination prefixes
-            // at or inside this root, under the same comparison budget.
-            if path.ends_with('/') {
+        // The index still hides the contents of a gitlink even when
+        // checkout or an earlier patch will remove the pointer.
+        let untracked = local.split_terminator('\0').map(|path| (path, false));
+        let links = removed_links.iter().map(|&path| (path, true));
+        for (path, checkout) in untracked.chain(links) {
+            let directory = checkout || path.ends_with('/');
+            let path = path.trim_end_matches('/');
+            spend(path.len().saturating_mul(starts(path).count()))?;
+            let mut checked = false;
+            let mut consider = |destination: &str, &(source, suffix): &(&str, &str)| {
+                spend(destination.len() + suffix.len())?;
+                if checkout {
+                    // A tree removed and recreated around the very same
+                    // pointer does not relocate it. Direct writes are
+                    // checked independently by Destinations.
+                    if !checked && destination != source {
+                        local_files::require_empty_checkout(&top, path)?;
+                        checked = true;
+                    }
+                } else {
+                    candidates.insert(format!("{destination}{suffix}"));
+                }
+                Ok::<_, CoreError>(())
+            };
+            // Git reports only the root of an untracked nested repository.
+            // Include destinations at or inside either kind of directory,
+            // without confusing a sibling such as dep2 with dep.
+            if directory {
                 let root = key(path);
-                for (_, prefixes) in destinations
-                    .range(root.clone()..)
-                    .take_while(|(name, _)| name.starts_with(&root))
-                {
-                    for destination in prefixes {
-                        for suffix in suffixes.values().flatten() {
-                            spend(destination.len() + suffix.len())?;
-                            candidates.insert(format!("{destination}{suffix}"));
-                        }
+                let prefix = format!("{root}/");
+                let nested = destinations
+                    .range(prefix.clone()..)
+                    .take_while(|(name, _)| name.starts_with(&prefix))
+                    .map(|(_, prefixes)| prefixes);
+                for destination in destinations.get(&root).into_iter().chain(nested).flatten() {
+                    for suffix in suffixes.values().flatten() {
+                        consider(destination, suffix)?;
                     }
                 }
             }
-            let path = path.trim_end_matches('/');
             for start in starts(path) {
-                spend(path.len())?;
                 let Some(prefixes) = destinations.get(&key(&path[..start])) else {
                     continue;
                 };
@@ -230,8 +254,7 @@ pub(super) fn check(
                     .map(|(_, paths)| paths);
                 for suffix in ancestors.chain(children).flatten() {
                     for destination in prefixes {
-                        spend(destination.len() + suffix.len())?;
-                        candidates.insert(format!("{destination}{suffix}"));
+                        consider(destination, suffix)?;
                     }
                 }
             }

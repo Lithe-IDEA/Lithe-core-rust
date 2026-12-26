@@ -517,12 +517,12 @@ pub(super) struct Replay<'a> {
 /// destination, even if neither endpoint tracks it. The capture limit bounds
 /// the byte count. One extra commit detects overflow without truncating a
 /// safety check, including a range of empty commits.
-pub(super) fn check_replay_paths(
+fn check_replay_paths(
     root: &str,
     replay: Replay<'_>,
     onto: &str,
+    checkout: &local_files::Destinations<'_>,
 ) -> Result<bool, CoreError> {
-    let mut paths = local_files::Destinations::default();
     let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
     // Every merge parent can predate the common fork. Read each edge
     // even if Git will drop the merge rather than recreate it.
@@ -564,6 +564,7 @@ pub(super) fn check_replay_paths(
     }
     let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
     let mut entries = raw.split_terminator('\0');
+    let mut paths = checkout.for_replay();
     let mut changes = directory_moves::Changes::default();
     let mut skipped = directory_moves::Changes::default();
     let mut has_merges = false;
@@ -623,8 +624,16 @@ pub(super) fn check_replay_paths(
         changes.record(before, mode, path);
         paths.record(before, mode, path);
     }
+    directory_moves::check(
+        root,
+        replay,
+        onto,
+        changes,
+        skipped,
+        has_merges,
+        &paths.removed_links,
+    )?;
     let paths = paths.checked(root)?;
-    directory_moves::check(root, replay, onto, changes, skipped, has_merges)?;
     let registrations = paths.contains(".gitmodules");
     LocalFiles::Untracked.check(root, paths)?;
     Ok(registrations)
@@ -655,9 +664,8 @@ pub(super) fn check_update_paths(
 ) -> Result<UpdateTrees, CoreError> {
     let mut candidates = Vec::new();
     let mut replays_registrations = false;
-    let mut added = std::collections::BTreeSet::new();
     if let Some(replay) = replay {
-        replays_registrations = check_replay_paths(root, replay, tracking)?;
+        replays_registrations = check_tree_paths(root, tracking, Some(replay))?;
         candidates.push(tracking.to_string());
     } else {
         let options =
@@ -683,22 +691,23 @@ pub(super) fn check_update_paths(
             candidates.push(tracking.to_string());
         }
         candidates.extend(preview);
+        for tree in &candidates {
+            check_tree_paths(root, tree, None)?;
+        }
     }
-    for tree in &candidates {
-        added.extend(paths_added_by(root, tree)?);
-    }
-    LocalFiles::Ignored.check(root, added)?;
     Ok(UpdateTrees {
         candidates,
         replays_registrations,
     })
 }
 
-/// Additions and type changes, including replacements of gitlinks.
-pub(super) fn paths_added_by(
+/// Check the initial tree and any patches applied on top of it. Report
+/// whether replay can change the submodule registrations.
+pub(super) fn check_tree_paths(
     root: &str,
     tree: &str,
-) -> Result<std::collections::BTreeSet<String>, CoreError> {
+    replay: Option<Replay<'_>>,
+) -> Result<bool, CoreError> {
     let added = capture_git_with_options(
         root,
         &[
@@ -750,7 +759,12 @@ pub(super) fn paths_added_by(
             std::str::from_utf8(path).map_err(decode_error)?,
         );
     }
-    destinations.checked(root)
+    let registrations = match replay {
+        Some(replay) => check_replay_paths(root, replay, tree, &destinations)?,
+        None => false,
+    };
+    LocalFiles::Ignored.check(root, destinations.checked(root)?)?;
+    Ok(registrations)
 }
 
 /// Pass simple strategy options to merge-tree as individual arguments.

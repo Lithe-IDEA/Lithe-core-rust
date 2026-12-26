@@ -11,10 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Destinations<'a> {
     files: BTreeSet<String>,
     links_only: BTreeSet<&'a str>,
-    removed_links: BTreeSet<&'a str>,
+    pub(super) removed_links: BTreeSet<&'a str>,
 }
 
 impl<'a> Destinations<'a> {
+    // Switching from HEAD to the target can drop a gitlink before the
+    // first patch. The remaining checkout still needs protection even
+    // if the replay only ever adds that pointer back.
+    pub(super) fn for_replay(&self) -> Self {
+        Self {
+            removed_links: self.removed_links.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn record(&mut self, before: &str, after: &str, path: &'a str) {
         if before == "160000" && after != "160000" {
             self.removed_links.insert(path);
@@ -36,7 +46,7 @@ impl<'a> Destinations<'a> {
             return Ok(self.files);
         }
         let top = repository_root(root)?;
-        'links: for name in self.removed_links {
+        for name in self.removed_links {
             let prefix = format!("{name}/");
             // A pointer at the same path leaves the checkout in place.
             // A different pointer above or below it can still replace it.
@@ -49,32 +59,38 @@ impl<'a> Destinations<'a> {
                     .range(prefix.clone()..)
                     .next()
                     .is_some_and(|file| file.starts_with(&prefix));
-            if !replaced {
-                continue;
-            }
-            if lithe_platform::paths::invalid_entry_path(name, lithe_platform::Platform::HOST) {
-                return Err(blocked([name.to_owned()]));
-            }
-            let mut path = top.clone();
-            for part in name.split('/') {
-                path.push(part);
-                match fs::symlink_metadata(&path) {
-                    Ok(entry) if entry.is_dir() => {}
-                    Ok(_) => return Err(blocked([name.to_owned()])),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'links,
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            if fs::read_dir(path)?.next().is_some() {
-                return Err(CoreError::new(
-                    ErrorCode::InvalidRequest,
-                    "Move the existing submodule checkout aside before replacing it",
-                )
-                .with_details(name.to_owned()));
+            if replaced {
+                require_empty_checkout(&top, name)?;
             }
         }
         Ok(self.files)
     }
+}
+
+/// The current index hides these directories from the parent's
+/// untracked paths. Check their boundaries without following links.
+pub(super) fn require_empty_checkout(top: &Path, name: &str) -> Result<(), CoreError> {
+    if lithe_platform::paths::invalid_entry_path(name, lithe_platform::Platform::HOST) {
+        return Err(blocked([name.to_owned()]));
+    }
+    let mut path = top.to_path_buf();
+    for part in name.split('/') {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(entry) if entry.is_dir() => {}
+            Ok(_) => return Err(blocked([name.to_owned()])),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if fs::read_dir(path)?.next().is_some() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Move the existing submodule checkout aside before replacing it",
+        )
+        .with_details(name.to_owned()));
+    }
+    Ok(())
 }
 
 /// Git protects ordinary untracked files at the initial checkout. Once

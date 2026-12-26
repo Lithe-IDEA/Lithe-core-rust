@@ -528,6 +528,148 @@ fn restoring_a_gitlink_cannot_hide_an_intermediate_file_or_child_gitlink() {
     }
 }
 
+// The checkout survives a nonrecursive removal even though the parent's
+// index no longer protects it when a later directory move is replayed.
+fn relocated_over_checkout(link: &str, source: &str, added_last: bool, blocked: bool) {
+    let repo = Repo::new();
+    let module = Repo::new();
+    fs::create_dir(repo.0.join("src")).unwrap();
+    repo.commit("src/tracked");
+    if !added_last {
+        repo.add_module_at(&module, "dep", link);
+    }
+    repo.git(&["switch", "-qc", "new-tip"]);
+    repo.commit_text(&format!("src/{source}"), "incoming");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    if !added_last {
+        repo.git(&["rm", "-q", "--cached", link]);
+        repo.git(&["commit", "-qm", "remove pointer"]);
+    }
+    repo.git(&["mv", "src/tracked", "tracked"]);
+    repo.git(&["commit", "-qm", "lift src to the root"]);
+    if added_last {
+        repo.add_module_at(&module, "dep", link);
+    } else {
+        let oid = module.git(&["rev-parse", "HEAD"]);
+        repo.git(&["update-index", "--add", "--cacheinfo", "160000", &oid, link]);
+        repo.git(&["commit", "-qm", "restore pointer"]);
+    }
+    repo.git(&["config", "merge.directoryRenames", "true"]);
+    let note = repo.ignore_secret(link);
+    fs::write(repo.0.join(".git/info/exclude"), "/dep\nsecret.txt\n").unwrap();
+    assert!(repo.git(&["ls-files", "--others"]).is_empty());
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase");
+    assert_eq!(
+        fs::read_to_string(&note).ok().as_deref(),
+        Some("local"),
+        "checkout changed during relocation: {result:?}"
+    );
+    if blocked {
+        assert!(repo.0.join(link).join(".git").is_file());
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+        assert!(matches!(
+            result.unwrap_err().code,
+            ErrorCode::InvalidRequest
+        ));
+    } else {
+        assert_eq!(result.unwrap().exit_code, 0);
+        assert_eq!(fs::read_to_string(repo.0.join(source)).unwrap(), "incoming");
+    }
+}
+
+#[test]
+fn directory_move_protects_a_checkout_removed_during_replay() {
+    relocated_over_checkout("dep", "dep", false, true);
+    // A possible alias must be protected even if core.ignorecase
+    // disagrees with the filesystem containing the checkout.
+    relocated_over_checkout("dep", "DEP", false, true);
+}
+
+#[test]
+fn directory_move_protects_a_checkout_removed_when_switching_to_the_target() {
+    relocated_over_checkout("dep", "dep", true, true);
+}
+
+#[test]
+fn directory_move_protects_an_ancestor_of_a_removed_checkout() {
+    relocated_over_checkout("dep/child", "dep", false, true);
+}
+
+#[test]
+fn directory_move_allows_a_distinct_sibling_of_a_restored_checkout() {
+    relocated_over_checkout("dep", "dep2", false, false);
+}
+
+#[test]
+fn directory_move_protects_a_file_inside_a_removed_checkout() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    repo.add_module(&module);
+    fs::create_dir(repo.0.join("src")).unwrap();
+    repo.commit("src/tracked");
+    repo.git(&["switch", "-qc", "new-tip"]);
+    repo.commit_text("src/secret.txt", "incoming");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    let tracked = repo.git(&["rev-parse", "HEAD:src/tracked"]);
+    let oid = repo.git(&["rev-parse", "HEAD:dep"]);
+    repo.git(&["rm", "-q", "--cached", "dep"]);
+    repo.git(&["commit", "-qm", "remove pointer"]);
+    repo.git(&["rm", "-q", "src/tracked"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "100644",
+        &tracked,
+        "dep/tracked",
+    ]);
+    repo.git(&["commit", "-qm", "relocate the directory"]);
+    repo.git(&["rm", "-q", "--cached", "dep/tracked"]);
+    repo.git(&["commit", "-qm", "remove marker"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000",
+        &oid,
+        "dep",
+    ]);
+    repo.git(&["commit", "-qm", "restore pointer"]);
+    let note = repo.ignore_secret("dep");
+    fs::write(repo.0.join(".git/info/exclude"), "/dep\nsecret.txt\n").unwrap();
+    repo.git(&["config", "merge.directoryRenames", "true"]);
+    let target = repo.target();
+    let result = repo.apply(&target, "rebase");
+    assert_eq!(fs::read_to_string(note).unwrap(), "local");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), target["head"]);
+    assert!(matches!(
+        result.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    ));
+}
+
+#[test]
+fn temporary_removal_of_a_nested_pointer_is_not_a_directory_move() {
+    let repo = Repo::new();
+    let module = Repo::new();
+    let link = "mods/dep";
+    repo.add_module_at(&module, "dep", link);
+    repo.advance();
+    let oid = repo.git(&["rev-parse", "HEAD:mods/dep"]);
+    repo.git(&["rm", "-q", "--cached", link]);
+    repo.git(&["commit", "-qm", "remove only the pointer"]);
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", &oid, link]);
+    repo.git(&["commit", "-qm", "restore only the pointer"]);
+    let note = repo.ignore_secret(link);
+    let result = repo.apply(&repo.target(), "rebase").unwrap();
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD:mods/dep"]), oid);
+    assert_eq!(fs::read_to_string(note).unwrap(), "local");
+}
+
 #[test]
 fn directory_move_leaves_an_unrelated_root_file_of_the_same_name_alone() {
     let repo = Repo::new();
@@ -596,13 +738,13 @@ fn ordinary_deletion_needs_no_utf8_name_but_writes_and_removed_gitlinks_do() {
         .unwrap();
         assert_eq!(tree.exit_code, 0, "{tree:?}");
         let old = repo.git(&["commit-tree", tree.stdout.trim(), "-m", "legacy name"]);
-        assert!(crate::push::paths_added_by(root, &old).is_err());
+        assert!(crate::push::check_tree_paths(root, &old, None).is_err());
         repo.git(&["update-ref", "HEAD", &old]);
-        let deleted = crate::push::paths_added_by(root, &clean);
+        let deleted = crate::push::check_tree_paths(root, &clean, None);
         if gitlink {
             assert!(deleted.is_err());
         } else {
-            assert!(deleted.unwrap().is_empty());
+            assert!(!deleted.unwrap());
         }
     }
 }

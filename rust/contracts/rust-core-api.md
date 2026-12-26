@@ -2138,7 +2138,12 @@ that would replace a gitlink or one of its parent directories requires
 an empty or absent checkout. Other gitlink updates and plain removals
 do not trigger this restriction. A nonrecursive replay may remove and
 restore a gitlink at the same path if no intermediate write replaces
-the checkout. When comparing the target tree with HEAD, Core requires
+the checkout. This includes inferred directory moves to the checkout,
+its parent, or a path inside it. A pointer removed by the initial checkout
+or by a replayed patch can leave files behind even though the parent's
+untracked-file listing still omits them.
+
+When comparing the target tree with HEAD, Core requires
 UTF-8 names for writes and removed gitlinks. An ordinary file deletion
 alone needs no path decoding.
 
