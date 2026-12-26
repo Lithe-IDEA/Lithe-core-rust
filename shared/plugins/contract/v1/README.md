@@ -898,6 +898,7 @@ in `fixtures/settings/localization-cases.json`.
 | `runConfigurationTypes.<buildSystemID>.<typeID>` | A [run configuration type](#run-configuration-types)'s `displayName` and `description`, and `fields.<id>` with a field's `title`, `description`, `placeholder`, and `options.<value>`; refused as `plugin.build.invalidLocalization` |
 | `beforeLaunchTasks.<buildSystemID>.<taskID>` | A [before-launch task](#before-launch-tasks)'s text, shaped like `runConfigurationTypes`; refused as `plugin.build.invalidLocalization` |
 | `buildOptions.<buildSystemID>.<optionID>` | A [build option](#build-systems)'s `displayName` and `description`, and `choices.<value>` with a declared choice's `title`; Core applies it to the manifest before detection (`build.localizeOptions`), so the option dialogs, toolbar toggles and tree nodes show it; refused as `plugin.build.invalidLocalization` |
+| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands and commit actions show translated titles; refused as `plugin.ui.invalidLocalization` |
 
 Every member is optional, and text a file leaves out stays as `plugin.json`
 writes it. IDs, option values and their order, stored values, and the grouping
@@ -10502,6 +10503,7 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.grammar.invalid` | Core | A language's grammar file is not a TextMate grammar Core accepts; `field` names the failing part |
 | `plugin.grammar.unavailable` | Core | The plugin declares no grammar for the language |
 | `plugin.settings.invalidLocalization` | Core | A [translation file](#translations) does not fit its manifest or format; the host shows the next candidate or the manifest text |
+| `plugin.ui.invalidLocalization` | Core | The `ui` part of a [translation file](#translations) does not fit the manifest's `ui` declarations or title limits; the host shows the next candidate or the manifest text |
 | `plugin.vcs.reserved` | Core | A VCS provider claims the ID of the built-in Git support |
 | `plugin.vcs.invalidOutput` | Core | A VCS provider's reply does not fit the [VCS provider contract](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/vcs-provider-v1.md) |
 | `plugin.index.invalid` | Core | Malformed index root or entry, or an invalid URL, checksum, platform, version, or date |

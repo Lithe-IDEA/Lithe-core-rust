@@ -86,3 +86,124 @@ fn runtime_dispatch_and_registry_identities_use_only_validated_manifests() {
     assert_eq!(identities[1]["version"], provider["version"]);
     assert_eq!(identities[1]["hasManagedRuntimes"], false);
 }
+
+#[test]
+fn installed_contributions_localizes_ui_titles_in_two_passes_and_falls_back_on_invalid_file() {
+    let manifest = json!({
+        "schemaVersion": 0,
+        "id": "dev.lithe.test.uil10n",
+        "displayName": "Sample UI",
+        "version": "0.1.0",
+        "pluginAPIVersion": 0,
+        "requires": { "ui": 0, "backend": 0 },
+        "vendor": { "id": "dev.lithe", "displayName": "Lithe", "signatureRequirement": "publisherPackage" },
+        "permissions": ["ui.contribute", "backend.launch"],
+        "activationEvents": ["onView:dev.lithe.test.uil10n.panel", "onView:dev.lithe.test.uil10n.window", "onCommand:dev.lithe.test.uil10n.open"],
+        "ui": {
+            "toolWindows": [{
+                "id": "dev.lithe.test.uil10n.panel",
+                "title": "Sample Panel",
+                "placement": "right",
+                "text": "hello"
+            }],
+            "windows": [{
+                "id": "dev.lithe.test.uil10n.window",
+                "title": "Sample Window",
+                "processView": { "function": "window.open", "protocol": 1 }
+            }],
+            "commands": [{
+                "id": "dev.lithe.test.uil10n.open",
+                "title": "Open Sample Window",
+                "windowID": "dev.lithe.test.uil10n.window",
+                "placements": ["commandPalette", "menu"]
+            }],
+            "commitActions": [{
+                "id": "dev.lithe.test.uil10n.commit",
+                "title": "Generate Commit",
+                "function": "commit.generate"
+            }]
+        },
+        "backend": { "launch": { "kind": "packaged", "path": "bin/backend" } }
+    });
+
+    // Pass 1: language requested without files asks the host for candidate paths and keeps manifest titles.
+    let plan = contributions(&json!({
+        "language": "zh-Hans-CN",
+        "plugins": [{ "pluginID": "dev.lithe.test.uil10n", "manifest": manifest }]
+    }));
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert_eq!(plan["data"]["toolWindows"][0]["title"], "Sample Panel");
+    assert_eq!(plan["data"]["localizations"][0]["pluginIndex"], 0);
+    assert_eq!(
+        plan["data"]["localizations"][0]["pluginID"],
+        "dev.lithe.test.uil10n"
+    );
+    assert_eq!(plan["data"]["localizations"][0]["readRequired"], true);
+    assert_eq!(
+        plan["data"]["localizations"][0]["candidates"],
+        json!(["l10n/zh-Hans-CN.json", "l10n/zh-Hans.json", "l10n/zh.json"])
+    );
+
+    // Pass 2: broken regional file is refused whole and reported; valid zh-Hans file is applied.
+    let broken = json!({
+        "ui": { "commands": { "dev.lithe.test.uil10n.unknown": { "title": "无效" } } }
+    })
+    .to_string();
+    let valid = json!({
+        "ui": {
+            "toolWindows": { "dev.lithe.test.uil10n.panel": { "title": "示例面板" } },
+            "windows": { "dev.lithe.test.uil10n.window": { "title": "示例窗口" } },
+            "commands": { "dev.lithe.test.uil10n.open": { "title": "打开示例窗口" } },
+            "commitActions": { "dev.lithe.test.uil10n.commit": { "title": "生成提交" } }
+        }
+    })
+    .to_string();
+    let localized = contributions(&json!({
+        "language": "zh-Hans-CN",
+        "plugins": [{
+            "pluginID": "dev.lithe.test.uil10n",
+            "manifest": manifest,
+            "localizations": {
+                "l10n/zh-Hans-CN.json": broken,
+                "l10n/zh-Hans.json": valid
+            }
+        }]
+    }));
+    assert_eq!(localized["ok"], true, "{localized}");
+    assert_eq!(localized["data"]["toolWindows"][0]["title"], "示例面板");
+    assert_eq!(localized["data"]["windows"][0]["title"], "示例窗口");
+    assert_eq!(
+        localized["data"]["toolCommands"][0]["title"],
+        "打开示例窗口"
+    );
+    assert_eq!(localized["data"]["commitActions"][0]["title"], "生成提交");
+    assert_eq!(
+        localized["data"]["localizations"][0]["applied"],
+        "l10n/zh-Hans.json"
+    );
+    assert_eq!(
+        localized["data"]["localizations"][0]["rejected"][0]["path"],
+        "l10n/zh-Hans-CN.json"
+    );
+    assert_eq!(
+        localized["data"]["localizations"][0]["rejected"][0]["error"]["code"],
+        "plugin.ui.invalidLocalization"
+    );
+
+    // Omitting language omits localizations from the response; localizations without language is invalid_request.
+    let without_language = contributions(&json!({
+        "plugins": [{ "pluginID": "dev.lithe.test.uil10n", "manifest": manifest }]
+    }));
+    assert_eq!(without_language["ok"], true, "{without_language}");
+    assert!(without_language["data"].get("localizations").is_none());
+
+    let missing_language = contributions(&json!({
+        "plugins": [{
+            "pluginID": "dev.lithe.test.uil10n",
+            "manifest": manifest,
+            "localizations": { "l10n/zh-Hans.json": valid }
+        }]
+    }));
+    assert_eq!(missing_language["ok"], false, "{missing_language}");
+    assert_eq!(missing_language["error"]["code"], "invalid_request");
+}
