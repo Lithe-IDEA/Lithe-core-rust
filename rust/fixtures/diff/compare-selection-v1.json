@@ -800,6 +800,55 @@
       }
     },
     {
+      "name": "unchanged mixed LF and CRLF selection does not produce a normalizing edit",
+      "request": {
+        "oldText": "a\r\nb\nc\n",
+        "newText": "a\r\nb\nc\n",
+        "startLine": 1,
+        "endLine": 2
+      },
+      "expected": {
+        "rows": [
+          {
+            "oldLine": 1,
+            "newLine": 1,
+            "left": "a",
+            "kind": "context"
+          },
+          {
+            "oldLine": 2,
+            "newLine": 2,
+            "left": "b",
+            "kind": "context"
+          }
+        ],
+        "lines": [
+          {
+            "kind": "context",
+            "content": "a",
+            "oldLine": 1,
+            "newLine": 1
+          },
+          {
+            "kind": "context",
+            "content": "b",
+            "oldLine": 2,
+            "newLine": 2
+          }
+        ],
+        "oldLineCount": 3,
+        "newLineCount": 3,
+        "additions": 0,
+        "deletions": 0,
+        "restore": {
+          "valid": true,
+          "changed": false,
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    },
+    {
       "name": "out of bounds selection reports valid false",
       "request": {
         "oldText": "alpha\n",

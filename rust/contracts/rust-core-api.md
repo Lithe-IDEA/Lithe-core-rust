@@ -4884,11 +4884,13 @@ context anchors lie within the selected range (including file-start when
 original 1-based line numbers and inline highlights. `restore` is
 `{ valid, changed, startLine, endLine, edit? }`: out-of-bounds selections
 (including empty `newText`) return empty `rows`/`lines`, zero counts, and
-`valid: false` with zeroed range and no `edit`. When valid and restoring lines
-back to `oldText`, the replacement line ending is chosen locally from the
-effective range (strict CRLF majority uses `\r\n`, otherwise LF if present;
-when no line in the range has a terminator, it falls back to the preceding
-line, then the file majority, defaulting to `\n`). When restoring deletes only
+`valid: false` with zeroed range and no `edit`. When valid and there are no
+kept additions or deletions, `changed` is `false` and `edit` is omitted (so
+mixed line endings are never rewritten solely to normalize terminators). When
+valid and restoring lines back to `oldText`, the replacement line ending is
+chosen locally from the effective range (strict CRLF majority uses `\r\n`,
+otherwise LF if present; when no line in the range has a terminator, it falls
+back to the preceding line, defaulting to `\n`). When restoring deletes only
 added lines, `edit` removes the line terminators (or the preceding terminator
 when deleting the final unterminated line, or the whole line when it is the
 only line). `edit` (`{ startByte, endByte, text }`, UTF-8 byte offsets in

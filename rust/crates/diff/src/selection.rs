@@ -291,6 +291,7 @@ pub fn compare_selection(
         })
         .collect();
 
+    let has_changes = additions > 0 || deletions > 0;
     let restore = plan_restore(
         &request.new_text,
         &new_spans,
@@ -298,6 +299,7 @@ pub fn compare_selection(
         effective_end,
         &expected_current_lines,
         &restore_lines,
+        has_changes,
     );
 
     Ok(CompareSelectionResponse {
@@ -401,6 +403,7 @@ fn plan_restore(
     effective_end: usize,
     expected_current_lines: &[&str],
     restore_lines: &[&str],
+    has_changes: bool,
 ) -> SelectionRestorePlan {
     if effective_start == 0
         || effective_end < effective_start
@@ -414,6 +417,16 @@ fn plan_restore(
         if new_spans[effective_start - 1 + offset].content(new_text) != *expected {
             return invalid_restore_plan();
         }
+    }
+
+    if !has_changes {
+        return SelectionRestorePlan {
+            valid: true,
+            changed: false,
+            start_line: effective_start,
+            end_line: effective_end,
+            edit: None,
+        };
     }
 
     let first = new_spans[effective_start - 1];
@@ -477,12 +490,7 @@ fn choose_eol(spans: &[LineSpan], effective_start: usize, effective_end: usize) 
             return if prev.is_crlf { "\r\n" } else { "\n" };
         }
     }
-    let (file_crlf, file_lf) = count_eols(spans);
-    if file_crlf > file_lf {
-        "\r\n"
-    } else {
-        "\n"
-    }
+    "\n"
 }
 
 fn count_eols(spans: &[LineSpan]) -> (usize, usize) {
