@@ -7,12 +7,12 @@
 //! observed rather than of the host that observes it, so a client reading a
 //! remote POSIX workspace classifies that workspace's paths as POSIX.
 
-use lithe_platform::paths::{is_absolute_path, slash_separated};
+use lithe_platform::names::same_file_name;
+use lithe_platform::paths::{is_absolute_path, slash_separated, RelativePathKey};
 use lithe_platform::Platform;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::borrow::Cow;
 
 /// Largest page of paths one request may carry.
 pub const MAX_WATCH_PATHS: usize = 1024;
@@ -167,32 +167,14 @@ impl CleanedPath {
     }
 }
 
-/// Whether two path segments name the same entry on `platform`.
-fn same_segment(left: &str, right: &str, platform: Platform) -> bool {
-    if platform.is_windows() {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
-    }
-}
-
-/// `text` as `platform` compares arbitrary names: folded without case on Windows.
-fn folded(text: &str, platform: Platform) -> Cow<'_, str> {
-    if platform.is_windows() {
-        Cow::Owned(text.to_lowercase())
-    } else {
-        Cow::Borrowed(text)
-    }
-}
-
 /// Whether the Git administrative entry `first`, followed by `second` when the
 /// path names one, can change Git's ignore evaluation.
 fn ignore_rule_entry(first: &str, second: Option<&str>, platform: Platform) -> bool {
     ["HEAD", "config", "config.worktree"]
         .iter()
-        .any(|name| same_segment(first, name, platform))
-        || (same_segment(first, "info", platform)
-            && second.is_none_or(|next| same_segment(next, "exclude", platform)))
+        .any(|name| same_file_name(first, name, platform))
+        || (same_file_name(first, "info", platform)
+            && second.is_none_or(|next| same_file_name(next, "exclude", platform)))
 }
 
 /// Whether the Git administrative entry `first`, followed by `second` when the
@@ -201,19 +183,27 @@ fn structural_git_entry(first: &str, second: Option<&str>, platform: Platform) -
     ignore_rule_entry(first, second, platform)
         || ["worktrees", "modules"]
             .iter()
-            .any(|name| same_segment(first, name, platform))
+            .any(|name| same_file_name(first, name, platform))
 }
 
-/// Whether `path` names a discovered repository or a folder that contains one. `path` and every
-/// identifier are already folded the way `platform` compares names.
-fn touches_folded_repository(path: &str, repositories: &[Cow<'_, str>]) -> bool {
-    let prefix = format!("{path}/");
-    repositories.iter().any(|id| {
-        !id.is_empty()
-            && **id != *"."
-            && !id.starts_with("..")
-            && (**id == *path || (id.len() > prefix.len() && id.starts_with(prefix.as_str())))
-    })
+/// Skip non-workspace identifiers and prepare each repository once per batch.
+fn repository_keys(ids: &[String], platform: Platform) -> Vec<RelativePathKey<'_>> {
+    ids.iter()
+        .filter(|id| !id.is_empty() && *id != "." && !id.starts_with(".."))
+        .map(|id| RelativePathKey::new(id, platform))
+        .collect()
+}
+
+fn touches_repository(
+    path: &str,
+    repositories: &[RelativePathKey<'_>],
+    platform: Platform,
+) -> bool {
+    let key = RelativePathKey::new(path, platform);
+    // A bare trailing separator does not name a child repository.
+    repositories
+        .iter()
+        .any(|id| id.suffix_from(&key).is_some_and(|rest| rest != "/"))
 }
 
 /// What a change to the workspace-relative `path` can change, given the
@@ -228,8 +218,7 @@ pub fn classify_workspace_path(
     repositories: &[String],
     platform: Platform,
 ) -> WorkspacePathClassification {
-    let repositories: Vec<Cow<'_, str>> =
-        repositories.iter().map(|id| folded(id, platform)).collect();
+    let repositories = repository_keys(repositories, platform);
     classify_folded_workspace_path(path, &repositories, platform)
 }
 
@@ -237,7 +226,7 @@ pub fn classify_workspace_path(
 /// batch of paths folds each identifier once instead of once per path.
 fn classify_folded_workspace_path(
     path: &str,
-    repositories: &[Cow<'_, str>],
+    repositories: &[RelativePathKey<'_>],
     platform: Platform,
 ) -> WorkspacePathClassification {
     let cleaned = CleanedPath::new(path, platform);
@@ -247,13 +236,13 @@ fn classify_folded_workspace_path(
     } else if cleaned
         .parts
         .last()
-        .is_some_and(|last| same_segment(last, ".gitignore", platform))
+        .is_some_and(|last| same_file_name(last, ".gitignore", platform))
     {
         WorkspacePathEffect::IgnoreRule
     } else if let Some(index) = cleaned
         .parts
         .iter()
-        .position(|part| same_segment(part, ".git", platform))
+        .position(|part| same_file_name(part, ".git", platform))
     {
         let rest = &cleaned.parts[index + 1..];
         if rest.is_empty()
@@ -263,7 +252,7 @@ fn classify_folded_workspace_path(
         } else {
             WorkspacePathEffect::GitChurn
         }
-    } else if touches_folded_repository(&folded(&text, platform), repositories) {
+    } else if touches_repository(&text, repositories, platform) {
         WorkspacePathEffect::Repository
     } else {
         WorkspacePathEffect::Other
@@ -279,11 +268,9 @@ fn relative_parts<'a>(
 ) -> Option<&'a [String]> {
     (path.absolute == base.absolute
         && path.parts.len() > base.parts.len()
-        && base
-            .parts
-            .iter()
-            .zip(&path.parts)
-            .all(|(base, part)| folded(base, platform) == folded(part, platform)))
+        && base.parts.iter().zip(&path.parts).all(|(base, part)| {
+            RelativePathKey::new(base, platform) == RelativePathKey::new(part, platform)
+        }))
     .then(|| &path.parts[base.parts.len()..])
 }
 
@@ -324,8 +311,8 @@ pub fn metadata_path_effects(
         effects.affects_ignore_rules |= ignore_rule_entry(first, second, platform);
         let entry = match relative.len() {
             1 if ignore_rule_entry(first, None, platform) => Some(MetadataWatchEntry::Direct),
-            2 if same_segment(first, "info", platform)
-                && same_segment(second.unwrap_or_default(), "exclude", platform) =>
+            2 if same_file_name(first, "info", platform)
+                && same_file_name(second.unwrap_or_default(), "exclude", platform) =>
             {
                 Some(MetadataWatchEntry::InfoExclude)
             }
@@ -393,11 +380,7 @@ pub fn workspace_paths_command(payload: Value) -> Result<Value, CoreError> {
         return Err(invalid());
     }
     let platform = request.platform.platform();
-    let repositories: Vec<Cow<'_, str>> = request
-        .repositories
-        .iter()
-        .map(|id| folded(id, platform))
-        .collect();
+    let repositories = repository_keys(&request.repositories, platform);
     let paths: Vec<_> = request
         .paths
         .iter()
@@ -583,6 +566,28 @@ mod tests {
             classify_workspace_path("sub/CHILD", &repositories, Platform::Windows).effect,
             WorkspacePathEffect::Repository
         );
+    }
+
+    #[test]
+    fn repository_comparison_keeps_unicode_case_and_component_boundaries() {
+        let ids = ["École/Lib", "tools/", "..hidden/repo"].map(str::to_owned);
+        for (platform, expected) in [
+            (Platform::Windows, WorkspacePathEffect::Repository),
+            (Platform::Unix, WorkspacePathEffect::Other),
+        ] {
+            for path in ["école", "école/lib"] {
+                let answer = classify_workspace_path(path, &ids, platform);
+                assert_eq!(answer.effect, expected, "{path}");
+                assert_eq!(answer.path, path);
+            }
+            for path in ["Écol", "École/L", "tools", "..hidden"] {
+                assert_eq!(
+                    classify_workspace_path(path, &ids, platform).effect,
+                    WorkspacePathEffect::Other,
+                    "{path}"
+                );
+            }
+        }
     }
 
     #[test]

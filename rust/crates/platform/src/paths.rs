@@ -20,18 +20,35 @@ use std::path::{Path, PathBuf};
 /// the root. Windows compares them case-insensitively, as its file systems
 /// do; Unix compares them exactly.
 pub fn relative_path_contains(ancestor: &str, path: &str, platform: Platform) -> bool {
-    let folded;
-    let (ancestor, path) = if platform.is_windows() {
-        folded = (ancestor.to_lowercase(), path.to_lowercase());
-        (folded.0.as_str(), folded.1.as_str())
-    } else {
-        (ancestor, path)
-    };
     ancestor == "."
-        || path == ancestor
-        || path
-            .strip_prefix(ancestor)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+        || RelativePathKey::new(path, platform)
+            .suffix_from(&RelativePathKey::new(ancestor, platform))
+            .is_some()
+}
+
+/// Comparison key for a slash-separated path. Prepare both sides for the same
+/// platform once when comparing a batch. Keep the original text for display.
+#[derive(PartialEq, Eq)]
+pub struct RelativePathKey<'a>(Cow<'a, str>);
+
+impl<'a> RelativePathKey<'a> {
+    /// Borrow the exact spelling on Unix and fold Unicode case on Windows.
+    pub fn new(path: &'a str, platform: Platform) -> Self {
+        Self(if platform.is_windows() {
+            Cow::Owned(path.to_lowercase())
+        } else {
+            Cow::Borrowed(path)
+        })
+    }
+
+    /// Strip a literal path prefix at a component boundary, keeping the
+    /// separator so that equality and a trailing slash remain distinct.
+    /// Unlike [`relative_path_contains`], this does not interpret the root marker.
+    pub fn suffix_from(&self, prefix: &Self) -> Option<&str> {
+        self.0
+            .strip_prefix(prefix.0.as_ref())
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
 }
 
 /// Whether `character` separates path components on `platform`.
