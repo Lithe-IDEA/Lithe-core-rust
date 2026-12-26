@@ -732,6 +732,23 @@ fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        CoreCommand::MarkdownNativeBlocks => {
+            match serde_json::from_value::<project::MarkdownNativeBlocksRequest>(parsed.payload)
+                .map_err(|error| {
+                    CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Invalid Markdown native blocks request",
+                    )
+                    .with_details(error.to_string())
+                }) {
+                Ok(request) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(project::markdown_native_blocks(request))
+                        .expect("Markdown native blocks response should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         CoreCommand::MarkdownEditPlan => {
             match serde_json::from_value::<project::MarkdownEditRequest>(parsed.payload) {
                 Ok(request) => {

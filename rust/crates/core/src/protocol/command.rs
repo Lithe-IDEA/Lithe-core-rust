@@ -147,6 +147,8 @@ pub enum CoreCommand {
     MarkdownRender,
     /// Locates sparse preview boundaries in a borrowed Markdown snapshot.
     MarkdownWindowCuts,
+    /// Detects closed leading YAML Front Matter and GitHub Alerts (`markdown.nativeBlocks`).
+    MarkdownNativeBlocks,
     /// Outlines the headings of shared Markdown as document symbols (`markdown.outline`).
     MarkdownOutline,
     /// Plans bounded Markdown formatting and slash insertion ("markdown.editPlan").
@@ -2003,6 +2005,7 @@ impl CoreCommand {
             "process.listeningPorts" => Some(Self::ProcessListeningPorts),
             "markdown.render" => Some(Self::MarkdownRender),
             "markdown.windowCuts" => Some(Self::MarkdownWindowCuts),
+            "markdown.nativeBlocks" => Some(Self::MarkdownNativeBlocks),
             "markdown.outline" => Some(Self::MarkdownOutline),
             "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),

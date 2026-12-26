@@ -9410,6 +9410,24 @@ load what this command refuses.
 Shared examples: `rust/fixtures/editor/markdown-render-v1.json`,
 `markdown-html-v1.json` and `markdown-rich-content-v1.json`.
 
+### Markdown native Front Matter and GitHub Alerts
+
+`markdown.nativeBlocks` accepts `{ "source": "<Markdown window>", "windowStart": 0 }`
+(`windowStart` optional, default `0`) and returns `{ "frontMatter"?: {...}, "alerts": [...] }`.
+Offsets are UTF-8 bytes within `source`.
+
+- Closed leading YAML Front Matter (`---` closed by `---` or `...` on its own line)
+  is detected only when `windowStart == 0`, allowing a leading UTF-8 BOM and LF/CRLF
+  endings. Unclosed leading `---` and thematic breaks inside the body return no
+  `frontMatter`. `frontMatter` includes `start`, `end` (past the closing line break),
+  `raw` YAML text and top-level read-only `entries` (`{ key, value }`).
+- `alerts` lists top-level GitHub Alert blockquotes (`[!NOTE]`, `[!TIP]`,
+  `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`, ASCII case-insensitive, nothing else
+  on the marker line) outside fenced code blocks, with canonical lowercase `kind`,
+  blockquote range `[start, end)` and marker line range `[markerStart, markerEnd)`.
+
+Shared examples: `rust/fixtures/editor/markdown-native-blocks-v1.json`.
+
 ### Markdown source editing
 
 `markdown.editPlan` accepts a line window `source`, optional preceding context

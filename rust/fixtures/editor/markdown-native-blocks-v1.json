@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "bom-crlf-front-matter-and-note-alert",
+      "request": {
+        "source": "\uFEFF---\r\ntitle: \"Release Guide\"\r\nauthor: Lithe\r\n---\r\n\r\n> [!NOTE]\r\n> Native preview alert.\r\n",
+        "windowStart": 0
+      },
+      "expected": {
+        "frontMatter": {
+          "start": 0,
+          "end": 52,
+          "raw": "title: \"Release Guide\"\nauthor: Lithe",
+          "entries": [
+            { "key": "title", "value": "Release Guide" },
+            { "key": "author", "value": "Lithe" }
+          ]
+        },
+        "alerts": [
+          {
+            "kind": "note",
+            "start": 54,
+            "end": 88,
+            "markerStart": 54,
+            "markerEnd": 65
+          }
+        ]
+      }
+    },
+    {
+      "name": "unclosed-front-matter-and-fenced-alert-ignored",
+      "request": {
+        "source": "---\ntitle: Draft\n\n```markdown\n> [!CAUTION]\n> Example inside code\n```\n\n> Plain quote\n",
+        "windowStart": 0
+      },
+      "expected": {
+        "alerts": []
+      }
+    },
+    {
+      "name": "all-five-alert-kinds-and-body-thematic-break",
+      "request": {
+        "source": "---\n\n> [!TIP]\n> Tip text\n\n> [!IMPORTANT]\n> Important text\n\n> [!WARNING]\n> Warning text\n\n> [!CAUTION]\n> Caution text\n",
+        "windowStart": 0
+      },
+      "expected": {
+        "alerts": [
+          {
+            "kind": "tip",
+            "start": 5,
+            "end": 24,
+            "markerStart": 5,
+            "markerEnd": 14
+          },
+          {
+            "kind": "important",
+            "start": 26,
+            "end": 57,
+            "markerStart": 26,
+            "markerEnd": 41
+          },
+          {
+            "kind": "warning",
+            "start": 59,
+            "end": 86,
+            "markerStart": 59,
+            "markerEnd": 72
+          },
+          {
+            "kind": "caution",
+            "start": 88,
+            "end": 115,
+            "markerStart": 88,
+            "markerEnd": 101
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-zero-window-does-not-treat-dashes-as-front-matter",
+      "request": {
+        "source": "---\ntitle: Middle of file\n---\n",
+        "windowStart": 65536
+      },
+      "expected": {
+        "alerts": []
+      }
+    }
+  ]
+}

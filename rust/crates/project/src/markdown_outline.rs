@@ -68,8 +68,15 @@ pub struct MarkdownOutlineSymbol {
 /// level, so a skipped level nests one step.
 pub fn outline(request: MarkdownOutlineRequest) -> MarkdownOutlineResponse {
     let source = request.source.as_str();
+    let parse_source = if source.starts_with('\u{FEFF}')
+        && crate::markdown_native_blocks::parse_leading_front_matter(source).is_some()
+    {
+        &source['\u{FEFF}'.len_utf8()..]
+    } else {
+        source
+    };
     let arena = Arena::new();
-    let root = parse_document(&arena, source, &dialect());
+    let root = parse_document(&arena, parse_source, &dialect());
     let lines = SourceLines::new(source);
     let document_end = lines.end();
 
