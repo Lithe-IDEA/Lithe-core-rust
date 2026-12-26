@@ -51,6 +51,7 @@ mod settings_surfaces;
 mod templates;
 mod terminal_providers;
 mod ui;
+mod ui_localization;
 mod validation;
 mod views;
 

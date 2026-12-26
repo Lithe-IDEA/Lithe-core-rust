@@ -16,7 +16,9 @@
 //! `pluginIndex`. Per-plugin sections keep the order of the request, which is
 //! the host's installed-version selection order.
 
+use super::ui_localization::{decode_ui_localization, has_localizable_ui, UiLocalization};
 use super::*;
+use lithe_plugin_model::settings::LocalizationRequest;
 
 /// Most installed plugins one request may carry, matching
 /// `plugins.installed.select`.
@@ -34,6 +36,9 @@ const COMMAND: &str = "plugins.installed.contributions";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContributionsPayload {
+    /// Interface language; absent returns the manifest titles unchanged.
+    #[serde(default)]
+    language: Option<String>,
     plugins: Vec<InstalledPlugin>,
 }
 
@@ -47,6 +52,11 @@ struct InstalledPlugin {
     /// The package's `plugin.json`, or `null` when the host could not read
     /// it. Such a plugin contributes nothing but keeps its summary row.
     manifest: Value,
+    /// Packaged translation files the host read for `language`, by
+    /// package-relative path (`l10n/<language>.json`); absent until the host
+    /// reads the candidates Core names.
+    #[serde(default)]
+    localizations: Option<BTreeMap<String, String>>,
 }
 
 /// `plugins.installed.contributions`: projects the contribution catalog of
@@ -74,8 +84,19 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
         )
         .with_details("Every plugin needs a non-empty pluginID."));
     }
+    let language = payload.language;
     let mut catalog = Catalog::default();
     for (index, plugin) in payload.plugins.into_iter().enumerate() {
+        let localization =
+            LocalizationRequest::new(language.as_deref(), plugin.localizations.as_ref()).map_err(
+                |message| {
+                    CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("Invalid {COMMAND} payload"),
+                    )
+                    .with_details(message)
+                },
+            )?;
         let manifest = match plugin.manifest {
             Value::Null => None,
             value => match validate_manifest_value(value) {
@@ -104,7 +125,23 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
                 }
             },
         };
-        catalog.add(index, &plugin.plugin_id, manifest.as_ref());
+        let ui_localization = match (localization, manifest.as_ref().and_then(|m| m.ui.as_ref())) {
+            (Some(request), Some(ui)) if has_localizable_ui(ui) => {
+                let (chosen, mut report) =
+                    request.select_with(|text| decode_ui_localization(text, ui));
+                report["pluginIndex"] = json!(index);
+                report["pluginID"] = json!(&plugin.plugin_id);
+                catalog.localizations.push(report);
+                chosen
+            }
+            _ => None,
+        };
+        catalog.add(
+            index,
+            &plugin.plugin_id,
+            manifest.as_ref(),
+            ui_localization.as_ref(),
+        );
     }
     Ok(catalog.finish())
 }
@@ -120,6 +157,7 @@ struct Catalog {
     commit_actions: Vec<Ranked>,
     agent_plugins: Vec<(String, Value)>,
     summaries: Vec<(String, String, Value)>,
+    localizations: Vec<Value>,
     rejected: Vec<Value>,
 }
 
@@ -133,7 +171,13 @@ struct Ranked {
 }
 
 impl Catalog {
-    fn add(&mut self, index: usize, plugin_id: &str, manifest: Option<&DeclarativePluginManifest>) {
+    fn add(
+        &mut self,
+        index: usize,
+        plugin_id: &str,
+        manifest: Option<&DeclarativePluginManifest>,
+        ui_localization: Option<&UiLocalization>,
+    ) {
         let mut plugin = json!({ "pluginID": plugin_id });
         let name = manifest.map_or(plugin_id, |manifest| manifest.display_name.as_str());
         let mut summary = json!({ "pluginIndex": index, "pluginID": plugin_id });
@@ -199,7 +243,7 @@ impl Catalog {
                         .collect(),
                 );
             }
-            self.add_ui(index, plugin_id, manifest);
+            self.add_ui(index, plugin_id, manifest, ui_localization);
             if let Some(agents) = agent_plugin(index, plugin_id, manifest) {
                 self.agent_plugins.push((plugin_id.to_string(), agents));
             }
@@ -210,17 +254,26 @@ impl Catalog {
             .push((name.to_lowercase(), plugin_id.to_string(), summary));
     }
 
-    fn add_ui(&mut self, index: usize, plugin_id: &str, manifest: &DeclarativePluginManifest) {
+    fn add_ui(
+        &mut self,
+        index: usize,
+        plugin_id: &str,
+        manifest: &DeclarativePluginManifest,
+        ui_localization: Option<&UiLocalization>,
+    ) {
         let Some(ui) = &manifest.ui else {
             return;
         };
         for window in &ui.tool_windows {
+            let title = ui_localization
+                .and_then(|l| l.tool_window_title(&window.id))
+                .unwrap_or(window.title.as_str());
             let mut entry = json!({
                 "pluginIndex": index,
                 "pluginID": plugin_id,
                 "pluginName": manifest.display_name,
                 "id": window.id,
-                "title": window.title,
+                "title": title,
                 "placement": window.placement,
                 "order": window.order,
             });
@@ -254,6 +307,9 @@ impl Catalog {
         }
         for window in &ui.windows {
             let mut entry = json!(window);
+            if let Some(title) = ui_localization.and_then(|l| l.window_title(&window.id)) {
+                entry["title"] = json!(title);
+            }
             entry["pluginIndex"] = json!(index);
             entry["pluginID"] = json!(plugin_id);
             entry["pluginName"] = json!(manifest.display_name);
@@ -265,11 +321,14 @@ impl Catalog {
             });
         }
         for command in &ui.commands {
+            let title = ui_localization
+                .and_then(|l| l.command_title(&command.id))
+                .unwrap_or(command.title.as_str());
             let mut entry = json!({
                 "pluginIndex": index,
                 "pluginID": plugin_id,
                 "id": command.id,
-                "title": command.title,
+                "title": title,
                 "order": command.order,
                 "placements": command.placements,
             });
@@ -288,6 +347,9 @@ impl Catalog {
         }
         for action in &ui.commit_actions {
             let mut entry = json!(action);
+            if let Some(title) = ui_localization.and_then(|l| l.commit_action_title(&action.id)) {
+                entry["title"] = json!(title);
+            }
             entry["pluginIndex"] = json!(index);
             entry["pluginID"] = json!(plugin_id);
             entry["pluginName"] = json!(manifest.display_name);
@@ -347,6 +409,7 @@ impl Catalog {
                 .map(|ranked| ranked.entry)
                 .collect(),
         );
+        put(&mut catalog, "localizations", self.localizations);
         catalog
     }
 }
