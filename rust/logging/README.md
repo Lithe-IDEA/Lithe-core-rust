@@ -54,7 +54,9 @@
 
 目录中的 `span: { "failureLevel": "error" }` 把基事件展开为 `.started`、`.finished`、`.failed`。started 固定为 debug，记录方总是发出它，由写入端在入队前按级别和详细诊断通道过滤，因此正式版开启详细诊断后也能看到。finished 使用声明的 `level`，failed 使用 `failureLevel`；两种终态自动增加逻辑字段 `duration`（磁盘键 `duration_ms`），failed 还自动增加结构化 `error`。不得声明与这些自动字段冲突的键。
 
-一个 span 由一个调用方拥有，第一次终态生效，后续终态被忽略；不要复制 span 来产生多份生命周期。持续时间取单调时钟的差值，不使用墙钟差值。op 独立于普通字段，交给写入器成为 `op`，不得重新声明成目录字段。必填上下文在 started 时提供，`exit_code`、`outcome` 等可选结果在终态时提供。桌面端目前没有生成的 span 辅助类型，记录 span 事件的方式见日志参考页。
+一个 span 由一个调用方拥有，第一次终态生效，后续终态被忽略；不要复制 span 来产生多份生命周期。持续时间取单调时钟的差值，不使用墙钟差值。op 独立于普通字段，交给写入器成为 `op`，不得重新声明成目录字段。必填上下文在 started 时提供，`exit_code`、`outcome` 等可选结果在终态时提供。桌面端使用 `desktop/internal/core/log_span.go` 的 `core.StartLogSpan` 记录登录环境读取（`app.shell.environment`）与进程执行（`run.process.execution`）。登录环境只记录变量数量，进程由运行会话记录退出结果。
+
+Viva 原生编辑器没有旧版网页编辑器与原生文档之间的同步等待。旧日志中的 `editor.sync.freeze` 只反映该历史流程，当前目录不再声明这组事件。
 
 `rate` 声明每个事件、每个通道每分钟的条数上限，取值 1 到 60000，默认 60。执行轨迹（Git 命令、Core 请求、用户操作）为 600，LSP 为 120，辅助 crate 的转发 accept 与 bridge 失败为 12。rate 目前只是目录元数据，写入器还不执行它；以后执行时在发送侧合并高频记录，用有界状态维护丢弃计数，不通过绕过日志系统补写。
 
