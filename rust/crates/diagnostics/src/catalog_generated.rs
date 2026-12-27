@@ -1741,6 +1741,23 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "lithe-core",
     },
     EventMetadata {
+        id: "perf.frames.skipped",
+        channel: "perf",
+        level: LogLevel::Error,
+        message: "Window dropped {dropped} frames, the longest hold-up in {phase}",
+        fields: &[
+            FieldMetadata { name: "dropped", field_type: FieldType::Int, required: true, description: "Frames of the display the window did not present in time since the previous record, summed over all hold-ups", reason: None },
+            FieldMetadata { name: "longest", field_type: FieldType::Duration, required: true, description: "Length of the longest hold-up: one stretch of window-thread work, or the time between two frames of a running transition", reason: None },
+            FieldMetadata { name: "phase", field_type: FieldType::Token, required: true, description: "Where the longest hold-up was: event for an input or window callback, wake for applying results of background work, paint for declaring and laying out a frame, present for rendering and showing it", reason: None },
+            FieldMetadata { name: "refresh_rate", field_type: FieldType::Int, required: true, description: "Refresh rate of the window's display in hertz that the frames were counted against", reason: None },
+            FieldMetadata { name: "span", field_type: FieldType::Duration, required: true, description: "Time from the end of the first hold-up to the end of the last one this record sums up", reason: None },
+            FieldMetadata { name: "stalls", field_type: FieldType::Int, required: true, description: "Number of separate hold-ups the dropped frames came from", reason: None },
+        ],
+        span: None,
+        rate: 12,
+        owner: "Lithe",
+    },
+    EventMetadata {
         id: "plugins.diagnostics.rejected",
         channel: "plugins/{plugin}/host",
         level: LogLevel::Warn,

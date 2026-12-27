@@ -50,7 +50,7 @@
 - `debug`：性能数据、缓存、内部诊断和后台执行轨迹，只在详细诊断开启时落盘。
 - `info`：正常生命周期和操作结果。
 - `warn`：可恢复失败、功能降级、上游警告，以及 Core 执行轨迹的失败。
-- `error`：宿主确认用户请求最终失败。不允许使用 `warning` 别名。
+- `error`：宿主确认用户请求最终失败，或窗口掉帧（`perf.frames.skipped`，用户直接看得到，由宿主汇总后限频记录）。不允许使用 `warning` 别名。
 
 目录中的 `span: { "failureLevel": "error" }` 把基事件展开为 `.started`、`.finished`、`.failed`。started 固定为 debug，记录方总是发出它，由写入端在入队前按级别和详细诊断通道过滤，因此正式版开启详细诊断后也能看到。finished 使用声明的 `level`，failed 使用 `failureLevel`；两种终态自动增加逻辑字段 `duration`（磁盘键 `duration_ms`），failed 还自动增加结构化 `error`。不得声明与这些自动字段冲突的键。
 
