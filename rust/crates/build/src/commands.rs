@@ -1,7 +1,7 @@
 //! The `build.*` commands: JSON in, outcome envelope out.
 //!
-//! Every command except `build.detect` and `build.projectOptions` takes `{manifest, buildSystemID,
-//! request}` and validates the manifest again, as the `plugins.declarative.*`
+//! Commands operating on a declared build system take `{manifest, buildSystemID,
+//! request}` and validate the manifest again, as the `plugins.declarative.*`
 //! commands do, so a host never has to trust its own cache of a manifest.
 //! Malformed payloads fail the call; rejected declarations and requests come
 //! back as `{status: "rejected", error}`.
@@ -348,6 +348,14 @@ pub fn build_decode_test_discovery_command<M: BuildManifest>(
             test_discovery::decode(build_system, request)
         },
     )
+}
+
+/// `build.runEntrypointCandidates`: orders detected providers for a source file.
+pub fn build_run_entrypoint_candidates_command(payload: Value) -> Result<Value, CoreError> {
+    let request = decode_payload(payload, "build.runEntrypointCandidates")?;
+    Ok(outcome(
+        super::run_entrypoints::candidates(request).map(|indices| ("candidates", indices)),
+    ))
 }
 
 /// `build.runEntrypointsPlan`: asks the provider which entrypoints a file holds.

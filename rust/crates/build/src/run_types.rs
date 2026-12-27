@@ -47,7 +47,7 @@ const INVALID_BEFORE_LAUNCH_TASK: &str = "plugin.build.invalidBeforeLaunchTask";
 /// Most plugins one editor request may name.
 const MAX_PLUGINS: usize = 512;
 /// Most build-system instances one plan request may name.
-const MAX_INSTANCES: usize = 4_096;
+pub(crate) const MAX_INSTANCES: usize = 4_096;
 const NO_MATCHING_INSTANCE: &str =
     "The working directory is outside every project of this build system; choose one inside a project.";
 

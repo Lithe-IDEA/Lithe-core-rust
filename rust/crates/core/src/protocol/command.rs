@@ -832,6 +832,8 @@ pub enum BuildCommand {
     DecodeTestDiscovery,
     /// Asks a provider for the entrypoints of a file (`build.runEntrypointsPlan`).
     RunEntrypointsPlan,
+    /// Orders detected providers for a source file (`build.runEntrypointCandidates`).
+    RunEntrypointCandidates,
     /// Validates the entrypoints a provider found (`build.decodeRunEntrypoints`).
     DecodeRunEntrypoints,
     /// Expands the command that prints a project's dependencies (`build.dependencyPlan`).
@@ -1867,6 +1869,9 @@ impl CoreCommand {
             "build.decodeRunPreparation" => Some(Self::Build(BuildCommand::DecodeRunPreparation)),
             "build.testDiscoveryPlan" => Some(Self::Build(BuildCommand::TestDiscoveryPlan)),
             "build.decodeTestDiscovery" => Some(Self::Build(BuildCommand::DecodeTestDiscovery)),
+            "build.runEntrypointCandidates" => {
+                Some(Self::Build(BuildCommand::RunEntrypointCandidates))
+            }
             "build.runEntrypointsPlan" => Some(Self::Build(BuildCommand::RunEntrypointsPlan)),
             "build.decodeRunEntrypoints" => Some(Self::Build(BuildCommand::DecodeRunEntrypoints)),
             "build.dependencyPlan" => Some(Self::Build(BuildCommand::DependencyPlan)),

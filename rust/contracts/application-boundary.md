@@ -614,6 +614,13 @@ text. Register bundled contributions in `frontend/editor`, not in a separate
 platform-specific tokenizer. Text fixtures are shared under
 `rust/fixtures/editor/text-content-v1.json`.
 
+For a current-file run or debug action, Core orders detected build instances
+with `build.runEntrypointCandidates` and matches the first usable entrypoint
+to the loaded model in `build.decodeRunEntrypoints`. The host waits for models,
+plans and queries providers in order and continues after individual failures.
+Cancellation or revoked inputs invalidate the search. The host resolves returned
+indices only against the same snapshots. Candidate selection grants no trust.
+
 Build-provider application preparation and execution have separate owners. The
 workspace Build session validates a current target and prepares it; the native
 Run host owns the application process, output and stop. Explicit persistence

@@ -9,8 +9,9 @@ use crate::build::{
     build_decode_test_discovery_command, build_decode_test_results_command,
     build_dependency_plan_command, build_detect_command, build_invocation_plan_command,
     build_model_plan_command, build_prepare_run_plan_command, build_resolve_options_command,
-    build_run_entrypoints_plan_command, build_sync_fingerprint_command, build_task_plan_command,
-    build_test_discovery_plan_command, build_test_plan_command,
+    build_run_entrypoint_candidates_command, build_run_entrypoints_plan_command,
+    build_sync_fingerprint_command, build_task_plan_command, build_test_discovery_plan_command,
+    build_test_plan_command,
 };
 use crate::protocol::ErrorCode;
 use lithe_plugin_manifest::DeclarativePluginManifest as Manifest;
@@ -2762,6 +2763,94 @@ fn command_test_discovery_refuses_malformed_files_and_unrunnable_selectors() {
     assert_eq!(
         rejected["error"]["code"], "plugin.build.invalidOutput",
         "{rejected}"
+    );
+}
+
+fn entrypoint_selection_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../fixtures/build/run-entrypoint-selection-v1.json"
+    ))
+    .unwrap()
+}
+
+/// Input positions are stable even for duplicate, normalized and one-letter roots.
+#[test]
+fn run_entrypoint_candidates_follow_enclosing_roots_and_debug_capability() {
+    let fixture = entrypoint_selection_fixture();
+    let candidates = |file: &Value, instances: &Value, debug: bool| {
+        build_run_entrypoint_candidates_command(json!({
+            "file": file, "instances": instances, "debug": debug
+        }))
+        .unwrap()
+    };
+    for (action, debug) in [("run", false), ("debug", true)] {
+        let result = candidates(&fixture["file"], &fixture["instances"], debug);
+        assert_eq!(
+            result["candidates"], fixture["candidates"][action],
+            "{result}"
+        );
+    }
+    for file in ["../Main.java", "/absolute", "a\\lib"] {
+        assert_eq!(
+            candidates(&json!(file), &fixture["instances"], false)["error"]["code"],
+            "plugin.build.invalidSelection"
+        );
+    }
+    let many = json!(vec![fixture["instances"][0].clone(); 4097]);
+    assert_eq!(
+        candidates(&fixture["file"], &many, false)["status"],
+        "rejected"
+    );
+}
+
+/// Matching never accepts a provider's index or hides a malformed trailing row.
+#[test]
+fn run_entrypoint_selection_matches_model_projects_after_full_validation() {
+    let mut manifest: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-run-entrypoints.plugin.json"
+    ))
+    .unwrap();
+    manifest["requires"]["buildSystems"] = json!(2);
+    let mut attach = manifest["buildSystems"][0]["run"][1].clone();
+    attach["id"] = json!("debuggable");
+    attach["debug"] = json!({"configurationType":"java"});
+    manifest["buildSystems"][0]["run"]
+        .as_array_mut()
+        .unwrap()
+        .push(attach);
+
+    let fixture = entrypoint_selection_fixture();
+    let decode = |result: &Value, paths: &Value, debug: bool| {
+        build_decode_run_entrypoints_command::<Manifest>(json!({
+            "manifest":manifest, "buildSystemID":"gradle",
+            "request":{"root":fixture["root"],"result":result,
+                "selection":{"projectPaths":paths,"debug":debug}}
+        }))
+        .unwrap()
+    };
+    for (action, debug) in [("run", false), ("debug", true)] {
+        let decoded = decode(&fixture["result"], &fixture["projectPaths"], debug);
+        let entries = &decoded["entrypoints"]["entrypoints"];
+        assert_eq!(entries.as_array().map(Vec::len), Some(1), "{decoded}");
+        assert_eq!(entries[0]["entrypoint"], fixture["selected"][action]);
+        assert_eq!(
+            entries[0]["projectIndex"],
+            fixture["selected"]["projectIndex"]
+        );
+    }
+    let none = decode(&fixture["result"], &json!([]), false);
+    assert_eq!(none["entrypoints"]["entrypoints"], json!([]));
+    for paths in [json!(["../lib"]), json!(vec!["a"; 2001])] {
+        assert_eq!(
+            decode(&fixture["result"], &paths, false)["error"]["code"],
+            "plugin.build.invalidSelection"
+        );
+    }
+    let mut invalid = fixture["result"].clone();
+    invalid["entrypoints"][3]["project"]["path"] = json!("outside");
+    assert_eq!(
+        decode(&invalid, &fixture["projectPaths"], false)["error"]["code"],
+        "plugin.build.invalidOutput"
     );
 }
 

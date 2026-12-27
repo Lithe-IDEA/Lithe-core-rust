@@ -137,6 +137,11 @@ pub(super) fn dispatch(command: BuildCommand, id: Option<String>, payload: Value
             payload,
             crate::build::build_decode_test_discovery_command::<Manifest>,
         ),
+        BuildCommand::RunEntrypointCandidates => plugin_response(
+            id,
+            payload,
+            crate::build::build_run_entrypoint_candidates_command,
+        ),
         BuildCommand::RunEntrypointsPlan => plugin_response(
             id,
             payload,
