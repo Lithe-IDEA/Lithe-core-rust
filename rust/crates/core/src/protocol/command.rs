@@ -998,6 +998,8 @@ pub enum EditorCommand {
     /// Applies a deterministic line-level editing transform
     /// (`editor.lineEdit`).
     LineEdit,
+    /// Checks for a no-op before dispatching a line shortcut (`editor.canApplyLineEdit`).
+    CanApplyLineEdit,
     /// Formats a symbol or file reference for one caret position (`editor.copyReferenceLocation`).
     CopyReferenceLocation,
     /// Finds text or plans bounded replacements in a borrowed document (`editor.find`).
@@ -2094,6 +2096,7 @@ impl CoreCommand {
             "lsp.implementationOrDeclaration" => {
                 Some(Self::Lsp(LspCommand::ImplementationOrDeclaration))
             }
+            "editor.canApplyLineEdit" => Some(Self::Editor(EditorCommand::CanApplyLineEdit)),
             "editor.lineEdit" => Some(Self::Editor(EditorCommand::LineEdit)),
             "editor.copyReferenceLocation" => {
                 Some(Self::Editor(EditorCommand::CopyReferenceLocation))
