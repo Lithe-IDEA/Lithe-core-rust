@@ -87,6 +87,11 @@ Node.js sample answers.
 
 ## Plugin views
 
+A [Project root](../../contract/v1/README.md#project-tree-roots) is a tool window
+with `placement: "project"`. Its usual view handler returns a single `tree`.
+Use `hasChildren` with `expand` for lazy branches. A leaf's `contentURI` can
+open read-only source through the plugin's own registered content provider.
+
 Use `TerminalProvider.toMap()` to author a [native terminal provider](../../contract/v1/README.md#native-terminal-providers)
 (`ui.terminalProviders[]`). The [fixture](../../contract/v1/fixtures/ui/native-terminal.plugin.json)
 shows `nativeUI: 0`, `ui: 0`, `ui.contribute`, `terminal.provide` and
@@ -572,6 +577,28 @@ In Java:
    started.
 6. **Errors stay presentable.** Throw `PluginError` for failures the user
    should see; every other exception is reported generically.
+
+## Workspace applications
+
+For [an application without a build system](../../contract/v1/README.md#workspace-applications)
+declare `runConfigurationTypes` in the manifest. The picker returns `Application.targets`
+with suggestions for visible text fields. The planner reads `values` and
+optional `debugPort` and returns `Application.launch` with argument strings and optional
+temporary files. The host chooses the tool and appends program arguments.
+
+## Provider run editor
+
+Declare `run[].editor` in a provider run to name its group and label
+the existing launch options. When using `optionsTab`, set `configurationTab`
+to name the first page and `configurationOptions` to keep specific option IDs
+there. Leave at least one option on the second page. Set `hideProgramArguments`
+to hide an empty program arguments field. For a field such as
+`{"variable":"APP_PROFILES","displayName":"Active profiles"}`,
+the `onPrepareRun` handler receives the value under `APP_PROFILES` in
+`Json.object(Json.object(params.get("launchOptions")).get("environment"))` when launch options are present.
+Pass that environment to the application plan without printing values,
+joining arguments or duplicating the key. The host can omit launch
+options entirely. See [Provider run editor](../../contract/v1/README.md#provider-run-editor).
 
 ## Commands for a packaged build provider
 

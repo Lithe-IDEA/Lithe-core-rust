@@ -194,6 +194,21 @@ impl DeclarativePluginManifest {
                 "debug.attach is used by an adapter that serves attach; declare one or remove the permission.",
             ));
         }
+        if !self.run_configuration_types.is_empty() {
+            required.insert("run.start");
+            required.insert(PERMISSION_WORKSPACE_METADATA);
+            if self
+                .run_configuration_types
+                .iter()
+                .any(|kind| kind.supports_debug())
+            {
+                required.insert(PERMISSION_DEBUG_START);
+            }
+        }
+        if self.ui.as_ref().is_some_and(|ui| !ui.new_items.is_empty()) {
+            required.insert(PERMISSION_PROJECT_GENERATE);
+            required.insert(PERMISSION_WORKSPACE_METADATA);
+        }
         if !self.project_generators.is_empty() {
             required.insert(PERMISSION_PROJECT_GENERATE);
         }

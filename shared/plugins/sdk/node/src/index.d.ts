@@ -807,7 +807,19 @@ export interface BuildTestParams extends BuildRequestParams {
   operationID: string;
 }
 
+/** Resolved provider options. The editor changes labels only. */
+export interface BuildLaunchOptions {
+  execution: 'application' | 'service' | 'task';
+  runtimeArguments: string[];
+  arguments: string[];
+  /** Includes fields promoted by run[].editor.environmentFields. */
+  environment: Record<string, string>;
+  workingDirectory?: string;
+  entrypoint?: string;
+  debug?: { adapterID: string; configurationType: string; target: { kind: 'connection'; host: string; port: number } };
+}
 export interface BuildRunParams extends BuildRequestParams {
+  launchOptions?: BuildLaunchOptions;
   run: string;
   project: BuildSelection;
   target: BuildSelection;
@@ -997,6 +1009,8 @@ export interface ViewTreeItem {
   detail?: string;
   expanded?: boolean;
   hasChildren?: boolean;
+  /** Project leaf only. Opens read-only content from this plugin. */
+  contentURI?: string;
   children?: ViewTreeItem[];
 }
 
@@ -1534,3 +1548,70 @@ export function terminalProviderEvent(provider: TerminalProvider): string;
 export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }
 export function themeDefinition(id: string, name: string, type: 'light' | 'dark', styles?: ThemeStyles): ThemeDefinition;
 export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[]): ThemeContributions;
+
+/** An API-29 picker suggestion for an application. */
+export interface ApplicationTarget {
+  title: string;
+  detail?: string;
+  values: Record<string, string>;
+}
+export type ApplicationFile = { name: string } & ({ contents: string } | { base64: string });
+export function applicationTargets(targets: readonly ApplicationTarget[]): { targets: ApplicationTarget[] };
+export function applicationLaunch(args: readonly string[], temporaryFiles?: readonly ApplicationFile[]):
+  { arguments: string[]; temporaryFiles?: ApplicationFile[] };
+
+/** Copy a run/start request and bind it to the current standalone test runner invocation. */
+export function testProcess<T extends Record<string, unknown>>(runID: string, start: T): Omit<T, 'testRunID'> & { testRunID: string };
+
+/** The rerun member of an API-23 run/start request. alternateData, if
+ * supplied, invokes the same target in the other mode (Run or Debug). */
+export interface RunRerun {
+  function: string;
+  data: Record<string, unknown>;
+  alternateData?: Record<string, unknown>;
+}
+export function rerun(functionID: string, data: Record<string, unknown>, alternateData?: Record<string, unknown>): RunRerun;
+
+/** API-33. Decode public service metadata without a workspace. */
+export interface GeneratorOptionRequest {
+  metadata: Record<string, unknown>;
+}
+
+export interface GeneratorOption {
+  value: string;
+  title: string;
+  group?: string;
+  description?: string;
+}
+
+export interface GeneratorOptions {
+  default: string;
+  selectors: GeneratorOption[];
+  items: GeneratorOption[];
+  /** Item ID to allowed selector IDs. Omit entries for unrestricted items. */
+  availableFor?: Record<string, string[]>;
+}
+
+export function generatorOptionRequest(params: unknown): GeneratorOptionRequest;
+export function generatorOptions(defaultValue: string, selectors: GeneratorOption[], items: GeneratorOption[],
+  availableFor?: Record<string, string[]>): GeneratorOptions;
+
+/** Parameters of a ui.newItems function. Paths are workspace-relative.
+ * An absent sourceRoot permits inference, an empty one marks the workspace. */
+export interface NewItemRequest {
+  actionID: string;
+  directory: string;
+  sourceRoot?: string;
+  variantID?: string;
+  name: string;
+  language: string;
+}
+/** The host creates one entry under the chosen folder or displays the localized error. */
+export type NewItemProposal =
+  | { path: string; text: string; error?: never }
+  | { path: string; text?: never; error?: never }
+  | { error: string; path?: never; text?: never };
+export function newItemRequest(value: unknown): NewItemRequest;
+export function newItemFile(path: string, text: string): { path: string; text: string };
+export function newItemDirectory(path: string): { path: string };
+export function newItemError(error: string): { error: string };

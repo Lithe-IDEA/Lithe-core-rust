@@ -31,6 +31,31 @@ pub struct CopyConfigurationRequest {
 /// is then also saved whole in the local layer under its own id, which keeps
 /// both listed; it stops following later name changes of the build model.
 pub fn copy_configuration(request: CopyConfigurationRequest) -> Result<Value, CoreError> {
+    copy_with_options(request, None)
+}
+
+/// Stage both the new identity and the complete editor patch before emitting
+/// any changes. A provider variant is private even for a shared source.
+pub(super) fn copy_provider_options(mut edit: UpdateOptionsRequest) -> Result<Value, CoreError> {
+    if edit.toolchain.is_some() || edit.local_document.is_some() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Provider copies require a writable local configuration layer",
+        ));
+    }
+    let request = CopyConfigurationRequest {
+        root: edit.root.clone(),
+        configuration_id: edit.configuration_id.clone(),
+        name: edit.copy_name.take().unwrap_or_default(),
+        plugins: edit.plugins.take(),
+    };
+    copy_with_options(request, Some(edit))
+}
+
+fn copy_with_options(
+    request: CopyConfigurationRequest,
+    edit: Option<UpdateOptionsRequest>,
+) -> Result<Value, CoreError> {
     let root = existing_root(&request.root)?;
     let name = request.name.trim();
     if name.is_empty() || name.len() > 256 || name.contains('\0') {
@@ -69,7 +94,8 @@ pub fn copy_configuration(request: CopyConfigurationRequest) -> Result<Value, Co
             })
     };
     let user = request.configuration_id.starts_with("user:");
-    let target = if user
+    let target = if edit.is_none()
+        && user
         && has_entry(&layers.project.document, true)
         && !has_entry(&layers.local.document, false)
     {
@@ -85,6 +111,24 @@ pub fn copy_configuration(request: CopyConfigurationRequest) -> Result<Value, Co
     match target {
         Scope::Project => replace_entry(&mut project, copy)?,
         Scope::Local => replace_entry(&mut local, copy)?,
+    }
+    if let Some(mut edit) = edit {
+        if typed.provider != "build.provider" {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Only build provider configurations have editable copies",
+            ));
+        }
+        edit.scope = "local".to_owned();
+        edit.configuration_id = id.clone();
+        let mut staged = layers.clone();
+        staged.local.document = local;
+        local = super::editing::update_configuration_options(
+            &root,
+            &staged,
+            staged.local.document.clone(),
+            &edit,
+        )?;
     }
     let writing = write_context(&root, request.plugins.as_deref());
     let mut changes = layers.project.changes(&project, &writing.context())?;

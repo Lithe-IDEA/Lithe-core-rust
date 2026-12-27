@@ -666,6 +666,7 @@ or removing a command fails until the table changes in the same commit.
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
 | `plugins.declarative.decodeGrammar` | Validate independent static editor resources |
 | `plugins.editorActions.decode` | Validate independent action registration, collection or click results |
+| `plugins.newItems.decode` | Validate a plugin proposal for a single file or directory under the selected folder |
 | `plugins.commitActions.decode` | Read the commit message a plugin's commit action returned |
 | `plugins.hostApi.describe` | Describe backend host methods and their required grants from Core's method table |
 | `plugins.hostApi.authorize` | Check a method, service and current session grants using Core's capability rules; the host still checks session and resource ownership |
@@ -694,6 +695,7 @@ or removing a command fails until the table changes in the same commit.
 | `toolchains.instantiateLaunch` | Expand an enabled tool definition's `launch` template for a selected executable, entry, runtime arguments and arguments; a part the template cannot carry is `plugin.toolchain.launchMismatch`; performs no I/O |
 | `toolchains.settingsView` | Project the settings list of every enabled tool from host-held facts: classify each resolver reason as `error`, `warning` or `ok`, filter by text and by problems, pins or pending edits, group by definition category (plugin-only runtimes last), plugin or nothing, apply default and user folding, and return rows, the first issues and counts; performs no resolution or I/O |
 | `toolchains.executableLayoutHome` | Name the installation root a native executable path belongs to under a tool definition's declared executable layouts, with the path syntax and case rules of the platform the host observed; reads no file |
+| `run.decodeApplication` | Validate application picker targets or normalize tool arguments and temporary files for an installed plugin. |
 | `run.decodeStart` | Validate a plugin backend's `lithe/host/run/start` params against its manifest and the workspace, and return the normalized start with temporary-file paths substituted |
 | `debug.decodeBackendConfiguration` | Validate a plugin backend's `lithe/host/debug/start` params against its manifest and return the qualified adapter, request, label and configuration |
 | `outputLinks.match` | Find the links plugin `outputLinkMatchers` declare in Run or Test console lines, as UTF-16 ranges with candidate paths or a backend function to resolve them, and the web addresses the lines print, as `url` links the host opens in the browser |
@@ -742,8 +744,8 @@ or removing a command fails until the table changes in the same commit.
 | `vcs.detectRoots` | Find the VCS roots of a workspace from static markers, with registered providers, ambiguous directories, and applied mappings |
 | `vcs.ownerOf` | Assign workspace paths to the detected root that owns each |
 | `vcs.decodeReply` | Validate a VCS provider's reply and return the normalized result |
-| `project.generatorCatalog` | List the project generators of the given plugins, with the plugins that provide each requirement |
-| `project.generatorForm` | Evaluate a generator's form: derived defaults, visibility, problems, and active requirements |
+| `project.generatorCatalog` | List the project generators with providers and optional packaged labels (`language`, per-plugin `localizations`) |
+| `project.generatorForm` | Evaluate a generator's defaults, visibility, problems, requirements and version-filtered option lists. An optional `choices` snapshot is validated for the form and generation plan |
 | `project.generationPlan` | Expand a filled-in form into the files, commands, and archive downloads that create a project |
 | `project.checkName` | Check that a name can be a new project's directory name |
 | `project.extractArchive` | Extract a downloaded project archive into the staging directory, refusing unsafe entries |
@@ -4582,6 +4584,14 @@ and `plugin.host.limitExceeded`. The
 [plugin contract](../../shared/plugins/contract/v1/README.md#language-server-host-methods) owns their
 meaning.
 
+When initialization completes with one or more gates closed, Core queues a
+host-only `pluginServerReadinessChanged` event with `result: { waiting: true }`
+after `stateChanged: ready`. The protocol is connected and ordinary requests
+remain available. The last gate opening emits `{ waiting: false }` once, even
+when no request is waiting. The host clears the progress on failure, stop or
+session replacement too. An ungated or already prepared session emits neither
+event. This signal contains no upstream notification parameters.
+
 `lsp.pluginServerNotify` accepts `{ sessionId, pluginId, serverID, method,
 params? }` and returns `{ delivered }`. It sends `workspace/didChangeConfiguration`
 and every declared `requestMethods` entry except `workspace/executeCommand`; a
@@ -4993,6 +5003,7 @@ no model is loading and the configurations were resolved since). `configuration`
 describes the configuration the title bar shows, absent when the project has
 none: `{ kind: "unsupported" }` (it does not start through a build provider),
 `{ kind: "process" }` (a built-in process run, which the host starts itself),
+`{ kind: "application", debuggable }` (an installed launcher without a build model),
 `{ kind: "unavailable" }` (resolution gave it an `availability`),
 `{ kind: "instanceMissing" }`, `{ kind: "modelNotLoaded", failed }` or
 `{ kind: "modelLoaded", debuggable }` (its run declares a debug adapter). It
@@ -5223,6 +5234,11 @@ omits empty entries, and deduplicates exactly or with ASCII case folding when
 `caseInsensitive` is true. The host owns path splitting, joining, discovery, and
 filesystem trust. See `rust/fixtures/execution/search-path-v1.json`.
 
+In the editor request only, `providerRunOptions.runtimeArgumentText` is an
+alternative to `providerRunOptions.runtimeArguments`. Supply at most one of
+them. The text uses the same quoting and spacing rules as program arguments.
+Saved documents and provider launches still carry an exact argument vector.
+
 `runConfig.argumentText` accepts `{ "argumentLists": [["--name", "Alice Smith"], []] }`
 and returns one editor string per input vector in the same order. Quoting and escaping
 are reversible by the existing run-configuration option parser; there is no shell
@@ -5350,6 +5366,17 @@ extension namespaces the editor does not show are kept.
 `runConfig.deleteConfiguration` accepts `{root, configurationId, plugins?}` and
 returns `{changes}` that remove the saved `user:` configuration from every layer.
 Generated entries cannot be deleted.
+
+To create an editable variant of a build provider configuration in a single
+operation, use `runConfig.updateOptions` with `scope: "localCopy"`,
+`configurationId` set to the resolved source and a nonempty `copyName`.
+The remaining fields are the ordinary launch options. The response
+`{id, changes}` includes the new user ID. All changes are local, including
+preservation of a generated source that the new variant would otherwise hide.
+The Core validates options and steps against the staged copy before returning
+any changes. `localDocument` and `toolchain` are not accepted for this operation.
+Other scopes reject `copyName`. The separate scope also ensures that an older
+Core cannot silently apply this edit to the original.
 
 `runConfig.copyConfiguration` accepts `{root, configurationId, name, plugins?}`
 and replies `{id, changes}`: the copy's new `user:` ID and the changes that
@@ -6738,6 +6765,11 @@ parameter, current-session, workspace-context, or resource-ownership checks. Hos
 deny access if the Core call fails.
 Shared cases are in `rust/fixtures/plugins/host-api-v1.json`.
 
+`plugins.newItems.decode` takes `{ kind, result }` for a [New menu entry](../../shared/plugins/contract/v1/README.md#new-files-and-directories).
+It returns `{ status: "ok", result }` for a portable path and content matching the declared kind,
+or for a validation message. It returns `{ status: "rejected", error }` with
+`plugin.ui.invalidNewItem` for an invalid proposal. The command performs no I/O.
+
 `plugins.commitActions.decode` takes `{ result }`, what the function of a
 [commit action](../../shared/plugins/contract/v1/README.md#staged-changes-and-commit-actions)
 returned, and answers `{ status: "ok", result: { message?, token? } }`. The
@@ -6809,12 +6841,34 @@ cannot read must not fail the other tools the host loads. Core performs no IO.
 The shared fixture is
 `rust/fixtures/toolchains/executable-layout-home-v1.json`.
 
+`run.decodeApplication` accepts `{ manifest, type, workspaceRoot,
+temporaryDirectory?, operation, result }`. The host binds `type` to a top-level
+`runConfigurationTypes` declaration in a live package and calls only its
+declared function with that workspace's context. For `operation: "targets"`
+Core checks a `targets` list and returns `{ status: "ok", targets }`. For
+`operation: "launch"` Core combines the declaration's fixed tool with
+`arguments` and optional `temporaryFiles`, using the same validation and
+substitution as `run.decodeStart`. The success shape is `{ status: "ok", start }`.
+The host appends the user's program arguments unchanged and applies the
+working directory and environment from the trusted `build.runConfigurationPlan`
+result. With `buildSystemID: "@plugin"` and `instances: []` that result carries
+`runType`, `launcher`, `values`, `arguments`, `workingDirectory` and `environment`.
+Only `values` and an optional host-selected `debugPort` go to the planner.
+Core rejects invalid replies with `{ status: "rejected", error }`.
+
 `run.decodeStart` accepts `{ manifest, workspaceRoot, temporaryDirectory?,
 params }`, where `params` are those of `lithe/host/run/start` as the backend sent
 them. It returns `{ status: "ok", start }` with `start` being `{ label,
 executable: { kind: "toolchain" | "packaged", value }, arguments,
 workingDirectory, environment, temporaryFiles: [{ path, contents } | { path,
-base64 }], debug?, rerun? }`. A text file is written as UTF-8; a `base64` file
+base64 }], debug?, rerun?, testRunID? }`. A supplied `testRunID` must be
+1–128 printable ASCII bytes excluding spaces. The host verifies the invoking
+session and workspace generation against the active standalone test runner.
+The optional `rerun` retains `function` and
+`data` plus `alternateData` when supplied. Each argument object is at most
+64 KiB. `alternateData` selects Run if `debug` is present and Debug otherwise.
+An absent or null `alternateData` keeps the original single-mode behavior.
+A text file is written as UTF-8; a `base64` file
 holds bytes the host decodes and writes unchanged. The tool must be listed in the manifest's `requiresTools`, and the
 working directory must be a relative path of an existing directory inside
 `workspaceRoot`, which Core checks read-only the way it does for run preparation.
@@ -9142,7 +9196,13 @@ Fixture: `rust/fixtures/workspace/read-v1.json`.
 `workspace.createEntry`, `workspace.renameEntry`, `workspace.copyEntry` and `workspace.resolveEntry`
 change and name entries below a local workspace root on a plugin's behalf (plan API-11). Each takes
 `root`, the absolute path of the root as the host spells it, and `path`, the entry below it.
-`createEntry` takes `{ root, path, kind, text?, linkTarget? }`: `kind` is `file`, `directory` or
+`createEntry` can take optional `createParentsFrom` for files and directories. This host-only
+field names an existing directory inside the workspace (`""` for the root) that must be a strict
+ancestor of `path`. Core may create missing intermediate directories below it without following
+links. The suffix is limited to 32 components. On failure newly created empty directories are
+removed where possible. Omitting the field continues to require an existing parent.
+
+`createEntry` takes `{ root, path, kind, text?, linkTarget?, createParentsFrom? }`: `kind` is `file`, `directory` or
 `symlink`; a file takes optional UTF-8 `text`, and a link takes the `linkTarget` it stores verbatim,
 absolute or relative to the link's directory, which may leave the root or name nothing. On Windows each
 `/` of `linkTarget` is stored as `\`, and the link is a directory link when the target is an existing

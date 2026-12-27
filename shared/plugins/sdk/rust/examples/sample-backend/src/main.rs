@@ -51,6 +51,83 @@ fn main() {
         });
     }
 
+    if std::env::var_os("LITHE_SDK_TEST_NEW_ITEMS").is_some() {
+        use lithe_plugin_sdk::{
+            GeneratorOption, GeneratorOptionRequest, GeneratorOptions, NewItemProposal,
+            NewItemRequest,
+        };
+        backend
+            .function("starter.options", |params, _| {
+                let input: GeneratorOptionRequest = serde_json::from_value(params)?;
+                let title = input.metadata["title"].as_str().unwrap_or_default();
+                let option = |value: &str, name: &str| GeneratorOption {
+                    value: value.into(),
+                    title: name.into(),
+                    ..GeneratorOption::default()
+                };
+                let mut item = option("extra", title);
+                item.group = Some("General".into());
+                item.description = Some("For this release".into());
+                Ok(serde_json::to_value(GeneratorOptions {
+                    default: "2".into(),
+                    selectors: vec![option("2", "Current"), option("1", "Previous")],
+                    items: vec![option("base", "Basic"), item],
+                    available_for: [("extra".to_owned(), vec!["2".into()])].into(),
+                })?)
+            })
+            .expect("valid option source fixture function");
+        backend
+            .function("library.draw", |params,_| {
+                let mut root=json!({"id":"sdk","label":"SDK","icon":"library","hasChildren":true});
+                if params["event"]=="expand"&&params["value"]==true {
+                    root["children"]=json!([{"id":"sample","label":"Example","icon":"class","contentURI":"sample-src://sdk/Example.java"}]);
+                }
+                Ok(json!({"view":[{"type":"tree","id":"types","items":[root]}]}))
+            }).expect("valid Project root fixture");
+        backend
+            .function("application.list", |_, _| {
+                Ok(lithe_plugin_sdk::application_targets(&[
+                    lithe_plugin_sdk::ApplicationTarget {
+                        title: "Main".into(),
+                        detail: "app".into(),
+                        values: [("entry".into(), "demo.Main".into())].into(),
+                    },
+                ]))
+            })
+            .expect("valid application targets fixture");
+        backend
+            .function("application.plan", |params, _| {
+                let entry = params["values"]["entry"].as_str().unwrap_or_default();
+                Ok(lithe_plugin_sdk::application_launch(
+                    &["two words".into(), entry.into()],
+                    &[],
+                ))
+            })
+            .expect("valid application launch fixture");
+        backend
+            .function("source.newItem", |params, _| {
+                let request: NewItemRequest = serde_json::from_value(params)?;
+                let proposal = if request.name == "!" {
+                    let error = if request.language.starts_with("zh") {
+                        "名称无效"
+                    } else {
+                        "Invalid name"
+                    };
+                    NewItemProposal::Error {
+                        error: error.into(),
+                    }
+                } else if let Some(variant) = request.variant_id {
+                    NewItemProposal::File {
+                        path: format!("{}.demo", request.name),
+                        text: format!("{variant} {}", request.name),
+                    }
+                } else {
+                    NewItemProposal::Directory { path: request.name }
+                };
+                Ok(serde_json::to_value(proposal)?)
+            })
+            .expect("valid new item fixture function");
+    }
     if std::env::var_os("LITHE_SDK_TEST_LOCALE").is_some() {
         let hook_locale = Arc::new(std::sync::Mutex::new(None::<String>));
         let capture = Arc::clone(&hook_locale);

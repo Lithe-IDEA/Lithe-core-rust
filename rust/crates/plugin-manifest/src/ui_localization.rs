@@ -2,7 +2,7 @@
 //!
 //! A package may carry `l10n/<language>.json` with a `ui` section translating
 //! the titles of its `ui.toolWindows`, `ui.windows`, `ui.commands` and
-//! `ui.commitActions` entries by ID. Core validates every file against the
+//! `ui.newItems`, `ui.commitActions` entries by ID. Core validates every file against the
 //! plugin's validated manifest and applies the most specific valid file in
 //! `plugins.installed.contributions`; an invalid file is refused whole with
 //! `plugin.ui.invalidLocalization` and reported alongside the catalog so the
@@ -42,6 +42,8 @@ struct UiLocalizationFile {
     commands: UniqueMap<UiTitleText>,
     #[serde(default)]
     commit_actions: UniqueMap<UiTitleText>,
+    #[serde(default)]
+    new_items: UniqueMap<UiTitleText>,
 }
 
 /// Translated text of one UI contribution entry.
@@ -59,6 +61,7 @@ pub(crate) struct UiLocalization {
     windows: BTreeMap<String, String>,
     commands: BTreeMap<String, String>,
     commit_actions: BTreeMap<String, String>,
+    new_items: BTreeMap<String, String>,
 }
 
 impl UiLocalization {
@@ -77,6 +80,11 @@ impl UiLocalization {
         self.commands.get(id).map(String::as_str)
     }
 
+    /// Action titles and their choices share a namespace.
+    pub(crate) fn new_item_title(&self, id: &str) -> Option<&str> {
+        self.new_items.get(id).map(String::as_str)
+    }
+
     /// Translated title for commit action `id`, when the file supplied one.
     pub(crate) fn commit_action_title(&self, id: &str) -> Option<&str> {
         self.commit_actions.get(id).map(String::as_str)
@@ -90,6 +98,7 @@ pub(crate) fn has_localizable_ui(ui: &UIContributions) -> bool {
         || !ui.windows.is_empty()
         || !ui.commands.is_empty()
         || !ui.commit_actions.is_empty()
+        || !ui.new_items.is_empty()
 }
 
 /// Parses one translation file and validates its `ui` section against `ui`.
@@ -127,6 +136,22 @@ pub(crate) fn decode_ui_localization(
         "ui.commitActions",
         |id| ui.commit_actions.iter().any(|entry| entry.id == id),
         &mut localized.commit_actions,
+    )?;
+    collect_titles(
+        section.new_items,
+        "ui.newItems",
+        |id| {
+            ui.new_items.iter().any(|entry| {
+                entry.id == id
+                    || id
+                        .strip_prefix(&entry.id)
+                        .and_then(|v| v.strip_prefix('.'))
+                        .is_some_and(|suffix| {
+                            entry.variants.iter().any(|variant| variant.id == suffix)
+                        })
+            })
+        },
+        &mut localized.new_items,
     )?;
     Ok(localized)
 }

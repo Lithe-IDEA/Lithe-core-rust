@@ -46,6 +46,28 @@ installation there, although the Core end-to-end tests still drive the protocol.
 Which host services a session may call is reported at run time; see
 [Host services](#host-services).
 
+## Workspace applications
+
+For [an application without a build system](../../contract/v1/README.md#workspace-applications)
+declare `runConfigurationTypes` in the manifest. The picker returns `application_targets`
+with suggestions for visible text fields. The planner reads `values` and
+optional `debugPort` and returns `application_launch` with argument strings and optional
+temporary files. The host chooses the tool and appends program arguments.
+
+## Provider run editor
+
+Declare `run[].editor` in a provider run to name its group and label
+the existing launch options. When using `optionsTab`, set `configurationTab`
+to name the first page and `configurationOptions` to keep specific option IDs
+there. Leave at least one option on the second page. Set `hideProgramArguments`
+to hide an empty program arguments field. For a field such as
+`{"variable":"APP_PROFILES","displayName":"Active profiles"}`,
+the `build_prepare_run` handler receives the value under `APP_PROFILES` in
+`params["launchOptions"]["environment"]` when launch options are present.
+Pass that environment to the application plan without printing values,
+joining arguments or duplicating the key. The host can omit launch
+options entirely. See [Provider run editor](../../contract/v1/README.md#provider-run-editor).
+
 ## Commands for a packaged build provider
 
 If the provider launches with `kind: "packaged"`, declare its helpers in
@@ -322,6 +344,11 @@ with the scenario in
 [`sdk/e2e/plugin_sdk/backend.rs`](../e2e/plugin_sdk/backend.rs).
 
 ## Plugin views
+
+A [Project root](../../contract/v1/README.md#project-tree-roots) is a tool window
+with `placement: "project"`. Its usual view handler returns a single `tree`.
+Use `hasChildren` with `expand` for lazy branches. A leaf's `contentURI` can
+open read-only source through the plugin's own registered content provider.
 
 Use `terminal_provider::TerminalProvider` to author a [native terminal provider](../../contract/v1/README.md#native-terminal-providers)
 (`ui.terminalProviders[]`). The [fixture](../../contract/v1/fixtures/ui/native-terminal.plugin.json)

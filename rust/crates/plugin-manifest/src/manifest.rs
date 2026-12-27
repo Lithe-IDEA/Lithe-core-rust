@@ -61,6 +61,9 @@ pub struct DeclarativePluginManifest {
     /// validation live in `lithe_build`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) build_systems: Vec<lithe_build::BuildSystemDeclaration>,
+    /// Run configurations planned by the plugin backend without build detection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) run_configuration_types: Vec<lithe_build::BackendRunType>,
     /// Version control systems the plugin implements. The shape and its
     /// validation live in `lithe_vcs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -130,6 +133,9 @@ pub(crate) struct UIContributions {
     pub(crate) windows: Vec<UIWindow>,
     #[serde(default)]
     pub(crate) commands: Vec<UICommand>,
+    /// New file and directory proposals made by the plugin backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) new_items: Vec<new_items::NewItem>,
     /// Buttons beside the commit message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) commit_actions: Vec<commit_actions::UICommitAction>,
@@ -158,8 +164,15 @@ impl ToolWindowHeader {
 pub(crate) struct UIToolWindow {
     pub(crate) id: String,
     pub(crate) title: String,
-    /// Initial dock only; saved user layout takes precedence.
+    /// Initial dock, or a root in the Project tree.
     pub(crate) placement: UIDock,
+    /// Start this plugin's language server on first expansion of a Project root.
+    #[serde(
+        default,
+        rename = "languageID",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) language_id: Option<String>,
     /// Sort rank within the dock; ties fall back to the identifier.
     #[serde(default)]
     pub(crate) order: i32,
@@ -227,13 +240,15 @@ pub(crate) struct UIWebContent {
     pub(crate) entry: String,
 }
 
-/// Edge of the workbench where a tool window first docks.
+/// Where a tool window appears initially. Project roots belong to the project
+/// browser and do not participate in the layout of independent docks.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum UIDock {
     Left,
     Bottom,
     Right,
+    Project,
 }
 
 /// Opens one of this plugin's own windows, or runs on its backend.

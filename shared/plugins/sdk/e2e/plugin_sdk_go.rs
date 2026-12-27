@@ -18,6 +18,14 @@ fn the_go_sdk_queries_the_workspace_from_ready() {
 }
 
 #[test]
+fn the_go_sdk_proposes_new_workspace_items() {
+    let Some(executable) = std::env::var_os("LITHE_PLUGIN_SDK_GO_SAMPLE") else {
+        return;
+    };
+    plugin_sdk::new_items::run("go", &executable.to_string_lossy(), &[]);
+}
+
+#[test]
 fn the_go_sdk_reads_initialize_locale_when_set_or_omitted() {
     let Some(executable) = std::env::var_os("LITHE_PLUGIN_SDK_GO_SAMPLE") else {
         return;

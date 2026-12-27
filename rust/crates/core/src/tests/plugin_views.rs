@@ -201,3 +201,76 @@ fn keyword_regions_need_no_backend_and_view_regions_are_ui() {
     region_only["requires"] = json!({"backend": 0, "settings": 0});
     assert_eq!(validate(region_only)["status"], "rejected");
 }
+
+#[test]
+fn project_roots_share_view_events_but_only_accept_a_single_tree() {
+    let mut m = manifest();
+    m["ui"]["toolWindows"][0]["placement"] = json!("project");
+    let outcome = validate(m.clone());
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    let apply = |view: Value| {
+        apply_result(json!({
+            "manifest":m,"surface":{"toolWindowID":m["ui"]["toolWindows"][0]["id"]},
+            "result":{"view":view}
+        }))["data"]
+            .clone()
+    };
+    let tree = json!({"type":"tree","id":"items","items":[
+        {"id":"sdk","label":"SDK","hasChildren":true},
+        {"id":"core","label":"Core","detail":"1.3"}
+    ]});
+    let good = apply(json!([tree]));
+    assert_eq!(good["status"], "ok", "{good}");
+    for view in [
+        json!([]),
+        json!([tree, tree]),
+        json!([{"type":"text","text":"wrong"}]),
+        json!([{"type":"tree","id":"items","items":[{"id":"x","label":"bad\nline"}]}]),
+    ] {
+        let bad = apply(view);
+        assert_eq!(bad["error"]["code"], "plugin.ui.invalidView", "{bad}");
+    }
+    let w = &mut m["ui"]["toolWindows"][0];
+    w.as_object_mut().unwrap().remove("view");
+    w["text"] = json!("text");
+    let err = validate(m);
+    assert_eq!(
+        err["error"]["field"], "ui.toolWindows[0].placement",
+        "{err}"
+    );
+}
+
+#[test]
+fn a_project_view_may_request_its_own_language_server_only() {
+    let mut m = manifest();
+    m["requires"]["languages"] = json!(0);
+    m["requires"]["languageServers"] = json!(0);
+    m["permissions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("languageServer.launch"));
+    m["activationEvents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("onLanguage:fictional"));
+    m["languages"] =
+        json!([{"id":"fictional","displayName":"Fictional","fileExtensions":["fictional"]}]);
+    m["languageServers"] = json!([{"languageID":"fictional","launch":{"kind":"systemCommand","commands":["fictional-ls"]}}]);
+    m["ui"]["toolWindows"][0]["placement"] = json!("project");
+    m["ui"]["toolWindows"][0]["languageID"] = json!("fictional");
+    let valid = validate(m.clone());
+    assert_eq!(valid["status"], "ok", "{valid}");
+    for (dock, lang) in [
+        ("left", "fictional"),
+        ("project", "unknown"),
+        ("project", ""),
+    ] {
+        m["ui"]["toolWindows"][0]["placement"] = json!(dock);
+        m["ui"]["toolWindows"][0]["languageID"] = json!(lang);
+        let outcome = validate(m.clone());
+        assert_eq!(
+            outcome["error"]["field"], "ui.toolWindows[0].languageID",
+            "{outcome}"
+        );
+    }
+}

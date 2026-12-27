@@ -4,6 +4,11 @@
 export { attachmentLink, createBackend, textWithLinks } from './backend.mjs';
 export { HostError, PluginError, PluginSdkError } from './errors.mjs';
 export { HostPath } from './host.mjs';
+export { rerun } from './rerun.mjs';
+export { applicationLaunch, applicationTargets } from './application.mjs';
+export { testProcess } from './test-process.mjs';
+export { generatorOptionRequest, generatorOptions } from './generator-options.mjs';
+export { newItemDirectory, newItemError, newItemFile, newItemRequest } from './new-items.mjs';
 export { runProcess } from './process.mjs';
 export { openStateStore } from './state.mjs';
 export { HOST_ERRORS, HOST_METHODS, isFunctionId, isVcsId, LIMITS, VCS_ERRORS } from './protocol.mjs';

@@ -9,7 +9,7 @@
 //! the translation files each may read (`l10n/<language>.json`, as for
 //! settings and run configuration types), the host reads them from the
 //! installed package and asks again, and Core returns every manifest with
-//! the option text of its `buildOptions` section replaced.
+//! the labels in `buildOptions` and `buildRunEditors` replaced.
 //!
 //! A translation replaces only text the manifest has: an option's
 //! `displayName`, its `description` and the titles of its declared choices.
@@ -96,7 +96,9 @@ pub fn build_localize_options_command<M: BuildManifest>(
         let systems: Vec<&BuildSystemDeclaration> = validated
             .build_systems()
             .iter()
-            .filter(|system| !system.options.is_empty())
+            .filter(|system| {
+                !system.options.is_empty() || system.run.iter().any(|r| r.editor.is_some())
+            })
             .collect();
         if systems.is_empty() {
             manifests.push(plugin.manifest);
@@ -122,6 +124,8 @@ pub fn build_localize_options_command<M: BuildManifest>(
 struct LocalizationFile {
     #[serde(default)]
     build_options: UniqueMap<UniqueMap<OptionText>>,
+    #[serde(default)]
+    build_run_editors: UniqueMap<UniqueMap<RunEditorText>>,
 }
 
 /// Translated text of one option, by the manifest field it replaces.
@@ -137,15 +141,99 @@ struct OptionText {
     choices: Option<UniqueMap<String>>,
 }
 
-/// Checked option text of one plugin, by build system and option ID.
-type OptionTexts = BTreeMap<(String, String), OptionText>;
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunEditorText {
+    #[serde(default, deserialize_with = "present")]
+    display_name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    entrypoint_title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    runtime_arguments_title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    options_tab: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    configuration_tab: Option<String>,
+    #[serde(default)]
+    environment_fields: UniqueMap<String>,
+}
+
+impl RunEditorText {
+    fn labels(&self) -> [(&'static str, Option<&str>); 5] {
+        [
+            ("displayName", self.display_name.as_deref()),
+            ("entrypointTitle", self.entrypoint_title.as_deref()),
+            (
+                "runtimeArgumentsTitle",
+                self.runtime_arguments_title.as_deref(),
+            ),
+            ("configurationTab", self.configuration_tab.as_deref()),
+            ("optionsTab", self.options_tab.as_deref()),
+        ]
+    }
+}
+
+/// Checked labels by build system and declaration ID. Translation never
+/// inserts or removes launch fields, options or their keys.
+#[derive(Default)]
+struct OptionTexts {
+    options: BTreeMap<(String, String), OptionText>,
+    editors: BTreeMap<(String, String), RunEditorText>,
+}
 
 /// Parses one translation file and checks it against the declarations: it
 /// names only declared build systems, options and choices, translates only
 /// text the manifest has, and every text fits the manifest's limits.
 fn decode_file(text: &str, systems: &[&BuildSystemDeclaration]) -> Validation<OptionTexts> {
     let file: LocalizationFile = parse_localization_file(text, INVALID_LOCALIZATION)?;
-    let mut texts = OptionTexts::new();
+    let mut texts = OptionTexts::default();
+    for (system_id, editors) in file.build_run_editors.0 {
+        let field = format!("buildRunEditors.{system_id}");
+        let system = systems
+            .iter()
+            .find(|s| s.id == system_id)
+            .ok_or_else(|| rejection(&field, "The plugin declares no such build system."))?;
+        for (id, text) in editors.0 {
+            let field = format!("{field}.{id}");
+            let declaration = system
+                .run
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.editor.as_ref())
+                .ok_or_else(|| rejection(&field, "The run has no declared editor."))?;
+            for (key, label) in text.labels() {
+                if let Some(value) = label {
+                    let path = format!("{field}.{key}");
+                    let present = match key {
+                        "entrypointTitle" => declaration.entrypoint_title.is_some(),
+                        "runtimeArgumentsTitle" => declaration.runtime_arguments_title.is_some(),
+                        "configurationTab" => declaration.configuration_tab.is_some(),
+                        "optionsTab" => declaration.options_tab.is_some(),
+                        _ => true,
+                    };
+                    if !present {
+                        return Err(rejection(path, "The editor declares no such label."));
+                    }
+                    relabel(check_text(value, &path, "label"))?;
+                }
+            }
+            for (variable, label) in &text.environment_fields.0 {
+                let path = format!("{field}.environmentFields.{variable}");
+                if !declaration
+                    .environment_fields
+                    .iter()
+                    .any(|f| f.variable == *variable)
+                {
+                    return Err(rejection(
+                        path,
+                        "The editor declares no such environment field.",
+                    ));
+                }
+                relabel(check_text(label, &path, "label"))?;
+            }
+            texts.editors.insert((system_id.clone(), id), text);
+        }
+    }
     for (system_id, options) in file.build_options.0 {
         let field = format!("buildOptions.{system_id}");
         let system = systems
@@ -163,7 +251,7 @@ fn decode_file(text: &str, systems: &[&BuildSystemDeclaration]) -> Validation<Op
                 rejection(&field, "The build system declares no option with this ID.")
             })?;
             check_option_text(&text, declaration, &field)?;
-            texts.insert((system_id.clone(), option_id), text);
+            texts.options.insert((system_id.clone(), option_id), text);
         }
     }
     Ok(texts)
@@ -221,6 +309,38 @@ fn apply(manifest: &mut Value, texts: &OptionTexts) {
         let Some(system_id) = system.get("id").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
+        for run in system
+            .get_mut("run")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = run.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(text) = texts.editors.get(&(system_id.clone(), id.to_string())) else {
+                continue;
+            };
+            let editor = &mut run["editor"];
+            for (key, label) in text.labels() {
+                if let Some(value) = label {
+                    editor[key] = json!(value);
+                }
+            }
+            for field in editor
+                .get_mut("environmentFields")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(title) = field["variable"]
+                    .as_str()
+                    .and_then(|name| text.environment_fields.0.get(name))
+                {
+                    field["displayName"] = json!(title);
+                }
+            }
+        }
         let Some(options) = system.get_mut("options").and_then(Value::as_array_mut) else {
             continue;
         };
@@ -228,7 +348,10 @@ fn apply(manifest: &mut Value, texts: &OptionTexts) {
             let Some(option_id) = option.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(text) = texts.get(&(system_id.clone(), option_id.to_owned())) else {
+            let Some(text) = texts
+                .options
+                .get(&(system_id.clone(), option_id.to_owned()))
+            else {
                 continue;
             };
             if let Some(name) = &text.display_name {

@@ -1,0 +1,164 @@
+{
+  "cases": [
+    {
+      "kind": "file",
+      "result": {
+        "path": "models/Order.sample",
+        "text": "record Order {}\n"
+      }
+    },
+    {
+      "kind": "directory",
+      "result": {
+        "path": "model/order"
+      }
+    },
+    {
+      "kind": "file",
+      "result": {
+        "error": "Choose a different name."
+      }
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "NoText"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "directory",
+      "result": {
+        "path": "group",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "ok",
+        "text": "ok",
+        "extra": true
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "error": "bad",
+        "path": "both",
+        "text": "bad"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": null,
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "error": " "
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "../lost",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "a/../../b",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "/abs",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "a/./b",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "file\\name",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "C:/root",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "a//b",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "./file",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "a/",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "a\nb",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/b",
+        "text": "x"
+      },
+      "rejected": true
+    },
+    {
+      "kind": "file",
+      "result": {
+        "path": "NUL.txt",
+        "text": "x"
+      },
+      "rejected": true
+    }
+  ]
+}

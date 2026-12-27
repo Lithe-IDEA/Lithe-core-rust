@@ -134,6 +134,10 @@ pub fn build_run_configuration_plan_command<M: BuildManifest>(
     )?;
     Ok(outcome(M::validate(payload.manifest).and_then(
         |manifest| {
+            if payload.build_system_id == super::manifest::WORKSPACE_SCOPE {
+                return run_types::workspace_launch_plan(&manifest, &launch, request)
+                    .map(|plan| ("plan", plan));
+            }
             let build_system = find_build_system(&manifest, &payload.build_system_id)?;
             run_types::run_configuration_plan(
                 manifest.id(),

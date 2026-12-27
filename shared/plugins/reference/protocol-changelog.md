@@ -14,6 +14,12 @@
 
 ## 待合入
 
+- API-29 的[独立应用程序](../contract/v1/README.md#workspace-applications)允许有后端的插件直接声明顶层 `runConfigurationTypes`，在没有构建实例时提供入口选择和启动参数。`runConfigurationTypes` 仍为 0，旧宿主会拒绝带有这个顶层字段的包。项目文档仅存类型键和编辑值。
+
+- API-23 的 [`run/start`](../contract/v1/README.md#run-and-debug-sessions) 可选 `rerun.alternateData`。插件可为同一目标同时提供运行和调试参数。旧宿主会拒绝这个字段，省略时沿用原来的单模式重跑。版本仍为 0。
+
+- API-03、API-33 的 [`ui.newItems`](../contract/v1/README.md#new-files-and-directories) 允许插件为项目树的新建菜单声明文件或目录模板。`ui` 和 `backend` 沿用 0。包内翻译支持条目和类型选择。旧宿主若严格校验清单，将拒绝包含新字段的包。
+
 - API-13、API-37、API-42：包内翻译文件 `l10n/<语言>.json`（[`plugin-l10n.schema.json`](../contract/v1/plugin-l10n.schema.json)）新增可选顶层字段 `ui`（`toolWindows`、`windows`、`commands`、`commitActions`），按贡献 ID 翻译对应的 `title`（1–256 UTF-8 字节、非空白且不含控制字符）；不合规时整份拒绝并报告新错误码 `plugin.ui.invalidLocalization`。宿主命令 `plugins.installed.contributions` 新增可选请求字段 `language` 与每插件可选 `localizations`，按两阶段候选读取并投影翻译后的标题，返回 `localizations` 报告；省略 `language` 时行为和返回结构不变。旧 Core 忽略未知顶层字段 `ui`，无能力版本或协议版本升版，无新增宿主方法、通知或 SDK 变更。
 
 - API-23：`commandInstallers[]`（`commandInstallers` 0/1，不升版）可服务于插件自身在 `toolDefinitions[]` 中声明且列入 `requiresTools` 的工具命令；未被 `agents[]` 覆盖时在 `plugins.commandInstallers.requirements` 中以消费者类型 `"tool"`（`id` 为工具定义 ID）报告。

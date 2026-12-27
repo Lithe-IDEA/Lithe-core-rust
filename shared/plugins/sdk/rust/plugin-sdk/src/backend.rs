@@ -425,7 +425,9 @@ impl Backend {
 
     /// Answers `lithe/build/prepareRun` with a portable launch plan:
     /// `{ executable: { kind, value }, arguments, workingDirectory,
-    /// environment }`.
+    /// environment }`. Named editor fields arrive in
+    /// `params["launchOptions"]["environment"]`. Forward the values in
+    /// the application environment without including them in logs.
     pub fn build_prepare_run<F>(&mut self, handler: F) -> &mut Self
     where
         F: Fn(Value, &BuildContext) -> Result<Value, FunctionError> + Send + Sync + 'static,

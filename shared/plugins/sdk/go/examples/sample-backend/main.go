@@ -60,6 +60,64 @@ func main() {
 		})
 	}
 
+	if os.Getenv("LITHE_SDK_TEST_NEW_ITEMS") != "" {
+		must(backend.Function("starter.options", func(params json.RawMessage, _ *lithe.Context) (any, error) {
+			var input lithe.GeneratorOptionRequest
+			if err := json.Unmarshal(params, &input); err != nil {
+				return nil, err
+			}
+			title, _ := input.Metadata["title"].(string)
+			return lithe.GeneratorOptions{
+				Default:      "2",
+				Selectors:    []lithe.GeneratorOption{{Value: "2", Title: "Current"}, {Value: "1", Title: "Previous"}},
+				Items:        []lithe.GeneratorOption{{Value: "base", Title: "Basic"}, {Value: "extra", Title: title, Group: "General", Description: "For this release"}},
+				AvailableFor: map[string][]string{"extra": {"2"}},
+			}, nil
+		}))
+		must(backend.Function("library.draw", func(raw json.RawMessage, _ *lithe.Context) (any, error) {
+			var e struct {
+				Event string
+				Value bool
+			}
+			if err := json.Unmarshal(raw, &e); err != nil {
+				return nil, err
+			}
+			root := map[string]any{"id": "sdk", "label": "SDK", "icon": "library", "hasChildren": true}
+			if e.Event == "expand" && e.Value {
+				root["children"] = []any{map[string]any{"id": "sample", "label": "Example", "icon": "class", "contentURI": "sample-src://sdk/Example.java"}}
+			}
+			return map[string]any{"view": []any{map[string]any{"type": "tree", "id": "types", "items": []any{root}}}}, nil
+		}))
+		must(backend.Function("application.list", func(_ json.RawMessage, _ *lithe.Context) (any, error) {
+			return lithe.ApplicationTargets(lithe.ApplicationTarget{Title: "Main", Detail: "app", Values: map[string]string{"entry": "demo.Main"}}), nil
+		}))
+		must(backend.Function("application.plan", func(raw json.RawMessage, _ *lithe.Context) (any, error) {
+			var request struct {
+				Values map[string]string `json:"values"`
+			}
+			if err := json.Unmarshal(raw, &request); err != nil {
+				return nil, err
+			}
+			return lithe.ApplicationLaunch([]string{"two words", request.Values["entry"]}), nil
+		}))
+		must(backend.Function("source.newItem", func(params json.RawMessage, _ *lithe.Context) (any, error) {
+			var request lithe.NewItemRequest
+			if err := json.Unmarshal(params, &request); err != nil {
+				return nil, err
+			}
+			if request.Name == "!" {
+				message := "Invalid name"
+				if request.Language == "zh-Hans" {
+					message = "名称无效"
+				}
+				return lithe.NewItemError{Error: message}, nil
+			}
+			if request.VariantID == "" {
+				return lithe.NewItemDirectory{Path: request.Name}, nil
+			}
+			return lithe.NewItemFile{Path: request.Name + ".demo", Text: request.VariantID + " " + request.Name}, nil
+		}))
+	}
 	if os.Getenv("LITHE_SDK_TEST_LOCALE") != "" {
 		var hookLocale string
 		var hasHookLocale bool

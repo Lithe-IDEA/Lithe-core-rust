@@ -34,6 +34,7 @@
 | `model` | 怎么得到项目模型，见下表 |
 | `provider` | 没有命令能打印模型时，由[构建提供者](build-providers.md)回答模型和依赖请求 |
 | `tasks`、`run`、`test` | 任务目录、从模型目标或任务生成的运行入口、测试的范围、过滤器和结果文件 |
+| 顶层 `runConfigurationTypes` | [独立应用程序](../../contract/v1/README.md#workspace-applications)通过插件后端选择主入口和准备参数，无需检测到构建系统。 |
 | `runConfigurationTypes` | 用户可以在运行/调试配置对话框里新建的配置类型（如 Go Build、Go Test）：字段、默认值、显示条件和命令行模板；宿主按字段画编辑器，Core 校验值并展开命令行，见[运行配置类型](../../contract/v1/README.md#run-configuration-types) |
 | `beforeLaunchTasks` | 运行配置“启动前”列表里“添加新任务”菜单提供的任务（如“运行 Go 命令”）：声明方式同运行配置类型，但没有 `execution` 和程序参数；任务在拥有该列表的配置的工作目录里运行，见[启动前任务](../../contract/v1/README.md#before-launch-tasks) |
 | `diagnostics`、`dependencies` | 诊断的行匹配或 `litheDiagnostics`；依赖列表或依赖树的来源 |
@@ -136,6 +137,7 @@ IDs of build systems, tasks, and run entries start with a lowercase letter and u
 | `model` | How the project model is obtained; see the table below |
 | `provider` | The [build provider](build-providers.md) that answers model and dependency requests when no command prints them |
 | `tasks`, `run`, `test` | The task catalog, run entries generated from model targets or tasks, and the scopes, filters, and result files of tests |
+| Top-level `runConfigurationTypes` | [Workspace applications](../../contract/v1/README.md#workspace-applications) ask a plugin backend for entry points and arguments without a detected build. |
 | `runConfigurationTypes` | Configuration types a user can create in the Run/Debug Configurations dialog (such as Go Build and Go Test): fields, defaults, visibility conditions, and the command-line template; the host draws the editor from the fields and Core validates the values and expands the command line, see [Run configuration types](../../contract/v1/README.md#run-configuration-types) |
 | `beforeLaunchTasks` | Tasks the Add New Task menu of a run configuration's Before Launch list offers (such as Run Go Command): declared like run configuration types, without an `execution` or program arguments; a task runs in the working directory of the configuration whose list names it, see [Before-launch tasks](../../contract/v1/README.md#before-launch-tasks) |
 | `diagnostics`, `dependencies` | Line matchers or `litheDiagnostics` for diagnostics; the source of the dependency list or tree |

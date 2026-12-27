@@ -1,9 +1,12 @@
 package org.example.samplebuild;
 
+import io.github.litheidea.plugin.sdk.Application;
 import io.github.litheidea.plugin.sdk.Backend;
 import io.github.litheidea.plugin.sdk.CallContext;
 import io.github.litheidea.plugin.sdk.Host;
 import io.github.litheidea.plugin.sdk.Json;
+import io.github.litheidea.plugin.sdk.GeneratorOptions;
+import io.github.litheidea.plugin.sdk.NewItemRequest;
 import io.github.litheidea.plugin.sdk.PluginChannel;
 import io.github.litheidea.plugin.sdk.PluginError;
 import io.github.litheidea.plugin.sdk.Processes;
@@ -71,6 +74,56 @@ public final class SampleBuild {
             backend.onReady(() -> {
                 Object listed = backend.host().workspace().listContexts().get();
                 backend.registerFunction("fixture.ready", (params, context) -> listed).get();
+            });
+        }
+        if (System.getenv("LITHE_SDK_TEST_NEW_ITEMS") != null) {
+            backend.function("starter.options", (params, context) -> {
+                String title = Json.string(GeneratorOptions.metadata(Json.object(params)), "title");
+                return new GeneratorOptions("2")
+                        .selector("2", "Current")
+                        .selector("1", "Previous")
+                        .item("base", "Basic", null, null)
+                        .item("extra", title, "General", "For this release")
+                        .availableFor("extra", java.util.Collections.singletonList("2"))
+                        .build();
+            });
+            backend.function("library.draw", (params, context) -> {
+                Map<String, Object> event = Json.object(params);
+                Map<String, Object> root = new java.util.LinkedHashMap<>();
+                root.put("id", "sdk");
+                root.put("label", "SDK");
+                root.put("icon", "library");
+                root.put("hasChildren", true);
+                if ("expand".equals(event.get("event")) && Boolean.TRUE.equals(event.get("value"))) {
+                    Map<String, Object> leaf = new java.util.LinkedHashMap<>();
+                    leaf.put("id", "sample");
+                    leaf.put("label", "Example");
+                    leaf.put("icon", "class");
+                    leaf.put("contentURI", "sample-src://sdk/Example.java");
+                    root.put("children", java.util.Collections.singletonList(leaf));
+                }
+                Map<String, Object> tree = new java.util.LinkedHashMap<>();
+                tree.put("type", "tree");
+                tree.put("id", "types");
+                tree.put("items", java.util.Collections.singletonList(root));
+                return java.util.Collections.singletonMap("view", java.util.Collections.singletonList(tree));
+            });
+            backend.function("application.list", (params, context) ->
+                    Application.targets(java.util.Collections.singletonList(
+                            Application.target("Main", "app", java.util.Collections.singletonMap("entry", "demo.Main")))));
+            backend.function("application.plan", (params, context) -> {
+                String entry = Json.string(Json.object(Json.object(params).get("values")), "entry");
+                return Application.launch(java.util.Arrays.asList("two words", entry));
+            });
+            backend.function("source.newItem", (params, context) -> {
+                NewItemRequest request = NewItemRequest.from(params);
+                if ("!".equals(request.name())) {
+                    return NewItemRequest.error(request.language().startsWith("zh") ? "名称无效" : "Invalid name");
+                }
+                if (request.actionId().endsWith(".package")) {
+                    return NewItemRequest.directory(request.name());
+                }
+                return NewItemRequest.file(request.name() + ".demo", request.variantId() + " " + request.name());
             });
         }
         if (System.getenv("LITHE_SDK_TEST_LOCALE") != null) {

@@ -39,7 +39,7 @@ func TestBuildMethods(t *testing.T) {
 			return lithe.BuildResult{ExitCode: 2, Output: r.Suite}, nil
 		},
 		PrepareRun: func(r lithe.BuildRunRequest, c *lithe.BuildContext) (lithe.BuildRunPlan, error) {
-			return lithe.BuildRunPlan{Executable: lithe.BuildExecutable{Kind: "command", Value: "tool"}, Arguments: r.LaunchOptions.Arguments, WorkingDirectory: r.Root, Environment: map[string]string{}}, nil
+			return lithe.BuildRunPlan{Executable: lithe.BuildExecutable{Kind: "command", Value: "tool"}, Arguments: r.LaunchOptions.Arguments, WorkingDirectory: r.Root, Environment: r.LaunchOptions.Environment}, nil
 		},
 		PrepareDebug: func(r lithe.BuildRunRequest, c *lithe.BuildContext) (lithe.BuildDebugPlan, error) {
 			return lithe.BuildDebugPlan{Program: "bin/app", Arguments: []string{}, WorkingDirectory: r.Root, Environment: map[string]string{}}, nil
@@ -53,7 +53,7 @@ func TestBuildMethods(t *testing.T) {
 		{"runEntrypoints", `,"file":"demo.txt"`, `{"format":"litheRunEntrypoints","version":0,"entrypoints":[]}`},
 		{"execute", `,"operationID":"42","task":"build","modelTask":{"name":"sample","path":"."}`, `{"exitCode":0,"output":"build:sample"}`},
 		{"test", `,"operationID":"42","suite":"unit"`, `{"exitCode":2,"output":"unit"}`},
-		{"prepareRun", `,"operationID":"42","launchOptions":{"execution":"task","arguments":["a b",""],"runtimeArguments":[],"environment":{}}`, `{"executable":{"kind":"command","value":"tool"},"arguments":["a b",""],"workingDirectory":".","environment":{}}`},
+		{"prepareRun", `,"operationID":"42","launchOptions":{"execution":"task","arguments":["a b",""],"runtimeArguments":[],"environment":{"APP_PROFILES":"dev,test"}}`, `{"executable":{"kind":"command","value":"tool"},"arguments":["a b",""],"workingDirectory":".","environment":{"APP_PROFILES":"dev,test"}}`},
 		{"prepareDebug", `,"operationID":"42"`, `{"program":"bin/app","arguments":[],"workingDirectory":".","environment":{}}`},
 	} {
 		method := "lithe/build/" + tc.method

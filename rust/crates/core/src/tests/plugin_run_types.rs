@@ -1208,3 +1208,204 @@ fn generated_run_type_decodes_generates_edits_launches_and_copies() {
     assert!(ids.contains(&gen_id.as_str()), "{ids:?}");
     assert!(ids.contains(&copy_id), "{ids:?}");
 }
+
+// No build file or build instance is required. Only editable data is saved,
+// never a function, tool, command or adapter supplied by a project.
+fn workspace_launcher_manifest() -> Value {
+    serde_json::from_str(contract_file!(
+        "fixtures/run-configuration-types/workspace-launch.plugin.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn workspace_launcher_types_have_an_editor_and_no_saved_launch_authority() {
+    let manifest = workspace_launcher_manifest();
+    let valid = call("plugins.declarative.validate", json!({"manifest":manifest}));
+    assert_eq!(valid["data"]["status"], "ok", "{valid}");
+    let plugins = json!({"plugins":[{"manifest":manifest}]});
+    let types = call(
+        "runConfig.configurationTypes",
+        json!({"runTypePlugins":plugins}),
+    );
+    assert_eq!(types["ok"], true, "{types}");
+    let kind = types["data"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["runType"]["type"] == "application")
+        .unwrap_or_else(|| panic!("{types}"));
+    let key = json!({"pluginID":manifest["id"],"buildSystemID":"@plugin","type":"application"});
+    assert_eq!(kind["runType"], key);
+    assert_eq!(
+        kind["launcher"],
+        manifest["runConfigurationTypes"][0]["launcher"]
+    );
+    let root = temporary_root("backend-run-type");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let save = call(
+        "runConfig.saveConfiguration",
+        json!({
+            "root":root,"provider":"build.run-type","runType":key,"runTypePlugins":plugins,
+            "values":{"name":"Local app","workingDirectory":".","field:entry":"demo.Start","field:module":"desktop","field:runtime":"21.0.11","field:options":"-Xms16m \"-Dtitle=two words\"","programArguments":"one \"two words\""},
+        }),
+    );
+    assert_eq!(save["data"]["status"], "saved", "{save}");
+    let text = save["data"]["changes"].to_string();
+    assert!(
+        text.contains("demo.Start") && text.contains("desktop") && text.contains("-Xms16m"),
+        "{save}"
+    );
+    assert!(!text.contains("application.plan") && !text.contains("launcher"));
+    apply_run_changes(&root, &save["data"]);
+    let plan = |plugin: &Value, trust: bool| {
+        call(
+            "build.runConfigurationPlan",
+            json!({
+                "manifest":plugin, "workspaceRoot":root, "buildSystemID":"@plugin",
+                "request":{"configurationId":save["data"]["id"],"instances":[],"projectCodeAllowed":trust}
+            }),
+        )
+    };
+    let denied = plan(&manifest, false);
+    assert_eq!(denied["data"]["status"], "rejected", "{denied}");
+    let mut fresh = manifest.clone();
+    fresh["runConfigurationTypes"][0]["launcher"]["function"] = json!("updated.plan");
+    let result = plan(&fresh, true);
+    let actual = &result["data"]["plan"];
+    assert_eq!(actual["launcher"]["function"], "updated.plan", "{result}");
+    assert_eq!(actual["runType"], key);
+    assert_eq!(
+        actual["values"],
+        json!({"entry":"demo.Start","module":"desktop","options":["-Xms16m","-Dtitle=two words"]})
+    );
+    assert_eq!(actual["runtimeVersion"], "21.0.11");
+    assert_eq!(actual["arguments"], json!(["one", "two words"]));
+    fresh["id"] = json!("dev.lithe.fixture.other");
+    let rejected = plan(&fresh, true);
+    assert_eq!(rejected["data"]["status"], "rejected", "{rejected}");
+}
+
+#[test]
+fn workspace_launcher_types_reject_unbound_commands_and_targets() {
+    for field in ["entry", "missing", "options"] {
+        let mut invalid = workspace_launcher_manifest();
+        invalid["runConfigurationTypes"][0]["launcher"]["runtimeVersionField"] = json!(field);
+        let result = call("plugins.declarative.validate", json!({"manifest":invalid}));
+        assert_eq!(result["data"]["status"], "rejected", "{result}");
+    }
+    for pointer in [
+        "/backend",
+        "/requiresTools",
+        "/runConfigurationTypes/0/launcher",
+        "/permissions/1",
+        "/requires/runConfigurationTypes",
+    ] {
+        let mut invalid = workspace_launcher_manifest();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        let value = invalid.pointer_mut(parent).unwrap();
+        if let Some(array) = value.as_array_mut() {
+            array.remove(key.parse().unwrap());
+        } else {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        let result = call("plugins.declarative.validate", json!({"manifest":invalid}));
+        assert!(
+            result["data"]["status"] == "rejected",
+            "{pointer}: {result}"
+        );
+    }
+}
+
+#[test]
+fn workspace_launch_declaration_binds_its_own_localizations_and_tool() {
+    let manifest = workspace_launcher_manifest();
+    let texts = json!({"runConfigurationTypes":{"@plugin":{"application":{"displayName":"应用程序","fields":{"entry":{"title":"主类"}}}}}});
+    let translated = call(
+        "runConfig.configurationTypes",
+        json!({"runTypePlugins":{"language":"zh-Hans-CN","plugins":[{"manifest":manifest,"localizations":{"l10n/zh-Hans.json":texts.to_string()}}]}}),
+    );
+    assert!(
+        translated["data"]["types"].to_string().contains("应用程序"),
+        "{translated}"
+    );
+    for (pointer, replacement) in [
+        ("/launcher/tool", json!("other")),
+        ("/launcher/function", json!("../app")),
+        ("/launcher/languageID", json!("other")),
+        ("/launcher/debugConfigurationType", json!("adapter")),
+        ("/launcher/targets/field", json!("options")),
+        ("/launcher/targets/function", json!("application.plan")),
+        ("/fields/0/arguments", json!(["--value", "${value}"])),
+        ("/launcher/command", json!("override")),
+        ("/execution", json!("task")),
+    ] {
+        let mut invalid = manifest.clone();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        invalid["runConfigurationTypes"][0]
+            .pointer_mut(parent)
+            .unwrap()[key] = replacement;
+        let reply = call("plugins.declarative.validate", json!({"manifest":invalid}));
+        assert_eq!(reply["data"]["status"], "rejected", "{pointer} {reply}");
+    }
+}
+
+#[test]
+fn workspace_launch_results_are_limited_to_user_fields_and_tool_arguments() {
+    let root = temporary_root("app-run-replies");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let manifest = workspace_launcher_manifest();
+    let decode = |operation, result: Value| {
+        call(
+            "run.decodeApplication",
+            json!({
+                "workspaceRoot":root,"manifest":manifest,"type":"application","operation":operation,
+                "temporaryDirectory":root,"result":result,
+            }),
+        )
+    };
+    let valid =
+        json!({"title":"Start","detail":"module","values":{"entry":"demo.Start","module":"app"}});
+    let listed = decode("targets", json!({"targets":[valid]}));
+    assert_eq!(listed["data"]["targets"][0], valid, "{listed}");
+    for values in [
+        json!({"module":"app"}),
+        json!({"entry":""}),
+        json!({"entry":["main"]}),
+        json!({"entry":"demo.App","environment":"PATH=/path"}),
+        json!({"entry":"demo.App","runtime":"11.0.4"}),
+        json!({"entry":"demo.App","options":"--other"}),
+        json!({"entry":"x\nx"}),
+    ] {
+        let reply = decode(
+            "targets",
+            json!({"targets":[{"title":"X","values":values}]}),
+        );
+        assert_eq!(reply["data"]["status"], "rejected", "{reply}");
+    }
+    let reply = decode(
+        "launch",
+        json!({"arguments":["-cp","${temporaryFile:args}","demo.App"],"temporaryFiles":[{"name":"args","contents":"data"}]}),
+    );
+    let start = &reply["data"]["start"];
+    assert_eq!(
+        start["executable"],
+        json!({"kind":"toolchain","value":"vm"}),
+        "{reply}"
+    );
+    assert_eq!(start["arguments"][1], json!(root.join("args")));
+    for result in [
+        json!({"executable":"other","arguments":[]}),
+        json!({"arguments":["\u{0}"]}),
+        json!({"arguments":[],"environment":{}}),
+        json!({"arguments":[],"debug":{}}),
+        json!({"arguments":[],"workingDirectory":"."}),
+        json!({"temporaryFiles":[]}),
+        json!({"arguments":["${temporaryFile:missing}"]}),
+    ] {
+        let reply = decode("launch", result);
+        assert_eq!(reply["data"]["status"], "rejected", "{reply}");
+    }
+}

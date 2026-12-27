@@ -22,6 +22,21 @@ fn the_node_sdk_queries_the_workspace_from_ready() {
 }
 
 #[test]
+fn the_node_sdk_proposes_new_workspace_items() {
+    let Some(node) = plugin_sdk::node_from_environment("Node new item proposals") else {
+        return;
+    };
+    let script = plugin_sdk::repository_path("sdk/node/examples/sample-build/backend/main.mjs");
+    // Node's command-line resolver cannot use Windows extended-length paths.
+    // The existing URI adapter gives it the equivalent ordinary native path.
+    let uri = lithe_document_uri::DocumentPathPlatform::Auto
+        .document_uri(&script.to_string_lossy())
+        .expect("sample URI");
+    let script = lithe_document_uri::file_path_from_uri(&uri);
+    plugin_sdk::new_items::run("node", &node, &[script]);
+}
+
+#[test]
 fn the_node_sdk_reads_initialize_locale_when_set_or_omitted() {
     let Some(node) = plugin_sdk::node_from_environment("Node locale fixture") else {
         return;

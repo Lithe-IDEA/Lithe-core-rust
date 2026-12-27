@@ -321,6 +321,18 @@ impl DeclarativePluginManifest {
         }
         self.validate_ui()?;
         lithe_project_generators::validate_declarations(&self.project_generators)?;
+        let has_generator_options = self
+            .project_generators
+            .iter()
+            .any(|g| g.has_option_source());
+        if has_generator_options || !self.run_configuration_types.is_empty() {
+            self.validate_packaged_provider_backend()?;
+        }
+        lithe_build::validate_backend_run_types(
+            &self.run_configuration_types,
+            runtime_tools,
+            &server_languages,
+        )?;
         lithe_build::validate_declarations(
             &mut self.build_systems,
             &lithe_build::DeclarationContext {
@@ -385,7 +397,7 @@ impl DeclarativePluginManifest {
                 // exported function starts it when another plugin calls it,
                 // an extension point when another plugin opens a channel, and a
                 // commit action when the user presses its button. None needs a page, command or workspace event.
-                provider_query_trigger: self
+                provider_query_trigger: has_generator_options || self
                     .setting_actions
                     .iter()
                     .any(|action| action.source_editor.is_some())
@@ -403,7 +415,7 @@ impl DeclarativePluginManifest {
                     || self
                         .ui
                         .as_ref()
-                        .is_some_and(|ui| !ui.commit_actions.is_empty())
+                        .is_some_and(|ui| !ui.commit_actions.is_empty() || !ui.new_items.is_empty())
                     // Core starts the backend to launch a native session or
                     // index session files.
                     || lithe_plugin_agents::uses_backend(&self.agents),
@@ -478,9 +490,11 @@ impl DeclarativePluginManifest {
             ),
             (
                 capabilities::RUN_CONFIGURATION_TYPES,
-                self.build_systems
-                    .iter()
-                    .any(|system| system.has_run_configuration_types()),
+                !self.run_configuration_types.is_empty()
+                    || self
+                        .build_systems
+                        .iter()
+                        .any(|system| system.has_run_configuration_types()),
             ),
             (
                 capabilities::BEFORE_LAUNCH_TASKS,

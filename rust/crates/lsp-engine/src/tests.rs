@@ -5780,6 +5780,32 @@ mod plugin_owned_server {
     }
 
     #[test]
+    fn gate_readiness_is_separate_from_initialization_and_does_not_require_a_request() {
+        let readiness = |harness: &Harness| {
+            harness
+                .events
+                .iter()
+                .filter(|event| event.kind == "pluginServerReadinessChanged")
+                .map(|event| event.result.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut harness = start(metals_policy(true));
+        let waiting = json!({"waiting": true});
+        assert_eq!(readiness(&harness), std::slice::from_ref(&waiting));
+        report_status(&harness, "importing");
+        await_status_seen(&mut harness, "importing");
+        assert_eq!(readiness(&harness), std::slice::from_ref(&waiting));
+        report_status(&harness, "ready");
+        await_status_seen(&mut harness, "ready");
+        report_status(&harness, "ready");
+        report_status(&harness, "done");
+        await_status_seen(&mut harness, "done");
+        assert_eq!(readiness(&harness), [waiting, json!({"waiting": false})]);
+        let ungated = start(metals_policy(false));
+        assert!(readiness(&ungated).is_empty());
+    }
+
+    #[test]
     fn requests_wait_for_the_gate_and_are_sent_in_order() {
         let mut harness = start(metals_policy(true));
         call(&harness, "first", "metals/slow", json!({ "n": 1 })).unwrap();

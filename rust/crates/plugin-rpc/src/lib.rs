@@ -28,7 +28,7 @@ use lithe_plugin_language_servers::is_protocol_name;
 use lithe_plugin_model::capabilities::{
     offered_versions, versions as capability_versions, BACKEND,
 };
-use lithe_plugin_model::{is_function_id, is_tool_id, MAX_FUNCTION_ID_BYTES};
+use lithe_plugin_model::{is_content_scheme, is_function_id, is_tool_id, MAX_FUNCTION_ID_BYTES};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};

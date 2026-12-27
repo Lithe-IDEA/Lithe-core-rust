@@ -167,6 +167,9 @@ pub(super) fn dispatch(
         PluginsCommand::EditorActionsDecode => {
             plugin_response(id, payload, lithe_plugin_editor::actions::decode_command)
         }
+        PluginsCommand::NewItemsDecode => {
+            plugin_response(id, payload, lithe_plugin_manifest::new_item_decode_command)
+        }
         PluginsCommand::CommitActionsDecode => plugin_response(
             id,
             payload,

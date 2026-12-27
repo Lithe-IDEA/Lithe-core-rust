@@ -3394,6 +3394,74 @@ fn model_inputs_reject_invalid_manifests_models_and_snapshot_smuggling() {
     }
 }
 
+#[test]
+fn provider_run_editor_limits_presentation_to_declared_launch_fields() {
+    use crate::build::build_localize_options_command;
+    let mut manifest: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-run-options.plugin.json"
+    ))
+    .unwrap();
+    let editor: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-editor.json"
+    ))
+    .unwrap();
+    manifest["buildSystems"][0]["options"]
+        .as_array_mut().unwrap()
+        .push(json!({"id":"port","displayName":"Port","kind":"text","environment":{"APP_PORT":"${value}"}}));
+    manifest["buildSystems"][0]["run"][0]["editor"] = editor.clone();
+    let accepted = validate(manifest.clone());
+    assert_eq!(accepted["status"], "ok", "{accepted}");
+
+    let localize = |record: Value| {
+        let file = json!({"buildRunEditors":{"gradle":{"service":record}}});
+        build_localize_options_command::<Manifest>(json!({"language":"fr","plugins":[{"manifest":manifest,"localizations":{"l10n/fr.json":file.to_string()}}]})).unwrap()
+    };
+    let translated = localize(
+        json!({"displayName":"Serveur", "configurationTab":"Serveur local", "entrypointTitle":"Classe", "environmentFields":{"APP_PROFILES":"Profils actifs"}}),
+    );
+    let localized = &translated["manifests"][0]["buildSystems"][0]["run"][0]["editor"];
+    assert_eq!(localized["displayName"], "Serveur", "{translated}");
+    assert_eq!(localized["entrypointTitle"], "Classe");
+    assert_eq!(localized["configurationTab"], "Serveur local");
+    assert_eq!(localized["hideProgramArguments"], true);
+    assert_eq!(localized["configurationOptions"], json!(["port"]));
+    assert_eq!(
+        localized["environmentFields"][0],
+        json!({"variable":"APP_PROFILES","displayName":"Profils actifs"})
+    );
+    assert_eq!(localized["optionsTab"], "Deployment");
+    assert_eq!(validate(translated["manifests"][0].clone())["status"], "ok");
+    for invalid in [
+        json!({"environmentFields":{"OTHER":"Profils"}}),
+        json!({"environmentFields":{"APP_PROFILES":""}}),
+        json!({"displayName":"Serveur","arguments":["-x"]}),
+        json!({"displayName":"Service", "optionsTab":null}),
+    ] {
+        let result = localize(invalid);
+        assert_eq!(result["manifests"][0], manifest, "{result}");
+        assert!(result["localizations"][0]["applied"].is_null());
+    }
+    for invalid in [
+        json!({"displayName":""}),
+        json!({"displayName":"Run","icon":{"path":"../app.svg"}}),
+        json!({"displayName":"Run","entrypointTitle":"a\nb"}),
+        json!({"displayName":"Run","environmentFields":[{"variable":"A=B","displayName":"A"}]}),
+        json!({"displayName":"Run","environmentFields":[{"variable":"A","displayName":"A"},{"variable":"a","displayName":"B"}]}),
+        json!({"displayName":"Run","configurationTab":"Server"}),
+        json!({"displayName":"Run","configurationOptions":["port"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationTab":""}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationOptions":["unknown"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationOptions":["port","port"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationOptions":["port","offline"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","command":"start"}),
+    ] {
+        let mut empty = manifest.clone();
+        empty["buildSystems"][0]["run"][0]["editor"] = invalid;
+        let result = validate(empty);
+        assert_eq!(result["status"], "rejected", "{result}");
+    }
+}
+
 /// Public typed choices survive planning; only an explicit workspace cwd widens containment.
 #[test]
 fn provider_run_options_preserve_argv_and_validate_declared_execution_and_cwd() {

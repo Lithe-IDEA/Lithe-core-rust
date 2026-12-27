@@ -59,9 +59,11 @@ async function prepare(params, context, debug) {
     return { program: posix.join(project.path, project.run.debugProgram), arguments: params.userArguments,
       workingDirectory: project.path, environment: {} };
   }
+  const options = params.launchOptions;
+  if (options?.entrypoint || options?.debug) throw new PluginError('sample.options', 'Unsupported launch target.');
   return { executable: { kind: 'command', value: project.run.command },
-    arguments: [...project.run.arguments, ...params.userArguments],
-    workingDirectory: project.path, environment: {} };
+    arguments: [...(options?.runtimeArguments ?? []), ...project.run.arguments, ...(options?.arguments ?? []), ...params.userArguments],
+    workingDirectory: options?.workingDirectory ?? project.path, environment: options?.environment ?? {} };
 }
 
 async function build(selected, arguments_, context) {
