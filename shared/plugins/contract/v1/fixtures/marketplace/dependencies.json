@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 0,
+  "plugins": [
+    {
+      "id": "io.example.zig-support",
+      "version": "2.0.0",
+      "dependencies": [
+        { "id": "io.example.charts", "name": "Charts" },
+        { "id": "io.example.tables", "name": "Tables" }
+      ]
+    }
+  ]
+}

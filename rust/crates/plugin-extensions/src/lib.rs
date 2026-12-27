@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 /// Most points one plugin may offer, and most it may extend.
-pub(crate) const MAX_ENTRIES: usize = 32;
+pub const MAX_ENTRIES: usize = 32;
 
 /// Largest version of a point's contract.
 pub(crate) const MAX_CONTRACT_VERSION: u32 = 1000;
@@ -48,10 +48,11 @@ pub(crate) struct PointDeclaration {
 /// The plugin to install for a point that no enabled plugin offers.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProviderReference {
-    pub(crate) id: String,
+pub struct ProviderReference {
+    /// Plugin ID.
+    pub id: String,
     /// Shown to the user, who may not have the plugin and its name.
-    pub(crate) name: String,
+    pub name: String,
 }
 
 /// An extension of a point another plugin offers.
@@ -132,7 +133,7 @@ pub fn validate(section: &mut PluginExtensionsDeclaration) -> Validation<()> {
                 "A plugin does not extend a point it offers itself.",
             ));
         }
-        check_provider(&extension.provider, &field)?;
+        check_provider(&extension.provider, &format!("{field}.provider"))?;
         check_data(extension.data.as_ref(), &field)?;
     }
     section
@@ -164,10 +165,11 @@ fn check_version(version: u32, field: &str) -> Validation<()> {
     Ok(())
 }
 
-fn check_provider(provider: &ProviderReference, field: &str) -> Validation<()> {
+/// Checks the ID and name of a provider declared at `field`.
+pub fn check_provider(provider: &ProviderReference, field: &str) -> Validation<()> {
     if !is_plugin_id(&provider.id) {
         return Err(invalid(
-            format!("{field}.provider.id"),
+            format!("{field}.id"),
             "The provider is named by its plugin ID.",
         ));
     }
@@ -177,7 +179,7 @@ fn check_provider(provider: &ProviderReference, field: &str) -> Validation<()> {
         || name.chars().any(char::is_control)
     {
         return Err(invalid(
-            format!("{field}.provider.name"),
+            format!("{field}.name"),
             "The provider's name is a short line of text.",
         ));
     }

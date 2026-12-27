@@ -55,16 +55,36 @@ impl Fixture {
     }
 }
 
+fn zstd_encode(log: &str) -> Vec<u8> {
+    zstd::encode_all(log.as_bytes(), 1).unwrap()
+}
+
+/// Two members, as appending to a gzip file makes them.
+fn gzip_encode(log: &str) -> Vec<u8> {
+    let (first, second) = log.as_bytes().split_at(log.len() / 2);
+    let mut bytes = Vec::new();
+    for part in [first, second] {
+        let mut encoder = flate2::write::GzEncoder::new(&mut bytes, flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, part).unwrap();
+        encoder.finish().unwrap();
+    }
+    bytes
+}
+
 #[test]
 fn compressed_sessions_use_decoded_offsets_and_restart_on_replacement() {
+    decoded_offsets_and_restart("history.jsonl.zst", zstd_encode);
+    decoded_offsets_and_restart("history.jsonl.gz", gzip_encode);
+}
+
+fn decoded_offsets_and_restart(name: &str, encode: fn(&str) -> Vec<u8>) {
     let mut fixture = Fixture::new("compressed");
     fixture.store.limits = LINE_CHUNKS;
-    let path = fixture.file("history.jsonl.zst");
+    let path = fixture.file(name);
     let files = std::slice::from_ref(&path);
     let title = session_line("s1", "/work/app", 1_000);
     let text = text_line(1_050, &"needle ".repeat(100));
     let log = title.clone() + &text + &call_line("c1", 1_100, "m", 2, 3);
-    let encode = |log: &str| zstd::encode_all(log.as_bytes(), 1).unwrap();
     fs::write(&path, encode(&log)).unwrap();
     let report = fixture.sync(files);
     assert_eq!(
@@ -98,6 +118,85 @@ fn compressed_sessions_use_decoded_offsets_and_restart_on_replacement() {
         session_ids(&sessions(&fixture.store, every_session())),
         ["s2"]
     );
+}
+
+#[test]
+fn a_truncated_archive_keeps_the_records_it_replaces() {
+    for (name, encode) in [
+        ("s.jsonl.zst", zstd_encode as fn(&str) -> Vec<u8>),
+        ("s.jsonl.gz", gzip_encode),
+    ] {
+        let mut fixture = Fixture::new("truncated-archive");
+        let path = fixture.file(name);
+        let files = std::slice::from_ref(&path);
+        let log = session_line("s1", "/w", 1_000) + &call_line("c1", 1_100, "m", 2, 3);
+        fs::write(&path, encode(&log)).unwrap();
+        assert_eq!(fixture.sync(files).files_read, 1, "{name}");
+        let longer = encode(&(log + &call_line("c2", 1_200, "m", 2, 3)));
+        fs::write(&path, &longer[..longer.len() - 9]).unwrap();
+        assert_eq!(fixture.sync(files).files_failed, 1, "{name}");
+        assert_eq!(keys(&fixture.calls()), ["c1"], "{name}");
+    }
+}
+
+#[test]
+fn ranges_of_one_file_come_back_in_the_order_asked() {
+    let lines: Vec<String> = (0..4)
+        .map(|n| session_line(&format!("s{n}"), "/w", 1_000 + n))
+        .collect();
+    let log = lines.concat();
+    let mut start = 0;
+    let line_ranges: Vec<ByteRange> = lines
+        .iter()
+        .map(|line| {
+            let range = ByteRange {
+                start,
+                end: start + line.len() as u64,
+            };
+            start = range.end;
+            range
+        })
+        .collect();
+    let outside = ByteRange {
+        start,
+        end: start + 1,
+    };
+    let whole = ByteRange {
+        start: 0,
+        end: start,
+    };
+    for (name, bytes) in [
+        ("s.jsonl", log.clone().into_bytes()),
+        ("s.jsonl.zst", zstd_encode(&log)),
+        ("s.jsonl.gz", gzip_encode(&log)),
+    ] {
+        let mut fixture = Fixture::new("ranges");
+        let path = fixture.file(name);
+        fs::write(&path, bytes).unwrap();
+        fixture.sync(std::slice::from_ref(&path));
+        let read = fixture
+            .store
+            .read_ranges(
+                AGENT,
+                path.to_str().unwrap(),
+                &[
+                    line_ranges[3],
+                    line_ranges[1],
+                    outside,
+                    whole,
+                    line_ranges[1],
+                ],
+            )
+            .unwrap();
+        let expected = [
+            Some(lines[3].as_bytes().to_vec()),
+            Some(lines[1].as_bytes().to_vec()),
+            None,
+            Some(log.as_bytes().to_vec()),
+            Some(lines[1].as_bytes().to_vec()),
+        ];
+        assert_eq!(read, expected, "{name}");
+    }
 }
 
 fn sync_as(store: &mut SessionStore, agent: &str, files: &[PathBuf]) -> SyncReport {

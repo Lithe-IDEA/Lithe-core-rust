@@ -9,6 +9,7 @@
 //! prompts. The contract lives in `shared/plugins/contract/v1/`.
 
 mod delta;
+mod dependencies;
 
 pub use delta::{apply_delta_command, select_delta_command};
 
@@ -35,6 +36,8 @@ pub const REPOSITORY_RECOMMENDATIONS_FILE_NAME: &str = "lithe-plugin-recommendat
 const DELTAS_FILE_NAME: &str = "lithe-plugin-deltas.json";
 /// Companion list of plugins nobody reviewed, resolved beside a marketplace index.
 const UNREVIEWED_FILE_NAME: &str = "lithe-plugin-unreviewed.json";
+/// Companion list of what each plugin depends on, resolved beside a marketplace index.
+const DEPENDENCIES_FILE_NAME: &str = "lithe-plugin-dependencies.json";
 
 /// Who maintains a marketplace source. Only the host's built-in default
 /// source is `official`; every user-added source is `thirdParty`.
@@ -137,9 +140,12 @@ impl GitHubRepository {
 /// they obey stricter rules: an ID the index names, even in an entry it had to
 /// reject, stays the index's, and an ID must belong to the repository's owner.
 /// A malformed companion is reported in `rejected` and never hides the index.
+///
+/// `dependencies` is the companion list of what the plugins depend on.
 fn validate_index(
     index: Value,
     unreviewed: Option<Value>,
+    dependencies: Option<Value>,
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
@@ -199,6 +205,7 @@ fn validate_index(
             rejected.push(json!({ "id": Value::Null, "error": error }));
         }
     }
+    dependencies::add_dependencies(&mut plugins, dependencies, &mut rejected);
     Ok(json!({ "plugins": plugins, "rejected": rejected }))
 }
 
@@ -693,6 +700,7 @@ fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
                 "recommendationsURL": sibling_url(&index_url, REPOSITORY_RECOMMENDATIONS_FILE_NAME),
                 "deltasURL": sibling_url(&index_url, DELTAS_FILE_NAME),
                 "unreviewedURL": sibling_url(&index_url, UNREVIEWED_FILE_NAME),
+                "dependenciesURL": sibling_url(&index_url, DEPENDENCIES_FILE_NAME),
                 "repository": repository.web_url(),
                 "displayName": format!("{}/{}", repository.owner, repository.name),
             }),
@@ -722,6 +730,7 @@ fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
                 "recommendationsURL": sibling_url(index_url.as_str(), REPOSITORY_RECOMMENDATIONS_FILE_NAME),
                 "deltasURL": companion(DELTAS_FILE_NAME),
                 "unreviewedURL": companion(UNREVIEWED_FILE_NAME),
+                "dependenciesURL": companion(DEPENDENCIES_FILE_NAME),
                 "repository": repository.as_ref().map(GitHubRepository::web_url),
                 "displayName": repository
                     .map(|repository| format!("{}/{}", repository.owner, repository.name))
@@ -747,6 +756,7 @@ fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
                 "recommendationsURL": sibling_url(&index_url, REPOSITORY_RECOMMENDATIONS_FILE_NAME),
                 "deltasURL": sibling_url(&index_url, DELTAS_FILE_NAME),
                 "unreviewedURL": sibling_url(&index_url, UNREVIEWED_FILE_NAME),
+                "dependenciesURL": sibling_url(&index_url, DEPENDENCIES_FILE_NAME),
                 "indexURL": index_url,
             })
         });
@@ -1004,6 +1014,9 @@ struct ValidateIndexPayload {
     /// The source's companion list of plugins nobody reviewed.
     #[serde(default)]
     unreviewed: Option<Value>,
+    /// The source's companion list of what its plugins depend on.
+    #[serde(default)]
+    dependencies: Option<Value>,
     source_kind: SourceKind,
     platform: String,
     /// Capability versions the host runs; without them no version is
@@ -1239,6 +1252,7 @@ fn recommend_for_workspace(payload: RecommendForWorkspacePayload) -> Validation<
         let index_result = validate_index(
             catalog.index,
             None,
+            None,
             catalog.source_kind,
             &payload.platform,
             payload.host_capabilities.as_ref(),
@@ -1425,6 +1439,7 @@ pub fn validate_index_command(payload: Value) -> Result<Value, CoreError> {
         validate_index(
             payload.index,
             payload.unreviewed,
+            payload.dependencies,
             payload.source_kind,
             &payload.platform,
             payload.host_capabilities.as_ref(),
@@ -1433,9 +1448,8 @@ pub fn validate_index_command(payload: Value) -> Result<Value, CoreError> {
 }
 
 /// `plugins.marketplace.resolveSource`: returns `{status: "ok", source:
-/// {indexURL, recommendationsURL, deltasURL, unreviewedURL, repository,
-/// displayName, revision}}`, plus
-/// `pinned` when the payload carries a `commit`.
+/// {indexURL, recommendationsURL, deltasURL, unreviewedURL, dependenciesURL,
+/// repository, displayName, revision}}`, plus `pinned` when the payload carries a `commit`.
 pub fn resolve_source_command(payload: Value) -> Result<Value, CoreError> {
     let payload: ResolveSourcePayload =
         decode_payload(payload, "plugins.marketplace.resolveSource")?;

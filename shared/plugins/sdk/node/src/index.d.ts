@@ -161,6 +161,29 @@ export interface WorkspaceContext extends ContextReference {
   [key: string]: unknown;
 }
 
+/** The Git repositories a workspace is in; none outside a repository. */
+export interface GitRepositories {
+  repositories: GitRepository[];
+}
+
+/** One repository of a workspace. */
+export interface GitRepository {
+  /** Absolute path of the checkout the workspace is in, which may lie above the workspace. */
+  root: string;
+  /** The checked-out branch; absent while `HEAD` is detached. */
+  branch?: string;
+  /** All checkouts of the repository, the main one first and this one among them. */
+  worktrees: GitWorktree[];
+}
+
+/** One checkout registered with a repository. Its directory may be gone. */
+export interface GitWorktree {
+  /** Absolute path of the checkout. */
+  root: string;
+  /** The checked-out branch; absent while `HEAD` is detached. */
+  branch?: string;
+}
+
 /** What the commit panel would commit now. */
 export interface StagedChanges {
   repositories: StagedRepository[];
@@ -635,6 +658,12 @@ export interface Host {
      * `git.staged.read`.
      */
     stagedChanges: Scoped<{maximumCharacters?:number},StagedChanges>;
+    /**
+     * The repositories the workspace of the context is in, with their branch and
+     * worktrees as Git has them now; none outside a repository. Permission
+     * `git.repositories.read`.
+     */
+    repositories(context: ContextReference, options?: HostRequestOptions): Promise<GitRepositories>;
   };
   /** The tools the manifest lists in `requiresTools` (plan API-23). */
   readonly tools: {
@@ -1460,7 +1489,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
   | 'agentsWrite' | 'agentsReport' | 'agentsUsage'
-  | 'gitStagedChanges' | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
+  | 'gitStagedChanges' | 'gitRepositories' | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
   string
 >>;
 

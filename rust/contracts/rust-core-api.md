@@ -883,6 +883,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.classifyNavigationTarget` | Classify a language-server jump target as workspace, external read-only or rejected |
 | `lsp.declarationOrUsages` | Decide whether a go-to-declaration gesture opens the declaration or shows its usages |
 | `lsp.implementationOrDeclaration` | Decide whether a go-to-implementation gesture shows the implementations or falls back to the declaration |
+| `editor.canApplyLineEdit` | Check whether a shortcut would apply on a bounded line window |
 | `editor.lineEdit` | Apply a deterministic line-level text transform and return the replacement plus selection to restore |
 | `editor.copyReferenceLocation` | Format a one-based line reference from normalized document symbols; fall back to a file path when no containing symbol exists |
 | `editor.find` | Find text or plans bounded replacements in a borrowed document |
@@ -3710,6 +3711,21 @@ rejected with `invalid_request` otherwise. The response is
 to restore. `applied: false` with every other field omitted marks a legitimate
 no-op such as moving the first line up; callers must leave their text view
 unchanged and must not consume the keyboard shortcut.
+
+For a local edit the host may send a window of complete lines as `source`.
+Include the covered lines and one neighbor on each side when present,
+including the last neighbor's entire line separator. Dropping its separator
+can hide an empty neighbor at a false EOF. All offsets are relative to the
+window. Apply the replacement once as one undoable edit, adding the window
+origin to both output ranges only if the document revision is still current.
+
+`editor.canApplyLineEdit` accepts the same inputs for a window of at most
+1 MiB of UTF-8. Supply the text exactly once, either in `source` or through
+the borrowed document ABI with `source` omitted. It returns
+`{ "applicable": true | false }` using the same selection and line rules as
+`editor.lineEdit`, without constructing a replacement. If false, propagate
+the key. Otherwise dispatch the edit asynchronously on that same snapshot.
+The original command still accepts full documents.
 
 Core does not know which token a language uses: the host resolves
 `commentToken` from its language registry, where every language — bundled or
@@ -6896,8 +6912,8 @@ See the plugin contract's
 [output link matchers](../../shared/plugins/contract/v1/README.md#output-link-matchers).
 
 
-`resolveSource` also provides `deltasURL` and `unreviewedURL` beside the canonical
-and pinned index URLs. `selectDelta` takes
+`resolveSource` also provides `deltasURL`, `unreviewedURL` and `dependenciesURL`
+beside the canonical and pinned index URLs. `selectDelta` takes
 `{index, pluginID, platform, repository, fromVersion, fromSHA256, toVersion, toSHA256, archiveURL}`
 and returns `{status: "ok", patch}`, with `patch` set to null when the base and
 target have no applicable delta. The index is the optional companion described
@@ -6912,13 +6928,15 @@ Both commands are desktop-only Core commands and are not callable by a plugin.
 
 Hosts fetch marketplace indexes and
 archives and pass the parsed JSON. `validateIndex` accepts
-`{ index, unreviewed?, sourceKind: "official" | "thirdParty", platform, hostCapabilities? }`,
+`{ index, unreviewed?, dependencies?, sourceKind: "official" | "thirdParty", platform, hostCapabilities? }`,
 where `unreviewed` is the parsed [unreviewed list](../../shared/plugins/contract/v1/README.md#unreviewed-plugins)
 whose plugins follow the index's own with `unreviewed: true`,
+and `dependencies` the parsed [dependency list](../../shared/plugins/contract/v1/README.md#listed-dependencies)
+that gives each plugin its `dependencies: [{ id, name }]`,
 and returns `{ status: "ok", index: { plugins, rejected } }` with per-entry
 `availability`; a listed version is available only when its `pluginAPIVersion`
 is one Core supports and every capability it requires is in `hostCapabilities`; `resolveSource` accepts `{ url, commit? }` and returns
-`{ status: "ok", source: { indexURL, recommendationsURL, deltasURL, unreviewedURL, repository, displayName, revision, pinned? } }`,
+`{ status: "ok", source: { indexURL, recommendationsURL, deltasURL, unreviewedURL, dependenciesURL, repository, displayName, revision, pinned? } }`,
 where `revision` names the GitHub repository and ref a host may look the newest commit of
 (`github.latestCommit`) and `pinned` holds the same URLs at the `commit` passed back;
 `indexURL` remains the source identity;
@@ -10936,11 +10954,13 @@ gap, row eviction and dropped upstream output keep their respective meanings.
 #### Compressed session history and gateway fallback
 
 For direct JSON Lines sources, a glob selecting `a.jsonl` also selects
-`a.jsonl.zst`. When both are selected in one source, the plain file wins.
+`a.jsonl.zst` (Zstandard) and `a.jsonl.gz` (gzip, with any number of members).
+When several are selected in one source, one is read: the plain file, else the
+Zstandard file.
 Raw `convert` inputs still match literally against the declared globs. Core
 keeps the actual archive path and uses decoded byte offsets for scans, ranges,
 `readBytes`, paging and exports. Archives are scanned from the beginning on
-change, with a 64 MiB decoder window and a 1 GiB decoded file limit. Invalid
+change, with a 64 MiB Zstandard window and a 1 GiB decoded file limit. Invalid
 archives count as failed files. Compressed files are not eligible for trash.
 
 Gateway history uses the existing `sessionID`: `gateway:<agentID>:<originalID>`.

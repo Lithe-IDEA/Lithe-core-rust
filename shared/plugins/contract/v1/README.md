@@ -1976,6 +1976,7 @@ Older hosts that do not advertise this capability reject
 | `agents.configuration` | an agent declares `configuration` (and only then); after the user consents, Core reads and changes the declared instruction file and skills directory, and the backend reads the declared configuration files and edits staged copies of them. See [Agent configuration](#agent-configuration) |
 | `ai.generate` | the backend generates text with the user's configured AI provider through `lithe/host/ai/generate`; requires `backend`. Grants one-shot text generation only: the plugin never learns the provider, model, endpoint or credential, and reads no other AI data |
 | `git.staged.read` | the backend reads what the next commit contains with [`git/stagedChanges`](#staged-changes-and-commit-actions); requires `backend`. Grants nothing else of the repository, and files that may hold credentials are listed without their contents |
+| `git.repositories.read` | the backend reads where the repository of the workspace and its worktrees are, and their branches, with [`git/repositories`](#repositories-and-worktrees); requires `backend`. Grants no commit, no change and no file contents |
 
 | Activation event | Meaning |
 | --- | --- |
@@ -2129,6 +2130,33 @@ saw. A host labels these plugins as unreviewed in its lists, in the listing and
 in the install confirmation, records `unreviewedURL` rather than `indexURL` as
 the source of an installed one, never updates one without the user, and never
 recommends one: `recommendForWorkspace` takes only the index.
+
+### Listed dependencies
+
+A source may publish `lithe-plugin-dependencies.json`
+(`plugin-dependency-index.schema.json`, `schemaVersion: 0`) beside its index. It
+names the plugins that the newest listed version of a plugin
+[depends on](#extension-points), so a host can tell the user before an
+installation:
+
+```json
+{ "schemaVersion": 0, "plugins": [
+  { "id": "io.example.themes", "version": "1.2.0", "dependencies": [{ "id": "io.example.charts", "name": "Charts" }] }
+] }
+```
+
+`dependencies` holds the `provider` of every entry of the package's
+`pluginExtensions.extensions`, each plugin once and at most 32, and `version`
+is the listed version whose package was read. The index has no field for it because released hosts refuse an index entry with unknown fields.
+`resolveSource` returns the address as `dependenciesURL`, also in `pinned`; it is
+empty for an index URL with a query.
+
+The host passes the parsed file as `dependencies` to `validateIndex`, and every
+listed plugin then carries `dependencies: [{ id, name }]`, empty when the source
+has no such file or the file does not name the plugin. A malformed list or entry
+is reported in `rejected`, with a `field` starting with `dependencies.`, and never
+hides a plugin. The list only informs: what an installed plugin depends on, and
+what it is missing, follows its package's manifest.
 
 ### Workspace recommendations
 
@@ -4770,6 +4798,11 @@ Lithe list, search and sum them without the CLI running:
   `agents.sessions.read` only after the user enables the plugin's records,
   and syncs only the agents the user enabled. Without `convert`, Core reads
   JSON Lines directly and passes the lines to the backend as before.
+- Without `convert`, a pattern that selects `a.jsonl` also selects its archives
+  `a.jsonl.zst` (Zstandard) and `a.jsonl.gz` (gzip). When several exist, Core
+  reads one: the plain file, else the Zstandard file. `path` is the archive's,
+  and offsets and ranges count decoded bytes. An archive is read from the start
+  whenever it changes. A Core that predates gzip support ignores `.jsonl.gz`.
 - With `convert`, `roots` and `include` select the **raw inputs**, not the
   output files. On every authorized `agentSessions.sync`, even with unchanged
   modification times, Core calls the function once per source by default with
@@ -9095,6 +9128,7 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `editor/openView` | `editor.open` | `viewID`, `title?`, `key?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
 | `ai/generate` | `ai.generate` | `prompt`, `system?` | `{text}`; see [One-shot text generation](#one-shot-text-generation) |
 | `git/stagedChanges` | `git.staged.read` | `maximumCharacters?` | `{repositories,token}`; see [Staged changes and commit actions](#staged-changes-and-commit-actions) |
+| `git/repositories` | `git.repositories.read` | none | `{repositories}`; see [Repositories and worktrees](#repositories-and-worktrees) |
 | `views/refresh` | `views.refresh` | `instance` of an open view | `{refreshed:true}` |
 | `views/notify` | `views.refresh` | `topic`, optional `payload` (non-null JSON ≤4 KiB); may omit `context` | `{notified:integer}` |
 | `output/create` | `output.write` | `name` | `{channelID}` |
@@ -9460,6 +9494,42 @@ time in a workspace. The function answers `{message?, token?}`, or nothing:
   read are `plugin.host.failed`; the answer is never cut short without saying
   so. A workspace whose repository the host cannot read this way, such as a
   remote one, is `plugin.host.authorityUnsupported`.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### Repositories and worktrees
+
+`git/repositories` answers which Git repository the workspace is in, which
+branch it has checked out, and which worktrees belong to it (API-42), so a
+plugin does not need Git itself to show a branch or to find what it keeps for
+the other checkouts of the same repository:
+
+```json
+{
+  "repositories": [{ "root": "/work/orders", "branch": "main", "worktrees": [
+    { "root": "/work/orders", "branch": "main" },
+    { "root": "/work/orders-review", "branch": "fix/cart" },
+    { "root": "/work/orders-bisect" }] }]
+}
+```
+
+- `repositories` is empty when the workspace is in no repository. The repository
+  that holds the workspace's first folder comes first.
+- `root` is the absolute path of a checkout in the form of the host's system. It
+  may lie above the workspace, when a folder inside a repository is open.
+- `branch` is the short name of the checked-out branch, also before its first
+  commit, and absent when `HEAD` is detached.
+- `worktrees` are all checkouts registered with the repository, the main one
+  first and this one among them. A registration stays until Git prunes it, so
+  the directory of a worktree may be gone. A bare repository is no checkout and
+  not listed.
+- The answer is what Git says at the time of the call. The host sends no
+  notification when it changes, so ask again where a current answer matters.
+- An untrusted workspace is `plugin.host.permissionDenied`, because reading a
+  repository applies its own Git configuration; `trusted` of the
+  [workspace context](#workspace-contexts-and-capability-discovery) tells this beforehand. A remote
+  workspace is `plugin.host.authorityUnsupported`, and a repository Git cannot
+  read `plugin.host.failed`.
 - A host that does not implement the method does not list it in
   `getCapabilities` and answers `plugin.host.unavailable` (-32601).
 

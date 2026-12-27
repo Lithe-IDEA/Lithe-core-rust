@@ -177,6 +177,20 @@ test('staged changes list the next commit', async () => {
   await host.close();
 });
 
+test('repositories list their branch and worktrees', async () => {
+  const { backend, host } = await session();
+  const found = { repositories: [{
+    root: '/work/orders', branch: 'main',
+    worktrees: [{ root: '/work/orders', branch: 'main' }, { root: '/work/orders-bisect' }],
+  }] };
+  const asking = backend.host.git.repositories({ ...CONTEXT, name: 'orders' });
+  const request = await nextRequest(host, 'lithe/host/git/repositories', new Set());
+  assert.deepEqual(request.params, { context: CONTEXT });
+  host.send({ id: request.id, result: found });
+  assert.deepEqual(await asking, found);
+  await host.close();
+});
+
 test('a required tool resolves for a workspace or the machine', async () => {
   const { backend, host } = await session();
   const taken = new Set();

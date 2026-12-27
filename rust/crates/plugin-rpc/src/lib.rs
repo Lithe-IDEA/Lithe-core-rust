@@ -200,6 +200,7 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     PERMISSION_AGENTS_USAGE,
     PERMISSION_AI_GENERATE,
     PERMISSION_GIT_STAGED_READ,
+    PERMISSION_GIT_REPOSITORIES_READ,
 ];
 
 /// Permission of `lithe/host/git/stagedChanges` (plan API-42): the backend
@@ -209,6 +210,14 @@ pub const PERMISSION_GIT_STAGED_READ: &str = "git.staged.read";
 
 /// Reads the staged changes the commit panel would commit (plan API-42).
 pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
+
+/// Permission of `lithe/host/git/repositories` (plan API-42): the backend reads
+/// where the workspace's repository and its worktrees are and which branch each
+/// has checked out. Commits, changes and file contents are not part of it.
+pub const PERMISSION_GIT_REPOSITORIES_READ: &str = "git.repositories.read";
+
+/// Reads the repositories of a workspace with their worktrees (plan API-42).
+pub const GIT_REPOSITORIES: &str = "lithe/host/git/repositories";
 
 /// Permission of `lithe/host/ai/generate` (plan API-34): the backend asks the
 /// host to generate text once with the AI provider the user configured, the

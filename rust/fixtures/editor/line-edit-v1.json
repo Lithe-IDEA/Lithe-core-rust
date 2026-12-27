@@ -374,6 +374,34 @@
       }
     },
     {
+      "name": "move down into an empty neighbor with a trailing separator",
+      "request": {
+        "operation": "moveLineDown",
+        "source": "a\n\n",
+        "selectionStart": 0,
+        "selectionLength": 0
+      },
+      "expected": {
+        "applied": true,
+        "text": "\na\n",
+        "replacedStart": 0,
+        "replacedLength": 3,
+        "selectionStart": 1,
+        "selectionLength": 0
+      }
+    },
+    {
+      "name": "blank CRLF window ends before the first nonblank line",
+      "request": {
+        "operation": "toggleLineComment",
+        "source": " \r\n\t\r\n😀",
+        "selectionStart": 0,
+        "selectionLength": 6,
+        "commentToken": "//"
+      },
+      "expected": { "applied": false }
+    },
+    {
       "name": "duplicate preserves selection end across CRLF normalization",
       "request": {
         "operation": "duplicateLine",

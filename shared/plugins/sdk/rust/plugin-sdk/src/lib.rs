@@ -83,7 +83,7 @@ pub use error::{
     HOST_ERROR_CODES, RELAY_ERROR_CODES,
 };
 pub use generator_options::{GeneratorOption, GeneratorOptionRequest, GeneratorOptions};
-pub use git::{Git, StagedChanges, StagedFile, StagedRepository};
+pub use git::{Git, GitRepository, GitWorktree, StagedChanges, StagedFile, StagedRepository};
 pub use host::{
     Ai, Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
     HostPath, Network, Output, Preview, ProcessRoot, Progress, RecentProject, RecentProjectEntry,

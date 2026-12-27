@@ -424,6 +424,9 @@ export function createHost(channel, callSignal, parentOperationId) {
     git: Object.freeze({
       /** `{ repositories, token }`: what the commit panel would commit now, for `{ maximumCharacters? }`. */
       stagedChanges: scoped(HOST_METHODS.gitStagedChanges),
+      /** `{ repositories }`: the repositories the workspace is in, with their branch and worktrees. */
+      repositories: async (context, options) =>
+        request(HOST_METHODS.gitRepositories, { context: contextReference(context) }, options),
     }),
     /** The tools the manifest lists in `requiresTools` (plan API-23). */
     tools: Object.freeze({

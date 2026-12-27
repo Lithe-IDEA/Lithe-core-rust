@@ -1485,6 +1485,17 @@ public final class Host {
         public CompletableFuture<Map<String, Object>> stagedChanges(Map<String, ?> context, Map<String, ?> params) {
             return scoped(Protocol.HOST_GIT_STAGED_CHANGES, context, params);
         }
+
+        /**
+         * The repositories the workspace of {@code context} is in, as Git has
+         * them now: {@code { repositories: [{ root, branch?, worktrees: [{ root,
+         * branch? }] }] }}, empty outside a repository. {@code branch} is absent
+         * while HEAD is detached, and the directory of a worktree may be gone.
+         * Permission git.repositories.read.
+         */
+        public CompletableFuture<Map<String, Object>> repositories(Map<String, ?> context) {
+            return scoped(Protocol.HOST_GIT_REPOSITORIES, context, null);
+        }
     }
 
     /** The tools the manifest lists in {@code requiresTools} (plan API-23). */

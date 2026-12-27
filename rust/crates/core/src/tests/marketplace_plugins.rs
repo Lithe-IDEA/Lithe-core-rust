@@ -19,6 +19,7 @@ const INDEX_CASES: &str = contract_file!("fixtures/marketplace/index-cases.json"
 const INVALID_ENTRIES: &str = contract_file!("fixtures/marketplace/invalid-index-entries.json");
 const SOURCE_URLS: &str = contract_file!("fixtures/marketplace/source-urls.json");
 const UNREVIEWED_CASES: &str = contract_file!("fixtures/marketplace/unreviewed-cases.json");
+const DEPENDENCIES: &str = contract_file!("fixtures/marketplace/dependencies.json");
 const RECOMMENDATIONS: &str = contract_file!("fixtures/marketplace/recommendations.json");
 const RECOMMENDATION_CASES: &str =
     contract_file!("fixtures/marketplace/recommendations-cases.json");
@@ -307,6 +308,115 @@ fn an_unreviewed_entry_cannot_take_an_id_the_index_names() {
             "plugin.index.duplicate",
             "{outcome}"
         );
+    }
+}
+
+/// Validates the index fixture with a dependency list and returns the
+/// dependencies of `io.example.zig-support` and the refusals the list added.
+fn with_dependencies(list: Value) -> (Value, Vec<Value>) {
+    let index = json_file(INDEX);
+    let alone = validate(index.clone(), "thirdParty", "darwin-arm64");
+    let outcome = validate_index_command(json!({
+        "index": index,
+        "dependencies": list,
+        "sourceKind": "thirdParty",
+        "platform": "darwin-arm64",
+    }))
+    .unwrap();
+    let plugins = outcome["index"]["plugins"].as_array().unwrap();
+    let own = alone["index"]["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), own.len(), "{outcome}");
+    for (plugin, own) in plugins.iter().zip(own) {
+        assert_eq!(plugin["id"], own["id"]);
+        assert_eq!(own["dependencies"], json!([]), "{own}");
+        if plugin["id"] != "io.example.zig-support" {
+            assert_eq!(plugin, own);
+        }
+    }
+    let zig = plugins
+        .iter()
+        .find(|plugin| plugin["id"] == "io.example.zig-support");
+    let own_refusals = alone["index"]["rejected"].as_array().unwrap().len();
+    let refused = outcome["index"]["rejected"].as_array().unwrap()[own_refusals..]
+        .iter()
+        .map(|entry| json!([entry["id"], entry["error"]["code"], entry["error"]["field"]]))
+        .collect();
+    (zig.unwrap()["dependencies"].clone(), refused)
+}
+
+#[test]
+fn listings_carry_the_dependencies_of_the_companion_list() {
+    let list = json_file(DEPENDENCIES);
+    let expected = list["plugins"][0]["dependencies"].clone();
+    assert_eq!(with_dependencies(list.clone()), (expected.clone(), vec![]));
+
+    // An extension of two points of one plugin is one dependency, and an entry
+    // for a plugin the index does not list is of no use.
+    let mut repeated = list;
+    let entry = repeated["plugins"][0]["dependencies"].as_array_mut();
+    entry.unwrap().push(expected[0].clone());
+    let unlisted = json!({ "id": "io.example.unlisted", "version": "1.0.0", "dependencies": [] });
+    repeated["plugins"].as_array_mut().unwrap().push(unlisted);
+    assert_eq!(with_dependencies(repeated), (expected, vec![]));
+}
+
+#[test]
+fn a_malformed_dependency_list_never_disturbs_the_index() {
+    let id = "io.example.zig-support";
+    let list = |plugins: Value| json!({ "schemaVersion": 0, "plugins": plugins });
+    let entry =
+        |dependencies: Value| json!({ "id": id, "version": "2.0.0", "dependencies": dependencies });
+    let charts = json!([{ "id": "io.example.charts", "name": "Charts" }]);
+    let invalid = "plugin.index.invalid";
+    let unsupported = json!([
+        null,
+        "plugin.index.schemaUnsupported",
+        "dependencies.schemaVersion"
+    ]);
+    for (document, dependencies, refusal) in [
+        (json!([]), json!([]), unsupported.clone()),
+        (
+            json!({ "schemaVersion": 1, "plugins": [] }),
+            json!([]),
+            unsupported,
+        ),
+        (
+            json!({ "schemaVersion": 0 }),
+            json!([]),
+            json!([null, invalid, "dependencies.plugins"]),
+        ),
+        (
+            list(json!([{ "id": id }])),
+            json!([]),
+            json!([id, invalid, "dependencies.plugins[0]"]),
+        ),
+        (
+            list(json!([{ "id": id, "version": "2", "dependencies": [] }])),
+            json!([]),
+            json!([id, invalid, "dependencies.plugins[0].version"]),
+        ),
+        (
+            list(json!([entry(
+                json!([{ "id": "Charts", "name": "Charts" }])
+            )])),
+            json!([]),
+            json!([id, invalid, "dependencies.plugins[0].dependencies[0].id"]),
+        ),
+        (
+            list(json!([entry(
+                json!([{ "id": "io.example.charts", "name": "a\nb" }])
+            )])),
+            json!([]),
+            json!([id, invalid, "dependencies.plugins[0].dependencies[0].name"]),
+        ),
+        (
+            list(json!([entry(charts.clone()), entry(json!([]))])),
+            charts,
+            json!([id, "plugin.index.duplicate", "dependencies.plugins[1].id"]),
+        ),
+    ] {
+        let outcome = with_dependencies(document.clone());
+        assert_eq!(outcome, (dependencies, vec![refusal]), "{document}");
     }
 }
 
