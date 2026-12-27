@@ -1,3 +1,5 @@
+//! Tests for generator option sources, version selection and dependent choices.
+
 use crate::manifest::{validate_declarations, ProjectGeneratorDeclaration};
 use serde_json::{json, Value};
 
