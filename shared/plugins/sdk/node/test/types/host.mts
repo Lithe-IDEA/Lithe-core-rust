@@ -248,6 +248,11 @@ async function git(context: WorkspaceContext) {
   const diff: string | undefined = file.omitted === 'binary' ? undefined : file.diff;
   // @ts-expect-error A path list is not the plugin's to choose.
   await backend.host.git.stagedChanges(context, { paths: ['a.txt'] });
+  const { repositories: [repository] } = await backend.host.git.repositories(context);
+  const other: string | undefined = repository.worktrees.find(({ root }) => root !== repository.root)?.branch;
+  // @ts-expect-error The method takes the workspace only.
+  await backend.host.git.repositories(context, { root: '/work' });
+  void other;
   return { message: diff ?? '', token };
 }
 void git;

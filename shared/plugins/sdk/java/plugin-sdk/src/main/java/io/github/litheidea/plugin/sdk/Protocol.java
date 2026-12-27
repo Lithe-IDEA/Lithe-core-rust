@@ -138,6 +138,7 @@ public final class Protocol {
 
     /** Channels to other plugins (plan API-35), which Core answers. */
     public static final String HOST_GIT_STAGED_CHANGES = "lithe/host/git/stagedChanges";
+    public static final String HOST_GIT_REPOSITORIES = "lithe/host/git/repositories";
     public static final String HOST_TOOLS_RESOLVE = "lithe/host/tools/resolve";
     public static final String HOST_CHANNELS_PEERS = "lithe/host/channels/peers";
     public static final String HOST_CHANNELS_OPEN = "lithe/host/channels/open";

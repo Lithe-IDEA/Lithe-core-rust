@@ -1,6 +1,8 @@
-//! What the user's next commit contains (plan API-42).
+//! What the user's next commit contains, and the repository it goes into (plan
+//! API-42).
 //!
-//! Contract: `contract/v1/README.md`, "Staged changes and commit actions".
+//! Contract: `contract/v1/README.md`, "Staged changes and commit actions" and
+//! "Repositories and worktrees".
 
 use crate::error::SdkError;
 use crate::host::{Host, WorkspaceContext};
@@ -66,6 +68,34 @@ pub struct StagedFile {
     pub omitted: Option<String>,
 }
 
+/// One repository of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct GitRepository {
+    /// Absolute path of the checkout the workspace is in, which may lie above
+    /// the workspace.
+    pub root: PathBuf,
+    /// The checked-out branch; none while `HEAD` is detached.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// All checkouts of the repository, the main one first and this one among
+    /// them.
+    pub worktrees: Vec<GitWorktree>,
+}
+
+/// One checkout registered with a repository. Its directory may be gone.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct GitWorktree {
+    /// Absolute path of the checkout.
+    pub root: PathBuf,
+    /// The checked-out branch; none while `HEAD` is detached.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
 impl Git {
     pub(crate) fn new(host: Host) -> Self {
         Self { host }
@@ -92,5 +122,26 @@ impl Git {
                 "The host answered git/stagedChanges without the staged changes.",
             )
         })
+    }
+
+    /// The repositories the workspace of `context` is in, with their branch and
+    /// worktrees as Git has them now; none outside a repository. Permission
+    /// `git.repositories.read`.
+    pub fn repositories(&self, context: &WorkspaceContext) -> Result<Vec<GitRepository>, SdkError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            repositories: Vec<GitRepository>,
+        }
+        let result = self
+            .host
+            .scoped(methods::GIT_REPOSITORIES, context, json!({}))?;
+        serde_json::from_value(result)
+            .map(|answer: Answer| answer.repositories)
+            .map_err(|_| {
+                SdkError::new(
+                    "sdk.host.invalidResult",
+                    "The host answered git/repositories without the repositories.",
+                )
+            })
     }
 }

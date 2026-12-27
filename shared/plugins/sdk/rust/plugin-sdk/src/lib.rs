@@ -76,7 +76,7 @@ pub use error::{
     sdk_codes, Cancelled, FunctionError, PluginError, SdkError, CHANNEL_ERROR_CODES,
     HOST_ERROR_CODES, RELAY_ERROR_CODES,
 };
-pub use git::{Git, StagedChanges, StagedFile, StagedRepository};
+pub use git::{Git, GitRepository, GitWorktree, StagedChanges, StagedFile, StagedRepository};
 pub use host::{
     Ai, Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
     HostPath, Network, Output, Preview, ProcessRoot, Progress, RecentProject, RecentProjectEntry,

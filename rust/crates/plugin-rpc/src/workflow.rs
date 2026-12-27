@@ -159,6 +159,7 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
         "editor/openView" => &["context", "viewID", "title", "key"],
         "ai/generate" => &["context", "prompt", "system"],
         "git/stagedChanges" => &["context", "maximumCharacters"],
+        "git/repositories" => &["context"],
         "views/refresh" => &["context", "instance"],
         "views/notify" => &["context", "topic", "payload"],
         "output/create" => &["context", "name"],
@@ -314,7 +315,10 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
                     && lithe_platform::paths::is_absolute_path(path, lithe_platform::Platform::HOST)
             })
         }),
-        "workspace/requestTrust" | "editor/showWorkspaceChanges" | "settings/watch" => true,
+        "workspace/requestTrust"
+        | "editor/showWorkspaceChanges"
+        | "settings/watch"
+        | "git/repositories" => true,
         "git/stagedChanges" => p.get("maximumCharacters").is_none_or(|value| {
             value
                 .as_u64()
