@@ -327,6 +327,16 @@ pub enum ViewResult {
     Unchanged,
 }
 
+/// What a [scoped view](crate::Backend::scoped_view) answers. A separate
+/// type keeps existing exhaustive matches on [`ViewResult`] valid.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScopedViewResult {
+    /// Forward the ordinary view result without offering to stop the backend.
+    Keep(ViewResult),
+    /// Offer to stop after cleanup on this tool-window close only.
+    ReleaseBackend,
+}
+
 impl From<ViewResult> for Value {
     fn from(result: ViewResult) -> Self {
         let mut object = Map::new();

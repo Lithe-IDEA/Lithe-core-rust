@@ -11494,7 +11494,7 @@ take one, such as [`run/start`](#run-and-debug-sessions) in answer to a
 | `event` | The view event name, including `agentReply`, `agentRelayStart`, `agentRelayReply` and `agentRelayStop` when supported (below) |
 | `instance` | Host-chosen string naming this showing of the view. A new `open` gets a new instance; the same tool window open in two workspaces has two. |
 | `agentRelays` | Optional boolean. Only true for tool windows on a host supporting [bounded agent relays](#bounded-agent-relays). Absent or false disables these proposals and events. |
-| `agentWorkspaceRelays` | Optional boolean. Applies only with `agentRelays: true`. Enables an explicit workspace scope with no document binding. |
+| `agentWorkspaceRelays` | Optional boolean. Applies only with `agentRelays: true`. Core reports the same manifest eligibility as for `agentRelays`. The host must separately opt in to workspace scope without a document binding, check the current workspace and trust, and obtain a single-use grant for that scope. |
 | `agentPicker` | Optional boolean. Requires `agentDrafts`. Enables the [native agent picker](#native-agent-picker) and preview controls in the tool window. |
 | `agentDrafts` | Optional boolean. Only true for tool-window hosts supporting [user-directed drafts](#user-directed-agent-drafts). Missing or false means do not offer draft buttons. |
 | `surface` | `{toolWindowID}` or `{settingRegionID}`: the declaration being drawn |
@@ -11613,9 +11613,11 @@ The signal is advisory. Older hosts ignore close answers. Hosts must retain
 the ordinary lifetime unless Core reports `releaseOnClose: true` for the
 surface, the caller owns the current process, no other view of this plugin
 is registered, and no request or replacement start is pending. Core allows
-only native view backends activated exclusively by `onView:`, with no UI
-commands, exported plugin functions or required capabilities outside
-`backend` and `ui`. A mixed provider must use its normal lifecycle. Other
+only backends activated exclusively by `onView:`. Every tool window must use
+a native `view` body. A text or process view alongside a native view prevents
+release. The plugin must have no UI commands, exported plugin functions or
+required capabilities outside `backend` and `ui`. A mixed provider must use
+its normal lifecycle. Other
 close answers, including malformed data, do not authorize release. A new
 view may receive a fresh process. Persist confirmed work before returning.
 

@@ -9013,7 +9013,7 @@ what the plugin's view function returned: `{ view }` (a whole view),
 `{ patches }` (edits to `view`) or `{}` (nothing changed).
 
 It returns `{ status: "ok", view: { view, changed, agentDrafts, agentPicker,
-agentRelays, releaseOnClose } }`, where `view` is the
+agentRelays, agentWorkspaceRelays, releaseOnClose } }`, where `view` is the
 complete checked view to draw and `changed` tells whether it differs from
 the one drawn, or `{ status: "rejected", error: { code:
 "plugin.ui.invalidView", message, field } }`, where `field` is the JSON path
@@ -9034,6 +9034,11 @@ Core rejects both a relay proposal and a relay preview when the permission
 is missing. It validates the single proposal and its step, ID and text bounds. The
 host must separately obtain a single-use user grant. Absence disables the
 feature. This does not change the API-45 permission model.
+
+`view.agentWorkspaceRelays` reports the same manifest and surface eligibility
+as `view.agentRelays`. It grants no workspace access. The host must opt in to
+workspace scope separately, verify the current workspace and trust, and ask
+the user to approve that scope for this run.
 
 The successful `view` object also reports `agentDrafts` for hosts that can
 open an editable agent composer from a tool-window button. Before telling

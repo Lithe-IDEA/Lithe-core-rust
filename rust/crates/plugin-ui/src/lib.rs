@@ -825,6 +825,7 @@ mod project_tests {
     fn project_leaf_opens_only_registered_content_schemes() {
         let ctx = Context {
             surface: Surface::Project,
+            agent_relays: false,
             settings: &[],
             actions: &[],
             tools: &BTreeSet::new(),

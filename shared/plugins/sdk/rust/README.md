@@ -372,9 +372,11 @@ Read the original button ID from `node` and the shared text from `value`.
 Do not reuse request IDs or log either message.
 
 For a process dedicated to its visible native tool windows, register with
-`Backend::scoped_view`. It answers a successful tool-window close with the
-[release hint](../../contract/v1/README.md#idle-view-backends). Keep using
-`Backend::view` for persistent tasks. Finish cleanup even on hosts ignoring the hint.
+`Backend::scoped_view`. Return `view::ScopedViewResult::Keep(result)` to forward
+an ordinary `ViewResult`, including `ViewResult::Unchanged` when work must
+outlive this close. Only return `view::ScopedViewResult::ReleaseBackend` after
+cleanup on a tool-window close. The SDK ignores this [release hint](../../contract/v1/README.md#idle-view-backends)
+on other events and surfaces. The host may keep the backend running.
 
 A [Project root](../../contract/v1/README.md#project-tree-roots) is a tool window
 with `placement: "project"`. Its usual view handler returns a single `tree`.
