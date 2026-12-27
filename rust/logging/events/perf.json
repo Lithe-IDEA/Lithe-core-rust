@@ -1,5 +1,46 @@
 {
   "version": 1,
   "root": "perf",
-  "events": []
+  "events": [
+    {
+      "id": "perf.frames.skipped",
+      "channel": "perf",
+      "level": "error",
+      "message": "Window dropped {dropped} frames, the longest hold-up in {phase}",
+      "fields": {
+        "dropped": {
+          "type": "int",
+          "required": true,
+          "description": "Frames of the display the window did not present in time since the previous record, summed over all hold-ups"
+        },
+        "stalls": {
+          "type": "int",
+          "required": true,
+          "description": "Number of separate hold-ups the dropped frames came from"
+        },
+        "longest": {
+          "type": "duration",
+          "required": true,
+          "description": "Length of the longest hold-up: one stretch of window-thread work, or the time between two frames of a running transition"
+        },
+        "phase": {
+          "type": "token",
+          "required": true,
+          "description": "Where the longest hold-up was: event for an input or window callback, wake for applying results of background work, paint for declaring and laying out a frame, present for rendering and showing it"
+        },
+        "refresh_rate": {
+          "type": "int",
+          "required": true,
+          "description": "Refresh rate of the window's display in hertz that the frames were counted against"
+        },
+        "span": {
+          "type": "duration",
+          "required": true,
+          "description": "Time from the end of the first hold-up to the end of the last one this record sums up"
+        }
+      },
+      "rate": 12,
+      "owner": "Lithe"
+    }
+  ]
 }
