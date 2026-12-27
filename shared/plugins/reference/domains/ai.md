@@ -4,7 +4,7 @@
 
 ## 中文
 
-插件可以用用户在 Lithe 里配置的 AI 供应商一次性生成文本：发一段提示词，拿回一段文本。宿主拥有供应商、模型、端点与密钥，也拥有 HTTP 请求、输出预算和解码；Core 用 `ai.completion.plan` 与 `ai.completion.decode` 校验并规划请求。插件既读不到也改不了这些设置，也不直接联网。
+插件可以用用户在 Lithe 里配置的 AI 供应商一次性生成文本：发一段提示词，拿回一段文本。宿主拥有供应商、模型、端点与密钥，也拥有 HTTP 请求、输出预算和解码。插件既读不到也改不了这些设置，也不直接联网。
 
 | 项目 | 内容 |
 | --- | --- |
@@ -23,11 +23,11 @@
 | 字段 | 说明 |
 | --- | --- |
 | `prompt` | 必填，自由文本，非空，不超过 32000 字节（UTF-8），原样发送 |
-| `system` | 可选，不超过 16000 字节（UTF-8）；空白或省略时用 Core 的固定默认指令 |
+| `system` | 可选，不超过 16000 字节（UTF-8）；空白或省略时用宿主的固定默认指令 |
 
 回答 `{text}`：生成结果去掉首尾空白，并去掉包住整段答案的一层 Markdown 代码围栏。没有采样温度，也不流式返回。
 
-宿主经 Core 的 `ai.completion.plan` 规划请求：沿用提交信息生成的供应商协议（`responses`、`chatCompletions`、`anthropicMessages`）、端点规范化与 4096 输出 token 预算，所以推理模型的思考也计入同一预算。宿主解析密钥、带上认证头、用自己既有的 AI 请求超时与响应上限发起 HTTPS 请求，再经 `ai.completion.decode` 取出文本。生成被截断时是失败，不会把半截答案当结果返回。
+宿主规划请求时沿用提交信息生成的供应商协议（`responses`、`chatCompletions`、`anthropicMessages`）、端点规范化与 4096 输出 token 预算，所以推理模型的思考也计入同一预算。宿主解析密钥、带上认证头、用自己既有的 AI 请求超时与响应上限发起 HTTPS 请求，再从回答里取出文本。生成被截断时是失败，不会把半截答案当结果返回。
 
 ### 错误
 
@@ -61,13 +61,12 @@
 | [`backend/editor-view-ai-generate.plugin.json`](../../contract/v1/fixtures/backend/editor-view-ai-generate.plugin.json) | 声明 `editor.open` 与 `ai.generate` 的后端插件 |
 | [`plugins/host-api-v1.json`](../../../../rust/fixtures/plugins/host-api-v1.json) | `ai/generate` 的授权与拒绝用例 |
 | [`plugins/workflow-v1.json`](../../../../rust/fixtures/plugins/workflow-v1.json) | `ai/generate` 的 `prepare` 用例 |
-| [`ai/completion-v1.json`](../../../../rust/fixtures/ai/completion-v1.json) | Core 的 `ai.completion.plan` 与 `ai.completion.decode` 用例 |
 
 ---
 
 ## English
 
-A plugin can generate text once with the AI provider the user configured in Lithe: send a prompt, get text back. The host owns the provider, model, endpoint and credential, and it owns the HTTP request, output budget and decoding; Core validates and plans the request with `ai.completion.plan` and `ai.completion.decode`. A plugin reads none of those settings, changes none of them, and makes no network request of its own.
+A plugin can generate text once with the AI provider the user configured in Lithe: send a prompt, get text back. The host owns the provider, model, endpoint and credential, and it owns the HTTP request, output budget and decoding. A plugin reads none of those settings, changes none of them, and makes no network request of its own.
 
 | Item | Value |
 | --- | --- |
@@ -86,11 +85,11 @@ Request `{context, prompt, system?}`:
 | Field | Notes |
 | --- | --- |
 | `prompt` | Required, free text, not blank, at most 32000 UTF-8 bytes, sent unchanged |
-| `system` | Optional, at most 16000 UTF-8 bytes; a blank or omitted instruction becomes Core's fixed default |
+| `system` | Optional, at most 16000 UTF-8 bytes; a blank or omitted instruction becomes the host's fixed default |
 
 Answer `{text}`: the generated text trimmed, with one Markdown fence wrapping the whole answer removed. No sampling temperature is sent and the answer is never streamed.
 
-The host plans the request through Core's `ai.completion.plan`, so the provider protocols of commit generation (`responses`, `chatCompletions`, `anthropicMessages`), the endpoint normalization and the 4096 output-token budget apply; a reasoning model's thinking counts against that same budget. The host resolves the credential, attaches the authentication header, performs the HTTPS request within its existing AI request deadline and response bounds, and reads the text back through `ai.completion.decode`. A truncated generation is a failure, never a shorter answer.
+The host plans the request the way it does for commit messages: the provider protocols of commit generation (`responses`, `chatCompletions`, `anthropicMessages`), the endpoint normalization and the 4096 output-token budget apply; a reasoning model's thinking counts against that same budget. The host resolves the credential, attaches the authentication header, performs the HTTPS request within its existing AI request deadline and response bounds, and reads the text from the answer. A truncated generation is a failure, never a shorter answer.
 
 ### Errors
 
@@ -124,4 +123,3 @@ The prompt and the answer are the plugin's own content: the host stores neither,
 | [`backend/editor-view-ai-generate.plugin.json`](../../contract/v1/fixtures/backend/editor-view-ai-generate.plugin.json) | A backend plugin declaring `editor.open` and `ai.generate` |
 | [`plugins/host-api-v1.json`](../../../../rust/fixtures/plugins/host-api-v1.json) | Grant and refusal cases of `ai/generate` |
 | [`plugins/workflow-v1.json`](../../../../rust/fixtures/plugins/workflow-v1.json) | `prepare` cases of `ai/generate` |
-| [`ai/completion-v1.json`](../../../../rust/fixtures/ai/completion-v1.json) | Core's `ai.completion.plan` and `ai.completion.decode` cases |

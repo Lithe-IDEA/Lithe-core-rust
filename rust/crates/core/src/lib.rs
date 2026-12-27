@@ -14,11 +14,6 @@ use lithe_vcs as vcs;
 
 pub use protocol::{CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode, ResponseData};
 
-/// The `ai.*` commands, kept in their own crate (`rust/crates/ai`); re-exported so the former
-/// `lithe_core::ai` paths keep resolving.
-#[cfg(feature = "builtin-ai")]
-pub use lithe_ai as ai;
-
 /// The cancellation scope of one request, for a host crate that answers some
 /// commands itself and still has to honour `cancel_operation` and timeouts the
 /// way Core's own dispatcher does.

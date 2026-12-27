@@ -14,6 +14,8 @@
 
 ## 待合入
 
+- API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。
+
 - API-29 的[独立应用程序](../contract/v1/README.md#workspace-applications)允许有后端的插件直接声明顶层 `runConfigurationTypes`，在没有构建实例时提供入口选择和启动参数。`runConfigurationTypes` 仍为 0，旧宿主会拒绝带有这个顶层字段的包。项目文档仅存类型键和编辑值。
 
 - API-23 的 [`run/start`](../contract/v1/README.md#run-and-debug-sessions) 可选 `rerun.alternateData`。插件可为同一目标同时提供运行和调试参数。旧宿主会拒绝这个字段，省略时沿用原来的单模式重跑。版本仍为 0。

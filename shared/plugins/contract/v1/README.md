@@ -3992,6 +3992,13 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
 
 ## Agents
 
+> Core no longer runs agents. The Agent Manager module took over sessions,
+> records, usage, the library and providers, and an agent plugin connects to it
+> through its [adapter protocol](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md),
+> which reuses the fields and messages of this section. Where this section says
+> Core, read the module. A plugin that declares `agents` in its manifest is
+> still validated, but Lithe does not run its agents.
+
 `agents` (requires `agents: 0` in `requires` and the `agents.run`
 permission) declares the agent command-line tools a plugin drives: coding
 agents such as a chat CLI that edits the workspace. Core knows no agent.
@@ -4659,7 +4666,7 @@ accepted steer appears in the current turn and a rejected or unacknowledged
 one returns to the draft, once. A turn ending or session exiting before
 acknowledgement restores this input. `interactionFailed {method, code}`
 reports asynchronous transport failures. Content never enters diagnostics.
-Shared application fixture: [`turn-interaction-v1.json`](../../../../rust/fixtures/agents/turn-interaction-v1.json).
+Shared application fixture: [`turn-interaction-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/testdata/turn-interaction.json).
 
 ### Composer items and prompt references
 
@@ -4773,7 +4780,7 @@ enter diagnostics, including on malformed enum values.
 Schema: [`agent-composer.schema.json`](agent-composer.schema.json) (byte limits,
 Unicode whitespace/control rules, cursor boundaries and per-kind uniqueness
 are also enforced by Core). Shared rule fixture:
-[`composer-v1.json`](../../../../rust/fixtures/agents/composer-v1.json).
+[`composer-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/testdata/composer.json).
 The four SDKs share the composer section of
 [`native-session.json`](fixtures/agents/native-session.json).
 
@@ -5093,7 +5100,7 @@ Lithe list, search and sum them without the CLI running:
   POSIX rules, whatever platform Core runs on, since session files can hold
   paths of another system. `\\?\` prefixes are ignored. Core looks at no
   file system for it. Shared cases:
-  [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json).
+  [`folder-categories-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/internal/sessions/testdata/folder-categories.json).
 - `agentSessions.search` with `snippets: true` gives each hit `snippet` and
   `snippetMatches`; see [Search snippets](#search-snippets).
 - `resumable`, `category` and `snippets` were added within `agents` 0. A Core
@@ -9403,12 +9410,11 @@ stay with the host.
 
 - `prompt` is required: free text, not blank and at most 32000 UTF-8 bytes.
 - `system` is optional, at most 16000 UTF-8 bytes. A blank or omitted
-  instruction becomes the fixed default of Core's `ai.completion.plan`.
+  instruction becomes the host's fixed default.
 - The result is `{text}`: the generated text, trimmed, with one Markdown fence
   wrapping the whole answer removed.
-- The host plans and decodes through Core's `ai.completion.plan` and
-  `ai.completion.decode`, so the same provider protocols, output-token budget and
-  decoding apply. It resolves the credential and performs the HTTPS request with
+- The host plans and decodes the request as it does for commit messages, so the
+  same provider protocols, output-token budget and decoding apply. It resolves the credential and performs the HTTPS request with
   its own AI request bounds. Partial text is never returned: a truncated
   generation is `plugin.host.failed` (-32603) instead of a shorter answer.
 - No configured provider, a missing credential, a provider failure and an empty
