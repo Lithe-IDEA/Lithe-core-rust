@@ -4,7 +4,7 @@
 
 use serde_json::{json, Value};
 
-use super::line_edit::{line_edit, LineEditRequest};
+use super::line_edit::{can_apply_command, line_edit, LineEditRequest};
 
 fn edit(
     operation: &str,
@@ -598,10 +598,76 @@ fn shared_fixture_cases_match_core_outcomes() {
         let name = case_value["name"].as_str().expect("case name");
         let request: LineEditRequest = serde_json::from_value(case_value["request"].clone())
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let mut metadata = case_value["request"].clone();
+        let expected = json!({"applicable": case_value["expected"]["applied"]});
+        assert_eq!(
+            can_apply_command(metadata.clone(), None).unwrap(),
+            expected,
+            "{name}"
+        );
+        metadata.as_object_mut().unwrap().remove("source");
+        assert_eq!(
+            can_apply_command(metadata, Some(&request.source)).unwrap(),
+            expected,
+            "{name}"
+        );
         let outcome = serde_json::to_value(
             line_edit(request).unwrap_or_else(|error| panic!("{name}: {error:?}")),
         )
         .expect("outcome should serialize");
         assert_eq!(outcome, case_value["expected"], "case {name}");
     }
+}
+
+#[test]
+fn availability_matches_edits_at_unicode_and_separator_boundaries() {
+    for source in [
+        "",
+        "a",
+        "\n",
+        "a\n\nb",
+        " \r\n\t\r\n😀",
+        "a\r\nb\n",
+        "a\rb\r\r",
+        "// abc\n\t",
+    ] {
+        let offsets: Vec<_> = (0..=source.encode_utf16().count() + 1)
+            .filter(|&n| !matches!(source.encode_utf16().nth(n), Some(0xdc00..=0xdfff)))
+            .collect();
+        for &start in &offsets {
+            for &end in offsets.iter().filter(|&&n| n >= start) {
+                for op in [
+                    "toggleLineComment",
+                    "moveLineUp",
+                    "moveLineDown",
+                    "copyLineUp",
+                    "copyLineDown",
+                    "duplicateLine",
+                    "deleteLine",
+                ] {
+                    let payload = json!({"operation":op,"selectionStart":start,"selectionLength":end-start,"commentToken":"//"});
+                    let prediction = can_apply_command(payload, Some(source)).unwrap();
+                    let outcome = edit(op, source, start, end - start, Some("//"));
+                    assert_eq!(
+                        prediction["applicable"], outcome["applied"],
+                        "{op} {source:?} {start}..{end}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn availability_requires_one_bounded_source_and_a_comment_token_for_comments() {
+    let payload = json!({"operation":"duplicateLine"});
+    assert!(can_apply_command(payload.clone(), None).is_err());
+    assert!(
+        can_apply_command(json!({"operation":"duplicateLine","source":""}), Some("a")).is_err()
+    );
+    assert!(can_apply_command(json!({"operation":"toggleLineComment"}), Some("a")).is_err());
+    let mut source = "😀".repeat(1 << 18);
+    assert!(can_apply_command(payload.clone(), Some(&source)).is_ok());
+    source.push('x');
+    assert!(can_apply_command(payload, Some(&source)).is_err());
 }

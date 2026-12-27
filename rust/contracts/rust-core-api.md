@@ -881,6 +881,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.classifyNavigationTarget` | Classify a language-server jump target as workspace, external read-only or rejected |
 | `lsp.declarationOrUsages` | Decide whether a go-to-declaration gesture opens the declaration or shows its usages |
 | `lsp.implementationOrDeclaration` | Decide whether a go-to-implementation gesture shows the implementations or falls back to the declaration |
+| `editor.canApplyLineEdit` | Check whether a shortcut would apply on a bounded line window |
 | `editor.lineEdit` | Apply a deterministic line-level text transform and return the replacement plus selection to restore |
 | `editor.copyReferenceLocation` | Format a one-based line reference from normalized document symbols; fall back to a file path when no containing symbol exists |
 | `editor.find` | Find text or plans bounded replacements in a borrowed document |
@@ -3708,6 +3709,21 @@ rejected with `invalid_request` otherwise. The response is
 to restore. `applied: false` with every other field omitted marks a legitimate
 no-op such as moving the first line up; callers must leave their text view
 unchanged and must not consume the keyboard shortcut.
+
+For a local edit the host may send a window of complete lines as `source`.
+Include the covered lines and one neighbor on each side when present,
+including the last neighbor's entire line separator. Dropping its separator
+can hide an empty neighbor at a false EOF. All offsets are relative to the
+window. Apply the replacement once as one undoable edit, adding the window
+origin to both output ranges only if the document revision is still current.
+
+`editor.canApplyLineEdit` accepts the same inputs for a window of at most
+1 MiB of UTF-8. Supply the text exactly once, either in `source` or through
+the borrowed document ABI with `source` omitted. It returns
+`{ "applicable": true | false }` using the same selection and line rules as
+`editor.lineEdit`, without constructing a replacement. If false, propagate
+the key. Otherwise dispatch the edit asynchronously on that same snapshot.
+The original command still accepts full documents.
 
 Core does not know which token a language uses: the host resolves
 `commentToken` from its language registry, where every language — bundled or
