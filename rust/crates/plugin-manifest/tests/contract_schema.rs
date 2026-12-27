@@ -215,6 +215,11 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
             read_json(&marketplace.join("delta-index.json")),
         ),
         (
+            "plugin-dependency-index.schema.json",
+            "marketplace/dependencies.json".into(),
+            read_json(&marketplace.join("dependencies.json")),
+        ),
+        (
             "plugin-recommendations.schema.json",
             "marketplace/recommendations.json".into(),
             read_json(&marketplace.join("recommendations.json")),

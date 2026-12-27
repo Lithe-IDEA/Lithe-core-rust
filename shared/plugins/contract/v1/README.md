@@ -2129,6 +2129,33 @@ in the install confirmation, records `unreviewedURL` rather than `indexURL` as
 the source of an installed one, never updates one without the user, and never
 recommends one: `recommendForWorkspace` takes only the index.
 
+### Listed dependencies
+
+A source may publish `lithe-plugin-dependencies.json`
+(`plugin-dependency-index.schema.json`, `schemaVersion: 0`) beside its index. It
+names the plugins that the newest listed version of a plugin
+[depends on](#extension-points), so a host can tell the user before an
+installation:
+
+```json
+{ "schemaVersion": 0, "plugins": [
+  { "id": "io.example.themes", "version": "1.2.0", "dependencies": [{ "id": "io.example.charts", "name": "Charts" }] }
+] }
+```
+
+`dependencies` holds the `provider` of every entry of the package's
+`pluginExtensions.extensions`, each plugin once and at most 32, and `version`
+is the listed version whose package was read. The index has no field for it because released hosts refuse an index entry with unknown fields.
+`resolveSource` returns the address as `dependenciesURL`, also in `pinned`; it is
+empty for an index URL with a query.
+
+The host passes the parsed file as `dependencies` to `validateIndex`, and every
+listed plugin then carries `dependencies: [{ id, name }]`, empty when the source
+has no such file or the file does not name the plugin. A malformed list or entry
+is reported in `rejected`, with a `field` starting with `dependencies.`, and never
+hides a plugin. The list only informs: what an installed plugin depends on, and
+what it is missing, follows its package's manifest.
+
 ### Workspace recommendations
 
 A marketplace source may publish a companion recommendations file
