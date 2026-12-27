@@ -312,6 +312,11 @@ fn dispatch(
         CoreCommand::Debug(command) => debug::dispatch(command, id, parsed.payload),
         CoreCommand::Keymap(command) => keymap::dispatch(command, id, parsed.payload),
         CoreCommand::Toolchains(command) => toolchains::dispatch(command, id, parsed.payload),
+        CoreCommand::RunDecodeApplication => plugin_response(
+            id,
+            parsed.payload,
+            crate::build::run_decode_application_command::<Manifest>,
+        ),
         CoreCommand::RunDecodeStart => plugin_response(
             id,
             parsed.payload,

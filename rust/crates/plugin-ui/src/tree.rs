@@ -364,7 +364,7 @@ impl<'c> Walk<'c> {
     }
 
     fn tree(&mut self, value: &Value, path: &str) -> Checked<()> {
-        if self.context.surface != Surface::ToolWindow {
+        if self.context.surface == Surface::Settings {
             return Err(fail(path, "Trees appear in tool windows."));
         }
         let map = object(value, path, &["type", "id", "label", "items", "cursor"])?;
@@ -376,7 +376,14 @@ impl<'c> Walk<'c> {
         line(map, path, "cursor", 256, false)?;
         let mut ids = BTreeSet::new();
         let mut count = 0;
-        tree_items(items, &at(path, "items"), 1, &mut ids, &mut count)
+        tree_items(
+            items,
+            &at(path, "items"),
+            1,
+            &mut ids,
+            &mut count,
+            self.context.surface,
+        )
     }
 
     /// The declared setting a control edits through the host draft, when it
@@ -451,6 +458,7 @@ fn tree_items(
     depth: usize,
     ids: &mut BTreeSet<String>,
     count: &mut usize,
+    surface: Surface,
 ) -> Checked<()> {
     if depth > MAX_TREE_DEPTH {
         return Err(fail(path, "Tree items nest at most 16 levels deep."));
@@ -475,6 +483,7 @@ fn tree_items(
                 "expanded",
                 "children",
                 "hasChildren",
+                "contentURI",
             ],
         )?;
         let id = identifier(map, &item_path, "id", true)?.unwrap_or_default();
@@ -488,6 +497,28 @@ fn tree_items(
         line(map, &item_path, "detail", MAX_LABEL_CHARS * 2, false)?;
         boolean(map, &item_path, "expanded")?;
         boolean(map, &item_path, "hasChildren")?;
+        if let Some(uri) = string(map, &item_path, "contentURI", false)? {
+            let leaf = map.get("hasChildren").and_then(Value::as_bool) != Some(true)
+                && !map
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty());
+            if surface != Surface::Project
+                || !leaf
+                || uri.len() > 2048
+                || uri
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+                || !uri.split_once(':').is_some_and(|(scheme, target)| {
+                    lithe_plugin_model::is_content_scheme(scheme) && !target.is_empty()
+                })
+            {
+                return Err(fail(
+                    at(&item_path, "contentURI"),
+                    "A Project leaf can open content from its own registered scheme.",
+                ));
+            }
+        }
         if let Some(icon) = string(map, &item_path, "icon", false)? {
             let host: Option<UIIcon> = serde_json::from_value(json!({"host": icon})).ok();
             if !host.is_some_and(|icon| icon.is_valid_host_icon()) {
@@ -498,7 +529,14 @@ fn tree_items(
             }
         }
         if let Some(children) = map.get("children") {
-            tree_items(children, &at(&item_path, "children"), depth + 1, ids, count)?;
+            tree_items(
+                children,
+                &at(&item_path, "children"),
+                depth + 1,
+                ids,
+                count,
+                surface,
+            )?;
         }
     }
     Ok(())

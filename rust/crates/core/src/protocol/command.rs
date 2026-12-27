@@ -80,6 +80,8 @@ pub enum CoreCommand {
     Toolchains(ToolchainsCommand),
     /// Validates a plugin backend's Run start request (`run.decodeStart`).
     RunDecodeStart,
+    /// Validates an application picker's suggestions or launch arguments.
+    RunDecodeApplication,
     /// Selects a plugin language from an extensionless document's first line.
     LanguagesMatchFirstLine,
     /// Finds the output links plugin matchers declare in console lines (`outputLinks.match`).
@@ -611,6 +613,8 @@ pub enum PluginsCommand {
     EditorActionsDecode,
     /// Reads what a plugin's commit panel button returned (`plugins.commitActions.decode`).
     CommitActionsDecode,
+    /// Reads a new file or directory proposal from a plugin.
+    NewItemsDecode,
     /// Validates editor provider registrations and provider results.
     EditorProvidersDecode,
     /// Validates and filters a marketplace index (`plugins.marketplace.validateIndex`).
@@ -1785,6 +1789,7 @@ impl CoreCommand {
             "plugins.editorActions.decode" => {
                 Some(Self::Plugins(PluginsCommand::EditorActionsDecode))
             }
+            "plugins.newItems.decode" => Some(Self::Plugins(PluginsCommand::NewItemsDecode)),
             "plugins.commitActions.decode" => {
                 Some(Self::Plugins(PluginsCommand::CommitActionsDecode))
             }
@@ -1831,6 +1836,7 @@ impl CoreCommand {
                 Some(Self::Toolchains(ToolchainsCommand::ExecutableLayoutHome))
             }
             "run.decodeStart" => Some(Self::RunDecodeStart),
+            "run.decodeApplication" => Some(Self::RunDecodeApplication),
             "debug.decodeBackendConfiguration" => {
                 Some(Self::Debug(DebugCommand::DecodeBackendConfiguration))
             }
@@ -2619,6 +2625,7 @@ mod tests {
         for command in [
             "toolchains.instantiateLaunch",
             "run.decodeStart",
+            "run.decodeApplication",
             "debug.decodeBackendConfiguration",
             "languages.matchFirstLine",
             "outputLinks.match",

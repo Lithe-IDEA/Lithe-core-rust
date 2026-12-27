@@ -18,6 +18,7 @@ impl DeclarativePluginManifest {
             && ui.windows.is_empty()
             && ui.commands.is_empty()
             && ui.commit_actions.is_empty()
+            && ui.new_items.is_empty()
             && ui.terminal_providers.is_empty())
             || ui.tool_windows.len() > 64
             || ui.windows.len() > MAX_WINDOWS
@@ -25,7 +26,7 @@ impl DeclarativePluginManifest {
         {
             return Err(invalid(
                 "ui",
-                "UI declares a terminal provider, tool window, window, command or commit action, with at most 64 tool windows, 16 windows and 128 commands.",
+                "UI declares a terminal provider, tool window, window, command, new item or commit action, with at most 64 tool windows, 16 windows and 128 commands.",
             ));
         }
         let prefix = format!("{}.", self.id);
@@ -38,6 +39,16 @@ impl DeclarativePluginManifest {
                 icon.validate()?;
             }
             validate_window_body(window, index, self.backend.is_some())?;
+            if window.language_id.as_ref().is_some_and(|id| {
+                !matches!(window.placement, UIDock::Project)
+                    || !self
+                        .language_servers
+                        .iter()
+                        .any(|server| &server.language_id == id)
+            }) {
+                return Err(invalid(format!("ui.toolWindows[{index}].languageID"),
+                    "Only a Project root may request one of this plugin's declared language servers."));
+            }
             if !is_plugin_id(&window.id)
                 || !window.id.starts_with(&prefix)
                 || window.title.trim().is_empty()
@@ -95,6 +106,12 @@ impl DeclarativePluginManifest {
             command.placements.sort();
             command.placements.dedup();
         }
+        new_items::validate(
+            &mut ui.new_items,
+            &self.id,
+            self.backend.is_some(),
+            &mut ids,
+        )?;
         commit_actions::validate(
             &mut ui.commit_actions,
             &self.id,
@@ -131,6 +148,12 @@ impl DeclarativePluginManifest {
 /// without reading any file or loading native code.
 fn validate_window_body(window: &UIToolWindow, index: usize, has_backend: bool) -> Validation<()> {
     let field = format!("ui.toolWindows[{index}]");
+    if matches!(window.placement, UIDock::Project) && window.view.is_none() {
+        return Err(invalid(
+            format!("{field}.placement"),
+            "A Project root requires a backend tree view.",
+        ));
+    }
     if window.header == ToolWindowHeader::Plugin && window.process_view.is_none() {
         return Err(invalid(
             format!("{field}.header"),

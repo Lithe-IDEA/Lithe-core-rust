@@ -1036,4 +1036,12 @@ pub(crate) fn transition_locked(
             detail: None,
         },
     );
+    if lifecycle == LspLifecycleState::Ready
+        && state
+            .plugin_server
+            .as_ref()
+            .is_some_and(|server| !server.gates_open())
+    {
+        push_plugin_server_readiness(session, state, true);
+    }
 }

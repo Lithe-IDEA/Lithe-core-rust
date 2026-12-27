@@ -20,6 +20,14 @@
     {"if":{"required":["contributes"]},"then":{"required":["permissions"],"properties":{"requires":{"required":["ui"]},"permissions":{"contains":{"const":"ui.contribute"}}}}},
     {"if": {"required": ["outputLinkMatchers"]}, "then": {"properties": {"requires": {"required": ["outputLinkMatchers"]}}}},
     {"if": {"required": ["toolDefinitions"]}, "then": {"properties": {"requires": {"required": ["toolDefinitions"]}}}},
+    {"if": {"required": ["runConfigurationTypes"]}, "then": {
+      "required": ["backend", "requiresTools", "permissions", "requires"],
+      "properties": {
+        "requires": {"required": ["runConfigurationTypes", "backend"]},
+        "permissions": {"allOf": [{"contains": {"const": "run.start"}}, {"contains": {"const": "workspace.metadata"}}]}
+      }
+    }},
+    {"if": {"required": ["runConfigurationTypes"], "properties":{"runConfigurationTypes":{"contains":{"properties":{"launcher":{"required":["debugConfigurationType"]}}}}}}, "then": {"properties":{"permissions":{"contains":{"const":"debug.start"}}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["runConfigurationTypes"]}}}}, "then": {"properties": {"requires": {"required": ["runConfigurationTypes"]}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["beforeLaunchTasks"]}}}}, "then": {"properties": {"requires": {"required": ["beforeLaunchTasks"]}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["test"], "properties": {"test": {"required": ["discoveryCommand"]}}}}}}, "then": {"properties": {"requires": {"required": ["buildSystems"], "properties": {"buildSystems": {"const": 1}}}}}},
@@ -98,7 +106,7 @@
         "outputLinkMatchers": { "description": "Required exactly when outputLinkMatchers is non-empty.", "enum": [0] },
         "packageTrust": { "description": "Required exactly when vendor.bundledSignatureRequirement is present.", "enum": [0] },
         "projectGenerators": { "description": "Entries of the New Project window: fields, requirements, and steps, with tool fields that pick tool installations.", "enum": [0] },
-        "runConfigurationTypes": { "description": "Required exactly when any buildSystems[].runConfigurationTypes is non-empty: kinds of run configuration the user creates in the Run/Debug Configurations dialog, drawn from declared fields and run through a declared command line, and optional buildSystems[].run[].configurationType/values entries that materialize discovered model targets as one of those kinds. Needs buildSystems.", "enum": [0] },
+        "runConfigurationTypes": { "description": "Required for top-level application types or any non-empty buildSystems[].runConfigurationTypes: kinds of run configuration the user creates in the Run/Debug Configurations dialog, drawn from declared fields and run through a declared command line, and optional buildSystems[].run[].configurationType/values entries that materialize discovered model targets as one of those kinds. The top-level form needs backend instead.", "enum": [0] },
         "settings": { "description": "Required exactly when settings, settingActions or settingRegions is non-empty. Covers integer, enum, boolean, multiSelect, text, file, and directory options, scope, effect, page, section, settingActions, and settingRegions.", "enum": [0] },
         "sourceSettings": { "description": "Required exactly when a setting action declares sourceEditor. Native-source settings projection, compiler placement, confirmed staging and read-back. Version 1 adds sidebar groups, nested sources, field sections and entry lists.", "enum": [0, 1] },
         "toolDefinitions": { "description": "Required exactly when toolDefinitions is present. Version 1 adds the display-only category and audience of a definition.", "enum": [0, 1] },
@@ -242,6 +250,13 @@
       "type": "array",
       "items": { "$ref": "#/$defs/executionProvider" }
     },
+    "runConfigurationTypes": {
+      "description": "Workspace applications with a backend planner and optional target picker.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/backendRunConfigurationType" }
+    },
     "buildSystems": {
       "description": "requires.buildSystems: build systems Core detects, models, and plans commands for. Requires process.build and one onBuildSystem:<id> activation event per build system.",
       "type": "array",
@@ -344,8 +359,14 @@
                 "enum": [
                   "left",
                   "bottom",
-                  "right"
+                  "right",
+                  "project"
                 ]
+              },
+              "languageID": {
+                "type": "string",
+                "minLength": 1,
+                "description": "For a Project root, the language server of the same plugin to start on first expansion."
               },
               "order": {
                 "type": "integer"
@@ -396,6 +417,37 @@
               "minimumSize": {
                 "description": "Smallest size the user can give the body; not larger than size.",
                 "$ref": "#/$defs/windowSize"
+              }
+            }
+          }
+        },
+        "newItems": {
+          "description": "Project tree New entries. A backend returns one non-overwriting file or directory proposal scoped to the selected folder, or a localized validation error.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "function", "kind"],
+            "properties": {
+              "id": { "description": "The plugin ID followed by a dot and the entry name.", "type": "string", "maxLength": 128, "pattern": "^[a-z0-9.-]+\\.[a-z0-9-]+(?![\\s\\S])" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "kind": { "enum": ["file", "directory"] },
+              "function": { "description": "Plugin function ID: dot-separated lowerCamelCase segments.", "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" },
+              "order": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+              "icon": { "$ref": "#/$defs/uiIcon" },
+              "variants": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "title"],
+                  "properties": {
+                    "id": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])" },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 256 }
+                  }
+                }
               }
             }
           }
@@ -2197,7 +2249,8 @@
             "properties": {
               "value": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$" },
               "title": { "type": "string", "minLength": 1, "maxLength": 120 },
-              "group": { "type": "string", "minLength": 1, "maxLength": 120 }
+              "group": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "description": { "type": "string", "minLength": 1, "maxLength": 480 }
             }
           }
         },
@@ -2283,6 +2336,19 @@
         }
       ]
     },
+    "generatorOptionSource": {
+      "description": "A packaged backend interprets public JSON from the selected archive service. The final two fields supply the selector and grouped options when offline.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["urlField", "accept", "function", "selector", "items"],
+      "properties": {
+        "urlField": { "type": "string", "minLength": 1 },
+        "accept": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$" },
+        "function": { "type": "string", "minLength": 1 },
+        "selector": { "type": "string", "minLength": 1 },
+        "items": { "type": "string", "minLength": 1 }
+      }
+    },
     "projectGenerator": {
       "type": "object",
       "additionalProperties": false,
@@ -2295,6 +2361,7 @@
         "icon": { "$ref": "#/$defs/uiIcon" },
         "order": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "fields": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/generatorField" } },
+        "optionSource": { "$ref": "#/$defs/generatorOptionSource" },
         "requirements": {
           "type": "array",
           "maxItems": 8,
@@ -2378,6 +2445,12 @@
             "plugin",
             "database",
             "services",
+            "library",
+            "archive",
+            "folder",
+            "package",
+            "class",
+            "source",
             "terminal",
             "search",
             "refresh",
@@ -3602,6 +3675,37 @@
         "$ref": "#/$defs/buildFieldSpec"
       }
     },
+    "buildProviderEditor": {
+      "description": "Presentation of ordinary provider launch options. These labels supply no values or commands.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayName"],
+      "properties": {
+        "displayName": { "$ref": "#/$defs/runConfigurationText" },
+        "icon": { "$ref": "#/$defs/uiIcon" },
+        "entrypointTitle": { "$ref": "#/$defs/runConfigurationText" },
+        "runtimeArgumentsTitle": { "$ref": "#/$defs/runConfigurationText" },
+        "configurationTab": { "$ref": "#/$defs/runConfigurationText" },
+        "configurationOptions": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "hideProgramArguments": { "type": "boolean" },
+        "optionsTab": { "$ref": "#/$defs/runConfigurationText" },
+        "environmentFields": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["variable", "displayName"],
+            "properties": {
+              "variable": { "type": "string", "pattern": "^[A-Z_][A-Z_0-9]*(?![\\s\\S])", "maxLength": 64 },
+              "displayName": { "$ref": "#/$defs/runConfigurationText" }
+            }
+          }
+        }
+      }
+    },
     "buildExecution": {
       "enum": [
         "application",
@@ -3888,6 +3992,45 @@
         }
       }
     },
+    "backendRunConfigurationType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "launcher"],
+      "description": "An application that can run without a detected build system. Only field values, program arguments, directory and environment are saved. The installed plugin plans arguments for its declared tool.",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 64 },
+        "displayName": { "$ref": "#/$defs/runConfigurationText" },
+        "description": { "$ref": "#/$defs/runConfigurationDescription" },
+        "icon": { "$ref": "#/$defs/uiIcon" },
+        "fields": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/runConfigurationField", "properties": { "arguments": { "maxItems": 0 } } }
+        },
+        "launcher": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool", "function"],
+          "properties": {
+            "tool": { "$ref": "#/$defs/toolchainToolID" },
+            "function": { "$ref": "#/$defs/applicationFunction" },
+            "languageID": { "type": "string", "minLength": 1, "description": "Wait for this plugin's language server before invoking either function." },
+            "runtimeVersionField": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$", "maxLength": 120, "description": "An optional text field for a host-discovered exact tool version. Empty inherits the project selection." },
+            "debugConfigurationType": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 64 },
+            "targets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "function"],
+              "properties": {
+                "field": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$", "maxLength": 120, "description": "The always visible text field with the picker." },
+                "function": { "$ref": "#/$defs/applicationFunction" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "applicationFunction": { "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" },
     "runConfigurationType": {
       "type": "object",
       "additionalProperties": false,
@@ -4502,7 +4645,11 @@
             "required": [
               "id"
             ],
+            "dependentSchemas": {
+              "editor": { "required": ["source"], "properties": { "source": { "const": "provider" } } }
+            },
             "properties": {
+              "editor": { "$ref": "#/$defs/buildProviderEditor" },
               "debug": {
                 "description": "Same-package native launch adapter, or a public registry configurationType for connection attach (services and, with buildSystems 2, applications).",
                 "type": "object", "additionalProperties": false,

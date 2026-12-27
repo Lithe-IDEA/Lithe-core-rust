@@ -18,7 +18,7 @@
 use super::decode;
 use super::manifest::{
     check_description, check_text, BuildExecution, BuildSystemDeclaration, RunFieldDeclaration,
-    RunFieldKind, RunTypeDeclaration, RunTypeRole,
+    RunFieldKind, RunTypeDeclaration, RunTypeRole, WORKSPACE_SCOPE,
 };
 use super::plans::{self, invalid_selection, unavailable, PlanBase, PlanContext};
 use super::template::{self, Values};
@@ -108,9 +108,11 @@ pub fn declared_run_types<M: BuildManifest>(
                 system.has_run_configuration_types() || system.has_before_launch_tasks()
             })
             .collect();
-        if systems.is_empty() {
+        let backend = manifest.backend_run_types();
+        if systems.is_empty() && backend.is_empty() {
             continue;
         }
+        let editors = backend.iter().map(|kind| kind.editor()).collect::<Vec<_>>();
         let request =
             LocalizationRequest::new(plugins.language.as_deref(), plugin.localizations.as_ref())
                 .map_err(|message| {
@@ -122,18 +124,27 @@ pub fn declared_run_types<M: BuildManifest>(
                 })?;
         let localization = match request {
             Some(request) => {
-                let (chosen, mut report) = request.select_with(|text| decode_file(text, &systems));
+                let (chosen, mut report) =
+                    request.select_with(|text| decode_file(text, &systems, &editors));
                 report["pluginID"] = json!(manifest.id());
                 reports.push(report);
                 chosen.unwrap_or_default()
             }
             None => Localization::default(),
         };
+        for (kind, editor) in backend.iter().zip(&editors) {
+            let role = RunTypeRole::Configuration;
+            let text = localization.text(role, WORKSPACE_SCOPE, &editor.id);
+            let mut item = declared(manifest.id(), WORKSPACE_SCOPE, role, editor, text);
+            item.launcher = Some(json!(kind.launcher));
+            item.takes_arguments = true;
+            types.push(item);
+        }
         for role in [RunTypeRole::Configuration, RunTypeRole::BeforeLaunchTask] {
             for system in &systems {
                 for declaration in system.run_types(role) {
                     let text = localization.text(role, &system.id, &declaration.id);
-                    types.push(declared(manifest.id(), system, role, declaration, text));
+                    types.push(declared(manifest.id(), &system.id, role, declaration, text));
                 }
             }
         }
@@ -144,7 +155,7 @@ pub fn declared_run_types<M: BuildManifest>(
 /// The run type or task of a validated declaration, with translated text.
 fn declared(
     plugin_id: &str,
-    system: &BuildSystemDeclaration,
+    system_id: &str,
     role: RunTypeRole,
     declaration: &RunTypeDeclaration,
     text: Option<&TypeText>,
@@ -163,7 +174,7 @@ fn declared(
     DeclaredRunType {
         key: RunTypeKey {
             plugin_id: plugin_id.to_string(),
-            build_system_id: system.id.clone(),
+            build_system_id: system_id.to_string(),
             type_id: declaration.id.clone(),
         },
         role: match role {
@@ -185,6 +196,7 @@ fn declared(
             // Validation rejects `service`.
             BuildExecution::Application | BuildExecution::Service => Execution::Application,
         },
+        launcher: None,
         takes_arguments: declaration.takes_arguments(),
         fields,
     }
@@ -311,7 +323,11 @@ impl Localization {
 /// names only declared build systems, types, tasks, fields and choices,
 /// translates only text the manifest has, and every text fits the
 /// manifest's limits. A file that does not fit is refused whole.
-fn decode_file(text: &str, systems: &[&BuildSystemDeclaration]) -> Validation<Localization> {
+fn decode_file(
+    text: &str,
+    systems: &[&BuildSystemDeclaration],
+    backend: &[RunTypeDeclaration],
+) -> Validation<Localization> {
     let file: LocalizationFile = parse_localization_file(text, INVALID_LOCALIZATION)?;
     let mut localization = Localization::default();
     for (role, section) in [
@@ -330,14 +346,23 @@ fn decode_file(text: &str, systems: &[&BuildSystemDeclaration]) -> Validation<Lo
         };
         for (system_id, entries) in section.0 {
             let field = format!("{}.{system_id}", role.key());
-            let system = systems
-                .iter()
-                .find(|system| system.id == system_id && !system.run_types(role).is_empty())
-                .ok_or_else(|| rejection(&field, no_system))?;
+            let declarations = if system_id == WORKSPACE_SCOPE
+                && role == RunTypeRole::Configuration
+                && !backend.is_empty()
+            {
+                backend
+            } else {
+                systems
+                    .iter()
+                    .find(|system| system.id == system_id && !system.run_types(role).is_empty())
+                    .ok_or_else(|| rejection(&field, no_system))?
+                    .run_types(role)
+            };
             for (id, text) in entries.0 {
                 let field = format!("{field}.{id}");
-                let declaration = system
-                    .run_type(role, &id)
+                let declaration = declarations
+                    .iter()
+                    .find(|kind| kind.id == id)
                     .ok_or_else(|| rejection(&field, no_entry))?;
                 check_type_text(&text, declaration, &field)?;
                 localization
@@ -538,6 +563,101 @@ const TASK_PLAN: PlanRole = PlanRole {
     key: "beforeLaunchTask",
 };
 
+fn validated_values(
+    run_type: &DeclaredRunType,
+    reference: &RunTypeReference,
+    workspace_root: &Path,
+    role: &PlanRole,
+) -> Validation<Vec<(String, DeclaredValue)>> {
+    run_type
+        .launch_values(&reference.values, workspace_root)
+        .map_err(|error| {
+            let message = match error.code {
+                "required" => role.required,
+                _ => role.does_not_fit,
+            };
+            PluginRejection::at(role.code, format!("values.{}", error.field), message)
+        })
+}
+
+/// Bind a saved editor to the current package. No executable, function, tool,
+/// adapter or target-list request can be specified by the workspace document.
+pub(crate) fn workspace_launch_plan<M: BuildManifest>(
+    manifest: &M,
+    launch: &DeclaredLaunch,
+    request: &RunConfigurationPlanRequest,
+) -> Validation<Value> {
+    if !request.project_code_allowed {
+        return Err(PluginRejection::new(
+            plans::UNTRUSTED_WORKSPACE,
+            "This application would run project code; the workspace is not trusted.",
+        ));
+    }
+    let reference = &launch.reference;
+    if reference.plugin_id != manifest.id() || reference.build_system_id != WORKSPACE_SCOPE {
+        return Err(invalid_selection(CONFIGURATION_PLAN.other_owner));
+    }
+    let kind = manifest
+        .backend_run_types()
+        .iter()
+        .find(|kind| kind.id == reference.type_id)
+        .ok_or_else(|| {
+            PluginRejection::new(
+                "plugin.build.unavailable",
+                "The plugin no longer declares this application type.",
+            )
+        })?;
+    let editor = declared(
+        manifest.id(),
+        WORKSPACE_SCOPE,
+        CONFIGURATION_PLAN.role,
+        &kind.editor(),
+        None,
+    );
+    let mut values = validated_values(&editor, reference, &launch.root, &CONFIGURATION_PLAN)?
+        .into_iter()
+        .map(|(id, value)| {
+            (
+                id,
+                match value {
+                    DeclaredValue::Text(text) => Value::String(text),
+                    DeclaredValue::Checked => Value::Bool(true),
+                    DeclaredValue::Arguments(argv) => json!(argv),
+                },
+            )
+        })
+        .collect::<Map<_, _>>();
+    plans::check_argument_limits(&launch.arguments)?;
+    // Runtime choice belongs to the host, never to the planner or a picker.
+    // Only the exact version may travel with a shared configuration.
+    let version = kind
+        .runtime_version_field()
+        .and_then(|id| values.remove(id));
+    let mut plan = json!({
+        "runType": reference.key(),
+        "launcher": kind.launcher,
+        "values": values,
+        "arguments": launch.arguments,
+        "workingDirectory": launch.working_directory,
+        "environment": launch.environment,
+    });
+    if let Some(version) = version {
+        let version = version.as_str().unwrap_or_default();
+        if version.len() > 128
+            || version.contains(['/', '\\', ':'])
+            || version.chars().any(char::is_control)
+        {
+            return Err(invalid_selection(
+                "Expected a runtime version, never a path.",
+            ));
+        }
+        if !version.is_empty() {
+            plan["runtimeVersion"] = json!(version);
+        }
+    }
+    Ok(plan)
+}
+
 /// The plan of `launch`, a saved configuration of a type `system` declares.
 ///
 /// The plan is the task plan shape plus `runType`: the global arguments and
@@ -608,16 +728,8 @@ fn declared_plan(
     let declaration = system
         .run_type(role.role, &reference.type_id)
         .ok_or_else(|| unavailable(system, &format!("{} {}", role.entry, reference.type_id)))?;
-    let run_type = declared(plugin_id, system, role.role, declaration, None);
-    let values = run_type
-        .launch_values(&reference.values, workspace_root)
-        .map_err(|error| {
-            let message = match error.code {
-                "required" => role.required,
-                _ => role.does_not_fit,
-            };
-            PluginRejection::at(role.code, format!("values.{}", error.field), message)
-        })?;
+    let run_type = declared(plugin_id, &system.id, role.role, declaration, None);
+    let values = validated_values(&run_type, reference, workspace_root, role)?;
     plans::check_user_arguments(&launch.arguments, &declaration.arguments)?;
     let mut field_arguments = Vec::new();
     for (id, value) in &values {

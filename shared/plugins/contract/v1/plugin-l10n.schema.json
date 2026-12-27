@@ -7,6 +7,11 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "description": "Editor hint only; Core ignores it.", "type": "string" },
+    "projectGenerators": {
+      "type": "object",
+      "description": "New Project labels keyed by generator ID.",
+      "additionalProperties": { "$ref": "#/$defs/generatorText" }
+    },
     "settings": {
       "description": "Text of settings[] entries, by setting ID.",
       "type": "object",
@@ -43,9 +48,9 @@
       }
     },
     "runConfigurationTypes": {
-      "description": "Text of buildSystems[].runConfigurationTypes, by build system ID, then type ID.",
+      "description": "Text by build system ID or @plugin for workspace applications, then type ID.",
       "type": "object",
-      "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
+      "propertyNames": { "pattern": "^(?:@plugin|[a-z][a-z0-9-]*)(?![\\s\\S])", "maxLength": 64 },
       "additionalProperties": {
         "type": "object",
         "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
@@ -60,6 +65,28 @@
         "type": "object",
         "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
         "additionalProperties": { "$ref": "#/$defs/runTypeText" }
+      }
+    },
+    "buildRunEditors": {
+      "description": "Existing provider run labels by build system and run ID. Environment labels are keyed by the declared variable.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "displayName": { "$ref": "#/$defs/label" },
+            "entrypointTitle": { "$ref": "#/$defs/label" },
+            "runtimeArgumentsTitle": { "$ref": "#/$defs/label" },
+            "configurationTab": { "$ref": "#/$defs/label" },
+            "optionsTab": { "$ref": "#/$defs/label" },
+            "environmentFields": {
+              "type": "object", "maxProperties": 8,
+              "propertyNames": { "pattern": "^[A-Z_][A-Z_0-9]*(?![\\s\\S])", "maxLength": 64 },
+              "additionalProperties": { "$ref": "#/$defs/label" }
+            }
+          }
+        }
       }
     },
     "buildOptions": {
@@ -95,6 +122,12 @@
           "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
           "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
         },
+        "newItems": {
+          "description": "Titles by action ID or by action ID followed by a dot and a variant ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 193 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
         "commitActions": {
           "description": "Text of ui.commitActions[] entries, by commit action ID.",
           "type": "object",
@@ -118,6 +151,54 @@
       "minLength": 1,
       "maxLength": 480,
       "pattern": "\\S"
+    },
+    "generatorText": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": {
+          "$ref": "#/$defs/label"
+        },
+        "description": {
+          "$ref": "#/$defs/description"
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/label"
+              },
+              "description": {
+                "$ref": "#/$defs/description"
+              },
+              "placeholder": {
+                "$ref": "#/$defs/label"
+              },
+              "options": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "title": {
+                      "$ref": "#/$defs/label"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/description"
+                    },
+                    "group": {
+                      "$ref": "#/$defs/label"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "settingText": {
       "description": "Each member replaces the field of the same name; plugin.json must have that field.",

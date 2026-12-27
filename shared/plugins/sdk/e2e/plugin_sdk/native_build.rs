@@ -194,7 +194,8 @@ pub fn run(sample: &Sample) {
     fs::write(instance.join("lithe-sample.json"), config.to_string()).unwrap();
 
     let prepare = build("build.prepareRunPlan", json!({"root":root,"run":"application","project":app,
-        "target":{"name":target["name"],"path":target["path"],"tags":target["tags"]},"userArguments":["a b","x#y"]}))["plan"].clone();
+        "target":{"name":target["name"],"path":target["path"],"tags":target["tags"]},"userArguments":["a b","x#y"],
+        "launchOptions":{"execution":"application","runtimeArguments":["--no-warnings"],"arguments":["one argument"],"environment":{"APP_PROFILES":"dev,test"}}}))["plan"].clone();
     let result = session.build_request("prepare", &prepare);
     let decoded = build(
         "build.decodeRunPreparation",
@@ -202,6 +203,11 @@ pub fn run(sample: &Sample) {
     );
     assert_eq!(decoded["status"], "ok", "{decoded}");
     assert_eq!(decoded["launch"]["workingDirectory"], "nested/app");
+    assert_eq!(decoded["launch"]["arguments"][0], "--no-warnings");
+    assert_eq!(
+        decoded["launch"]["environment"],
+        json!({"APP_PROFILES":"dev,test"})
+    );
     assert_eq!(
         fs::read_to_string(instance.join("app/build-count")).unwrap(),
         "2",

@@ -44,12 +44,12 @@ mod tree;
 
 pub use commands::*;
 pub use manifest::{
-    activation_event, programs, validate_declarations, BuildSystemDeclaration, DeclarationContext,
-    ProviderProcess,
+    activation_event, programs, validate_backend_run_types, validate_declarations, BackendRunType,
+    BuildSystemDeclaration, DeclarationContext, ProviderProcess,
 };
 pub use option_text::build_localize_options_command;
 pub use project_options::project_options_command;
-pub use run_start::run_decode_start_command;
+pub use run_start::{application::run_decode_application_command, run_decode_start_command};
 pub use run_types::{declared_run_types, RunTypePlugin, RunTypePlugins};
 pub use stored_options::{
     edit_ignored_paths_command, edit_linked_roots_command, relocate_linked_roots_command,
@@ -70,6 +70,8 @@ use std::collections::BTreeMap;
 pub trait BuildManifest: PluginManifest {
     /// The build systems the plugin declares, in declaration order.
     fn build_systems(&self) -> &[BuildSystemDeclaration];
+    /// Workspace launchers that do not depend on a build-system instance.
+    fn backend_run_types(&self) -> &[BackendRunType];
 
     /// The tool definition IDs the plugin requires.
     fn required_tools(&self) -> &[String];

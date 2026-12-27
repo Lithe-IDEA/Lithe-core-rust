@@ -33,6 +33,8 @@ pub(crate) struct ToolInstallation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FormInput {
     pub(crate) project_name: String,
+    /// Untrusted plugin data, scoped to the exact service URL.
+    pub(crate) choices: Option<super::choices::Snapshot>,
     /// Values by field ID. A text value counts only if its ID is in
     /// `edited`; otherwise the field keeps following its default. A tool
     /// field's value is the home of the installation the user chose.
@@ -392,7 +394,7 @@ fn version_too_high(
     (release(&value) > release(&bound)).then_some(FieldProblem::VersionTooHigh)
 }
 
-fn text_problem(field: &GeneratorField, text: &str) -> Option<FieldProblem> {
+pub(crate) fn text_problem(field: &GeneratorField, text: &str) -> Option<FieldProblem> {
     if text.is_empty() {
         return (!field.optional).then_some(FieldProblem::Required);
     }
@@ -444,6 +446,7 @@ mod tests {
     fn input(project_name: &str, values: Value, edited: &[&str]) -> FormInput {
         FormInput {
             project_name: project_name.into(),
+            choices: None,
             values: serde_json::from_value(values).unwrap(),
             edited: edited.iter().map(|id| id.to_string()).collect(),
             tools: BTreeMap::new(),

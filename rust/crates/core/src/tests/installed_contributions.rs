@@ -207,3 +207,43 @@ fn installed_contributions_localizes_ui_titles_in_two_passes_and_falls_back_on_i
     assert_eq!(missing_language["ok"], false, "{missing_language}");
     assert_eq!(missing_language["error"]["code"], "invalid_request");
 }
+
+#[test]
+fn new_items_resolve_titles_and_validate_provider_results() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../../shared/plugins/contract/v1/fixtures/ui/new-items.plugin.json"
+    ))
+    .unwrap();
+    let loc: Value =
+        serde_json::from_str(include_str!("../../../../fixtures/plugins/new-items.json")).unwrap();
+    let catalog = contributions(
+        &json!({"language":loc["language"],"plugins":[{"pluginID":manifest["id"],"manifest":manifest,"localizations":loc["localizations"]}]}),
+    );
+    let entries = &catalog["data"]["newItems"];
+    assert_eq!(entries[0]["title"], "新建类型", "{catalog}");
+    assert_eq!(entries[0]["variants"][0]["title"], "记录");
+    assert_eq!(entries[0]["variants"][1]["title"], "Protocol");
+    assert_eq!(entries[1]["kind"], "directory");
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../shared/plugins/contract/v1/fixtures/ui/new-item-results.json"
+    ))
+    .unwrap();
+    for case in cases["cases"].as_array().unwrap() {
+        let request = json!({
+            "command": "plugins.newItems.decode",
+            "payload": {"kind":case["kind"],"result":case["result"]}
+        });
+        let result: Value =
+            serde_json::from_str(&crate::execute_json(&request.to_string())).unwrap();
+        assert_eq!(result["ok"], true, "{case}: {result}");
+        let data = &result["data"];
+        if case["rejected"] == true {
+            assert_eq!(
+                data["error"]["code"], "plugin.ui.invalidNewItem",
+                "{case}: {result}"
+            );
+        } else {
+            assert_eq!(data["result"], case["result"], "{case}: {result}");
+        }
+    }
+}

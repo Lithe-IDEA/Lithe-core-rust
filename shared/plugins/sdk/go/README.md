@@ -35,6 +35,28 @@ goroutine of its own, and needs Go 1.27.4 or newer.
 Go v0.1.0 supports [build providers](#build-providers). For VCS providers,
 use Rust or Node.js. For typed toolchain discovery, use Rust.
 
+## Workspace applications
+
+For [an application without a build system](../../contract/v1/README.md#workspace-applications)
+declare `runConfigurationTypes` in the manifest. The picker returns `ApplicationTargets`
+with suggestions for visible text fields. The planner reads `values` and
+optional `debugPort` and returns `ApplicationLaunch` with argument strings and optional
+temporary files. The host chooses the tool and appends program arguments.
+
+## Provider run editor
+
+Declare `run[].editor` in a provider run to name its group and label
+the existing launch options. When using `optionsTab`, set `configurationTab`
+to name the first page and `configurationOptions` to keep specific option IDs
+there. Leave at least one option on the second page. Set `hideProgramArguments`
+to hide an empty program arguments field. For a field such as
+`{"variable":"APP_PROFILES","displayName":"Active profiles"}`,
+the `PrepareRun` handler receives the value under `APP_PROFILES` in
+`request.LaunchOptions.Environment` when launch options are present.
+Pass that environment to the application plan without printing values,
+joining arguments or duplicating the key. The host can omit launch
+options entirely. See [Provider run editor](../../contract/v1/README.md#provider-run-editor).
+
 ## Commands for a packaged build provider
 
 If the provider launches with `kind: "packaged"`, declare its helpers in
@@ -152,6 +174,11 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o package/bin/backen
 ```
 
 ## Plugin views
+
+A [Project root](../../contract/v1/README.md#project-tree-roots) is a tool window
+with `placement: "project"`. Its usual view handler returns a single `tree`.
+Use `hasChildren` with `expand` for lazy branches. A leaf's `contentURI` can
+open read-only source through the plugin's own registered content provider.
 
 Use `TerminalProvider` to author a [native terminal provider](../../contract/v1/README.md#native-terminal-providers)
 (`ui.terminalProviders[]`). The [fixture](../../contract/v1/fixtures/ui/native-terminal.plugin.json)

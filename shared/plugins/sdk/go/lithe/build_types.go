@@ -47,6 +47,10 @@ type BuildRunRequest struct {
 	Run           string              `json:"run"`
 	LaunchOptions *BuildLaunchOptions `json:"launchOptions"`
 }
+
+// BuildLaunchOptions holds the resolved launch fields. Environment includes
+// variables with dedicated controls in run[].editor.environmentFields.
+// Forward values without printing them.
 type BuildLaunchOptions struct {
 	Execution        string            `json:"execution"`
 	RuntimeArguments []string          `json:"runtimeArguments"`

@@ -1,0 +1,41 @@
+{
+  "valid": {
+    "path": "src/library/items/Sample.txt",
+    "createParentsFrom": "src",
+    "text": "initial text\n",
+    "kind": "file"
+  },
+  "invalid": [
+    {
+      "path": "src/missing/child",
+      "createParentsFrom": "src/missing",
+      "kind": "directory"
+    },
+    {
+      "path": "other/item",
+      "createParentsFrom": "src",
+      "kind": "directory"
+    },
+    {
+      "path": "src/../other/item",
+      "createParentsFrom": "src",
+      "kind": "directory"
+    },
+    {
+      "path": "src/link",
+      "createParentsFrom": "src",
+      "kind": "symlink",
+      "linkTarget": "target"
+    },
+    {
+      "path": "src/library/items/Sample.txt",
+      "createParentsFrom": "src",
+      "kind": "file",
+      "text": "replacement"
+    },
+    {
+      "path": "src/child/package",
+      "kind": "directory"
+    }
+  ]
+}

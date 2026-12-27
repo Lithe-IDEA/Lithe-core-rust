@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.project-options",
+  "displayName": "Starter Service",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": {"projectGenerators": 0, "backend": 0},
+  "vendor": {"id":"org.example","displayName":"Example","signatureRequirement":"publisherPackage"},
+  "permissions": ["project.generate","backend.launch"],
+  "activationEvents": [],
+  "languages": [],
+  "backend": {"launch": {"kind": "packaged", "path":"bin/backend"}},
+  "projectGenerators": [{
+    "id": "starter",
+    "displayName": "Example Starter",
+    "section": "generator",
+    "optionSource": {
+      "urlField": "server",
+      "accept": "application/json",
+      "function": "starter.options",
+      "selector": "version",
+      "items": "features"
+    },
+    "fields": [
+      {"id":"server","type":"text","title":"Server","default":"https://starter.example.org"},
+      {"id":"version","type":"text","title":"Version","optional":true,"pattern":"[0-9]+"},
+      {"id":"features","type":"multiSelect","title":"Features","options":[
+        {"value":"base","title":"Basic","group":"General"}
+      ]}
+    ],
+    "steps": [{"kind":"archive","url":"${field.server}/project.zip","query":[
+      {"name":"version","value":"${field.version}","omitEmpty":true},
+      {"name":"features","value":"${field.features}","omitEmpty":true}
+    ]}]
+  }]
+}

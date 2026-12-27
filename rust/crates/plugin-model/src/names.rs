@@ -164,6 +164,39 @@ pub fn is_local_tool_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Schemes the host or the platform resolves itself. A plugin that served
+/// one would replace what the user expects the URI to open.
+const RESERVED_CONTENT_SCHEMES: &[&str] = &[
+    "about",
+    "blob",
+    "data",
+    "file",
+    "ftp",
+    "http",
+    "https",
+    "javascript",
+    "lithe",
+    "mailto",
+    "untitled",
+    "ws",
+    "wss",
+];
+
+/// A URI scheme a plugin may serve (RFC 3986, lowercase, bounded).
+pub fn is_content_scheme(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && value.len() <= 64
+        && characters.all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || matches!(character, '+' | '-' | '.')
+        })
+        && !RESERVED_CONTENT_SCHEMES.contains(&value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{github_repository, is_function_id, MAX_FUNCTION_ID_BYTES};

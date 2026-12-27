@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.workspace-launch",
+  "displayName": "Workspace Launch",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": {"backend": 0, "runConfigurationTypes": 0},
+  "vendor": {"id":"org.example","displayName":"Example","signatureRequirement":"publisherPackage"},
+  "permissions": ["backend.launch", "run.start", "workspace.metadata"],
+  "activationEvents": ["onWorkspaceOpen"],
+  "languages": [],
+  "requiresTools": ["vm"],
+  "backend": {"launch": {"kind": "packaged", "path": "bin/backend"}},
+  "runConfigurationTypes": [
+    {
+      "id": "application",
+      "displayName": "Application",
+      "icon": {"host":"run"},
+      "launcher": {
+        "tool": "vm",
+        "function": "application.plan",
+        "runtimeVersionField": "runtime",
+        "targets": {"field": "entry", "function":"application.list"}
+      },
+      "fields": [
+        {"id":"entry","kind":"text","title":"Entry point","required":true},
+        {"id":"module","kind":"text","title":"Module"},
+        {"id":"runtime","kind":"text","title":"Runtime","placeholder":"Project SDK"},
+        {"id":"options","kind":"arguments","title":"VM options"}
+      ]
+    }
+  ]
+}

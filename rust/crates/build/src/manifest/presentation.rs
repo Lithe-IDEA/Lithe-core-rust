@@ -70,6 +70,8 @@ struct TaskView<'a> {
 #[serde(rename_all = "camelCase")]
 struct RunView<'a> {
     id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editor: Option<&'a ProviderRunEditor>,
     /// The declared entry name; absent names each entry after its target.
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a str>,
@@ -183,6 +185,7 @@ impl BuildSystemDeclaration {
             let view = |execution| RunView {
                 id: &run.id,
                 name: run.name.as_deref(),
+                editor: run.editor.as_ref(),
                 execution,
                 tags: &[],
                 debug_adapter: run

@@ -757,6 +757,27 @@ fn contains(directory: &str, path: &str) -> bool {
     relative_path_contains(directory, path, Platform::HOST)
 }
 
+// A directory opened without version control has no ignore policy to repair.
+// Only reinterpret an unavailable Git answer when all ancestors are known to
+// lack repository metadata. An unreadable or broken worktree still reports a
+// failure. Nested repositories get their own check when the walk reaches them.
+fn indexing_ignored_paths(
+    directory: &Path,
+    paths: &[String],
+) -> Result<Option<HashSet<String>>, CoreError> {
+    let answer = lithe_git::ignored_paths(directory, paths)?;
+    if answer.is_none()
+        && directory.ancestors().all(|dir| {
+            dir.join(".git")
+                .symlink_metadata()
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        })
+    {
+        return Ok(Some(HashSet::new()));
+    }
+    Ok(answer)
+}
+
 impl IndexingContext {
     fn provider_scan_pending(&self) -> bool {
         (self.policy.git_ignore_enabled || !self.policy.directory_globs.is_empty())
@@ -927,7 +948,7 @@ impl IndexingContext {
         if let Some(decisions) = self.prefetched_decisions(parent, &candidates)? {
             return self.store_decisions(decisions);
         }
-        let ignored = lithe_git::ignored_paths(parent, &candidates)?;
+        let ignored = indexing_ignored_paths(parent, &candidates)?;
         let mut decisions = HashMap::new();
         if let Some(ignored) = ignored {
             // The index is authoritative for tracked descendants; check-ignore on a directory
@@ -1184,7 +1205,7 @@ impl IndexingContext {
             .iter()
             .map(|child| child.pathspec.clone())
             .collect::<Vec<_>>();
-        let Some(ignored) = lithe_git::ignored_paths(repository, &pathspecs)? else {
+        let Some(ignored) = indexing_ignored_paths(repository, &pathspecs)? else {
             return Ok(children
                 .iter()
                 .map(|child| (child.key.clone(), GitAnswer::Unavailable))
@@ -2630,8 +2651,21 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_unversioned_project_needs_no_git_recovery() {
+        let workspace = Workspace::new();
+        let state = workspace.configure(&["ignored"], &[], true);
+        assert_eq!(state.excluded_directories["ignored"], "manual");
+        assert!(!state.git_ignore_failed);
+        assert_eq!(workspace.files(), ["src/Included.txt"]);
+        let current = context(&workspace.0).unwrap();
+        assert!(!current.git_failed.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn git_failure_does_not_drop_manual_exclusions() {
         let workspace = Workspace::new();
+        // A worktree whose backing repository is missing really is broken.
+        fs::write(workspace.0.join(".git"), "gitdir: ./missing-repository\n").unwrap();
         workspace.configure(&["ignored"], &[], true);
         assert_eq!(workspace.files(), ["src/Included.txt"]);
         let status = configure(serde_json::from_value(json!({"root":workspace.0,

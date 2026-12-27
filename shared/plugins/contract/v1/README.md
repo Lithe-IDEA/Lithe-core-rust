@@ -898,7 +898,8 @@ in `fixtures/settings/localization-cases.json`.
 | `runConfigurationTypes.<buildSystemID>.<typeID>` | A [run configuration type](#run-configuration-types)'s `displayName` and `description`, and `fields.<id>` with a field's `title`, `description`, `placeholder`, and `options.<value>`; refused as `plugin.build.invalidLocalization` |
 | `beforeLaunchTasks.<buildSystemID>.<taskID>` | A [before-launch task](#before-launch-tasks)'s text, shaped like `runConfigurationTypes`; refused as `plugin.build.invalidLocalization` |
 | `buildOptions.<buildSystemID>.<optionID>` | A [build option](#build-systems)'s `displayName` and `description`, and `choices.<value>` with a declared choice's `title`; Core applies it to the manifest before detection (`build.localizeOptions`), so the option dialogs, toolbar toggles and tree nodes show it; refused as `plugin.build.invalidLocalization` |
-| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands and commit actions show translated titles; refused as `plugin.ui.invalidLocalization` |
+| `projectGenerators.<id>` | The generator's `displayName` and `description`, `fields.<id>` with `title`, `description` and a text `placeholder`, and `fields.<id>.options.<value>` with `title`, `description` and an existing `group` heading. Only declared choices can be translated. |
+| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>`, `ui.newItems.<id>`, `ui.newItems.<id>.<variantID>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands and commit actions show translated titles; refused as `plugin.ui.invalidLocalization` |
 
 Every member is optional, and text a file leaves out stays as `plugin.json`
 writes it. IDs, option values and their order, stored values, and the grouping
@@ -2854,6 +2855,43 @@ launch result validation and cancellation/stale-result behavior are unchanged.
 Canonical fixtures: `fixtures/build-providers/build-provider-run-options.plugin.json` and
 `fixtures/build-providers/build-run-options.json`.
 
+#### Provider run editor
+
+An optional `buildSystems[].run[].editor` describes the native editor and the
+group of a `source: "provider"` run. It adds no command or executable
+capability. Without an editor the generic form and build system group apply.
+
+- `displayName` is required. An optional `icon` uses the same package icon
+  format as a run configuration type. The target keeps its own name and ID.
+- `entrypointTitle` and `runtimeArgumentsTitle` label the existing launch
+  options. A provider can leave `entrypointTitle` out to keep an opaque
+  entrypoint out of the text form. Saving other fields preserves that value.
+- `optionsTab` names a separate page for the build options and requires at
+  least one declared option. Values and their precedence do not change.
+  When this page is present, `configurationTab` can rename the first page.
+  `configurationOptions` lists unique option IDs to keep on that first page
+  in declaration order. The remaining options appear on `optionsTab` and
+  at least one option must remain there. Both fields require `optionsTab`.
+- Set `hideProgramArguments` to `true` for targets such as local servers
+  that do not use program arguments. Only hide an empty field. Preserve
+  existing arguments and let the user edit or clear them.
+- `environmentFields` contains up to eight `{variable, displayName}` objects.
+  Variable names follow the environment input rules and must be unique.
+  A host may present each as a dedicated text input. Its value stays in
+  `launchOptions.environment` under that exact key. Do not send two copies,
+  interpolate the input or use it as a command. Display the key with the
+  field so users know which value changes.
+- All labels use the build display name limits. To translate them use
+  `buildRunEditors.<systemID>.<runID>` in `l10n/<language>.json`. Supply
+  the title fields directly and key `environmentFields` by variable.
+  `build.localizeOptions` checks both sections together. A missing field,
+  unknown variable or invalid label rejects that file with the existing
+  `plugin.build.invalidLocalization` diagnostic. The installed contributions
+  catalog returns validated `editor` data on the run. The ordinary launch,
+  permission, logging and cancellation contracts apply unchanged.
+
+See `fixtures/build-providers/build-provider-editor.json`.
+
 #### Run entrypoints (`buildProviders` 1)
 
 A provider run may declare `entrypoints: true` instead of `fromTargets`. It is
@@ -3222,6 +3260,54 @@ existing validated plan; they never mutate saved build defaults or claim that
 the persistent model reflects a different configuration.
 
 ### Run configuration types
+
+#### Workspace applications
+
+A plugin can offer an application in **Run/Debug Configurations → +** before
+a build system has been detected. The
+[workspace launch fixture](fixtures/run-configuration-types/workspace-launch.plugin.json)
+declares one. Use top-level `runConfigurationTypes`, `requires.runConfigurationTypes: 0`,
+a packaged backend, `backend.launch`, `run.start`, `workspace.metadata` and a `launcher.tool`
+listed in `requiresTools`. The optional `launcher.languageID` names the plugin's
+own language server. The host awaits readiness before calling either function.
+`launcher.debugConfigurationType` requires `debug.start` and a compatible
+connection debugger. The type's IDs and editor follow the field rules below.
+
+An optional `launcher.runtimeVersionField` names a separate, always visible
+text field without a default or `required`. The native host shows the project's
+toolchain and the versions of `launcher.tool` it can verify locally. An empty
+selection inherits the project choice. A saved override is an exact version
+(up to 128 bytes, with no path separators, colons or control characters).
+Core places it in `runtimeVersion` on the host plan and removes it from the
+backend's `values`. A target picker cannot supply this field. Hosts must
+resolve and verify the requested installation again at launch. If no match
+is available, fail visibly and let the user choose another version. The
+override applies only to this process and does not switch the language server,
+build system or project toolchain.
+No argument template is needed. Localize the names and fields under
+`runConfigurationTypes["@plugin"][typeID]`.
+
+* **Pick a target.** `launcher.targets` names an unconditional text `field`
+  and a separate `function`. With an active workspace context it receives
+  `{}` and returns `{"targets":[{"title":"Start","detail":"app","values":{"entry":"demo.Start","module":"app"}}]}`.
+  Return up to 4096 items. Each suggestion supplies the target field and may
+  fill other unconditional text fields. Use a nonempty title and target value.
+  Detail is optional. Each string is at most 2048 UTF-8 bytes without controls.
+  A choice fills editable fields and never starts a process.
+* **Run or debug.** `launcher.function` receives `{"values":{"entry":"demo.Start","options":["-Xms16m"]}}`
+  in the active workspace. Visible nonempty values are text, absolute file or
+  directory paths, enabled flags (`true`), or already split argument arrays.
+  Debug adds the host's positive `debugPort` for a local connection. Resolve the
+  target again and return `{"arguments":["-Xms16m","-cp","out","demo.Start"]}`.
+  The optional `temporaryFiles` follow the `run/start` rules, including
+  `${temporaryFile:name}` references. The host supplies the tool, appends the
+  user's program arguments, applies the working directory and environment and
+  supervises the process. Return no executable, command string, environment,
+  debugger, rerun or process handle. The saved document carries only the type
+  key (`buildSystemID: "@plugin"`) and editable data. Every launch requires a
+  trusted project and the currently enabled plugin.
+
+#### Build system types
 
 `runConfigurationTypes` adds kinds of run configuration to the Run/Debug
 Configurations dialog, as IntelliJ IDEA's Go plugin adds Go Build and Go
@@ -8016,9 +8102,59 @@ generator ID.
 | `multiSelect` | A list of options, kept in declaration order | `options` (1–128, each with an optional `group` heading), `default` |
 | `tool` | An installation of a [tool definition](toolchains/README.md), by home directory | `tool` (a tool definition ID), `minimumVersion`, `pinAs`, `optional`. See [Tool fields](#tool-fields). |
 
+Options may also have a `description` of up to 480 characters. The host
+shows this as a hint for the corresponding choice.
+
 A field type is `text`, `enum`, `boolean`, `multiSelect`, or `tool`; any other
 type is `plugin.manifest.invalid`. `minimumVersion` is allowed only on a `tool`
 field, and `optional` only on a `text` or `tool` field.
+
+**Service option lists (API-33).** A generator with one unconditional `archive`
+step may declare `optionSource` and a packaged backend. [Example manifest](fixtures/project-generators/project-generator-options.plugin.json).
+The source names an earlier required, always visible text field `urlField`
+whose value starts the archive URL template (`${field.server}/` for `server`).
+The last two fields, `selector` (text) and `items` (multiSelect without a
+default), are visible outside advanced settings. Their declarations supply
+the editable fallback. A host can offer the packaged options without loading
+the service. No network access is needed to list generators or edit a form.
+
+When the user enters the options page, the host can GET the `optionURL`
+returned by `project.generatorForm`, the server root with a trailing slash.
+It observes the archive URL rules, sends `accept` as the Accept header
+(one media type, up to 128 ASCII characters), and sends no credentials,
+project values or query. No redirects. The body must be a JSON object no
+larger than 512 KiB. The host calls the selected plugin version's `function`
+with `{metadata: object}` and no workspace. The result is data only, at most
+512 KiB, with the following shape.
+
+```json
+{
+  "default": "2",
+  "selectors": [{"value": "2", "title": "Current"}, {"value": "1", "title": "Previous"}],
+  "items": [
+    {"value": "base", "title": "Basic", "group": "General", "description": "For both releases"},
+    {"value": "extra", "title": "Extra", "group": "General"}
+  ],
+  "availableFor": {"extra": ["2"]}
+}
+```
+
+`selectors` contains 1–16 options matching the selector field, including
+`default`. `items` contains 1–512 options. Values are unique in each list
+and use the static option alphabet. Titles and optional groups are single-line
+labels. Descriptions cannot contain control characters. `availableFor` may
+restrict an item to a nonempty list of distinct selector values. Omitted
+items work with any selector. Unknown fields and references are rejected.
+
+The host supplies `form.choices = {url: optionURL, catalog: result}` to both
+form and plan commands. Core checks its URL and content each time. The
+selector is now an enum. `choiceLists` maps both field IDs to display
+options, filtering the item list by that selector. On changes, keep valid
+selections, show the user which selections disappeared and evaluate again.
+Stale choices prevent generation. Discard the response on a server change.
+If loading or validation fails, allow retry and keep the last valid list for
+this server or use the original form without `choices`. This fallback
+does not remove the archive step's network requirement.
 
 `maximumVersion` is a template over earlier fields naming the highest version
 the value may be, compared numerically by dotted components. It reads
@@ -8096,7 +8232,22 @@ in order: `path` turns dots into `/`, `package` makes a valid package name
 Template files use `{{ … }}` with the same variables, because POMs, Gradle
 scripts, and properties files already contain `${…}` that must reach the
 project unchanged. Only `{{` followed by `project.` or `field.` is a
-variable; any other `{{` is copied as text. A file name may also contain
+variable. In template file contents, a region enclosed by
+`{{#field.libraries=charts}}` and `{{/field.libraries}}` is included when the
+declared `multiSelect` field `libraries` contains the declared option `charts`.
+For an `enum` field, use the same syntax to match a single declared value,
+for example `{{#field.edition=current}}6.0{{/field.edition}}`.
+An unselected or hidden field omits its region. Regions cannot nest. Unknown
+options, mismatched delimiters and invalid variables even inside an omitted
+region reject the plan. Values inserted into files are never parsed again.
+For example, a build file can include optional dependencies in its native syntax.
+
+```text
+{{#field.libraries=charts}}dependency "example:charts:1.0"
+{{/field.libraries}}
+```
+
+Other `{{` sequences are copied as text. A file name may also contain
 `${…}` variables, although a step's `target` is the portable place for them.
 A path segment that starts with `dot-` becomes a dotfile (`dot-gitignore` →
 `.gitignore`), because packages keep no hidden files. Hidden files in a
@@ -8120,13 +8271,20 @@ file, and 8 MiB in total; archives to 20,000 entries and 512 MiB extracted.
 
 | Command | Payload | Result |
 | --- | --- | --- |
-| `project.generatorCatalog` | `{plugins: [{manifest, enabled}], hostCapabilities?}` | `catalog: {generators: [{pluginID, pluginName, pluginEnabled, generator, requirements: [{languageID or buildSystemID, providers: [{pluginID, pluginName, enabled}]}], tools: [{fieldID, tool, providers: [{pluginID, pluginName, enabled}]}], usesNetwork}], issues: [{pluginID, error}]}` |
-| `project.generatorForm` | `{manifest, generatorID, form}` | `form: {projectName: {problem}, fields: [{id, visible, value, problem?, installations?}], activeRequirements, valid}` |
+| `project.generatorCatalog` | `{plugins: [{manifest, enabled, localizations?}], hostCapabilities?, language?}` | `catalog: {generators: [{pluginID, pluginName, pluginEnabled, generator, requirements: [{languageID or buildSystemID, providers: [{pluginID, pluginName, enabled}]}], tools: [{fieldID, tool, providers: [{pluginID, pluginName, enabled}]}], usesNetwork}], issues: [{pluginID, error}], localizations?}` |
+| `project.generatorForm` | `{manifest, generatorID, form}` | `form: {projectName: {problem}, fields: [{id, visible, value, problem?, installations?}], activeRequirements, valid, optionURL?, choiceLists?}` |
 | `project.generationPlan` | `{manifest, generatorID, packagePath, form}` | `plan: {projectName, steps, openFiles, toolPins: [{field, tool, pinAs, home, executable}], usesNetwork}` |
 | `project.checkName` | `{projectName}` | `name: {problem}` |
 | `project.extractArchive` | `{archivePath, destination}` | `extracted: {files}` |
 
-`form` is `{projectName, values, edited, tools}`. `values` maps field
+For a localized generator catalog send `language`. The `localizations` reports
+name the plugin index, ID and packaged translation candidates using the
+same two-pass lookup as `plugins.installed.contributions`. Read candidates
+for the generators only, then pass each plugin its `localizations` map from
+package-relative path to JSON text. Core returns localized labels only in the
+catalog. Forms and plans always take the original manifest.
+
+`form` is `{projectName, values, edited, tools, choices?}`. `values` maps field
 IDs to values; a text value counts only when its ID is in `edited`, so derived
 defaults keep following the fields they read. `tools` maps tool field IDs
 to the installations the host found for the field's tool, in the order the
@@ -9604,6 +9762,21 @@ Omitting the list offers whole-run rerun only. The host invokes the runner with
 reported project and exact suite/case names; the backend resolves these within its
 original data. The original selection remains available for whole-run reruns.
 
+A runner with `run.start` may start a host-owned child process by passing
+its invocation's `runID` as `testRunID` on `run/start`. This optional field
+contains 1–128 printable ASCII bytes excluding spaces. The host verifies that
+the runner is live in this backend session, workspace and generation. An
+expired or unrelated ID is refused before launch. The process gets its own
+ordinary `runID` and `run/didExit` notification. Its output is also delivered
+to Tests without moving focus to Run. The host stops any unfinished children
+when the runner returns, is cancelled or times out. Wait for process completion
+before returning the report. On rerun use that invocation's fresh ID. Omit
+`testRunID` for an independent process.
+
+The SDK helpers that bind a start request are `test_process` in Rust,
+`TestProcess` in Go, `TestProcess.of` in Java and `testProcess` in Node.
+Each accepts the current test run ID followed by the process start request.
+
 The runner reports bounded progress messages through function progress. Stop and the
 30-minute deadline cancel that invocation using the existing function protocol. On normal
 completion it returns `{exitCode,testResults}` with one inline `litheTestResults` version
@@ -9627,7 +9800,7 @@ context it started in has closed.
 
 | Method (prefix `lithe/host/`) | Permission | Params | Result |
 | --- | --- | --- | --- |
-| `run/start` | `run.start` | `context, label, process, temporaryFiles?, debug?, rerun?` | `{runID}` |
+| `run/start` | `run.start` | `context, label, process, temporaryFiles?, debug?, rerun?, testRunID?` | `{runID}` |
 | `run/stop` | `run.start` | `{runID}` or `{sessionID}` | `null` |
 | `debug/start` | `debug.start` | `context, label, adapter, request, configuration` | `{sessionID}` |
 
@@ -9666,11 +9839,22 @@ context it started in has closed.
   for it and attaches the adapter. Or `{kind: "launch"}`: the adapter starts the
   process itself, taking program, arguments, directory and environment from
   `process` through its `targetBindings`.
-- `rerun` is `{function, data}`: one of the plugin's registered functions and
+- `rerun` is `{function, data, alternateData?}`: one of the plugin's registered functions and
   its params, a JSON object of up to 64 KiB. When the user chooses Run again,
   the host invokes the function with `data` as the params and the current
   `context`, and the backend answers with a new `run/start`, so the backend
   prepares the restart. Without `rerun` the entry cannot be rerun.
+  Optionally, `alternateData` is a second JSON object (up to 64 KiB) for
+  the same target and function in the other mode. A normal start supplies
+  debug arguments there. A start with `debug` supplies normal arguments.
+  The console always repeats `data`. The desktop offers a paired start as a
+  temporary configuration with the given `label`. It keeps at most five per
+  project in memory and does not save function parameters to project files.
+  Both argument objects are opaque. The backend must revalidate the target
+  on each invocation and prepare the new process and debug connection.
+  Absence or null preserves single-mode rerun behavior. Unknown fields are
+  rejected. Older hosts reject `alternateData` as `plugin.run.invalidStart`
+  during validation. Omit it when targeting those hosts. API-23 stays at 0.
 - The reply carries an opaque `runID`. The host sends
   [`run/didExit`](#host-notifications) when the process ends.
 
@@ -10617,6 +10801,7 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.function.providerUnavailable` | Core | The provider's backend did not start in time, exited, or withdrew the function while a relayed call waited for it |
 | `plugin.channel.notDeclared`, `plugin.channel.peerDisabled`, `plugin.channel.versionMismatch`, `plugin.channel.peerUnavailable`, `plugin.channel.closed` | Core | A [channel](#plugin-channels) between two plugins was refused or ended |
 | `plugin.project.unavailable` | Core | The plugin declares no such project generator |
+| `plugin.project.invalidLocalization` | Core | A project generator translation has invalid text, a duplicate key, an unknown field or an undeclared ID. The catalog keeps the original labels if no candidate is valid. |
 | `plugin.project.invalidInput` | Core | The project name or a field value is not accepted; `field` is `projectName` or `values.<id>`, or a step whose expanded path leaves the project |
 | `plugin.project.templateInvalid` | Core | A template directory is missing, too large, contains a symbolic link or non-UTF-8 file, or uses an unknown variable |
 | `plugin.project.invalidURL` | Core | An archive address does not expand to an HTTPS URL (HTTP only for loopback hosts) without credentials, query, or fragment |
@@ -10694,9 +10879,11 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 - `ui.terminalProviders`: [native terminal implementations](#native-terminal-providers).
 - `ui.toolWindows`: up to 64 entries with stable `id`, `title`, initial `placement`
-  (`left`, `bottom` or `right`), integer `order` (default 0), and one body.
+  (`left`, `bottom`, `right` or `project`), integer `order` (default 0), and one body.
+  Use [Project tree roots](#project-tree-roots) for a read-only library browser.
 - `ui.windows`: up to 16 [application windows](#application-windows), outside
   every workspace window.
+- `ui.newItems` offers [templates in the project tree](#new-files-and-directories).
 - `ui.commitActions`: up to 8 buttons beside the commit message, see
   [Staged changes and commit actions](#staged-changes-and-commit-actions).
 - `ui.commands`: up to 128 entries with stable `id`, `title`, integer `order`
@@ -10727,6 +10914,55 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 A host may support mouse docking through the existing shared dock state;
 that presentation behavior does not grant additional plugin execution capabilities.
+
+### New files and directories
+
+A package can add entries to **New** on a local project folder (API-03,
+API-33). The user selects a folder, an entry and optionally a variant, then
+types a name. The host calls the selected package's backend in the current
+trusted workspace. No backend call is needed to open the menu.
+
+The optional `ui.newItems[]` array requires `ui` 0, `backend` 0, a backend,
+and `ui.contribute`, `project.generate`, `workspace.metadata` and
+`backend.launch`. No additional activation event is necessary. An older host
+with a strict manifest parser rejects this field. A package targeting such a
+host must omit it. Old manifests keep the existing New menu.
+
+- Declare up to 16 entries. Each requires `id` (plugin ID, dot, nonempty
+  suffix, 128 bytes total), `title`, `kind` (`file` or `directory`) and
+  `function` (one of this backend's function IDs). Entries sort by signed
+  32-bit `order` (default 0), then `id`. An optional [icon](#ui-icons) can
+  name a host icon or package asset.
+- Optional `variants` contains at most 16 `{ id, title }` choices in display
+  order. The first is the default. A variant ID starts with `a`–`z` and uses
+  lowercase ASCII, digits and hyphens, up to 64 bytes. Entry IDs and the
+  combined `entryID.variantID` keys are unique among UI declarations.
+  Every title is nonblank, contains no control characters and fits 256 UTF-8
+  bytes. In `l10n/<language>.json`, map each of those keys to `{ title }`
+  under `ui.newItems`.
+- The function receives `{ actionID, directory, sourceRoot?, variantID?,
+  name, language }` alongside the active workspace context. `directory` and
+  an explicit `sourceRoot` are slash-separated workspace-relative paths.
+  `""` denotes the workspace root. Omission of `sourceRoot` leaves inference
+  to the provider. Only entries with variants receive `variantID`. The name
+  is trimmed and may be qualified, but cannot contain path separators or NUL
+  or be empty, `.` or `..`. `language` is the interface language.
+- Return exactly `{ path, text }` for a file, `{ path }` for a directory, or
+  `{ error }` for a localized validation message. `text` is UTF-8 without NUL
+  and at most 128 KiB. `error` is nonblank, single-line, free of control
+  characters and at most 1024 UTF-8 bytes. The path is a portable relative
+  suffix under the selected directory, up to 1024 UTF-8 bytes and 32
+  components. It uses `/` without empty segments, traversal, control
+  characters or reserved filenames.
+- The provider only proposes content. The host checks the answer with
+  `plugins.newItems.decode`. Core rejects a malformed proposal with
+  `plugin.ui.invalidNewItem`. On success the host rechecks the workspace,
+  package and prompt before `workspace.createEntry`. Existing entries are
+  never overwritten. Only missing directories below the selected folder
+  may be created. The host refreshes the tree and opens a new file.
+
+See the [sample declaration](fixtures/ui/new-items.plugin.json) and
+[proposal cases](fixtures/ui/new-item-results.json).
 
 ### Native terminal providers
 
@@ -11106,6 +11342,37 @@ To add a host-rendered view to a community package:
 namespace, not a ready-to-publish community package. Change its ID and all
 references to your own namespace before using it in Lithe Store.
 
+### Project tree roots
+
+Use `placement: "project"` on a `ui.toolWindows` entry with a `view` to place its
+title and icon below the workspace root in Project. The root moves with Project.
+A declared view opens when the user expands the root. Use the normal view events
+and return exactly one top-level `tree`. The view shares the existing tree item,
+depth and size limits. Give each item a stable ID. Set `hasChildren` for lazy
+branches and handle `expand` to load the visible range. Closing a root can end its
+view session. A new instance must work with no previous state.
+
+A Project root can set `languageID` to one of its own declared language servers.
+In a trusted workspace the host starts that server on expansion, even without
+an editor tab, and waits for startup before sending `open`. The view call retains
+its usual deadline. If the server still has to import a model, return a progress
+row and request `views/refresh` when the model is ready.
+
+A leaf can declare `contentURI` to open a read-only source on activation. Use a
+nonempty target with the plugin's own registered [content provider](#content-providers)
+scheme. The URI is at most 2048 bytes and contains no whitespace, control characters
+or backslashes. Core rejects reserved schemes. Hosts must bind activation to this
+plugin's provider in the current workspace, never pass the URI to the OS or treat
+it as a path. Use an opaque identifier and resolve it only against known library
+entries from that workspace. A tree item cannot be a workspace file operation target.
+
+```json
+{"type":"tree","id":"libraries","items":[
+  {"id":"runtime","icon":"library","label":"Runtime","hasChildren":true},
+  {"id":"sample","icon":"class","label":"Example","contentURI":"example-source://id/Example.java"}
+]}
+```
+
 ### UI icons
 
 Tool windows and commands accept an optional `icon`. Prefer a stable
@@ -11116,7 +11383,8 @@ host icon ID; it resolves through Lithe's existing icon library, not SF Symbols:
 ```
 
 Supported host IDs: `tool-window`, `plugin`, `database`, `services`, `terminal`,
-`search`, `refresh`, `run`, `debug`, `settings`, `add`, `remove`, `git`, `problems`.
+`search`, `refresh`, `reset`, `run`, `debug`, `settings`, `add`, `remove`, `git`, `problems`,
+`library`, `archive`, `folder`, `package`, `class` and `source`.
 These IDs are public; bundled SVG paths remain implementation details.
 
 Custom SVG and PNG icons are relative to the plugin package root. **Prefer SVG**:
@@ -11309,8 +11577,8 @@ details at most 240, body text and values at most 1024, and `info` at most
 480. `info` draws the host's ⓘ beside a label or heading.
 
 Some nodes belong to one surface. `setting`, `tool`, controls with `setting`,
-and buttons with `action` appear only in settings regions; `tree` appears
-only in tool windows. A control shows either its own `value` or a declared
+and buttons with `action` appear only in settings regions. A `tree` appears
+only in tool windows, including [Project roots](#project-tree-roots). A control shows either its own `value` or a declared
 `setting`, never both. A bound control edits the settings window's draft,
 which the host's Apply commits and Cancel discards, exactly as for the
 declared rows; a region never stores values of its own. Writing a tool's own

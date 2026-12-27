@@ -378,7 +378,11 @@ public final class Backend {
         return declareBuild(Protocol.BUILD_PREPARE_DEBUG, handler);
     }
 
-    /** Prepares a portable application launch. */
+    /**
+     * Prepares a portable launch. A run editor labels existing options.
+     * Copy its named environment fields from {@code launchOptions.environment}
+     * to the application's environment without logging their values.
+     */
     public Backend onPrepareRun(Handler handler) {
         return declareBuild(Protocol.BUILD_PREPARE_RUN, handler);
     }

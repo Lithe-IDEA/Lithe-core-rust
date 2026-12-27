@@ -155,6 +155,7 @@ struct Catalog {
     windows: Vec<Ranked>,
     tool_commands: Vec<Ranked>,
     commit_actions: Vec<Ranked>,
+    new_items: Vec<Ranked>,
     agent_plugins: Vec<(String, Value)>,
     summaries: Vec<(String, String, Value)>,
     localizations: Vec<Value>,
@@ -277,6 +278,9 @@ impl Catalog {
                 "placement": window.placement,
                 "order": window.order,
             });
+            if let Some(language_id) = &window.language_id {
+                entry["languageID"] = json!(language_id);
+            }
             if let Some(text) = &window.text {
                 entry["text"] = json!(text);
             }
@@ -345,6 +349,30 @@ impl Catalog {
                 entry,
             });
         }
+        for action in &ui.new_items {
+            let mut item = action.clone();
+            if let Some(strings) = ui_localization {
+                if let Some(title) = strings.new_item_title(&item.id) {
+                    title.clone_into(&mut item.title);
+                }
+                for variant in &mut item.variants {
+                    if let Some(title) =
+                        strings.new_item_title(&format!("{}.{}", item.id, variant.id))
+                    {
+                        title.clone_into(&mut variant.title);
+                    }
+                }
+            }
+            let mut entry = json!(item);
+            entry["pluginIndex"] = json!(index);
+            entry["pluginID"] = json!(plugin_id);
+            self.new_items.push(Ranked {
+                plugin_id: plugin_id.to_string(),
+                order: action.order,
+                id: action.id.clone(),
+                entry,
+            });
+        }
         for action in &ui.commit_actions {
             let mut entry = json!(action);
             if let Some(title) = ui_localization.and_then(|l| l.commit_action_title(&action.id)) {
@@ -370,6 +398,7 @@ impl Catalog {
             &mut self.windows,
             &mut self.tool_commands,
             &mut self.commit_actions,
+            &mut self.new_items,
         ] {
             list.sort_by(|left, right| {
                 (&left.plugin_id, left.order, &left.id).cmp(&(
@@ -405,6 +434,14 @@ impl Catalog {
             &mut catalog,
             "commitActions",
             self.commit_actions
+                .into_iter()
+                .map(|ranked| ranked.entry)
+                .collect(),
+        );
+        put(
+            &mut catalog,
+            "newItems",
+            self.new_items
                 .into_iter()
                 .map(|ranked| ranked.entry)
                 .collect(),
@@ -693,6 +730,9 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         }
         for action in &ui.commit_actions {
             capabilities.push(capability("commitAction", &action.id, &action.title));
+        }
+        for action in &ui.new_items {
+            capabilities.push(capability("newItem", &action.id, &action.title));
         }
     }
     for provider in &manifest.vcs_providers {
