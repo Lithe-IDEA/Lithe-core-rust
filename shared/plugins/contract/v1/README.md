@@ -4684,6 +4684,11 @@ Lithe list, search and sum them without the CLI running:
   `agents.sessions.read` only after the user enables the plugin's records,
   and syncs only the agents the user enabled. Without `convert`, Core reads
   JSON Lines directly and passes the lines to the backend as before.
+- Without `convert`, a pattern that selects `a.jsonl` also selects its archives
+  `a.jsonl.zst` (Zstandard) and `a.jsonl.gz` (gzip). When several exist, Core
+  reads one: the plain file, else the Zstandard file. `path` is the archive's,
+  and offsets and ranges count decoded bytes. An archive is read from the start
+  whenever it changes. A Core that predates gzip support ignores `.jsonl.gz`.
 - With `convert`, `roots` and `include` select the **raw inputs**, not the
   output files. On every authorized `agentSessions.sync`, even with unchanged
   modification times, Core calls the function once per source by default with

@@ -1255,6 +1255,66 @@ impl SessionStore {
             .map_err(|error| sql_error("Could not search agent sessions", error))
     }
 
+    fn readable_file(&self, agent: &str, path: &str) -> Result<KnownFile, CoreError> {
+        check_caller_id("agent", agent)?;
+        self.known_file(agent, path)?.ok_or_else(|| {
+            CoreError::new(
+                ErrorCode::InvalidRequest,
+                "The agent session cache has not read this file",
+            )
+        })
+    }
+
+    /// Reads several ranges of one session file as [`Self::read_range`] does,
+    /// with `None` for each it cannot read. A compressed file is decoded once
+    /// for all of them, not once from its start for each.
+    pub fn read_ranges(
+        &self,
+        agent: &str,
+        path: &str,
+        ranges: &[ByteRange],
+    ) -> Result<Vec<Option<Vec<u8>>>, CoreError> {
+        let mut contents = vec![None; ranges.len()];
+        let mut single: Vec<usize> = (0..ranges.len()).collect();
+        if let Some(compression) = crate::discover::Compression::of(Path::new(path)) {
+            let known = self.readable_file(agent, path)?;
+            single.retain(|&index| check_range(&known, ranges[index]).is_ok());
+            single.sort_by_key(|&index| ranges[index].start);
+            // One pass serves the ranges that do not overlap the one before.
+            let (mut pass, mut rest) = (Vec::new(), Vec::new());
+            let (mut position, mut size) = (0, 0);
+            for index in single {
+                let range = ranges[index];
+                size += range.end - range.start;
+                if range.start >= position && size <= MAX_READ_BYTES {
+                    position = range.end;
+                    pass.push(index);
+                } else {
+                    rest.push(index);
+                }
+            }
+            single = rest;
+            let wanted: Vec<ByteRange> = pass.iter().map(|&index| ranges[index]).collect();
+            let read = match File::open(path) {
+                Ok(file) => compressed::read_ranges(file, compression, &known.cursor, &wanted)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(io_error("Could not open an agent session file", error));
+                }
+            };
+            let Some(read) = read else {
+                return Ok(contents);
+            };
+            for (index, bytes) in pass.into_iter().zip(read) {
+                contents[index] = Some(bytes);
+            }
+        }
+        for index in single {
+            contents[index] = self.read_range(agent, path, ranges[index]).ok().flatten();
+        }
+        Ok(contents)
+    }
+
     /// Reads `range` of a session file of `agent` the cache has read. Returns
     /// `None` when the file is gone or changed since, so the range may no
     /// longer hold what the record says; a sync brings the records up to date.
@@ -1264,22 +1324,8 @@ impl SessionStore {
         path: &str,
         range: ByteRange,
     ) -> Result<Option<Vec<u8>>, CoreError> {
-        check_caller_id("agent", agent)?;
-        let Some(known) = self.known_file(agent, path)? else {
-            return Err(CoreError::new(
-                ErrorCode::InvalidRequest,
-                "The agent session cache has not read this file",
-            ));
-        };
-        if range.start >= range.end
-            || range.end > known.cursor.offset
-            || range.end - range.start > MAX_READ_BYTES
-        {
-            return Err(CoreError::new(
-                ErrorCode::InvalidRequest,
-                "The byte range is outside what the cache has read of the file",
-            ));
-        }
+        let known = self.readable_file(agent, path)?;
+        check_range(&known, range)?;
         if Path::new(path).starts_with(&self.snapshot_root) {
             let bytes = snapshots::contents(Path::new(path))?;
             if bytes.len() as u64 != known.cursor.offset {
@@ -1294,8 +1340,9 @@ impl SessionStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error("Could not open an agent session file", error)),
         };
-        if crate::discover::is_compressed(Path::new(path)) {
-            return compressed::read_range(file, &known.cursor, range);
+        if let Some(compression) = crate::discover::Compression::of(Path::new(path)) {
+            let contents = compressed::read_ranges(file, compression, &known.cursor, &[range])?;
+            return Ok(contents.and_then(|mut contents| contents.pop()));
         }
         let size = file.metadata().map_err(ingest::read_failed)?.len();
         if size < known.cursor.offset
@@ -1400,9 +1447,9 @@ impl SessionStore {
             .as_ref()
             .filter(|known| known.parser_version == parser_version)
             .map(|known| &known.cursor);
-        let compressed = crate::discover::is_compressed(path);
+        let compression = crate::discover::Compression::of(path);
         let mut logical_size = stamp.size;
-        let plan = if compressed {
+        let plan = if compression.is_some() {
             if cursor.is_some_and(|cursor| cursor.stamp == Some(stamp))
                 && stamp.modified_ms != ingest::UNKNOWN_MODIFIED_MS
             {
@@ -1420,8 +1467,8 @@ impl SessionStore {
         // Verify the parser backend is available before decompressing archives
         // or mutating any cached cursor.
         parser.prepare_scan(path).map_err(SyncFailure::Abort)?;
-        if compressed {
-            logical_size = compressed::decoded_size(&mut file)?;
+        if let Some(compression) = compression {
+            logical_size = compressed::decoded_size(&mut file, compression)?;
         }
         let (file_id, generation, start, mut state, mut committed_stamp) = match (plan, known) {
             (Plan::Unchanged, _) => unreachable!(),
@@ -1447,20 +1494,24 @@ impl SessionStore {
 
         // A compressed archive never authorizes trash: physical bytes cannot
         // be proven equal to the chunks handed to the plugin.
-        let (reader, identity, physical_fingerprint): (Box<dyn Read>, _, _) = if compressed {
-            let fingerprint =
-                ingest::fingerprint(&mut file, stamp.size).map_err(ingest::read_failed)?;
-            file.rewind().map_err(ingest::read_failed)?;
-            let reader = compressed::decoder(file.try_clone().map_err(ingest::read_failed)?)?;
-            (Box::new(reader), None, Some(fingerprint))
-        } else {
-            let mut reader = File::open(path).map_err(ingest::read_failed)?;
-            let identity = preflight::identity(&reader);
-            reader
-                .seek(SeekFrom::Start(start))
-                .map_err(ingest::read_failed)?;
-            (Box::new(reader), identity, None)
-        };
+        let (reader, identity, physical_fingerprint): (Box<dyn Read>, _, _) =
+            if let Some(compression) = compression {
+                let fingerprint =
+                    ingest::fingerprint(&mut file, stamp.size).map_err(ingest::read_failed)?;
+                file.rewind().map_err(ingest::read_failed)?;
+                let reader = compressed::decoder(
+                    file.try_clone().map_err(ingest::read_failed)?,
+                    compression,
+                )?;
+                (reader, None, Some(fingerprint))
+            } else {
+                let mut reader = File::open(path).map_err(ingest::read_failed)?;
+                let identity = preflight::identity(&reader);
+                reader
+                    .seek(SeekFrom::Start(start))
+                    .map_err(ingest::read_failed)?;
+                (Box::new(reader), identity, None)
+            };
         let mut reader = BufReader::with_capacity(READ_BUFFER_BYTES, reader);
         let limit = logical_size - start;
         let limits = self.limits;
@@ -1948,6 +1999,19 @@ fn clear_file(transaction: &Transaction<'_>, file_id: i64) -> Result<(), CoreErr
 
 /// A backend scan runs outside SQLite. Check the file identity and last committed offset
 /// while holding the writer lock before publishing any part of its result.
+fn check_range(known: &KnownFile, range: ByteRange) -> Result<(), CoreError> {
+    if range.start >= range.end
+        || range.end > known.cursor.offset
+        || range.end - range.start > MAX_READ_BYTES
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The byte range is outside what the cache has read of the file",
+        ));
+    }
+    Ok(())
+}
+
 fn check_checkpoint(
     tx: &Transaction<'_>,
     id: i64,
