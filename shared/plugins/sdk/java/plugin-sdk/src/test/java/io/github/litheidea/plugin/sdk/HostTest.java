@@ -778,6 +778,20 @@ class HostTest {
     }
 
     @Test
+    void repositoriesListTheirBranchAndWorktrees() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        CompletableFuture<Map<String, Object>> asking = backend.host().git().repositories(CONTEXT);
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_GIT_REPOSITORIES, new HashSet<>());
+        assertEquals(map("context", CONTEXT), request.get("params"));
+        Map<String, Object> found = map("repositories", Arrays.asList(map("root", "/work/orders", "branch", "main",
+                "worktrees", Arrays.asList(map("root", "/work/orders", "branch", "main"), map("root", "/work/orders-bisect")))));
+        host.send(map("id", request.get("id"), "result", found));
+        assertEquals(found, value(asking));
+        host.close();
+    }
+
+    @Test
     void aRequiredToolResolvesForAWorkspaceOrTheMachine() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

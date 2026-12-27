@@ -1768,6 +1768,56 @@ fn views_notify_sends_optional_payload_and_optional_context() {
     }
 }
 
+/// A plugin finds the other checkouts of the workspace's repository.
+#[test]
+fn repositories_list_their_branch_and_worktrees() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let mut ask = |answer: Value| {
+        let asking = {
+            let host = host.clone();
+            background(move || host.git().repositories(&context()))
+        };
+        let request = session.take("lithe/host/git/repositories");
+        assert_eq!(
+            request["params"],
+            json!({ "context": context().to_value() })
+        );
+        session.reply(&request, answer);
+        done(&asking)
+    };
+
+    let found = ask(json!({ "repositories": [{
+        "root": "/work/orders", "branch": "main", "worktrees": [
+            { "root": "/work/orders", "branch": "main" },
+            { "root": "/work/orders-bisect" },
+        ],
+    }] }))
+    .unwrap();
+    let [repository] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(repository.root, Path::new("/work/orders"));
+    assert_eq!(repository.branch.as_deref(), Some("main"));
+    let worktrees: Vec<_> = repository
+        .worktrees
+        .iter()
+        .map(|worktree| (worktree.root.as_path(), worktree.branch.as_deref()))
+        .collect();
+    assert_eq!(
+        worktrees,
+        [
+            (Path::new("/work/orders"), Some("main")),
+            (Path::new("/work/orders-bisect"), None),
+        ]
+    );
+
+    assert_eq!(ask(json!({ "repositories": [] })).unwrap(), []);
+    assert_eq!(code(ask(json!({}))), "sdk.host.invalidResult");
+    session.close();
+}
+
 /// A commit action reads what is staged and says which state it read.
 #[test]
 fn staged_changes_list_the_next_commit() {

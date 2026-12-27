@@ -244,6 +244,7 @@
 | API-38 | `network/request` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-40 | `workspace/getHostPaths` | 0 | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-42 | `git/stagedChanges` | 0 | 2026-12-24 | [#408](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/408) |
+| API-42 | `git/repositories` | 0 | 2026-12-27 | [#440](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/440) |
 | API-45 | `agents/write` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
 | API-45 | `agents/write` | 0（请求按自己的 16 MiB 行上限校验，不再受 `hostRequestBytes` 限制） | 2026-12-12 | [#331](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/331) |
 | API-45 | `agents/report` | 0 | 2026-11-27 | [#216](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/216) |
@@ -271,6 +272,12 @@
 | — | `keymapImport/readChunk` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 
 ## 时间线（新的在上）
+
+### 2026-12-27
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#440](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/440) | [@xiaoyumuxi](https://github.com/xiaoyumuxi) | API-42 | `litheFunctions` 0 内的补充 | 新增宿主方法 [`git/repositories`](../contract/v1/README.md#repositories-and-worktrees) 和权限 `git.repositories.read`：后端读取工作区所在的 Git 仓库、当前分支和它的全部工作树，返回 `{repositories: [{root, branch?, worktrees: [{root, branch?}]}]}`。工作区不在仓库里时 `repositories` 为空，HEAD 游离时没有 `branch`；目录已删除但还没被 Git 清理的工作树也会列出，裸仓库不列出。未信任的工作区是 `plugin.host.permissionDenied`，远程工作区是 `plugin.host.authorityUnsupported`。没有变化通知，没有新增错误码或能力版本。四语 SDK 各新增一个方法。 |
 
 ### 2026-12-25
 

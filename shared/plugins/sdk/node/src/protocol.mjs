@@ -128,6 +128,7 @@ export const HOST_METHODS = Object.freeze({
   agentsUsage: 'lithe/host/agents/usage',
   toolsResolve: 'lithe/host/tools/resolve',
   gitStagedChanges: 'lithe/host/git/stagedChanges',
+  gitRepositories: 'lithe/host/git/repositories',
   channelsPeers: 'lithe/host/channels/peers',
   channelsOpen: 'lithe/host/channels/open',
   channelsSend: 'lithe/host/channels/send',

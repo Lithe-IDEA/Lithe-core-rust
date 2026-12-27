@@ -205,6 +205,7 @@
 | `preview/openHTML` | `preview.open` | 用内置预览打开 HTML 文件 |
 | `browser/openExternal` | `browser.open` | 用系统浏览器打开 HTTP(S) 链接或 HTML 文件 |
 | `git/stagedChanges` | `git.staged.read` | 下一次提交包含的文件和有上限的差异；可能含密钥的文件只列出、不给内容 |
+| `git/repositories` | `git.repositories.read` | 工作区所在的仓库、当前分支和它的全部工作树 |
 | `window/showInformation`、`window/showWarning`、`window/showError` | `window.messages` | 显示消息，可带最多 3 个按钮，返回用户选了哪个 |
 | `workspace/requestTrust` | `workspace.requestTrust` | 只传工作区引用，宿主向用户确认；不要替用户决定或自动重试 |
 | `workspace/openFolder` | `workspace.openFolder` | 不传 `path` 时由宿主选目录，绝对路径也须用户确认 |
@@ -546,6 +547,7 @@ The host opens a set of public methods, each group behind a permission. `getCapa
 | `preview/openHTML` | `preview.open` | Open an HTML file in the built-in preview |
 | `browser/openExternal` | `browser.open` | Open an HTTP(S) link or HTML file in the system browser |
 | `git/stagedChanges` | `git.staged.read` | The files of the next commit with bounded diffs; files that may hold credentials are listed without their contents |
+| `git/repositories` | `git.repositories.read` | The repository the workspace is in, its branch and all its worktrees |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | Show a message with up to 3 buttons and return which one the user chose |
 | `workspace/requestTrust` | `workspace.requestTrust` | Send only a context reference. The host confirms with the user; never decide or retry automatically |
 | `workspace/openFolder` | `workspace.openFolder` | Omit `path` for the picker. Even an absolute path requires confirmation |

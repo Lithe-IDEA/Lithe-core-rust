@@ -25,6 +25,8 @@
     {"name":"the ai service name alone grants no method","input":{"method":"lithe/host/ai/generate","service":"ai","grants":["ai"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"git/stagedChanges requires its own grant","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["git"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"the staged-changes grant admits git/stagedChanges","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["lithe/host/git/stagedChanges"]},"expected":{"allowed":true}},
+    {"name":"the staged-changes grant does not admit git/repositories","input":{"method":"lithe/host/git/repositories","service":"git","grants":["git","lithe/host/git/stagedChanges"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the repositories grant admits git/repositories","input":{"method":"lithe/host/git/repositories","service":"git","grants":["lithe/host/git/repositories"]},"expected":{"allowed":true}},
     {"name":"views/refresh requires its own grant","input":{"method":"lithe/host/views/refresh","service":"views","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"views/notify requires its own grant","input":{"method":"lithe/host/views/notify","service":"views","grants":["lithe/host/views/refresh"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"the notify grant admits views/notify","input":{"method":"lithe/host/views/notify","service":"views","grants":["lithe/host/views/notify"]},"expected":{"allowed":true}},

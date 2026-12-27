@@ -194,6 +194,13 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some(PERMISSION_GIT_STAGED_READ),
         params: HostParams::Workflow,
     },
+    // Plan API-42: where the workspace's repository and its worktrees are.
+    HostMethod {
+        method: GIT_REPOSITORIES,
+        service: "git",
+        permission: Some(PERMISSION_GIT_REPOSITORIES_READ),
+        params: HostParams::Workflow,
+    },
     // Plan API-13: opens one of the plugin's own windows. Core checks that the
     // manifest declares it before the host sees the request.
     HostMethod {

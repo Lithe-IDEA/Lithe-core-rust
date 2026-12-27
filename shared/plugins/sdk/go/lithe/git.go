@@ -2,11 +2,15 @@ package lithe
 
 import "encoding/json"
 
-// What the user's next commit contains (plan API-42).
+// What the user's next commit contains, and the repository it goes into (plan API-42).
 //
-// Contract: contract/v1/README.md, "Staged changes and commit actions".
+// Contract: contract/v1/README.md, "Staged changes and commit actions" and
+// "Repositories and worktrees".
 
-const methodGitStagedChanges = "lithe/host/git/stagedChanges"
+const (
+	methodGitStagedChanges = "lithe/host/git/stagedChanges"
+	methodGitRepositories  = "lithe/host/git/repositories"
+)
 
 // Git reads the host's built-in Git (plan API-42).
 func (h *Host) Git() *Git { return &Git{host: h} }
@@ -67,4 +71,42 @@ func (g *Git) StagedChanges(context WorkspaceContext, maximumCharacters int) (*S
 		return nil, newSdkError("sdk.host.invalidResult", methodGitStagedChanges+" answered without the staged changes.")
 	}
 	return &changes, nil
+}
+
+// GitRepository is one repository of a workspace.
+type GitRepository struct {
+	// Root is the absolute path of the checkout the workspace is in, which may
+	// lie above the workspace.
+	Root string `json:"root"`
+	// Branch is "" while HEAD is detached.
+	Branch string `json:"branch"`
+	// Worktrees are all checkouts of the repository, the main one first and this
+	// one among them.
+	Worktrees []GitWorktree `json:"worktrees"`
+}
+
+// GitWorktree is one checkout registered with a repository. Its directory may be
+// gone.
+type GitWorktree struct {
+	// Root is the absolute path of the checkout.
+	Root string `json:"root"`
+	// Branch is "" while HEAD is detached.
+	Branch string `json:"branch"`
+}
+
+// Repositories answers the repositories the workspace of context is in, with
+// their branch and worktrees as Git has them now; none outside a repository.
+// Permission git.repositories.read.
+func (g *Git) Repositories(context WorkspaceContext) ([]GitRepository, error) {
+	result, err := g.host.scoped(methodGitRepositories, context, map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		Repositories []GitRepository `json:"repositories"`
+	}
+	if json.Unmarshal(result, &answer) != nil || answer.Repositories == nil {
+		return nil, newSdkError("sdk.host.invalidResult", methodGitRepositories+" answered without the repositories.")
+	}
+	return answer.Repositories, nil
 }
