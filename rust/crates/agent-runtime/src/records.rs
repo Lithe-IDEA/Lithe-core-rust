@@ -735,13 +735,25 @@ impl Records {
                 {
                     let reader = self.lock_reader();
                     let store = reader.as_ref().ok_or_else(not_configured)?;
+                    // One archive can hold many sessions: read its titles together.
+                    let mut files: BTreeMap<(&str, &str), Vec<(usize, ByteRange)>> =
+                        BTreeMap::new();
                     for &index in &missing_indexes {
                         let entry = &entries[index];
                         if let Some(range) = entry.title_range {
-                            title_bytes[index] = store
-                                .read_range(&entry.agent, &entry.path, range)
-                                .ok()
-                                .flatten();
+                            files
+                                .entry((&entry.agent, &entry.path))
+                                .or_default()
+                                .push((index, range));
+                        }
+                    }
+                    for ((agent, path), titles) in files {
+                        let (indexes, ranges): (Vec<usize>, Vec<ByteRange>) =
+                            titles.into_iter().unzip();
+                        if let Ok(contents) = store.read_ranges(agent, path, &ranges) {
+                            for (index, bytes) in indexes.into_iter().zip(contents) {
+                                title_bytes[index] = bytes;
+                            }
                         }
                     }
                 }

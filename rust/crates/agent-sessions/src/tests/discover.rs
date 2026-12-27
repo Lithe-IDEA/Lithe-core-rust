@@ -80,13 +80,23 @@ fn patterns_match_paths_below_the_root() {
 fn direct_jsonl_globs_also_find_compressed_logs_but_not_raw_conversion_inputs() {
     let dir = tree();
     let root = dir.path().canonicalize().unwrap();
-    for name in ["sub/log.jsonl.zst", "sub/log.txt.zst", "sub/c.jsonl.zst"] {
+    for name in [
+        "sub/log.jsonl.zst",
+        "sub/log.txt.zst",
+        "sub/c.jsonl.zst",
+        "sub/c.jsonl.gz",
+        "sub/log.jsonl.gz",
+        "sub/old.jsonl.gz",
+        "sub/old.txt.gz",
+    ] {
         fs::write(root.join(name), b"data").unwrap();
     }
+    // One copy of each log: the plain file, then Zstandard, then gzip.
     assert_eq!(
         listed(&dir, &["sub/*.jsonl"]),
-        ["sub/c.jsonl", "sub/log.jsonl.zst"]
+        ["sub/c.jsonl", "sub/log.jsonl.zst", "sub/old.jsonl.gz"]
     );
+    assert_eq!(listed(&dir, &["sub/log.jsonl.gz"]), ["sub/log.jsonl.gz"]);
     assert_eq!(listed(&dir, &["sub/log.jsonl.zst"]), ["sub/log.jsonl.zst"]);
     let input = source(&root, &["sub/*.jsonl"]);
     assert_eq!(

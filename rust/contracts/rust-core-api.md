@@ -10892,11 +10892,13 @@ gap, row eviction and dropped upstream output keep their respective meanings.
 #### Compressed session history and gateway fallback
 
 For direct JSON Lines sources, a glob selecting `a.jsonl` also selects
-`a.jsonl.zst`. When both are selected in one source, the plain file wins.
+`a.jsonl.zst` (Zstandard) and `a.jsonl.gz` (gzip, with any number of members).
+When several are selected in one source, one is read: the plain file, else the
+Zstandard file.
 Raw `convert` inputs still match literally against the declared globs. Core
 keeps the actual archive path and uses decoded byte offsets for scans, ranges,
 `readBytes`, paging and exports. Archives are scanned from the beginning on
-change, with a 64 MiB decoder window and a 1 GiB decoded file limit. Invalid
+change, with a 64 MiB Zstandard window and a 1 GiB decoded file limit. Invalid
 archives count as failed files. Compressed files are not eligible for trash.
 
 Gateway history uses the existing `sessionID`: `gateway:<agentID>:<originalID>`.

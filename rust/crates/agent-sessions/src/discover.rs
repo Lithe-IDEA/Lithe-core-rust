@@ -126,10 +126,11 @@ where
             };
             // Only direct JSON Lines sources get transparent decompression. Raw
             // converter inputs must still match exactly what the plugin declared.
-            let matches_plain = is_compressed(&path)
-                && relative
-                    .strip_suffix(".zst")
-                    .is_some_and(|plain| patterns.is_match(plain));
+            let matches_plain = Compression::of(&path).is_some_and(|compression| {
+                relative
+                    .strip_suffix(compression.suffix())
+                    .is_some_and(|plain| patterns.is_match(plain))
+            });
             if !matches_plain && !patterns.is_match(&relative) {
                 continue;
             }
@@ -144,21 +145,47 @@ where
         }
     }
     discovery.files.sort();
-    // During compression both names may coexist. Prefer the live file only
-    // if it was actually selected, never by following a sibling symlink.
-    let mut files = Vec::with_capacity(discovery.files.len());
-    for path in discovery.files {
-        if !is_compressed(&path) || files.binary_search(&path.with_extension("")).is_err() {
-            files.push(path);
-        }
-    }
+    // During compression several names may coexist. Read one copy, the live file
+    // first, and only one that was actually selected, never a sibling symlink.
+    let selected = |path: PathBuf| discovery.files.binary_search(&path).is_ok();
+    let files = discovery
+        .files
+        .iter()
+        .filter(|path| match Compression::of(path) {
+            None => true,
+            Some(Compression::Zstd) => !selected(path.with_extension("")),
+            Some(Compression::Gzip) => {
+                !selected(path.with_extension("")) && !selected(path.with_extension("zst"))
+            }
+        })
+        .cloned()
+        .collect();
     discovery.files = files;
     Ok(discovery)
 }
 
-pub(crate) fn is_compressed(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(|name| name.ends_with(".jsonl.zst"))
+/// How an archived JSON Lines file is compressed, told by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Compression {
+    Zstd,
+    Gzip,
+}
+
+impl Compression {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let name = path.to_str()?;
+        [Self::Zstd, Self::Gzip].into_iter().find(|compression| {
+            name.strip_suffix(compression.suffix())
+                .is_some_and(|plain| plain.ends_with(".jsonl"))
+        })
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Zstd => ".zst",
+            Self::Gzip => ".gz",
+        }
+    }
 }
 
 impl SessionSource {

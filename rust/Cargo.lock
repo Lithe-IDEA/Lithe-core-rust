@@ -1279,6 +1279,7 @@ dependencies = [
 name = "lithe-agent-sessions"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "globset",
  "lithe-platform",
  "lithe-protocol",
