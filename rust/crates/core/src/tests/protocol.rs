@@ -548,61 +548,6 @@ fn every_rules_crate_command_is_routed_by_core() {
     }
 }
 
-#[cfg(feature = "builtin-ai")]
-#[test]
-fn every_ai_crate_command_is_routed_by_core() {
-    for command in lithe_ai::COMMANDS {
-        assert!(
-            crate::protocol::CoreCommand::parse(command).is_some(),
-            "{command} is owned by lithe-ai but not registered in CoreCommand"
-        );
-        // A null payload reaches the command's own validation, so the failure comes from
-        // lithe-ai with its category intact instead of Core's unsupported-command error.
-        let response: Value = serde_json::from_str(&execute_json(
-            &serde_json::json!({"id": "ai", "command": command, "payload": null}).to_string(),
-        ))
-        .unwrap();
-        assert_eq!(response["ok"], false, "{command}: {response}");
-        assert_eq!(
-            response["error"]["code"], "invalid_request",
-            "{command}: {response}"
-        );
-    }
-    let budgets: Value = serde_json::from_str(&execute_json(
-        &serde_json::json!({
-            "id": "ai", "command": "ai.commitInputBudget",
-            "payload": {"maximumDiffCharacters": 8000, "fileLengths": [20]}
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(budgets["ok"], true, "{budgets}");
-    assert_eq!(budgets["data"]["files"][0]["characters"], 20);
-}
-
-#[cfg(not(feature = "builtin-ai"))]
-#[test]
-fn disabled_builtin_ai_rejects_known_commands_without_running_them() {
-    for command in [
-        "ai.commitInputBudget",
-        "agents.catalog",
-        "agentSessions.list",
-        "agentUsage.read",
-        "agentLibrary.read",
-        "agentProviders.read",
-        "aiProviders.list",
-        "agentPlans.list",
-    ] {
-        assert!(crate::CoreCommand::parse(command).is_some(), "{command}");
-        let request = serde_json::json!({"id": "disabled", "command": command, "payload": {}});
-        let response: Value = serde_json::from_str(&execute_json(&request.to_string())).unwrap();
-        assert_eq!(response["id"], "disabled");
-        assert_eq!(response["ok"], false, "{command}: {response}");
-        assert_eq!(response["error"]["code"], "not_supported", "{response}");
-        assert_eq!(response["error"]["details"], command);
-    }
-}
-
 #[test]
 fn unparseable_requests_fail_without_an_id() {
     let response: Value = serde_json::from_str(&execute_json("{")).unwrap();

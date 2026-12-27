@@ -1,6 +1,6 @@
 //! `lithe_git_host` runs and process trees on the real host.
 
-use crate::support::{fixture, OutputWatch, TempDir, DEADLINE};
+use crate::support::{fixture, is_running, OutputWatch, TempDir, DEADLINE};
 use lithe_git_host::{
     run, run_with_options, run_with_stdout, Failure, ProcessTree, RunOptions, StdoutMode, Stream,
 };
@@ -434,21 +434,7 @@ fn cancelling_a_parent_child_tree_terminates_both_without_leaking_handles() {
         "cancellation cleanup exceeded deadline"
     );
     // The grandchild was placed in the same process group / job object and must be dead.
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let live = lithe_platform::processes::snapshot()
-            .expect("process snapshot")
-            .into_iter()
-            .any(|record| record.process_id == grandchild_pid);
-        if !live {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "grandchild process {grandchild_pid} survived cancellation"
-        );
-        std::thread::yield_now();
-    }
+    assert_ends(grandchild_pid, "the grandchild survived cancellation");
 }
 
 #[test]
@@ -549,11 +535,7 @@ fn isolated_environment_drops_parent_variables_and_forwards_explicit_ones() {
 /// Waits until no process with `process_id` runs, failing at [`DEADLINE`].
 fn assert_ends(process_id: u32, failure: &str) {
     let deadline = Instant::now() + DEADLINE;
-    while lithe_platform::processes::snapshot()
-        .expect("process snapshot")
-        .iter()
-        .any(|record| record.process_id == process_id)
-    {
+    while is_running(process_id) {
         assert!(
             Instant::now() < deadline,
             "{failure}: {process_id} still runs"
