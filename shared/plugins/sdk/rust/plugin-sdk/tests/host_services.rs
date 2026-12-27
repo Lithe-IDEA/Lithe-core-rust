@@ -690,7 +690,21 @@ fn commands_context_changes_and_later_host_notifications_reach_their_handlers() 
         .unwrap();
     // The other delivered methods (run exits, language server changes and
     // forwarded notifications) use the generic registration, once each.
+    let settings = sender.clone();
+    backend
+        .on_settings_changed(move |params| {
+            settings
+                .send(json!([
+                    "notification",
+                    "lithe/host/settings/didChange",
+                    params
+                ]))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
     let routed = [
+        "lithe/host/settings/didChange",
         "lithe/host/commands/didRun",
         "lithe/host/workspace/didChangeContexts",
     ];
@@ -833,6 +847,98 @@ fn save_and_file_change_methods_carry_their_params_with_the_context() {
         }
         session.reply(&request, Value::Null);
         assert_eq!(done(&operation).unwrap(), Value::Null);
+    }
+    session.close();
+}
+
+#[test]
+fn workspace_actions_preserve_context_and_cancellation() {
+    let backend = Backend::new("test-backend");
+    let handle = backend.handle();
+    let mut session = Session::start(backend);
+    for (method, params, answer) in [
+        (
+            "workspace/requestTrust",
+            json!({}),
+            json!({"trusted":false}),
+        ),
+        (
+            "workspace/openFolder",
+            json!({"path":"/projects/notes"}),
+            json!({"opened":false}),
+        ),
+        (
+            "window/openSettings",
+            json!({"target":"plugin","pluginID":"dev.lithe.test.notes"}),
+            json!({"opened":true}),
+        ),
+        (
+            "editor/showWorkspaceChanges",
+            json!({}),
+            json!({"opened":true}),
+        ),
+        (
+            "window/setViewBadge",
+            json!({"target":"editorTab","viewID":"notes","key":"one","visible":false}),
+            Value::Null,
+        ),
+        (
+            "settings/watch",
+            json!({}),
+            json!({"revision":1,"values":{}}),
+        ),
+    ] {
+        let host = handle.host();
+        let sent = params.clone();
+        let pending = background(move || match method {
+            "workspace/requestTrust" => host.workspace().request_trust(&context()),
+            "workspace/openFolder" => host.workspace().open_folder(&context(), sent),
+            "window/openSettings" => host.window().open_settings(&context(), sent),
+            "editor/showWorkspaceChanges" => host.editor().show_workspace_changes(&context()),
+            "window/setViewBadge" => host.window().set_view_badge(&context(), sent),
+            "settings/watch" => host.workspace().watch_settings(&context()),
+            _ => unreachable!(),
+        });
+        let request = session.take(&format!("lithe/host/{method}"));
+        let mut expected = params;
+        expected["context"] = context().to_value();
+        assert_eq!(request["params"], expected);
+        session.reply(&request, answer.clone());
+        assert_eq!(done(&pending).unwrap(), answer);
+    }
+    session.close();
+}
+
+#[test]
+fn open_view_and_ai_generate_carry_their_params_with_the_context() {
+    let backend = Backend::new("editor-view-ai-test");
+    let handle = backend.handle();
+    let mut session = Session::start(backend);
+    for (method, params, answer) in [
+        (
+            "editor/openView",
+            json!({ "viewID": "dev.example.notes.panel", "title": "Notes", "key": "today" }),
+            json!({ "opened": true }),
+        ),
+        (
+            "ai/generate",
+            json!({ "prompt": "Summarize the selection.", "system": "Be brief." }),
+            json!({ "text": "The selection sorts the list." }),
+        ),
+    ] {
+        let host = handle.host();
+        let sent = params.clone();
+        let operation = background(move || match method {
+            "editor/openView" => host.editor().open_view(&context(), sent),
+            _ => host.ai().generate(&context(), sent),
+        });
+        let request = session.take(&format!("lithe/host/{method}"));
+        assert_eq!(request["params"]["context"], context().to_value());
+        for (key, value) in params.as_object().unwrap() {
+            assert_eq!(&request["params"][key], value, "{method} {key}");
+        }
+        session.reply(&request, answer.clone());
+        assert_eq!(done(&operation).unwrap(), answer, "{method}");
     }
     session.close();
 }
@@ -1174,10 +1280,11 @@ fn relay_requests_carry_the_fixture_params_and_only_the_fields_the_methods_defin
     let mut session = Session::start(backend);
     let mut forwarded = 0;
     for case in cases(&fixture(), "hostRequests") {
-        if case["expected"]["relay"] != true {
+        let method = case["method"].as_str().unwrap().to_string();
+        // Channels have tests of their own.
+        if case["expected"]["relay"] != true || !method.starts_with("lithe/host/functions/") {
             continue;
         }
-        let method = case["method"].as_str().unwrap().to_string();
         let answer = if method.ends_with("/providers") {
             json!({ "providers": [{ "pluginID": "dev.lithe.fixture.go", "version": 1 }] })
         } else {
@@ -1534,5 +1641,234 @@ fn workspace_register_search_provider_sends_params_and_disposes_subscription() {
     assert_eq!(dispose["params"], json!({ "subscriptionID": "sp-1" }));
     session.reply(&dispose, Value::Null);
     done(&disposing).unwrap();
+    session.close();
+}
+
+/// A backend that starts a required tool itself asks where it is, for a
+/// workspace or for the machine.
+#[test]
+fn a_required_tool_resolves_for_a_workspace_or_the_machine() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let mut resolve = |context: Option<WorkspaceContext>, answer: Value| {
+        let asking = {
+            let host = host.clone();
+            background(move || host.tools().resolve("interpreter", context.as_ref()))
+        };
+        let request = session.take("lithe/host/tools/resolve");
+        session.reply(&request, answer);
+        (request["params"].clone(), done(&asking))
+    };
+
+    let (params, resolved) = resolve(
+        Some(context()),
+        json!({
+            "executable": "/opt/interpreter/bin/interpreter",
+            "home": "/opt/interpreter",
+            "version": "3.2.1",
+            "environment": { "PATH": "/opt/interpreter/bin:/usr/bin" },
+        }),
+    );
+    assert_eq!(
+        params,
+        json!({ "tool": "interpreter", "context": context().to_value() })
+    );
+    let resolved = resolved.unwrap();
+    assert_eq!(
+        resolved.executable,
+        Path::new("/opt/interpreter/bin/interpreter")
+    );
+    assert_eq!(
+        resolved.home.as_deref(),
+        Some(Path::new("/opt/interpreter"))
+    );
+    assert_eq!(resolved.version.as_deref(), Some("3.2.1"));
+    assert_eq!(
+        resolved.environment["PATH"],
+        "/opt/interpreter/bin:/usr/bin"
+    );
+
+    // Without a workspace the machine's choice counts, and an installation
+    // may have neither a home nor a version.
+    let (params, resolved) = resolve(
+        None,
+        json!({ "executable": "/usr/bin/interpreter", "environment": {} }),
+    );
+    assert_eq!(params, json!({ "tool": "interpreter" }));
+    let resolved = resolved.unwrap();
+    assert_eq!((resolved.home, resolved.version), (None, None));
+    assert!(resolved.environment.is_empty());
+
+    let (_, resolved) = resolve(None, json!({}));
+    assert_eq!(code(resolved), "sdk.host.invalidResult");
+    session.close();
+}
+
+/// A tool window opens in the workspace the backend names; an application
+/// window belongs to none.
+#[test]
+fn show_view_names_a_context_only_for_a_tool_window() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    for (view_id, context, params) in [
+        (
+            "dev.example.notes.panel",
+            Some(context()),
+            json!({ "viewID": "dev.example.notes.panel", "context": context().to_value() }),
+        ),
+        (
+            "dev.example.notes.manager",
+            None,
+            json!({ "viewID": "dev.example.notes.manager" }),
+        ),
+    ] {
+        let showing = {
+            let host = host.clone();
+            background(move || host.window().show_view(view_id, context.as_ref()))
+        };
+        let request = session.take("lithe/host/window/showView");
+        assert_eq!(request["params"], params);
+        session.reply(&request, json!({ "shown": true }));
+        done(&showing).unwrap();
+    }
+}
+
+/// A backend broadcasts a topic notification globally or to one workspace.
+#[test]
+fn views_notify_sends_optional_payload_and_optional_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    for (topic, payload, context, params, notified) in [
+        (
+            "account.changed",
+            Some(json!({ "revision": 2 })),
+            None,
+            json!({ "topic": "account.changed", "payload": { "revision": 2 } }),
+            2,
+        ),
+        (
+            "preferences",
+            None,
+            Some(context()),
+            json!({ "topic": "preferences", "context": context().to_value() }),
+            1,
+        ),
+    ] {
+        let notifying = {
+            let host = host.clone();
+            background(move || host.views().notify(topic, payload, context.as_ref()))
+        };
+        let request = session.take("lithe/host/views/notify");
+        assert_eq!(request["params"], params);
+        session.reply(&request, json!({ "notified": notified }));
+        assert_eq!(done(&notifying).unwrap(), json!({ "notified": notified }));
+    }
+}
+
+/// A plugin finds the other checkouts of the workspace's repository.
+#[test]
+fn repositories_list_their_branch_and_worktrees() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let mut ask = |answer: Value| {
+        let asking = {
+            let host = host.clone();
+            background(move || host.git().repositories(&context()))
+        };
+        let request = session.take("lithe/host/git/repositories");
+        assert_eq!(
+            request["params"],
+            json!({ "context": context().to_value() })
+        );
+        session.reply(&request, answer);
+        done(&asking)
+    };
+
+    let found = ask(json!({ "repositories": [{
+        "root": "/work/orders", "branch": "main", "worktrees": [
+            { "root": "/work/orders", "branch": "main" },
+            { "root": "/work/orders-bisect" },
+        ],
+    }] }))
+    .unwrap();
+    let [repository] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(repository.root, Path::new("/work/orders"));
+    assert_eq!(repository.branch.as_deref(), Some("main"));
+    let worktrees: Vec<_> = repository
+        .worktrees
+        .iter()
+        .map(|worktree| (worktree.root.as_path(), worktree.branch.as_deref()))
+        .collect();
+    assert_eq!(
+        worktrees,
+        [
+            (Path::new("/work/orders"), Some("main")),
+            (Path::new("/work/orders-bisect"), None),
+        ]
+    );
+
+    assert_eq!(ask(json!({ "repositories": [] })).unwrap(), []);
+    assert_eq!(code(ask(json!({}))), "sdk.host.invalidResult");
+    session.close();
+}
+
+/// A commit action reads what is staged and says which state it read.
+#[test]
+fn staged_changes_list_the_next_commit() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let mut ask = |characters: Option<usize>, answer: Value| {
+        let asking = {
+            let host = host.clone();
+            background(move || host.git().staged_changes(&context(), characters))
+        };
+        let request = session.take("lithe/host/git/stagedChanges");
+        session.reply(&request, answer);
+        (request["params"].clone(), done(&asking))
+    };
+
+    let (params, changes) = ask(
+        Some(60_000),
+        json!({
+            "token": "token-1",
+            "repositories": [{ "root": "/work/orders", "branch": "main", "files": [
+                { "path": ".env", "changeKind": "added", "omitted": "sensitive" },
+                { "path": "b.txt", "originalPath": "a.txt", "changeKind": "renamed",
+                  "diff": "@@", "originalCharacters": 40, "truncated": true },
+            ] }],
+        }),
+    );
+    assert_eq!(
+        params,
+        json!({ "context": context().to_value(), "maximumCharacters": 60_000 })
+    );
+    let changes = changes.unwrap();
+    assert_eq!(changes.token, "token-1");
+    let repository = &changes.repositories[0];
+    assert_eq!(repository.branch.as_deref(), Some("main"));
+    let [secret, renamed] = &repository.files[..] else {
+        panic!("{repository:?}");
+    };
+    assert_eq!(
+        (secret.omitted.as_deref(), &secret.diff),
+        (Some("sensitive"), &None)
+    );
+    assert_eq!(renamed.original_path.as_deref(), Some("a.txt"));
+    assert_eq!(
+        (renamed.diff.as_deref(), renamed.truncated),
+        (Some("@@"), true)
+    );
+
+    // Without a bound the host picks one; an answer without a token is none.
+    let (params, changes) = ask(None, json!({ "repositories": [] }));
+    assert_eq!(params, json!({ "context": context().to_value() }));
+    assert_eq!(code(changes), "sdk.host.invalidResult");
     session.close();
 }

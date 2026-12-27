@@ -209,3 +209,88 @@ fn unreadable_tables_are_refused() {
         .expect_err("a table too large");
     assert!(matches!(error.code, ErrorCode::InvalidRequest));
 }
+
+#[test]
+fn first_party_maker_and_normalized_model_ids_resolve_prices() {
+    let table = PriceTable::from_models_dev(
+        br#"{
+            "anthropic": {
+                "models": {
+                    "claude-opus-5-5": { "cost": { "input": 5, "output": 25 } }
+                }
+            },
+            "reseller-a": {
+                "models": {
+                    "claude-opus-5-5": { "cost": { "input": 7, "output": 35 } }
+                }
+            },
+            "deepseek": {
+                "models": {
+                    "deepseek-flash": {
+                        "canonical_model_id": "deepseek/deepseek-v4.1-flash",
+                        "cost": { "input": 0.25, "output": 0.5 }
+                    }
+                }
+            },
+            "openai": {
+                "models": {
+                    "gpt-6.1-sol": { "cost": { "input": 2, "output": 10 } }
+                }
+            },
+            "google": {
+                "models": {
+                    "gemini-4-neon": { "cost": { "input": 1.25, "output": 5 } }
+                }
+            }
+        }"#,
+    )
+    .expect("read the price table");
+
+    // First-party maker wins over reseller disagreement when no provider is given.
+    assert_eq!(
+        table.lookup(None, "claude-opus-5-5").map(|p| p.base.input),
+        Some(5.0)
+    );
+    // Explicit reseller provider still gets the reseller's own price.
+    assert_eq!(
+        table
+            .lookup(Some("reseller-a"), "claude-opus-5-5")
+            .map(|p| p.base.input),
+        Some(7.0)
+    );
+    // Dot/dash normalization, routing prefixes, and reasoning-effort suffixes.
+    assert_eq!(
+        table.lookup(None, "claude-opus-5.5").map(|p| p.base.input),
+        Some(5.0)
+    );
+    assert_eq!(
+        table
+            .lookup(None, "api-0-2/gpt-6.1-sol")
+            .map(|p| p.base.input),
+        Some(2.0)
+    );
+    assert_eq!(
+        table
+            .lookup(None, "gemini-4-neon-xhigh")
+            .map(|p| p.base.input),
+        Some(1.25)
+    );
+    // Canonical model ID lookup.
+    assert_eq!(
+        table
+            .lookup(None, "opencode-go/deepseek-v4.1-flash")
+            .map(|p| p.base.input),
+        Some(0.25)
+    );
+    // lookup_for falls back to global pricing when provider is an unknown tool/proxy,
+    // but does not cross providers when the given provider exists in the table.
+    assert_eq!(
+        table
+            .lookup_for("agent-a", Some("local-proxy"), "api-0-2/gpt-6.1-sol")
+            .map(|p| p.base.input),
+        Some(2.0)
+    );
+    assert!(table
+        .lookup_for("agent-a", Some("reseller-a"), "gpt-6.1-sol")
+        .is_none());
+}

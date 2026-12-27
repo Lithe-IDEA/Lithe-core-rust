@@ -2,6 +2,16 @@
   "schemaVersion": 1,
   "description": "Each case edits a valid fixture manifest and states the stable rejection code every host must report. Edits use JSON Pointer paths; `set` replaces or adds a value and `remove` deletes it. When a case has `expectedField`, the reported error also names that manifest field. `plugin-manifest.schema.json` rejects every edited manifest except the cases with `coreOnly`, whose rule JSON Schema leaves to Core; its value names the kind of rule: `unique` (two entries, or an entry and a value it may not repeat, are the same), `reference` (a value names something the manifest does not declare, or an ID outside the plugin's namespace), `requires` (`requires` lists a capability or version the manifest does not use, or misses one it uses), `permission` (a declaration needs a permission, or a permission needs a declaration), `activation` (activation events, or what starts a backend, do not match the declarations), `template` (template variables and where they may appear), `comparison` (a value outside a range or set another field of the same declaration states), `regex` (a pattern that does not compile in Core or lacks a capture group another field names), and `host` (a name only the host provides, such as a host integration).",
   "cases": [
+    {"name":"terminal provider needs its own permission","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/permissions","value":["ui.contribute"]}],"expectedCode":"plugin.permission.undeclared","expectedField":"permissions"},
+    {"name":"terminal permission without a provider","base":"native-panel.plugin.json","edits":[{"op":"set","path":"/permissions","value":["ui.contribute","terminal.provide"]}],"expectedCode":"plugin.manifest.invalid","expectedField":"permissions"},
+    {"name":"terminal activation is not onView","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/activationEvents","value":["onView:dev.lithe.test.terminal.main"]}],"expectedCode":"plugin.activation.invalid","expectedField":"activationEvents"},
+    {"name":"terminal provider needs an owned ID","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/id","value":"dev.lithe.test.other.main"}],"expectedCode":"plugin.manifest.invalid","coreOnly":"reference"},
+    {"name":"terminal variants cannot repeat identity","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/1/id","value":"A"}],"expectedCode":"plugin.manifest.invalid","coreOnly":"unique"},
+    {"name":"terminal variant rejects repeated features","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/features","value":["interactive","interactive"]}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"terminal provider requires a pin","base":"native-terminal.plugin.json","edits":[{"op":"remove","path":"/ui/terminalProviders/0/nativeView"}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"terminal provider declares no native dependencies","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/nativeView/dependencies","value":[{"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}]}],"expectedCode":"plugin.manifest.invalid","expectedField":"ui.terminalProviders[0].nativeView.dependencies"},
+    {"name":"terminal variant does not own plugin identity","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/pluginID","value":"foreign"}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"no external terminal surface","base":"native-terminal.plugin.json","edits":[{"op":"set","path":"/ui/terminalProviders/0/variants/0/surface","value":"external"}],"expectedCode":"plugin.manifest.invalid"},
     {
       "name": "manifest schemaVersion 1 is not accepted",
       "base": "language-packaged-server.plugin.json",
@@ -795,6 +805,270 @@
       "expectedCode": "plugin.manifest.invalid"
     },
     {
+      "name": "native window needs nativeUI",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/nativeUI"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "nativeUI version 1 is unsupported",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/requires/nativeUI","value":1}],
+      "expectedCode": "plugin.api.unsupported",
+      "expectedField": "requires.nativeUI"
+    },
+    {
+      "name": "nativeUI is not implied by a web window",
+      "base": "web-panel.plugin.json",
+      "edits": [{"op":"set","path":"/requires/nativeUI","value":0}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires.nativeUI"
+    },
+    {
+      "name": "native window and text are exclusive",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/text","value":"fallback"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0]"
+    },
+    {
+      "name": "native view rejects maxPending 0",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/maxPending","value":0}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending -1",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/1/nativeView/maxPending","value":-1}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending null",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/maxPending","value":null}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending 1.5",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/1/nativeView/maxPending","value":1.5}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view rejects maxPending 257",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/maxPending","value":257}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native window rejects traversal",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/library","value":"lib/../panel.so"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.library"
+    },
+    {
+      "name": "native window library has a dynamic library suffix",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/library","value":"lib/panel.exe"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.library"
+    },
+    {
+      "name": "native view requires an exact digest",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"remove","path":"/ui/toolWindows/0/nativeView/sha256"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view must be an object, not a positional tuple",
+      "base": "native-panel.plugin.json",
+      "edits": [{ "op": "set", "path": "/ui/toolWindows/0/nativeView", "value": ["panel.so", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native view accepts no entry point override",
+      "base": "native-panel.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/entry","value":"other"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native region needs UI permission",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/permissions","value":[]}],
+      "expectedCode": "plugin.permission.undeclared",
+      "expectedField": "permissions"
+    },
+    {
+      "name": "native region needs settings",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/settings"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "native region needs ui",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/ui"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "native region needs nativeUI",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"remove","path":"/requires/nativeUI"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "requires"
+    },
+    {
+      "name": "native region refuses uppercase digests",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/0/nativeView/sha256","value":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "settingRegions[0].nativeView.sha256"
+    },
+    {
+      "name": "native region cannot also call a view function",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/0/view","value":{"function":"draw"}}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "settingRegions[0]"
+    },
+    {
+      "name": "native region rejects absolute paths",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/0/nativeView/library","value":"/lib/view.so"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "settingRegions[0].nativeView.library"
+    },
+    {
+      "name": "native region refuses null even with keywords",
+      "base": "native-settings.plugin.json",
+      "edits": [{"op":"set","path":"/settingRegions/1/nativeView","value":null}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency accepts no entry point override",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/entry","value":"other"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency requires an exact digest",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"remove","path":"/ui/toolWindows/0/nativeView/dependencies/0/sha256"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency refuses uppercase digests",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/1/sha256","value":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency rejects traversal",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/library","value":"lib/../helper.dll"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency has a dynamic library suffix",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/library","value":"lib/helper.exe"}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies are not an empty list",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":[]}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies refuse null",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":null}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies are a list, not one object",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":{"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependency must be an object, not a positional tuple",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0","value":["lib/helper.dll","1111111111111111111111111111111111111111111111111111111111111111"]}],
+      "expectedCode": "plugin.manifest.invalid"
+    },
+    {
+      "name": "native dependencies are bounded",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies","value":[
+        {"library":"lib/helper01.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper02.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper03.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper04.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper05.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper06.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper07.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper08.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper09.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper10.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper11.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper12.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper13.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper14.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper15.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper16.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper17.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper18.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper19.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper20.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper21.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper22.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper23.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper24.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper25.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper26.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper27.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper28.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper29.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper30.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper31.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper32.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+        {"library":"lib/helper33.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}
+      ]}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies"
+    },
+    {
+      "name": "a native dependency is not the view's own library",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/0/library","value":"lib/panel.dll"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies[0].library",
+      "coreOnly": "unique"
+    },
+    {
+      "name": "a native dependency is listed once",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/1","value":{"library":"lib/helper.dll","sha256":"2222222222222222222222222222222222222222222222222222222222222222"}}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies[1].library",
+      "coreOnly": "unique"
+    },
+    {
+      "name": "native dependency file names are distinct on every platform",
+      "base": "native-dependencies.plugin.json",
+      "edits": [{"op":"set","path":"/ui/toolWindows/0/nativeView/dependencies/1/library","value":"vendor/Helper.dll"}],
+      "expectedCode": "plugin.manifest.invalid",
+      "expectedField": "ui.toolWindows[0].nativeView.dependencies[1].library",
+      "coreOnly": "unique"
+    },
+    {
       "name": "UI web content needs its permission",
       "base": "web-panel.plugin.json",
       "edits": [{ "op": "set", "path": "/permissions", "value": ["ui.contribute"] }],
@@ -983,6 +1257,16 @@
     {"name": "an indexing exclusion section names dotted keys", "base": "language-system-command.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/indexingExclusions/section", "value": "gopls..directoryFilters"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "languageServers[0].indexingExclusions.section"},
     {"name": "an indexing exclusion default is literal", "base": "language-system-command.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/indexingExclusions/default", "value": ["-${path}"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "languageServers[0].indexingExclusions.default"},
     {"name": "an indexing exclusion path syntax is literal or glob", "base": "language-system-command.plugin.json", "edits": [{"op": "set", "path": "/languageServers/0/indexingExclusions/pathSyntax", "value": "regex"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "pluginExtensions lists a point or an extension", "base": "extension.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions", "value": {}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions"},
+    {"name": "an extension point ID is lowerCamelCase segments", "base": "extension-point.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/points/0/id", "value": "Charts-Themes"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions.points[0].id"},
+    {"name": "an extension point version is a positive integer", "base": "extension-point.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/points/0/version", "value": 0}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions.points[0].version"},
+    {"name": "a point is offered once per version", "base": "extension-point.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/points/1/version", "value": 1}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions.points[1].id", "coreOnly": "unique"},
+    {"name": "an extension names the plugin to install", "base": "extension.plugin.json", "edits": [{"op": "remove", "path": "/pluginExtensions/extensions/0/provider"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "a provider is named by its plugin ID", "base": "extension.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/extensions/0/provider/id", "value": "Charts Plugin"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions.extensions[0].provider.id"},
+    {"name": "a provider has a name to show", "base": "extension.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/extensions/0/provider/name", "value": ""}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions.extensions[0].provider.name"},
+    {"name": "an extension's data is an object", "base": "extension.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/extensions/0/data", "value": "Nord"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "a plugin does not extend its own point", "base": "extension.plugin.json", "edits": [{"op": "set", "path": "/pluginExtensions/points", "value": [{"id": "charts.themes", "version": 1}]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "pluginExtensions.extensions[0].point", "coreOnly": "reference"},
+    {"name": "pluginExtensions is listed in requires", "base": "extension.plugin.json", "edits": [{"op": "set", "path": "/requires", "value": {"ui": 0}}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "an export states its calling context", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "remove", "path": "/pluginFunctions/exports/0/context"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "an export names a context Lithe knows", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/0/context", "value": "remote"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "an export is an object, not a bare function ID", "base": "plugin-functions-exporter.plugin.json", "edits": [{"op": "set", "path": "/pluginFunctions/exports/0", "value": "document.format"}], "expectedCode": "plugin.manifest.invalid"},
@@ -1024,6 +1308,14 @@
     {"name": "commandInstallers is listed in requires", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/requires/commandInstallers"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a tool installer names its tool", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers/0/tool"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].tool"},
     {"name": "a tool installer lists its arguments", "base": "command-installer.plugin.json", "edits": [{"op": "remove", "path": "/commandInstallers/0/arguments"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].arguments"},
+    {"name": "build helpers need version 1", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/requires/commandInstallers", "value": 0}], "expectedCode": "plugin.manifest.invalid", "expectedField": "requires.commandInstallers"},
+    {"name": "system launches cannot opt in as packaged providers", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/buildSystems/0/provider/launch", "value": {"kind": "systemCommand", "commands": ["sample"]}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].buildProvider"},
+    {"name": "build helpers require a provider", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/buildProvider", "value": true}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].buildProvider"},
+    {"name": "false does not claim build helpers", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/buildProvider", "value": false}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].commands[0]", "coreOnly": "reference"},
+    {"name": "buildProvider cannot be null", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/buildProvider", "value": null}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "buildProvider cannot be a string", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/buildProvider", "value": "true"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "build helpers must be bare", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/commands", "value": ["bin/helper"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].commands[0]"},
+    {"name": "build helpers cannot repeat", "base": "command-installer-build.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/commands", "value": ["helper", "helper"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].commands[1]"},
     {"name": "download installers need commandInstallers 1", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/requires/commandInstallers", "value": 0}], "expectedCode": "plugin.manifest.invalid", "expectedField": "requires.commandInstallers"},
     {"name": "a download installer runs no tool", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/tool", "value": "builder"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].tool"},
     {"name": "a download installer passes no arguments", "base": "command-installer-download.plugin.json", "edits": [{"op": "set", "path": "/commandInstallers/0/arguments", "value": ["install"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "commandInstallers[0].arguments"},
@@ -1066,8 +1358,19 @@
     {"name": "a session root starts with a variable", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/roots", "value": ["/var/sessions"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].sessionSources[0].roots[0]"},
     {"name": "a session root does not leave its variable", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/roots", "value": ["${userHome}/../sessions"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].sessionSources[0].roots[0]"},
     {"name": "a session include pattern stays in the root", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/include", "value": ["../**/*.jsonl"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].sessionSources[0].include[0]"},
+    {"name":"paged true requires a session converter","base":"agents.plugin.json","edits":[{"op":"set","path":"/agents/0/sessionSources/0/paged","value":true}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"paged false requires a session converter","base":"agents.plugin.json","edits":[{"op":"set","path":"/agents/0/sessionSources/0/paged","value":false}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"session paged rejects null","base":"agents.plugin.json","edits":[{"op":"set","path":"/agents/0/sessionSources/0/convert","value":"example.sessions.convert"},{"op":"set","path":"/agents/0/sessionSources/0/paged","value":null}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"session paged rejects \"true\"","base":"agents.plugin.json","edits":[{"op":"set","path":"/agents/0/sessionSources/0/convert","value":"example.sessions.convert"},{"op":"set","path":"/agents/0/sessionSources/0/paged","value":"true"}],"expectedCode":"plugin.manifest.invalid"},
+    {"name":"session paged rejects 1","base":"agents.plugin.json","edits":[{"op":"set","path":"/agents/0/sessionSources/0/convert","value":"example.sessions.convert"},{"op":"set","path":"/agents/0/sessionSources/0/paged","value":1}],"expectedCode":"plugin.manifest.invalid"},
+    {"name": "a session converter is a dotted function ID", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/convert", "value": "example..convert"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].sessionSources[0].convert"},
+    {"name": "an omitted session converter is not null", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/convert", "value": null}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "a session converter is a string", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/convert", "value": true}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "conversion keeps jsonLines as the scan format", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/convert", "value": "example.sessions.convert"}, {"op": "set", "path": "/agents/0/sessionSources/0/format", "value": "database"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a session source format is jsonLines", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/sessionSources/0/format", "value": "json"}], "expectedCode": "plugin.manifest.invalid"},
     {"name": "a native agent needs a backend", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/backend"}, {"op": "remove", "path": "/requires/backend"}, {"op": "set", "path": "/permissions", "value": ["agents.configuration", "agents.native", "agents.run", "agents.sessions.read", "agents.usage.read"]}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "ai.generate is a host API permission of the backend", "base": "backend.plugin.json", "edits": [{"op": "remove", "path": "/backend"}, {"op": "remove", "path": "/requires/backend"}, {"op": "set", "path": "/permissions", "value": ["ui.contribute", "ui.web", "ai.generate"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "permissions"},
+    {"name": "ai.generate is an unknown permission to a host that does not know it", "base": "command-backend.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "ui.contribute", "ai.generateText"]}], "expectedCode": "plugin.permission.unknown", "expectedField": "permissions"},
     {"name": "a backend agent declares onAgent", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": []}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents", "coreOnly": "activation"},
     {"name": "a terminal-only agent declares no onAgent", "base": "terminal-agent.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": ["onAgent:example"]}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents", "coreOnly": "activation"},
     {"name": "configuration needs agents.configuration", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["agents.native", "agents.run", "agents.sessions.read", "agents.usage.read", "backend.launch"]}], "expectedCode": "plugin.permission.undeclared", "expectedField": "permissions"},
@@ -1096,6 +1399,7 @@
     {"name": "provider probes need a probe function", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/providers/probe"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.probe"},
     {"name": "a provider probe is a contract probe", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/providers/probes", "value": ["fetchModels", "ping"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.probes[1]"},
     {"name": "provider headers are saved only where the CLI keeps the list", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/providers/listKeptBy", "value": "lithe"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.editsHeaders", "coreOnly": "comparison"},
+    {"name": "setProviderModels requires addProvider regardless of list owner", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/providers/operations", "value": ["updateProvider", "setModel", "setProviderModels"]}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.providers.operations", "coreOnly": "comparison"},
     {"name": "hook events need a read function", "base": "agents.plugin.json", "edits": [{"op": "remove", "path": "/agents/0/configuration/edit"}, {"op": "remove", "path": "/agents/0/configuration/read"}, {"op": "remove", "path": "/agents/0/configuration/mcpServers"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks"},
     {"name": "hooks declare at least one portable event", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events", "value": {}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events"},
     {"name": "a portable hook event is a contract event", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/configuration/hooks/events/turn-start", "value": {"event": "TurnStarted"}}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].configuration.hooks.events"},
@@ -1118,6 +1422,45 @@
     {"name": "an install page carries no credentials", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/install/url", "value": "https://token@example.com/agent/install"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].install.url"},
     {"name": "an install page has no fragment", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/install/url", "value": "https://example.com/agent/install#macos"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "agents[0].install.url"},
     {"name": "an install field is known", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/install/command", "value": "npm install -g example-agent"}], "expectedCode": "plugin.manifest.invalid"},
-    {"name": "an agent field is known", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/environment", "value": {"EXAMPLE": "1"}}], "expectedCode": "plugin.manifest.invalid"}
+    {"name": "an agent field is known", "base": "agents.plugin.json", "edits": [{"op": "set", "path": "/agents/0/environment", "value": {"EXAMPLE": "1"}}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "a download vendor label belongs to tool downloads", "base": "tool-downloads.plugin.json", "edits": [{"op": "set", "path": "/managedRuntimes/dependencies/0/vendor", "value": "Example"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "managedRuntimes.dependencies[0].vendor"},
+    {"name": "a download release label belongs to tool downloads", "base": "tool-downloads.plugin.json", "edits": [{"op": "set", "path": "/managedRuntimes/dependencies/0/release", "value": "21"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "managedRuntimes.dependencies[0].release"},
+    {"name": "a download vendor label has no leading whitespace", "base": "tool-downloads.plugin.json", "edits": [{"op": "set", "path": "/managedRuntimes/toolDownloads/0/vendor", "value": " Example"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "managedRuntimes.toolDownloads[0].vendor"},
+    {"name": "a download release label has no trailing whitespace", "base": "tool-downloads.plugin.json", "edits": [{"op": "set", "path": "/managedRuntimes/toolDownloads/0/release", "value": "21 "}], "expectedCode": "plugin.manifest.invalid", "expectedField": "managedRuntimes.toolDownloads[0].release"},
+    {"name": "a download release label has no control characters", "base": "tool-downloads.plugin.json", "edits": [{"op": "set", "path": "/managedRuntimes/toolDownloads/0/release", "value": "21\u0001"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "managedRuntimes.toolDownloads[0].release"},
+    {"name": "a download label is text, not null", "base": "tool-downloads.plugin.json", "edits": [{"op": "set", "path": "/managedRuntimes/toolDownloads/0/release", "value": null}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "only process views can draw the header", "base": "process-view.plugin.json", "edits": [{"op": "remove", "path": "/ui/toolWindows/0/processView"}, {"op": "set", "path": "/ui/toolWindows/0/text", "value": "Notes"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.toolWindows[0].header"},
+    {"name": "unknown tool window header", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/toolWindows/0/header", "value": "hidden"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "process view names a plugin function", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/toolWindows/0/processView/function", "value": "Palette Open"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.toolWindows[0].processView.function"},
+    {"name": "process view states its protocol", "base": "process-view.plugin.json", "edits": [{"op": "remove", "path": "/ui/toolWindows/0/processView/protocol"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "process view protocol starts at 1", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/windows/0/processView/protocol", "value": 0}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.windows[0].processView.protocol"},
+    {"name": "process view is the only body of a tool window", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/toolWindows/0/text", "value": "second body"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.toolWindows[0]"},
+    {"name": "window needs a process view", "base": "process-view.plugin.json", "edits": [{"op": "remove", "path": "/ui/windows/0/processView"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "window side has bounds", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/windows/0/size/height", "value": 100}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.windows[0].size"},
+    {"name": "window minimum is not larger than its size", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/windows/0/minimumSize/width", "value": 961}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.windows[0].minimumSize", "coreOnly": "comparison"},
+    {"name": "window ID belongs to the plugin", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/windows/0/id", "value": "dev.lithe.fixture.other.manager"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.windows", "coreOnly": "reference"},
+    {"name": "window ID is not a tool window ID", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/windows/0/id", "value": "dev.lithe.fixture.process-view.palette"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.windows", "coreOnly": "unique"},
+    {"name": "command opens one window", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/commands/0/toolWindowID", "value": "dev.lithe.fixture.process-view.palette"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.commands"},
+    {"name": "command names a declared window", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/ui/commands/0/windowID", "value": "dev.lithe.fixture.process-view.palette"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.commands", "coreOnly": "reference"},
+    {"name": "window needs its view event", "base": "process-view.plugin.json", "edits": [{"op": "set", "path": "/activationEvents", "value": ["onCommand:dev.lithe.fixture.process-view.manage", "onView:dev.lithe.fixture.process-view.palette"]}], "expectedCode": "plugin.activation.invalid", "expectedField": "activationEvents", "coreOnly": "activation"},
+    {"name": "New menu entries belong to their package", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/0/id", "value": "dev.lithe.fixture.some-other.type"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "reference"},
+    {"name": "New menu entry kind is fixed", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/0/kind", "value": "link"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "New menu entry requires a function", "base": "new-items.plugin.json", "edits": [{"op": "remove", "path": "/ui/newItems/0/function"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "New menu unknown fields", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/0/root", "value": "tmp"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "New menu variants have unique IDs", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/0/variants/1/id", "value": "record"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "unique"},
+    {"name": "New menu variant ID syntax", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/0/variants/1/id", "value": "not a variant"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "New menu variant titles may not be blank", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/0/variants/1/title", "value": " "}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "comparison"},
+    {"name": "New menu variant keys cannot shadow entries", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/ui/newItems/1/id", "value": "dev.lithe.fixture.new-items.type.record"}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "unique"},
+    {"name": "New menu requires project.generate", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "ui.contribute", "workspace.metadata"]}], "expectedCode": "plugin.permission.undeclared", "coreOnly": "permission"},
+    {"name": "New menu requires workspace.metadata", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "project.generate", "ui.contribute"]}], "expectedCode": "plugin.permission.undeclared", "coreOnly": "permission"},
+    {"name": "New menu requires ui.contribute", "base": "new-items.plugin.json", "edits": [{"op": "set", "path": "/permissions", "value": ["backend.launch", "project.generate", "workspace.metadata"]}], "expectedCode": "plugin.permission.undeclared", "coreOnly": "permission"},
+    {"name": "commit action names a plugin function", "base": "commit-actions.plugin.json", "edits": [{"op": "set", "path": "/ui/commitActions/0/function", "value": "Commit Template"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.commitActions[0].function"},
+    {"name": "commit action needs a function", "base": "commit-actions.plugin.json", "edits": [{"op": "remove", "path": "/ui/commitActions/0/function"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "commit action ID belongs to the plugin", "base": "commit-actions.plugin.json", "edits": [{"op": "set", "path": "/ui/commitActions/0/id", "value": "dev.lithe.fixture.other.template"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.commitActions", "coreOnly": "reference"},
+    {"name": "commit action IDs are unique", "base": "commit-actions.plugin.json", "edits": [{"op": "set", "path": "/ui/commitActions/0/id", "value": "dev.lithe.fixture.commit-actions.scope"}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.commitActions", "coreOnly": "unique"},
+    {"name": "commit action title is not blank", "base": "commit-actions.plugin.json", "edits": [{"op": "set", "path": "/ui/commitActions/0/title", "value": ""}], "expectedCode": "plugin.manifest.invalid", "expectedField": "ui.commitActions"},
+    {"name": "commit action has no private field", "base": "commit-actions.plugin.json", "edits": [{"op": "set", "path": "/ui/commitActions/0/shortcut", "value": "cmd+k"}], "expectedCode": "plugin.manifest.invalid"},
+    {"name": "reading staged changes needs a backend", "base": "commit-actions.plugin.json", "edits": [{"op": "remove", "path": "/backend"}, {"op": "remove", "path": "/requires/backend"}, {"op": "set", "path": "/permissions", "value": ["git.staged.read", "ui.contribute"]}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "permission"},
+    {"name": "reading repositories needs a backend", "base": "commit-actions.plugin.json", "edits": [{"op": "remove", "path": "/backend"}, {"op": "remove", "path": "/requires/backend"}, {"op": "set", "path": "/permissions", "value": ["git.repositories.read", "ui.contribute"]}], "expectedCode": "plugin.manifest.invalid", "coreOnly": "permission"}
   ]
 }

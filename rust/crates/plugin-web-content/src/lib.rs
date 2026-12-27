@@ -500,6 +500,11 @@ const BOOTSTRAP: &str = r#"(() => {
         else waiting.resolve(value.ok);
       } else if (typeof value.event === 'string') {
         if (value.event === 'ui.themeChanged') {
+          // An uninstalled palette can retract its own scoped variables.
+          const root = document.documentElement;
+          if (root) for (const name of Object.keys(theme.variables)) {
+            if (!(name in value.payload.variables)) root.style.removeProperty(name);
+          }
           theme = value.payload;
           applyTheme();
           notify(value.event, { theme: theme.theme });

@@ -40,6 +40,9 @@ pub struct DeclarativePluginManifest {
     pub(crate) languages: Vec<LanguageDeclaration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ui: Option<UIContributions>,
+    /// Data-only themes and plugin-scoped colors. No code runs to list them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) contributes: Option<lithe_theme::Contributions>,
     #[serde(default)]
     pub(crate) language_servers: Vec<LanguageServerDeclaration>,
     #[serde(default)]
@@ -58,6 +61,9 @@ pub struct DeclarativePluginManifest {
     /// validation live in `lithe_build`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) build_systems: Vec<lithe_build::BuildSystemDeclaration>,
+    /// Run configurations planned by the plugin backend without build detection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) run_configuration_types: Vec<lithe_build::BackendRunType>,
     /// Version control systems the plugin implements. The shape and its
     /// validation live in `lithe_vcs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -66,8 +72,8 @@ pub struct DeclarativePluginManifest {
     /// live in `lithe_debug::adapters`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) debug_adapters: Vec<lithe_debug::adapters::DebugAdapterDeclaration>,
-    /// How the host installs bare commands the plugin's `systemCommand`
-    /// launches need; see `command_installers`.
+    /// How the host installs bare commands for system launches, agent tools
+    /// and packaged build providers. See `command_installers`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) command_installers: Vec<crate::command_installers::CommandInstallerDeclaration>,
     /// Pinned runtime archives managed outside the installed package, with a
@@ -102,6 +108,10 @@ pub struct DeclarativePluginManifest {
     /// functions it calls; see `lithe_plugin_functions`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugin_functions: Option<lithe_plugin_functions::PluginFunctionsDeclaration>,
+    /// Extension points this plugin offers and the points of other plugins it
+    /// extends; see `lithe_plugin_extensions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin_extensions: Option<lithe_plugin_extensions::PluginExtensionsDeclaration>,
     /// Agent command-line tools the plugin drives; see `lithe_plugin_agents`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) agents: Vec<lithe_plugin_agents::AgentDeclaration>,
@@ -111,29 +121,62 @@ pub struct DeclarativePluginManifest {
 /// activity bar, order, visibility, layout and lifecycle. A window body is
 /// text, web content that the host loads from the package into a sandboxed
 /// web view inside that shell, or a plugin view the backend draws and the
-/// host renders natively (see `lithe_plugin_ui`).
+/// host renders natively (see `lithe_plugin_ui`), or a native library view,
+/// or a view the plugin's own process draws.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UIContributions {
     #[serde(default)]
     pub(crate) tool_windows: Vec<UIToolWindow>,
+    /// Windows of their own, outside every workspace window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) windows: Vec<UIWindow>,
     #[serde(default)]
     pub(crate) commands: Vec<UICommand>,
+    /// New file and directory proposals made by the plugin backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) new_items: Vec<new_items::NewItem>,
+    /// Buttons beside the commit message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) commit_actions: Vec<commit_actions::UICommitAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) terminal_providers: Vec<TerminalProvider>,
 }
 
-/// A stable tool-window identity and plain-text content rendered by the host.
+/// Who draws the title row in a docked tool window.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ToolWindowHeader {
+    #[default]
+    Host,
+    Plugin,
+}
+
+impl ToolWindowHeader {
+    fn is_host(&self) -> bool {
+        *self == Self::Host
+    }
+}
+
+/// A stable tool-window identity and exactly one body declaration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UIToolWindow {
     pub(crate) id: String,
     pub(crate) title: String,
-    /// Initial dock only; saved user layout takes precedence.
+    /// Initial dock, or a root in the Project tree.
     pub(crate) placement: UIDock,
+    /// Start this plugin's language server on first expansion of a Project root.
+    #[serde(
+        default,
+        rename = "languageID",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) language_id: Option<String>,
     /// Sort rank within the dock; ties fall back to the identifier.
     #[serde(default)]
     pub(crate) order: i32,
     /// Plain text shown in the window body; the host never interprets markup.
-    /// Exactly one of `text`, `web` and `view`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text: Option<String>,
     /// The plugin's own page shown in the window body.
@@ -142,8 +185,47 @@ pub(crate) struct UIToolWindow {
     /// Backend function that draws the window body as a plugin view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) view: Option<ViewDeclaration>,
+    /// Package library and digest for a native tool-window body.
+    #[serde(
+        default,
+        deserialize_with = "NativeView::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) native_view: Option<NativeView>,
+    /// Body the plugin's own process draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process_view: Option<ProcessView>,
+    /// Only a process view can draw its own header.
+    #[serde(default, skip_serializing_if = "ToolWindowHeader::is_host")]
+    pub(crate) header: ToolWindowHeader,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<UIIcon>,
+}
+
+/// A window of the application rather than of a workspace, such as a manager
+/// for things every project shares. The host creates it, shows at most one of
+/// each, and keeps where the user put it; the plugin's process draws the body.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UIWindow {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) process_view: ProcessView,
+    /// Size of the body when the window first opens; the host picks one when
+    /// absent and prefers the size the user last gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<UIWindowSize>,
+    /// Smallest size the user can give the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) minimum_size: Option<UIWindowSize>,
+}
+
+/// Size of a window body in points.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UIWindowSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 /// A page from the plugin package. The host serves only package files to it,
@@ -158,16 +240,18 @@ pub(crate) struct UIWebContent {
     pub(crate) entry: String,
 }
 
-/// Edge of the workbench where a tool window first docks.
+/// Where a tool window appears initially. Project roots belong to the project
+/// browser and do not participate in the layout of independent docks.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum UIDock {
     Left,
     Bottom,
     Right,
+    Project,
 }
 
-/// The initial controlled action opens one of this plugin's own windows.
+/// Opens one of this plugin's own windows, or runs on its backend.
 /// Commands cannot invoke arbitrary host actions or execute a process.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -181,6 +265,9 @@ pub(crate) struct UICommand {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) tool_window_id: Option<String>,
+    /// The `ui.windows` entry the command opens, instead of a tool window.
+    #[serde(default, rename = "windowID", skip_serializing_if = "Option::is_none")]
+    pub(crate) window_id: Option<String>,
     #[serde(default)]
     pub(crate) order: i32,
     pub(crate) placements: Vec<UICommandPlacement>,
@@ -397,7 +484,7 @@ impl DeclarativePluginManifest {
     }
 
     /// Host services the plugin's backend may request, sorted; empty without
-    /// a backend. Each is granted by one permission.
+    /// a backend. Each is granted by one permission or one declaration.
     pub(crate) fn backend_host_services(&self) -> Vec<&'static str> {
         let mut services = Vec::new();
         if self.backend.is_none() {
@@ -426,6 +513,16 @@ impl DeclarativePluginManifest {
         {
             services.push(lithe_plugin_rpc::HOST_SERVICE_FUNCTIONS);
         }
+        // Channels take no permission either: both plugins name the extension
+        // point that connects them, and Core checks both declarations.
+        if self.plugin_extensions.is_some() {
+            services.push(lithe_plugin_rpc::HOST_SERVICE_CHANNELS);
+        }
+        // No permission for the place of a required tool either: a backend runs
+        // as the user and could look for it. The host answers for these only.
+        if !self.requires_tools.is_empty() {
+            services.push(lithe_plugin_rpc::HOST_SERVICE_TOOLS);
+        }
         services.sort_unstable();
         services.dedup();
         services
@@ -433,6 +530,11 @@ impl DeclarativePluginManifest {
 }
 
 impl DeclarativePluginManifest {
+    /// All native contributions use the same package resource and review contract.
+    pub(crate) fn native_views(&self) -> impl Iterator<Item = &NativeView> {
+        self.native_surfaces().map(|(_, _, view)| view)
+    }
+
     /// Every program the host may start on this plugin's behalf, in a stable
     /// order. Each entry carries everything that decides what actually runs:
     /// the executable plus its arguments, the language server's validation
@@ -490,6 +592,20 @@ impl DeclarativePluginManifest {
         }
         for agent in &self.agents {
             programs.extend(lithe_plugin_agents::programs(agent));
+        }
+        // Install review records the pins, not permission to load a library.
+        // Declared dependencies are part of what the load runs, so a changed
+        // dependency is a new program to approve.
+        for native in self.native_views() {
+            let mut program = json!({
+                "kind": "nativeView",
+                "library": native.library,
+                "sha256": native.sha256,
+            });
+            if !native.dependencies.is_empty() {
+                program["dependencies"] = json!(native.dependencies);
+            }
+            programs.push(program);
         }
         // Order by kind, then language or tool, then the full serialized
         // value as a total tie-breaker; duplicates (two servers needing the

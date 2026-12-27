@@ -53,7 +53,7 @@ class HostTest {
         return (Map<String, Object>) value;
     }
 
-    private static List<Map<String, Object>> cases(String key) {
+    static List<Map<String, Object>> cases(String key) {
         List<Map<String, Object>> cases = new ArrayList<>();
         for (Object entry : (List<?>) FIXTURE.get(key)) {
             cases.add(object(entry));
@@ -62,30 +62,30 @@ class HostTest {
     }
 
     /** A host whose session negotiated plugin functions. */
-    private static TestHost session(Backend backend) {
+    static TestHost session(Backend backend) {
         TestHost host = new TestHost(backend);
         host.initialize(map("litheFunctions", map("versions", Arrays.asList(0L))));
         return host;
     }
 
     /** The next host request the backend wrote that the test has not taken yet. */
-    private static Map<String, Object> nextRequest(TestHost host, String method, Set<Object> taken) {
+    static Map<String, Object> nextRequest(TestHost host, String method, Set<Object> taken) {
         Map<String, Object> request = host.waitFor(message -> method.equals(message.get("method"))
                 && message.get("id") != null && !taken.contains(message.get("id")), method);
         taken.add(request.get("id"));
         return request;
     }
 
-    private static Map<String, Object> nextRequest(TestHost host, String method) {
+    static Map<String, Object> nextRequest(TestHost host, String method) {
         return nextRequest(host, method, new HashSet<>());
     }
 
-    private static <T> T value(CompletableFuture<T> future) {
+    static <T> T value(CompletableFuture<T> future) {
         return Fixtures.await(future, "the host request");
     }
 
     /** What {@code future} failed with. */
-    private static Throwable failure(CompletableFuture<?> future) {
+    static Throwable failure(CompletableFuture<?> future) {
         try {
             future.get(TestHost.WAIT_MILLIS, TimeUnit.MILLISECONDS);
         } catch (ExecutionException error) {
@@ -165,6 +165,65 @@ class HostTest {
                 assertEquals(expected, object(request.get("params")), method);
                 host.send(map("id", request.get("id"), "result", null));
                 assertNull(value(answer), method);
+            }
+        } finally { host.close(); }
+    }
+
+    @Test
+    void workspaceActionsPreserveContextAndCancellation() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            Host api = backend.host();
+            Map<String, Object> folder = map("path", "/projects/notes");
+            Map<String, Object> settings = map("target", "plugin", "pluginID", "dev.lithe.test.notes");
+            Map<String, Object> badge = map("target", "editorTab", "viewID", "notes", "key", "one", "visible", false);
+            checkAction(host, "workspace/requestTrust", api.workspace().requestTrust(CONTEXT), map(), map("trusted", false));
+            checkAction(host, "workspace/openFolder", api.workspace().openFolder(CONTEXT, folder), folder, map("opened", false));
+            checkAction(host, "window/openSettings", api.window().openSettings(CONTEXT, settings), settings, map("opened", true));
+            checkAction(host, "editor/showWorkspaceChanges", api.editor().showWorkspaceChanges(CONTEXT), map(), map("opened", true));
+            checkAction(host, "window/setViewBadge", api.window().setViewBadge(CONTEXT, badge), badge, null);
+            checkAction(host, "settings/watch", api.workspace().watchSettings(CONTEXT), map(), map("revision", 1L, "values", map()));
+        } finally { host.close(); }
+    }
+
+    private void checkAction(TestHost host, String method, CompletableFuture<Map<String, Object>> pending,
+                             Map<String, Object> params, Map<String, Object> result) {
+        Map<String, Object> request = nextRequest(host, "lithe/host/" + method);
+        Map<String, Object> expected = new LinkedHashMap<>(params);
+        expected.put("context", CONTEXT);
+        assertEquals(expected, request.get("params"), method);
+        host.send(map("id", request.get("id"), "result", result));
+        assertEquals(result, value(pending), method);
+    }
+
+    @Test
+    void openViewAndAiGenerateCarryTheirParamsWithTheContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            Host.Editor editor = backend.host().editor();
+            Host.Ai ai = backend.host().ai();
+            Map<String, Object> calls = new LinkedHashMap<>();
+            calls.put(Protocol.HOST_EDITOR_OPEN_VIEW, map("viewID", "dev.example.notes.panel", "title", "Notes", "key", "today"));
+            calls.put(Protocol.HOST_AI_GENERATE, map("prompt", "Summarize the selection.", "system", "Be brief."));
+            Map<String, BiFunction<Map<String, ?>, Map<String, ?>, CompletableFuture<Map<String, Object>>>> wrappers =
+                    new LinkedHashMap<>();
+            wrappers.put(Protocol.HOST_EDITOR_OPEN_VIEW, editor::openView);
+            wrappers.put(Protocol.HOST_AI_GENERATE, ai::generate);
+            Map<String, Object> answers = new LinkedHashMap<>();
+            answers.put(Protocol.HOST_EDITOR_OPEN_VIEW, map("opened", true));
+            answers.put(Protocol.HOST_AI_GENERATE, map("text", "The selection sorts the list."));
+            for (Map.Entry<String, Object> call : calls.entrySet()) {
+                String method = call.getKey();
+                Map<String, Object> params = object(call.getValue());
+                CompletableFuture<Map<String, Object>> answer = wrappers.get(method).apply(CONTEXT, params);
+                Map<String, Object> request = nextRequest(host, method);
+                Map<String, Object> expected = new LinkedHashMap<>(params);
+                expected.put("context", CONTEXT);
+                assertEquals(expected, object(request.get("params")), method);
+                host.send(map("id", request.get("id"), "result", answers.get(method)));
+                assertEquals(answers.get(method), value(answer), method);
             }
         } finally { host.close(); }
     }
@@ -564,6 +623,11 @@ class HostTest {
                     seen.add(Arrays.asList("later", params));
                     all.countDown();
                 });
+        assertTrue(otherMethods.remove("lithe/host/settings/didChange"));
+        backend.onSettingsChanged(params -> {
+            seen.add(Arrays.asList("host", "lithe/host/settings/didChange", params));
+            all.countDown();
+        });
         for (String otherMethod : otherMethods) {
             backend.onHostNotification(otherMethod, params -> {
                 seen.add(Arrays.asList("host", otherMethod, params));
@@ -653,6 +717,114 @@ class HostTest {
             host.send(map("id", request.get("id"), "result", answer));
             assertEquals("sdk.host.invalidResult", code(asking), String.valueOf(answer));
         }
+        host.close();
+    }
+
+    @Test
+    void showViewNamesAContextOnlyForAToolWindow() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Set<Object> taken = new HashSet<>();
+
+        CompletableFuture<Void> showing = backend.host().window().showView("dev.example.notes.panel", CONTEXT);
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_WINDOW_SHOW_VIEW, taken);
+        assertEquals(map("viewID", "dev.example.notes.panel", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("shown", true)));
+        value(showing);
+
+        showing = backend.host().window().showView("dev.example.notes.manager");
+        request = nextRequest(host, Protocol.HOST_WINDOW_SHOW_VIEW, taken);
+        assertEquals(map("viewID", "dev.example.notes.manager"), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("shown", true)));
+        value(showing);
+    }
+
+    @Test
+    void viewsNotifySendsOptionalPayloadAndContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Set<Object> taken = new HashSet<>();
+
+        CompletableFuture<Map<String, Object>> notifying = backend.host().views().notify("account.changed", map("revision", 2L));
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_VIEWS_NOTIFY, taken);
+        assertEquals(map("topic", "account.changed", "payload", map("revision", 2L)), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("notified", 2L)));
+        assertEquals(map("notified", 2L), value(notifying));
+
+        notifying = backend.host().views().notify("preferences", null, CONTEXT);
+        request = nextRequest(host, Protocol.HOST_VIEWS_NOTIFY, taken);
+        assertEquals(map("topic", "preferences", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("notified", 1L)));
+        assertEquals(map("notified", 1L), value(notifying));
+
+        notifying = backend.host().views().notify("auth.revoked");
+        request = nextRequest(host, Protocol.HOST_VIEWS_NOTIFY, taken);
+        assertEquals(map("topic", "auth.revoked"), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("notified", 0L)));
+        assertEquals(map("notified", 0L), value(notifying));
+    }
+
+    @Test
+    void stagedChangesListTheNextCommit() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        CompletableFuture<Map<String, Object>> asking = backend.host().git().stagedChanges(CONTEXT, map("maximumCharacters", 60000));
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_GIT_STAGED_CHANGES, new HashSet<>());
+        assertEquals("w1", Json.object(Json.object(request.get("params")).get("context")).get("contextID"));
+        assertEquals("60000", String.valueOf(Json.object(request.get("params")).get("maximumCharacters")));
+        host.send(map("id", request.get("id"), "result", map("repositories", new ArrayList<>(), "token", "token-1")));
+        assertEquals("token-1", value(asking).get("token"));
+        host.close();
+    }
+
+    @Test
+    void repositoriesListTheirBranchAndWorktrees() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        CompletableFuture<Map<String, Object>> asking = backend.host().git().repositories(CONTEXT);
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_GIT_REPOSITORIES, new HashSet<>());
+        assertEquals(map("context", CONTEXT), request.get("params"));
+        Map<String, Object> found = map("repositories", Arrays.asList(map("root", "/work/orders", "branch", "main",
+                "worktrees", Arrays.asList(map("root", "/work/orders", "branch", "main"), map("root", "/work/orders-bisect")))));
+        host.send(map("id", request.get("id"), "result", found));
+        assertEquals(found, value(asking));
+        host.close();
+    }
+
+    @Test
+    void aRequiredToolResolvesForAWorkspaceOrTheMachine() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Host.Tools tools = backend.host().tools();
+        Set<Object> taken = new HashSet<>();
+
+        CompletableFuture<Host.ResolvedTool> asking = tools.resolve("interpreter", CONTEXT);
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_TOOLS_RESOLVE, taken);
+        assertEquals(map("tool", "interpreter", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map(
+                "executable", "/opt/interpreter/bin/interpreter", "home", "/opt/interpreter", "version", "3.2.1",
+                "environment", map("PATH", "/opt/interpreter/bin:/usr/bin"))));
+        Host.ResolvedTool tool = value(asking);
+        assertEquals("/opt/interpreter/bin/interpreter", tool.executable());
+        assertEquals("/opt/interpreter", tool.home());
+        assertEquals("3.2.1", tool.version());
+        assertEquals("/opt/interpreter/bin:/usr/bin", tool.environment().get("PATH"));
+
+        // Without a workspace the machine's choice counts, and an installation
+        // may have neither a home nor a version.
+        asking = tools.resolve("interpreter");
+        request = nextRequest(host, Protocol.HOST_TOOLS_RESOLVE, taken);
+        assertEquals(map("tool", "interpreter"), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("executable", "/usr/bin/interpreter", "environment", map())));
+        tool = value(asking);
+        assertEquals(null, tool.home());
+        assertEquals(null, tool.version());
+        assertTrue(tool.environment().isEmpty());
+
+        asking = tools.resolve("interpreter");
+        request = nextRequest(host, Protocol.HOST_TOOLS_RESOLVE, taken);
+        host.send(map("id", request.get("id"), "result", map()));
+        assertEquals("sdk.host.invalidResult", code(asking));
         host.close();
     }
 
@@ -842,7 +1014,9 @@ class HostTest {
         int relayCases = 0;
         for (Map<String, Object> testCase : cases("hostRequests")) {
             String method = (String) testCase.get("method");
-            if (!Boolean.TRUE.equals(object(testCase.get("expected")).get("relay"))) {
+            // Channels have tests of their own.
+            if (!Boolean.TRUE.equals(object(testCase.get("expected")).get("relay"))
+                    || !method.startsWith("lithe/host/functions/")) {
                 continue;
             }
             String name = (String) testCase.get("name");

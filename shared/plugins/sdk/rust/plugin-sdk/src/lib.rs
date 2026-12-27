@@ -42,17 +42,27 @@
 //! See [`Backend`] for a minimal backend.
 
 mod agents;
+mod application;
 mod backend;
 mod build;
+mod channels;
 mod diagnostics;
 mod error;
 mod framing;
+mod generator_options;
+mod git;
 mod host;
+mod new_items;
 mod panic_boundary;
 mod process;
 mod protocol;
+mod rerun;
 mod stdio;
+pub mod terminal_provider;
+mod test_process;
+pub mod theme;
 pub mod toolchains;
+mod tools;
 mod vcs;
 pub mod view;
 
@@ -60,23 +70,32 @@ pub use agents::{
     text_with_links, AgentAttachment, AgentComposerItem, AgentComposerKind, AgentQuestionAnswer,
     AgentReference, AgentSession, AgentSessionHandle, AgentSessionStart, Agents,
 };
+pub use application::{application_launch, application_targets, ApplicationTarget};
 pub use backend::{
     Backend, BackendHandle, Caller, Cancellation, Context, Initialize, KeymapImportRequest,
     KeymapSourceFile,
 };
 pub use build::BuildContext;
+pub use channels::{ChannelClosed, ChannelPeer, Channels, PluginChannel};
 pub use diagnostics::Diagnostics;
 pub use error::{
-    sdk_codes, Cancelled, FunctionError, PluginError, SdkError, HOST_ERROR_CODES, RELAY_ERROR_CODES,
+    sdk_codes, Cancelled, FunctionError, PluginError, SdkError, CHANNEL_ERROR_CODES,
+    HOST_ERROR_CODES, RELAY_ERROR_CODES,
 };
+pub use generator_options::{GeneratorOption, GeneratorOptionRequest, GeneratorOptions};
+pub use git::{Git, GitRepository, GitWorktree, StagedChanges, StagedFile, StagedRepository};
 pub use host::{
-    Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
+    Ai, Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
     HostPath, Network, Output, Preview, ProcessRoot, Progress, RecentProject, RecentProjectEntry,
     RecentProjectsCapacity, RecentProjectsChange, RecentProjectsList, RecentProjectsOperation,
     StatusBar, Subscription, Subscriptions, Terminal, Tests, Views, Window, Workspace,
     WorkspaceContext,
 };
+pub use new_items::{NewItemProposal, NewItemRequest};
 pub use process::{ProcessOutput, RunError, RunOptions};
 pub use protocol::{is_command_id, is_credential_key, is_function_id, is_plugin_error_code};
+pub use rerun::rerun;
 pub use serde_json::Value;
+pub use test_process::test_process;
+pub use tools::{ResolvedTool, Tools};
 pub use vcs::{is_vcs_id, vcs_codes, VcsContext, VcsOperation, VcsProvider};

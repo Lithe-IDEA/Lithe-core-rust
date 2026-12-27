@@ -530,6 +530,11 @@ pub(crate) fn update_local_branch(
         ));
     }
     let (remote, remote_branch) = mutations::remote_branch_components(root, upstream_reference)?;
+    let _remote_lease = operation_lease::OperationLease::acquire(
+        root,
+        "updateBranch",
+        &[operation_lease::Claim::Remote(remote.clone())],
+    )?;
 
     // One atomic fetch refreshes the tracking ref and fast-forwards the selected
     // local branch without changing HEAD. Git rejects non-fast-forward updates
@@ -540,6 +545,9 @@ pub(crate) fn update_local_branch(
             "fetch".into(),
             "--atomic".into(),
             "--no-tags".into(),
+            // Nothing reads FETCH_HEAD afterwards; leaving it alone lets a
+            // concurrent Fetch own it.
+            "--no-write-fetch-head".into(),
             "--".into(),
             remote,
             format!("+refs/heads/{remote_branch}:{upstream_reference}"),

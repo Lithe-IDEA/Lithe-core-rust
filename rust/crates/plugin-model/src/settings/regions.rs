@@ -13,7 +13,7 @@
 
 use super::{check_page, is_setting_identifier, SettingPage};
 use crate::rejection::{invalid, Validation};
-use crate::view::ViewDeclaration;
+use crate::view::{NativeView, ViewDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -41,9 +41,21 @@ pub struct SettingRegion {
     /// Function that draws the region; keywords alone need no backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewDeclaration>,
+    /// Native library body instead of a backend-drawn view.
+    #[serde(
+        default,
+        deserialize_with = "NativeView::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub native_view: Option<NativeView>,
 }
 
 impl SettingRegion {
+    /// Both kinds of view contribute UI; keywords alone do not.
+    pub fn has_view(&self) -> bool {
+        self.view.is_some() || self.native_view.is_some()
+    }
+
     /// Checks the region as the manifest entry at `field`.
     pub fn validate(&self, field: &str) -> Validation<()> {
         if !is_setting_identifier(&self.id) {
@@ -55,7 +67,16 @@ impl SettingRegion {
         if let Some(page) = &self.page {
             check_page(page, field)?;
         }
-        if self.keywords.is_empty() && self.view.is_none() {
+        if self.view.is_some() && self.native_view.is_some() {
+            return Err(invalid(
+                field,
+                "A region cannot declare both view and nativeView.",
+            ));
+        }
+        if let Some(native) = &self.native_view {
+            native.validate(&format!("{field}.nativeView"))?;
+        }
+        if self.keywords.is_empty() && !self.has_view() {
             return Err(invalid(
                 field,
                 "A region declares search keywords, a view, or both.",
@@ -83,6 +104,9 @@ impl SettingRegion {
         let mut shown = json!({"id": self.id, "keywords": keywords});
         if let Some(view) = &self.view {
             shown["view"] = json!(view);
+        }
+        if let Some(native) = &self.native_view {
+            shown["nativeView"] = json!(native);
         }
         shown
     }

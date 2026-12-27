@@ -71,7 +71,7 @@
         "reason": {
           "type": "token",
           "required": true,
-          "description": "Why the session ended: exited, closed, backendEnded or failed"
+          "description": "Why the session ended: exited, closed, idle, backendEnded or failed"
         },
         "exit_code": {
           "type": "int",
@@ -301,6 +301,50 @@
           "type": "int",
           "required": true,
           "description": "Session files whose records were dropped"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.records.archive_changed",
+      "channel": "agent",
+      "level": "info",
+      "message": "Agent session archived or restored",
+      "fields": {
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Validated plugin identity that declares the agent"
+        },
+        "agent": {
+          "type": "id",
+          "required": true,
+          "description": "Agent ID the plugin declares"
+        },
+        "archived": {
+          "type": "bool",
+          "required": true,
+          "description": "True when the session was archived, false when it was restored"
+        }
+      },
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.records.archive_failed",
+      "channel": "agent",
+      "level": "warn",
+      "message": "The archived agent sessions file could not be read or written",
+      "fields": {
+        "stage": {
+          "type": "token",
+          "required": true,
+          "description": "Step that failed: read, write (the new file and putting it in place), cleanup (removing the new file after a failed write, which leaves it behind) or setAside (moving an unreadable file aside)"
+        },
+        "error": {
+          "type": "error",
+          "required": true,
+          "description": "Fixed failure text; never a path or file content"
         }
       },
       "rate": 60,
@@ -660,12 +704,37 @@
         "target": {
           "type": "token",
           "required": true,
-          "description": "What stays behind: temporary (the new file a failed write left next to the file it replaces), staging (a staged copy of an agent's configuration file), skillImport (a skill copied or made in staging that did not go into the library), backup (a backup baseline or history entry), backupRecord (the backup record, not put back after a failure), skillBackup (the backups of a removed skill, or the version an earlier reinstall replaced), skillSource (the source record of a removed skill) or skillReplaced (the version a reinstall replaced, not put back after the new one could not take its place)"
+          "description": "What stays behind: temporary (the new file a failed write left next to the file it replaces), staging (a staged copy of an agent's configuration file), skillImport (a skill copied or made in staging that did not go into the library), backup (a backup baseline or history entry), backupRecord (the backup record, not put back after a failure), skillBackup (the backups of a removed skill, or the version an earlier reinstall replaced), skillSource (the source record of a removed skill), skillReplaced (the version a reinstall replaced, not put back after the new one could not take its place) or providerIcon (an image file in ai-provider-icons/ that could not be removed or moved)"
         },
         "error": {
           "type": "error",
           "required": true,
           "description": "Filesystem error category raised by the removal or write, such as PermissionDenied; never a path or file content"
+        }
+      },
+      "rate": 60,
+      "owner": "lithe-core"
+    },
+    {
+      "id": "agent.providers.list_updated",
+      "channel": "agent",
+      "level": "info",
+      "message": "Lithe's global model provider list was saved",
+      "fields": {
+        "added": {
+          "type": "bool",
+          "required": true,
+          "description": "True when aiProviders.save appended a new provider rather than updating an existing entry"
+        },
+        "renamed": {
+          "type": "bool",
+          "required": true,
+          "description": "True when aiProviders.save changed the provider's ID from previousId to a new ID"
+        },
+        "providers": {
+          "type": "int",
+          "required": true,
+          "description": "Total number of providers kept in ai-providers.json after the save completed"
         }
       },
       "rate": 60,
@@ -740,7 +809,7 @@
         "change": {
           "type": "token",
           "required": true,
-          "description": "Operation applied, such as addProvider or setModel; showModels when the models Lithe's pickers show changed, applyModelSettings when a group of model settings was written back"
+          "description": "Operation applied, such as addProvider, setModel or setSetting; showModels when the models Lithe's pickers show changed, applyModelSettings when a group of model settings was written back, useGlobalModel when a model from Lithe's global provider list was written into the agent, activateGlobalModels when the global models activated for the agent changed"
         },
         "changed": {
           "type": "bool",
@@ -785,7 +854,7 @@
         "change": {
           "type": "token",
           "required": true,
-          "description": "Operation asked for, such as addProvider or setModel, or showModels or applyModelSettings; invalid when it is not one"
+          "description": "Operation asked for, such as addProvider, setModel or setSetting, or showModels, applyModelSettings, useGlobalModel or activateGlobalModels; invalid when it is not one"
         },
         "reason": {
           "type": "token",

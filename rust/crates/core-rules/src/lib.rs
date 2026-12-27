@@ -12,6 +12,8 @@
 
 pub mod action_search;
 pub mod cli;
+pub mod credential_files;
+pub mod diff_budget;
 mod dispatch;
 pub mod editor;
 mod error;

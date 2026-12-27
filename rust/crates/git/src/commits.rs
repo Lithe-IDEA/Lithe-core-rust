@@ -337,6 +337,7 @@ pub fn comparison(request: GitComparisonRequest) -> Result<GitComparisonResponse
             include_index_only_changes: false,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })?;
         for change in snapshot
             .changes
@@ -612,7 +613,7 @@ pub(super) fn git_bool_config(root: &str, key: &str) -> Result<bool, CoreError> 
 
 /// Builds the exact-comparison lookup key matching the repository's configured
 /// case sensitivity and Unicode composition behavior.
-fn canonical_comparison_key(
+pub(super) fn canonical_comparison_key(
     path: &str,
     platform: lithe_platform::Platform,
     ignore_case: bool,

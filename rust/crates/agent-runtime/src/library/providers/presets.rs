@@ -54,6 +54,12 @@ pub(super) struct Preset {
     /// The wire protocol, as the CLI names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protocol: Option<String>,
+    /// Which of the four Lithe base wire protocols (`chatCompletions`,
+    /// `responses`, `anthropicMessages`, `geminiGenerateContent`) this preset
+    /// speaks, so Core can match global providers from `aiProviders.*` to this
+    /// agent without branching on agent names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wire: Option<String>,
     /// The model to use with the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
@@ -73,6 +79,24 @@ pub(super) struct Preset {
     /// click.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keys_url: Option<String>,
+}
+
+impl Preset {
+    /// Base wire protocol (`chatCompletions`, `responses`, `anthropicMessages`,
+    /// `geminiGenerateContent`) declared by this preset, if any.
+    pub(super) fn wire(&self) -> Option<&str> {
+        self.wire.as_deref()
+    }
+
+    /// CLI-side protocol token declared by this preset, if any.
+    pub(super) fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
+    }
+
+    /// Environment variable name where the CLI reads this preset's API key, if any.
+    pub(super) fn key_variable(&self) -> Option<&str> {
+        self.key_variable.as_deref()
+    }
 }
 
 /// The presets of a providers `read` answer: at most [`MAX_PRESETS`], IDs
@@ -103,6 +127,13 @@ pub(super) fn check(presets: &[Preset], kept_by: ListKeptBy) -> Check {
         }
         if preset.protocol.as_deref().is_some_and(|p| !is_token(p)) {
             return invalid("protocol");
+        }
+        if preset
+            .wire
+            .as_deref()
+            .is_some_and(|w| !super::global::is_protocol(w))
+        {
+            return invalid("wire");
         }
         if let Some(model) = &preset.model {
             check_name(model, &format!("{field}.model"))?;

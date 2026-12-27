@@ -5,22 +5,25 @@
 //! Malformed payloads fail the call; rejected declarations and inputs come
 //! back as `{status: "rejected", error}`.
 
-use super::archive;
 use super::form::{self, FormInput};
 use super::manifest::{GeneratorSection, ProjectGeneratorDeclaration, FIELD_TOOL};
 use super::plan;
 use super::GeneratorManifest;
+use super::{archive, choices};
 use lithe_plugin_model::capabilities::{self, HostCapabilities};
+use lithe_plugin_model::settings::LocalizationRequest;
 use lithe_plugin_model::{decode_payload, outcome, PluginRejection, Validation};
-use lithe_protocol::CoreError;
+use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CatalogPayload {
     plugins: Vec<CatalogPlugin>,
+    language: Option<String>,
     #[serde(default)]
     host_capabilities: Option<HostCapabilities>,
 }
@@ -32,6 +35,7 @@ struct CatalogPlugin {
     /// Whether the user has the plugin turned on. Generators of a disabled
     /// plugin are still listed, so the host can offer to enable it.
     enabled: bool,
+    localizations: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,7 +81,17 @@ pub fn project_generator_catalog_command<M: GeneratorManifest>(
     let payload: CatalogPayload = decode_payload(payload, "project.generatorCatalog")?;
     let mut manifests = Vec::new();
     let mut issues = Vec::new();
-    for plugin in payload.plugins {
+    let mut reports = Vec::new();
+    for (index, plugin) in payload.plugins.into_iter().enumerate() {
+        let translations =
+            LocalizationRequest::new(payload.language.as_deref(), plugin.localizations.as_ref())
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Invalid project.generatorCatalog payload",
+                    )
+                    .with_details(e)
+                })?;
         let plugin_id = plugin
             .manifest
             .get("id")
@@ -90,7 +104,20 @@ pub fn project_generator_catalog_command<M: GeneratorManifest>(
             Ok(manifest)
         });
         match validated {
-            Ok(manifest) => manifests.push((manifest, plugin.enabled)),
+            Ok(manifest) => {
+                let declared = manifest.project_generators();
+                let translated = translations
+                    .filter(|_| !declared.is_empty())
+                    .and_then(|req| {
+                        let (selected, mut report) =
+                            req.select_with(|raw| crate::localization::decode(raw, declared));
+                        report["pluginIndex"] = json!(index);
+                        report["pluginID"] = json!(manifest.id());
+                        reports.push(report);
+                        selected.filter(|entries| !entries.is_empty())
+                    });
+                manifests.push((manifest, plugin.enabled, translated));
+            }
             Err(error) => issues.push(json!({"pluginID": plugin_id, "error": error})),
         }
     }
@@ -98,8 +125,8 @@ pub fn project_generator_catalog_command<M: GeneratorManifest>(
     let providers = |matches: &dyn Fn(&M) -> bool| -> Vec<Value> {
         manifests
             .iter()
-            .filter(|(manifest, _)| matches(manifest))
-            .map(|(manifest, enabled)| {
+            .filter(|(manifest, _, _)| matches(manifest))
+            .map(|(manifest, enabled, _)| {
                 json!({
                     "pluginID": manifest.id(),
                     "pluginName": manifest.display_name(),
@@ -110,8 +137,11 @@ pub fn project_generator_catalog_command<M: GeneratorManifest>(
     };
 
     let mut entries: Vec<(GeneratorSection, u32, String, Value)> = Vec::new();
-    for (manifest, enabled) in &manifests {
-        for generator in manifest.project_generators() {
+    for (manifest, enabled, localized) in &manifests {
+        for generator in localized
+            .as_deref()
+            .unwrap_or_else(|| manifest.project_generators())
+        {
             let requirements: Vec<Value> = generator
                 .requirements
                 .iter()
@@ -155,10 +185,11 @@ pub fn project_generator_catalog_command<M: GeneratorManifest>(
         (section(left.0), left.1, &left.2).cmp(&(section(right.0), right.1, &right.2))
     });
     let generators: Vec<Value> = entries.into_iter().map(|(_, _, _, entry)| entry).collect();
-    Ok(outcome(Ok((
-        "catalog",
-        json!({"generators": generators, "issues": issues}),
-    ))))
+    let mut catalog = json!({"generators": generators, "issues": issues});
+    if !reports.is_empty() {
+        catalog["localizations"] = json!(reports);
+    }
+    Ok(outcome(Ok(("catalog", catalog))))
 }
 
 /// Lists the plugins whose manifest passes the given test.
@@ -195,7 +226,7 @@ pub fn project_generator_form_command<M: GeneratorManifest>(
     Ok(outcome(with_generator::<M>(
         payload.manifest,
         &payload.generator_id,
-        |generator| Ok(("form", form::evaluate(generator, &payload.form).to_json())),
+        |generator| choices::evaluate(generator, &payload.form).map(|value| ("form", value)),
     )))
 }
 
@@ -208,7 +239,8 @@ pub fn project_generation_plan_command<M: GeneratorManifest>(
         payload.manifest,
         &payload.generator_id,
         |generator| {
-            plan::plan(generator, &payload.package_path, &payload.form).map(|plan| ("plan", plan))
+            let resolved = choices::resolve(generator, &payload.form)?;
+            plan::plan(&resolved, &payload.package_path, &payload.form).map(|plan| ("plan", plan))
         },
     )))
 }

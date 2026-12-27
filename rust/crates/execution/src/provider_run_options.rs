@@ -87,5 +87,24 @@ impl BuildProviderRunOptions {
 pub(super) fn optional_request_options<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BuildProviderRunOptions>, D::Error> {
-    BuildProviderRunOptions::deserialize(deserializer).map(Some)
+    // The provider and persisted documents always use an exact vector. Only
+    // the editor boundary accepts a reversible, space-separated text value.
+    let mut value = Value::deserialize(deserializer)?;
+    if let Some(options) = value.as_object_mut() {
+        if let Some(text) = options.remove("runtimeArgumentText") {
+            if options.contains_key("runtimeArguments") {
+                return Err(serde::de::Error::custom(
+                    "Specify runtimeArgumentText or runtimeArguments, not both",
+                ));
+            }
+            let text = text
+                .as_str()
+                .ok_or_else(|| serde::de::Error::custom("runtimeArgumentText must be a string"))?;
+            let args = crate::configuration::split_arguments(text);
+            options.insert("runtimeArguments".into(), serde_json::json!(args));
+        }
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }

@@ -19,6 +19,8 @@ use lithe_lsp_transport::scripted::ScriptedServer;
 use lithe_plugin_function_relay::RelaySnapshot;
 use lithe_plugin_rpc::FunctionReference;
 
+mod channels;
+
 const PYTHON: &str = "dev.lithe.fixture.python";
 const GO: &str = "dev.lithe.fixture.go";
 const RUST: &str = "dev.lithe.fixture.rust";
@@ -350,6 +352,7 @@ impl Backend {
                     function_id: function.to_string(),
                 },
                 params: json!({}),
+                native_view: false,
                 timeout_milliseconds: None,
                 context: None,
             },

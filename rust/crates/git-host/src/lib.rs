@@ -12,6 +12,8 @@ pub mod authentication;
 pub mod configuration;
 #[cfg(windows)]
 mod job_members;
+mod output;
+pub use output::OutputShutdown;
 pub mod private_directory;
 
 use std::fs::{File, OpenOptions};
@@ -162,6 +164,8 @@ pub fn run_with_options(
     };
     started();
     let mut exited_at = None;
+    // Cleared once the tree query fails; the drain deadline then decides alone.
+    let mut check_tree = true;
     let capture_stdout = matches!(options.stdout_mode, StdoutMode::Capture);
     loop {
         if cancelled() {
@@ -195,6 +199,56 @@ pub fn run_with_options(
         }
         if result.status.is_some() && spawned.pipes_eof() {
             break;
+        }
+        // A pipe without EOF after the child exited is held by a writer that may still write,
+        // or, on Windows, by an unrelated process that inherited it (platform::Spawned::tree_ended).
+        // Once the owned tree is gone nothing can write any more: drain what the pipes hold and
+        // finish, instead of failing a complete answer at the drain deadline (#3067). One poll
+        // interval first lets an ordinary exit reach EOF without the extra query.
+        let settled = exited_at.filter(|time| time.elapsed() >= POLL_INTERVAL);
+        if let (Some(time), false, true) = (settled, made_progress, check_tree) {
+            match spawned.tree_ended() {
+                Ok(false) => {}
+                Ok(true) => {
+                    // Bounded by what the pipes already hold: nothing writes any more.
+                    let drained = loop {
+                        match spawned.pump_pipes(
+                            capture_stdout.then_some(&mut result.stdout),
+                            &mut result.stderr,
+                            &mut output,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => break Ok(()),
+                            Err(error) => break Err(error),
+                        }
+                    };
+                    if let Err(error) = drained {
+                        result.failure = Some(error);
+                        break;
+                    }
+                    if let Some(streams) = spawned.release_held_pipes() {
+                        crate::failure_log::emit(
+                            "vcs.host.held_pipe_skipped",
+                            &[
+                                ("streams", serde_json::json!(streams)),
+                                (
+                                    "wait_ms",
+                                    serde_json::json!(time.elapsed().as_millis() as u64),
+                                ),
+                            ],
+                        );
+                    }
+                    break;
+                }
+                Err(error) => {
+                    check_tree = false;
+                    crate::failure_log::io::<()>(
+                        "vcs.host.cleanup_failed",
+                        "tree_query",
+                        Err(error),
+                    );
+                }
+            }
         }
         if let Some(time) = exited_at {
             if time.elapsed() >= PIPE_DRAIN_TIMEOUT {
@@ -267,8 +321,11 @@ fn discard_unowned_child(child: &mut Child) -> io::Result<()> {
 /// that explicitly asks to leave (`CREATE_BREAKAWAY_FROM_JOB`) is allowed to,
 /// matching a Unix process that starts its own session.
 ///
-/// On Unix the child leads a new process group. Only [`ProcessTree::kill`]
-/// and [`ProcessTree::terminate`] end it; crash cleanup belongs to the host.
+/// On Unix the child leads a new session. The tree is that whole session, so
+/// a descendant that was given a process group of its own, as job control and
+/// the plugin SDKs do to stop one program alone, still belongs to it. Only
+/// [`ProcessTree::kill`] and [`ProcessTree::terminate`] end it; crash cleanup
+/// belongs to the host.
 pub struct ProcessTree {
     group: platform::Group,
 }
@@ -299,6 +356,13 @@ impl ProcessTree {
         self.group.kill()
     }
 
+    /// Whether ending the tree would end the running process `process_id`,
+    /// whether or not the process that started it still runs. A process that
+    /// left the tree, or that this account cannot look at, is not in it.
+    pub fn contains(&self, process_id: u32) -> bool {
+        self.group.contains(process_id)
+    }
+
     /// Ends every process of the tree and waits until none is left.
     ///
     /// Returns `ErrorKind::TimedOut` when processes are still alive after
@@ -306,8 +370,10 @@ impl ProcessTree {
     /// counts, so the owner must keep waiting on its `Child` concurrently.
     pub fn terminate(&self, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
-        self.group.kill()?;
         loop {
+            // Asked again each time: a Unix member can start a process while
+            // the session is being read.
+            self.group.kill()?;
             if !self.group.has_live_processes()? {
                 return Ok(());
             }
@@ -541,6 +607,19 @@ mod platform {
         }
 
         pub fn finish_pipes(&mut self) {}
+
+        /// Never reports an ended tree: a process group is not closed the way a
+        /// Windows job is, since a helper can leave it with `setsid` and still
+        /// hold the pipes. The pipes are close-on-exec, so other processes this
+        /// host starts do not inherit them, and the drain deadline alone decides.
+        pub fn tree_ended(&self) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        /// Not reached, as [`Spawned::tree_ended`] never reports an ended tree.
+        pub fn release_held_pipes(&mut self) -> Option<&'static str> {
+            None
+        }
     }
 
     fn drain<R: Read>(
@@ -615,7 +694,22 @@ mod platform {
                 libc::kill(-self.0, if force { libc::SIGKILL } else { libc::SIGTERM });
             }
         }
+        /// Members of the session the child leads, in any process group.
+        fn session(&self) -> Vec<i32> {
+            let members = lithe_platform::processes::session_members(self.0 as u32);
+            members.into_iter().map(|id| id as i32).collect()
+        }
         pub fn kill(&self) -> io::Result<()> {
+            let group = self.kill_group();
+            for member in self.session() {
+                // A member that ended meanwhile, or that belongs to another
+                // user, is left to `has_live_processes`.
+                // SAFETY: a positive PID names one process of our session.
+                unsafe { libc::kill(member, libc::SIGKILL) };
+            }
+            group
+        }
+        fn kill_group(&self) -> io::Result<()> {
             // SAFETY: a negative PID addresses only the process group we created.
             if unsafe { libc::kill(-self.0, libc::SIGKILL) } == 0 {
                 return Ok(());
@@ -631,6 +725,11 @@ mod platform {
                 _ => Err(error),
             }
         }
+        pub fn contains(&self, process_id: u32) -> bool {
+            // SAFETY: `getsid` only reads the session of the process.
+            i32::try_from(process_id)
+                .is_ok_and(|id| id > 0 && unsafe { libc::getsid(id) } == self.0)
+        }
         pub fn has_live_processes(&self) -> io::Result<bool> {
             // SAFETY: signal 0 only checks whether the group still has members.
             if unsafe { libc::kill(-self.0, 0) } == 0 {
@@ -638,7 +737,8 @@ mod platform {
             }
             let error = io::Error::last_os_error();
             match error.raw_os_error() {
-                Some(libc::ESRCH) => Ok(false),
+                // The group is empty; other groups of the session may not be.
+                Some(libc::ESRCH) => Ok(!self.session().is_empty()),
                 // A member exists that refuses signals: an unreaped zombie on
                 // macOS or another user's process. It counts until it is gone.
                 Some(libc::EPERM) => Ok(true),
@@ -707,87 +807,96 @@ mod platform {
         eof: bool,
     }
 
-    impl OverlappedPipeReader {
-        fn new_pair(stream_tag: &str) -> io::Result<(Self, OwnedHandle)> {
-            let descriptor = owner_only_descriptor()?;
-            // SAFETY: Manual-reset unsignaled event owned for the lifetime of this reader.
-            let event_raw =
-                unsafe { CreateEventW(std::ptr::null(), TRUE, FALSE, std::ptr::null()) };
-            if event_raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `CreateEventW` returned an owned, non-null handle.
-            let event = unsafe { OwnedHandle::from_raw_handle(event_raw) };
+    pub(super) fn manual_event() -> io::Result<OwnedHandle> {
+        // SAFETY: Manual-reset unsignaled event owned for the lifetime of this reader.
+        let event_raw = unsafe { CreateEventW(std::ptr::null(), TRUE, FALSE, std::ptr::null()) };
+        if event_raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `CreateEventW` returned an owned, non-null handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(event_raw) })
+    }
 
-            let pipe_sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: descriptor.as_ptr(),
-                bInheritHandle: FALSE,
-            };
-            let mut last_error = io::Error::from(io::ErrorKind::AlreadyExists);
-            let mut server = None;
-            let mut wide_name = Vec::new();
-            for _ in 0..PIPE_CREATE_ATTEMPTS {
-                let seq = PIPE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-                let name = format!(
-                    r"\\.\pipe\lithe-git-host-{}-{seq}-{stream_tag}",
-                    std::process::id()
-                );
-                wide_name = name.encode_utf16().chain([0]).collect();
-                // SAFETY: `wide_name` is NUL-terminated and `pipe_sa` outlives the call.
-                let raw = unsafe {
-                    CreateNamedPipeW(
-                        wide_name.as_ptr(),
-                        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                        PIPE_TYPE_BYTE
-                            | PIPE_READMODE_BYTE
-                            | PIPE_WAIT
-                            | PIPE_REJECT_REMOTE_CLIENTS,
-                        1,
-                        0,
-                        PIPE_BUFFER_BYTES,
-                        0,
-                        &pipe_sa,
-                    )
-                };
-                if raw != INVALID_HANDLE_VALUE {
-                    // SAFETY: `CreateNamedPipeW` returned a new owned server handle.
-                    server = Some(unsafe { OwnedHandle::from_raw_handle(raw) });
-                    break;
-                }
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-                    last_error = error;
-                    continue;
-                }
-                return Err(error);
-            }
-            let pipe = server.ok_or(last_error)?;
-
-            let write_sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: std::ptr::null_mut(),
-                bInheritHandle: TRUE,
-            };
-            // Immediately bind the single allowed instance as synchronous write-only for the child.
-            // SAFETY: `wide_name` and `write_sa` stay valid for the call.
-            let write_raw = unsafe {
-                CreateFileW(
+    /// The Git launcher inherits the writer directly. A standard Command
+    /// duplicates a non-inheritable writer only while spawning the child.
+    pub(super) fn output_pair(
+        stream_tag: &str,
+        inherit: bool,
+    ) -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let descriptor = owner_only_descriptor()?;
+        let pipe_sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.as_ptr(),
+            bInheritHandle: FALSE,
+        };
+        let mut last_error = io::Error::from(io::ErrorKind::AlreadyExists);
+        let mut server = None;
+        let mut wide_name = Vec::new();
+        for _ in 0..PIPE_CREATE_ATTEMPTS {
+            let seq = PIPE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let name = format!(
+                r"\\.\pipe\lithe-git-host-{}-{seq}-{stream_tag}",
+                std::process::id()
+            );
+            wide_name = name.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide_name` is NUL-terminated and `pipe_sa` outlives the call.
+            let raw = unsafe {
+                CreateNamedPipeW(
                     wide_name.as_ptr(),
-                    GENERIC_WRITE,
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
                     0,
-                    &write_sa,
-                    OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
-                    std::ptr::null_mut(),
+                    PIPE_BUFFER_BYTES,
+                    0,
+                    &pipe_sa,
                 )
             };
-            if write_raw == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
+            if raw != INVALID_HANDLE_VALUE {
+                // SAFETY: `CreateNamedPipeW` returned a new owned server handle.
+                server = Some(unsafe { OwnedHandle::from_raw_handle(raw) });
+                break;
             }
-            // SAFETY: `CreateFileW` returned an owned, inheritable handle.
-            let write_end = unsafe { OwnedHandle::from_raw_handle(write_raw) };
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                last_error = error;
+                continue;
+            }
+            return Err(error);
+        }
+        let pipe = server.ok_or(last_error)?;
 
+        let write_sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: if inherit { TRUE } else { FALSE },
+        };
+        // Immediately bind the single allowed instance as synchronous write-only for the child.
+        // SAFETY: `wide_name` and `write_sa` stay valid for the call.
+        let write_raw = unsafe {
+            CreateFileW(
+                wide_name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &write_sa,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if write_raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `CreateFileW` returned an owned handle.
+        let write_end = unsafe { OwnedHandle::from_raw_handle(write_raw) };
+
+        Ok((pipe, write_end))
+    }
+
+    impl OverlappedPipeReader {
+        fn new_pair(stream_tag: &str) -> io::Result<(Self, OwnedHandle)> {
+            let event = manual_event()?;
+            let (pipe, write_end) = output_pair(stream_tag, true)?;
             // SAFETY: zero-initialized `OVERLAPPED` with the owned event handle.
             let mut overlapped: Box<OVERLAPPED> = Box::new(unsafe { std::mem::zeroed() });
             overlapped.hEvent = event.as_raw_handle();
@@ -1375,6 +1484,35 @@ mod platform {
             self.stdout.cancel_if_pending();
             self.stderr.cancel_if_pending();
         }
+
+        /// Whether no process of the job is left. The job admits no breakaway,
+        /// so then nothing that can write to the pipes runs any more, and every
+        /// byte it wrote is already in them: writes to a pipe are synchronous.
+        ///
+        /// A pipe can still lack EOF then. Its write end is inheritable from
+        /// creation until `spawn` closes it, and in that window another thread
+        /// of this process can start a program that inherits every inheritable
+        /// handle, as `std::process::Command` does. That program keeps the
+        /// write end open for as long as it runs, without ever writing to it.
+        pub fn tree_ended(&self) -> io::Result<bool> {
+            Ok(!self.child.group.has_live_processes()?)
+        }
+
+        /// Ends the streams still open after [`Spawned::tree_ended`], whose write
+        /// ends only processes outside the tree hold, and names them for the log.
+        pub fn release_held_pipes(&mut self) -> Option<&'static str> {
+            let streams = match (self.stdout.eof, self.stderr.eof) {
+                (true, true) => return None,
+                (false, true) => "stdout",
+                (true, false) => "stderr",
+                (false, false) => "both",
+            };
+            for reader in [&mut self.stdout, &mut self.stderr] {
+                reader.cancel_if_pending();
+                reader.eof = true;
+            }
+            Some(streams)
+        }
     }
 
     pub struct Group {
@@ -1467,6 +1605,24 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+        pub fn contains(&self, process_id: u32) -> bool {
+            // SAFETY: the opened process handle is owned here, and the job handle is
+            // open for the whole call.
+            unsafe {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+                if process.is_null() {
+                    return false;
+                }
+                let process = OwnedHandle::from_raw_handle(process);
+                let mut inside = FALSE;
+                IsProcessInJob(
+                    process.as_raw_handle(),
+                    self.job.as_raw_handle(),
+                    &mut inside,
+                ) != 0
+                    && inside != FALSE
+            }
         }
         pub fn has_live_processes(&self) -> io::Result<bool> {
             let mut stopping = self.stopping.lock().unwrap_or_else(|e| e.into_inner());

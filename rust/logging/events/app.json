@@ -3,6 +3,26 @@
   "root": "app",
   "events": [
     {
+      "id": "app.theme.diagnostic_received",
+      "channel": "app",
+      "level": "warn",
+      "message": "Theme resolution reported {reason}",
+      "fields": {
+        "reason": {
+          "type": "token",
+          "required": true,
+          "description": "Stable color or document diagnostic code such as invalid_color, inheritance_cycle or invalid_json"
+        },
+        "severity": {
+          "type": "token",
+          "required": true,
+          "description": "Whether the resolver skipped one color (warning) or retained the previous palette (error)"
+        }
+      },
+      "rate": 30,
+      "owner": "Lithe"
+    },
+    {
       "id": "app.diagnostics.export_failed",
       "channel": "app",
       "level": "error",
@@ -665,6 +685,52 @@
           "required": false,
           "description": "Frames of the goroutine that crashed, from its panic call outward, joined on one line",
           "reason": "A Go stack trace has no structured equivalent; the host keeps only the frames after the panic call as function file:line pairs with base file names, and Core redacts and caps the text at 1 KiB"
+        }
+      },
+      "rate": 60,
+      "owner": "Lithe"
+    },
+    {
+      "id": "app.session.plugin_interrupted",
+      "channel": "app",
+      "level": "error",
+      "message": "Plugin {plugin} crashed the previous session",
+      "fields": {
+        "session": {
+          "type": "path",
+          "required": true,
+          "description": "Log directory of the session that crashed, so its last records can be read next to this one"
+        },
+        "plugin": {
+          "type": "id",
+          "required": true,
+          "description": "Identity of the plugin whose native library ran in the application's own process and crashed it"
+        },
+        "version": {
+          "type": "version",
+          "required": false,
+          "description": "Version of the plugin at the time of the crash, which an update may have replaced since"
+        },
+        "library": {
+          "type": "path",
+          "required": true,
+          "description": "Native library the crash happened in, relative to the plugin's package"
+        },
+        "cause": {
+          "type": "token",
+          "required": true,
+          "description": "Signal that ended the process, such as SIGSEGV, or on Windows the exception code, such as 0xC0000005"
+        },
+        "offset": {
+          "type": "int",
+          "required": true,
+          "description": "Position in the library nearest to the crash, in bytes from where it is loaded, for the plugin's author to look up; 0 when the library had not finished loading"
+        },
+        "stack": {
+          "type": "text",
+          "required": false,
+          "description": "Frames of the application's goroutine that was calling the plugin, joined on one line; absent when the plugin crashed on a thread of its own",
+          "reason": "A Go stack trace has no structured equivalent; the host keeps only function file:line pairs with base file names, and Core redacts and caps the text at 1 KiB"
         }
       },
       "rate": 60,

@@ -50,11 +50,13 @@
 - `debug`：性能数据、缓存、内部诊断和后台执行轨迹，只在详细诊断开启时落盘。
 - `info`：正常生命周期和操作结果。
 - `warn`：可恢复失败、功能降级、上游警告，以及 Core 执行轨迹的失败。
-- `error`：宿主确认用户请求最终失败。不允许使用 `warning` 别名。
+- `error`：宿主确认用户请求最终失败，或窗口掉帧（`perf.frames.skipped`，用户直接看得到，由宿主汇总后限频记录）。不允许使用 `warning` 别名。
 
 目录中的 `span: { "failureLevel": "error" }` 把基事件展开为 `.started`、`.finished`、`.failed`。started 固定为 debug，记录方总是发出它，由写入端在入队前按级别和详细诊断通道过滤，因此正式版开启详细诊断后也能看到。finished 使用声明的 `level`，failed 使用 `failureLevel`；两种终态自动增加逻辑字段 `duration`（磁盘键 `duration_ms`），failed 还自动增加结构化 `error`。不得声明与这些自动字段冲突的键。
 
-一个 span 由一个调用方拥有，第一次终态生效，后续终态被忽略；不要复制 span 来产生多份生命周期。持续时间取单调时钟的差值，不使用墙钟差值。op 独立于普通字段，交给写入器成为 `op`，不得重新声明成目录字段。必填上下文在 started 时提供，`exit_code`、`outcome` 等可选结果在终态时提供。桌面端目前没有生成的 span 辅助类型，记录 span 事件的方式见日志参考页。
+一个 span 由一个调用方拥有，第一次终态生效，后续终态被忽略；不要复制 span 来产生多份生命周期。持续时间取单调时钟的差值，不使用墙钟差值。op 独立于普通字段，交给写入器成为 `op`，不得重新声明成目录字段。必填上下文在 started 时提供，`exit_code`、`outcome` 等可选结果在终态时提供。桌面端使用 `desktop/internal/core/log_span.go` 的 `core.StartLogSpan` 记录登录环境读取（`app.shell.environment`）与进程执行（`run.process.execution`）。登录环境只记录变量数量，进程由运行会话记录退出结果。
+
+Viva 原生编辑器没有旧版网页编辑器与原生文档之间的同步等待。旧日志中的 `editor.sync.freeze` 只反映该历史流程，当前目录不再声明这组事件。
 
 `rate` 声明每个事件、每个通道每分钟的条数上限，取值 1 到 60000，默认 60。执行轨迹（Git 命令、Core 请求、用户操作）为 600，LSP 为 120，辅助 crate 的转发 accept 与 bridge 失败为 12。rate 目前只是目录元数据，写入器还不执行它；以后执行时在发送侧合并高频记录，用有界状态维护丢弃计数，不通过绕过日志系统补写。
 
@@ -84,7 +86,7 @@
 - 排空得到的 Core 事实与宿主事件进入同一批编码：保留 `ts`、`op` 和 Core 给出的通道，由写入器分配 `seq`，以 `validateCatalog: true` 写入。排空本身失败只计入写入失败数。
 - Core 的 panic 记为 `app.core.panic_interrupted`（ERROR），由 `rust/crates/core/src/runtime/panic_facts.rs` 安装的 panic hook 在展开开始前记录。每个 Core 命令和直接 IDE/AskPass 入口经 `helper_failures::install` 安装一次，新 hook 排在原 hook 前面，原来的 stderr 报告保留。hook 可能运行在持有队列锁的线程上，所以用 `core_events::record_without_waiting`：有限次 `try_lock` 拿不到锁就放弃这条事实，不等待，也不在 hook 里再次 panic（hook 内的 panic 会直接 abort）。`boundary` 为 `request` 表示请求分发中的 panic，同时记录 `method`（不符合 token 形状时省略）和当前请求的 op；为 `thread` 表示 Core 自己启动的线程中的 panic，该线程照常展开，由线程的所有者决定后续。`location` 是 `文件:行:列`，`panic` 是文本载荷，非文本载荷记为固定说明。
 - 宿主恢复的 Go panic 记为 `app.runtime.panic_interrupted`（ERROR）。Viva 的平台回调、Core 的唤醒回调和请求事件观察者在 recover 的地方把 panic 交给写入器的 `Store.RecordPanic`：它不加锁、不阻塞、不调用 Core，`Close` 已经开始时记录的 panic 也会进入最后一次排空。`boundary` 是 `viva:` 加 Viva 报告的边界，或 `core:log-waker`、`core:events-observer`；`stack` 只保留 panic 调用之后的帧，每帧写成“函数 文件基名:行”。窗口循环因恢复的 panic 以外的错误结束时，记 `app.window.loop_failed`。
-- Go 运行时的致命崩溃（没有恢复的 panic、`fatal error`）经 `debug.SetCrashOutput` 写进默认日志目录下的 `.crash/<会话名>`，只有应用写入器调用 `Store.CaptureCrashes()` 开启。下次启动认领上一次留下的文件：有内容记 `app.session.previous_interrupted`（ERROR），空文件说明进程被强制结束或在 Go 运行时之外崩溃，记 `app.session.close_missing`（WARN）；正常 `Close` 删除本会话的文件。创建本会话的文件、认领旧文件或 `Close` 删除本会话的文件失败，记 `app.session.crash_capture_failed`，`stage` 分别是 `create`、`claim`、`release`。
+- Go 运行时的致命崩溃（没有恢复的 panic、`fatal error`）经 `debug.SetCrashOutput` 写进默认日志目录下的 `.crash/<会话名>`，只有应用写入器调用 `Store.CaptureCrashes()` 开启。下次启动认领上一次留下的文件：崩溃由进程内的插件原生库引起时，文件首行写明插件，记 `app.session.plugin_interrupted`（ERROR），不再另记下面两种；其他内容记 `app.session.previous_interrupted`（ERROR）；空文件说明进程被强制结束，或在插件和 Go 运行时之外崩溃，记 `app.session.close_missing`（WARN）；正常 `Close` 删除本会话的文件。创建本会话的文件、认领旧文件或 `Close` 删除本会话的文件失败，记 `app.session.crash_capture_failed`，`stage` 分别是 `create`、`claim`、`release`。
 
 ## 七、引擎宿主
 
@@ -101,6 +103,8 @@
   | `lithe/build/model` | `buildSystems[]` 的命令式模型 | 桌面宿主，op 为加载模型的操作；计划由插件后端提供时由 SDK 记录 | plan、resolve、launch、timeout、exit、decode |
   | `lithe/build/dependencies` | `buildSystems[]` 的命令式依赖树 | 桌面宿主，op 为加载依赖的操作；计划由插件后端提供时由 SDK 记录 | plan、resolve、launch、timeout、exit、decode |
   | `lithe/build/discoverTests` | `buildSystems[].test.discoveryCommand` | 桌面宿主，op 为发现测试的操作；provider 的请求由 SDK 记录 | plan、resolve、launch、timeout、exit、decode |
+  | `terminalProvider/open` | `ui.terminalProviders[].nativeView` | 宿主每次获准加载并绑定后只报一条终态，替代 `nativeView/open`；不记录输入输出、历史、命令、环境、剪贴板、路径或摘要 | resolve、launch、initialize |
+  | `nativeView/open` | `ui.toolWindows[].nativeView`、`settingRegions[].nativeView` | 桌面宿主每次用户同意加载后记录一条终态；校验文件和摘要为 resolve、加载为 launch、绑定与打开为 initialize。不记录取消、逐帧绘制、路径和摘要 | resolve、launch、initialize |
   | `commandInstaller/install` | `commandInstallers[]` | 桌面宿主，每次用户确认的安装记一条，op 为这次安装；用户取消不记录；安装正常退出但命令不在目录里记 decode | plan、resolve、launch、timeout、exit、decode |
 
   新增一种声明式贡献时，在同一次改动里给 `CONTRIBUTIONS` 加一行，在执行方开始和结束一次 attempt，并更新本表；不新增事件、通道或错误码。Core 拒绝或无法入队一条代记结果时，桌面宿主记 `app.background.operation_failed`（`operation` 为 `plugin_operation_record`），不重试。

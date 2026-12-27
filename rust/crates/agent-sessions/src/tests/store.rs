@@ -55,6 +55,150 @@ impl Fixture {
     }
 }
 
+fn zstd_encode(log: &str) -> Vec<u8> {
+    zstd::encode_all(log.as_bytes(), 1).unwrap()
+}
+
+/// Two members, as appending to a gzip file makes them.
+fn gzip_encode(log: &str) -> Vec<u8> {
+    let (first, second) = log.as_bytes().split_at(log.len() / 2);
+    let mut bytes = Vec::new();
+    for part in [first, second] {
+        let mut encoder = flate2::write::GzEncoder::new(&mut bytes, flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, part).unwrap();
+        encoder.finish().unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn compressed_sessions_use_decoded_offsets_and_restart_on_replacement() {
+    decoded_offsets_and_restart("history.jsonl.zst", zstd_encode);
+    decoded_offsets_and_restart("history.jsonl.gz", gzip_encode);
+}
+
+fn decoded_offsets_and_restart(name: &str, encode: fn(&str) -> Vec<u8>) {
+    let mut fixture = Fixture::new("compressed");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file(name);
+    let files = std::slice::from_ref(&path);
+    let title = session_line("s1", "/work/app", 1_000);
+    let text = text_line(1_050, &"needle ".repeat(100));
+    let log = title.clone() + &text + &call_line("c1", 1_100, "m", 2, 3);
+    fs::write(&path, encode(&log)).unwrap();
+    let report = fixture.sync(files);
+    assert_eq!(
+        (report.files_failed, report.bytes_read),
+        (0, log.len() as u64)
+    );
+    assert_eq!(keys(&fixture.calls()), ["c1"]);
+    let hit = &fixture.search("needle")[0];
+    assert_eq!(hit.read_bytes, log.len() as u64);
+    assert_eq!(hit.range.start, title.len() as u64);
+    assert_eq!(
+        fixture
+            .store
+            .read_range(AGENT, &hit.path, hit.range)
+            .unwrap()
+            .unwrap(),
+        text.as_bytes()
+    );
+    assert_eq!(fixture.sync(files).files_unchanged, 1);
+    fs::write(&path, b"corrupt stream").unwrap();
+    assert!(fixture
+        .store
+        .read_range(AGENT, &hit.path, hit.range)
+        .unwrap()
+        .is_none());
+    assert_eq!(fixture.sync(files).files_failed, 1);
+    fs::write(&path, encode(&session_line("s2", "/w", 2_000))).unwrap();
+    assert_eq!(fixture.sync(files).files_restarted, 1);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(
+        session_ids(&sessions(&fixture.store, every_session())),
+        ["s2"]
+    );
+}
+
+#[test]
+fn a_truncated_archive_keeps_the_records_it_replaces() {
+    for (name, encode) in [
+        ("s.jsonl.zst", zstd_encode as fn(&str) -> Vec<u8>),
+        ("s.jsonl.gz", gzip_encode),
+    ] {
+        let mut fixture = Fixture::new("truncated-archive");
+        let path = fixture.file(name);
+        let files = std::slice::from_ref(&path);
+        let log = session_line("s1", "/w", 1_000) + &call_line("c1", 1_100, "m", 2, 3);
+        fs::write(&path, encode(&log)).unwrap();
+        assert_eq!(fixture.sync(files).files_read, 1, "{name}");
+        let longer = encode(&(log + &call_line("c2", 1_200, "m", 2, 3)));
+        fs::write(&path, &longer[..longer.len() - 9]).unwrap();
+        assert_eq!(fixture.sync(files).files_failed, 1, "{name}");
+        assert_eq!(keys(&fixture.calls()), ["c1"], "{name}");
+    }
+}
+
+#[test]
+fn ranges_of_one_file_come_back_in_the_order_asked() {
+    let lines: Vec<String> = (0..4)
+        .map(|n| session_line(&format!("s{n}"), "/w", 1_000 + n))
+        .collect();
+    let log = lines.concat();
+    let mut start = 0;
+    let line_ranges: Vec<ByteRange> = lines
+        .iter()
+        .map(|line| {
+            let range = ByteRange {
+                start,
+                end: start + line.len() as u64,
+            };
+            start = range.end;
+            range
+        })
+        .collect();
+    let outside = ByteRange {
+        start,
+        end: start + 1,
+    };
+    let whole = ByteRange {
+        start: 0,
+        end: start,
+    };
+    for (name, bytes) in [
+        ("s.jsonl", log.clone().into_bytes()),
+        ("s.jsonl.zst", zstd_encode(&log)),
+        ("s.jsonl.gz", gzip_encode(&log)),
+    ] {
+        let mut fixture = Fixture::new("ranges");
+        let path = fixture.file(name);
+        fs::write(&path, bytes).unwrap();
+        fixture.sync(std::slice::from_ref(&path));
+        let read = fixture
+            .store
+            .read_ranges(
+                AGENT,
+                path.to_str().unwrap(),
+                &[
+                    line_ranges[3],
+                    line_ranges[1],
+                    outside,
+                    whole,
+                    line_ranges[1],
+                ],
+            )
+            .unwrap();
+        let expected = [
+            Some(lines[3].as_bytes().to_vec()),
+            Some(lines[1].as_bytes().to_vec()),
+            None,
+            Some(log.as_bytes().to_vec()),
+            Some(lines[1].as_bytes().to_vec()),
+        ];
+        assert_eq!(read, expected, "{name}");
+    }
+}
+
 fn sync_as(store: &mut SessionStore, agent: &str, files: &[PathBuf]) -> SyncReport {
     store
         .sync_agent(agent, files, &mut LinesParser::default())
@@ -90,6 +234,7 @@ fn search(store: &SessionStore, text: &str, agents: &[&str]) -> Vec<SearchHit> {
             agents: agents.iter().map(|agent| agent.to_string()).collect(),
             session_id: None,
             limit: 100,
+            ..SearchQuery::default()
         })
         .expect("search the sessions")
 }
@@ -259,6 +404,64 @@ fn overlong_lines_are_skipped() {
     assert_eq!(report.bytes_read, size(&path));
     assert_eq!(keys(&fixture.calls()), ["c1"]);
     assert!(fixture.search("word").is_empty());
+    assert!(!verified(&fixture.store, "s1"));
+}
+
+fn verified(store: &SessionStore, session: &str) -> bool {
+    let files = store.session_files(AGENT, session).unwrap();
+    assert!(!files.is_empty());
+    files
+        .iter()
+        .all(|file| store.verify_session_file(AGENT, file, 0).unwrap())
+}
+
+#[test]
+fn preflight_checks_every_chunk_and_agent_even_with_an_unchanged_stamp() {
+    let mut fixture = Fixture::new("preflight");
+    fixture.store.limits = LINE_CHUNKS;
+    let path = fixture.file("history.jsonl");
+    let files = std::slice::from_ref(&path);
+    let line = text_line(2, &"x".repeat(5000));
+    append(&path, &(session_line("s", "/work", 1) + &line));
+    fixture.sync(files);
+    append(&path, &(text_line(3, "middle") + &line));
+    fixture.sync(files);
+    assert!(verified(&fixture.store, "s"));
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, original.replace("middle", "edited")).unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(!verified(&fixture.store, "s"));
+    fs::write(&path, original).unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(verified(&fixture.store, "s"));
+    sync_as(&mut fixture.store, OTHER_AGENT, files);
+    assert!(!verified(&fixture.store, "s"));
+    fixture.store.remove_agent(OTHER_AGENT).unwrap();
+    append(&path, "partial");
+    fixture.sync(files);
+    assert!(!verified(&fixture.store, "s"));
+}
+
+#[test]
+fn preflight_rejects_a_truncated_list() {
+    let mut fixture = Fixture::new("preflight-limit");
+    let files: Vec<_> = (0..=crate::MAX_SESSION_FILES)
+        .map(|i| {
+            let path = fixture.file(&format!("{i}.jsonl"));
+            append(&path, &session_line("s", "/work", 1));
+            path
+        })
+        .collect();
+    fixture.sync(&files);
+    assert_eq!(
+        fixture.store.session_files(AGENT, "s").unwrap().len(),
+        crate::MAX_SESSION_FILES
+    );
+    assert!(!verified(&fixture.store, "s"));
+    fixture.sync(&files[1..]);
+    assert!(verified(&fixture.store, "s"));
 }
 
 #[test]
@@ -987,6 +1190,7 @@ fn search_finds_chinese_and_english_words() {
             agents: Vec::new(),
             session_id: Some("s2".to_string()),
             limit: 100,
+            ..SearchQuery::default()
         })
         .expect("search the sessions");
     assert_eq!(hits.len(), 1);
@@ -1427,6 +1631,127 @@ fn session_counts_ignore_the_page_and_group_by_directory() {
 }
 
 #[test]
+fn gateway_history_yields_to_native_sessions_across_queries_and_cached_days() {
+    use crate::stats::{CallSelector, GroupBy, OverviewQuery};
+    let mut f = Fixture::new("gateway-history");
+    let gateway = "dev.lithe.test.bridge/history";
+    let native = "dev.lithe.test.client/client";
+    let path = f.file("bridge.jsonl");
+    let duplicate = "gateway:client:abc:123";
+    let other = "gateway:other:abc:123";
+    append(
+        &path,
+        &(session_line(duplicate, "/bridge", 400)
+            + &text_line(401, "collision")
+            + &call_line("bridge", 402, "m", 90, 40)
+            + &session_line(other, "/bridge", 300)
+            + &text_line(301, "unique")
+            + &call_line("other", 302, "m", 2, 3)),
+    );
+    let local = f.file("local.jsonl");
+    append(
+        &local,
+        &(session_line("abc:123", "/native", 100)
+            + &text_line(101, "collision")
+            + &call_line("native", 102, "m", 5, 6)),
+    );
+    let totals = |store: &SessionStore| {
+        let overview = store
+            .usage_overview(
+                &CallFilter::default(),
+                &CallSelector::default(),
+                None,
+                GroupBy::Day {
+                    utc_offset_seconds: 0,
+                },
+                GroupBy::Agent,
+                &OverviewQuery {
+                    today_ms: 86_400_000,
+                    initial_offset: 0,
+                    offsets: vec![],
+                    speeds: false,
+                },
+            )
+            .unwrap();
+        let total = &overview.summaries[0];
+        (total.calls, total.tokens.input, total.tokens.output)
+    };
+    sync_as(&mut f.store, gateway, std::slice::from_ref(&path));
+    assert_eq!(totals(&f.store), (2, 92, 43));
+    sync_as(&mut f.store, native, std::slice::from_ref(&local));
+    assert_eq!(totals(&f.store), (2, 7, 9));
+    assert_eq!(
+        session_ids(&sessions(&f.store, every_session())),
+        [other, "abc:123"]
+    );
+    assert_eq!(f.store.session_counts(&every_session()).unwrap().total, 2);
+    assert_eq!(
+        session_ids(&sessions(
+            &f.store,
+            SessionFilter {
+                limit: 1,
+                ..every_session()
+            }
+        )),
+        [other]
+    );
+    assert_eq!(keys(&f.calls()), ["native", "other"]);
+    assert_eq!(
+        f.store
+            .for_each_message_time(&CallFilter::default(), |_| {})
+            .unwrap(),
+        2
+    );
+    let hits = f.search("collision");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].agent, native);
+    assert_eq!(f.search("unique")[0].agent, gateway);
+    // A source outside the grant/filter cannot suppress a readable fallback.
+    assert_eq!(search(&f.store, "collision", &[gateway])[0].agent, gateway);
+    assert_eq!(
+        search(&f.store, "collision", &[gateway, native])[0].agent,
+        native
+    );
+    assert_eq!(
+        keys(&calls(
+            &f.store,
+            &CallFilter {
+                agents: vec![gateway.into(), native.into()],
+                ..CallFilter::default()
+            }
+        )),
+        ["native", "other"]
+    );
+    f.store.remove_agent(native).unwrap();
+    assert_eq!(totals(&f.store), (2, 92, 43));
+    assert_eq!(f.search("collision")[0].agent, gateway);
+    f.store.remove_agent(gateway).unwrap();
+    sync_as(&mut f.store, native, &[local]);
+    sync_as(&mut f.store, gateway, &[path]);
+    assert_eq!(totals(&f.store), (2, 7, 9));
+}
+
+#[test]
+fn multiple_gateways_select_one_readable_source_and_preserve_unrelated_ids() {
+    let mut f = Fixture::new("gateway-peers");
+    let path = f.file("bridge.jsonl");
+    append(
+        &path,
+        &(session_line("gateway:client:x:y", "/w", 50)
+            + &call_line("one", 51, "m", 1, 1)
+            + &session_line("gateway:client:", "/w", 10)),
+    );
+    for agent in ["b/history", "a/history"] {
+        sync_as(&mut f.store, agent, std::slice::from_ref(&path));
+    }
+    assert_eq!(f.store.session_counts(&every_session()).unwrap().total, 3);
+    assert_eq!(f.calls().len(), 1);
+    assert_eq!(f.calls()[0].agent, "a/history");
+    f.store.remove_agent("a/history").unwrap();
+    assert_eq!(f.calls()[0].agent, "b/history");
+}
+
+#[test]
 fn daily_overview_tracks_replaced_and_forgotten_copies() {
     use crate::pricing::PriceTable;
     use crate::stats::{CallSelector, GroupBy, OverviewQuery, Summarizer};
@@ -1738,4 +2063,125 @@ fn overview_reuses_only_days_with_identical_calendar_bounds() {
         );
         assert_eq!(answer.summaries[0].calls, 2);
     }
+}
+
+#[test]
+fn prepare_scan_is_skipped_for_unchanged_files_and_aborts_without_mutating_changed_files() {
+    struct RejectingParser {
+        prepare_calls: usize,
+        scan_calls: usize,
+    }
+    impl SessionParser for RejectingParser {
+        fn prepare_scan(&mut self, _path: &Path) -> Result<(), lithe_protocol::CoreError> {
+            self.prepare_calls += 1;
+            Err(
+                lithe_protocol::CoreError::new(ErrorCode::InvalidRequest, "backend not running")
+                    .with_details("agentSessions.backendUnavailable"),
+            )
+        }
+
+        fn scan(&mut self, _chunk: ScanChunk<'_>) -> Result<ScanOutput, lithe_protocol::CoreError> {
+            self.scan_calls += 1;
+            unreachable!("scan must not run when prepare_scan fails")
+        }
+    }
+
+    let mut f = Fixture::new("prepare-scan");
+    let file = f.file("session.jsonl");
+    append(
+        &file,
+        &(session_line("s1", "/work", 1_000) + &call_line("c1", 1_100, "m", 10, 5)),
+    );
+    let initial = f.sync(std::slice::from_ref(&file));
+    assert_eq!(initial.files_read, 1);
+
+    // Unchanged file skips prepare_scan and scan completely.
+    let mut rejecting = RejectingParser {
+        prepare_calls: 0,
+        scan_calls: 0,
+    };
+    let unchanged = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&file), &mut rejecting)
+        .expect("unchanged file must not require parser backend");
+    assert_eq!(unchanged.files_unchanged, 1);
+    assert_eq!(unchanged.files_read, 0);
+    assert_eq!(rejecting.prepare_calls, 0);
+    assert_eq!(rejecting.scan_calls, 0);
+
+    // Once the file changes, prepare_scan aborts before modifying the cached cursor/records.
+    append(&file, &call_line("c2", 1_200, "m", 20, 5));
+    let err = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&file), &mut rejecting)
+        .expect_err("changed file must abort when prepare_scan fails");
+    assert_eq!(
+        err.details.as_deref(),
+        Some("agentSessions.backendUnavailable")
+    );
+    assert_eq!(rejecting.prepare_calls, 1);
+    assert_eq!(rejecting.scan_calls, 0);
+    // Existing records survive intact and a subsequent sync with a live parser picks up the append.
+    assert_eq!(keys(&f.calls()), ["c1"]);
+    let resumed = f.sync(std::slice::from_ref(&file));
+    assert_eq!(resumed.files_read, 1);
+    assert_eq!(keys(&f.calls()), ["c1", "c2"]);
+}
+
+#[test]
+fn prepare_scan_runs_before_decompressing_compressed_archives() {
+    struct RejectingParser {
+        prepare_calls: usize,
+    }
+    impl SessionParser for RejectingParser {
+        fn prepare_scan(&mut self, _path: &Path) -> Result<(), lithe_protocol::CoreError> {
+            self.prepare_calls += 1;
+            Err(
+                lithe_protocol::CoreError::new(ErrorCode::InvalidRequest, "backend not running")
+                    .with_details("agentSessions.backendUnavailable"),
+            )
+        }
+
+        fn scan(&mut self, _chunk: ScanChunk<'_>) -> Result<ScanOutput, lithe_protocol::CoreError> {
+            unreachable!("scan must not run when prepare_scan fails")
+        }
+    }
+
+    let mut f = Fixture::new("prepare-scan-compressed");
+    let archive = f.file("session.jsonl.zst");
+    let payload = session_line("s1", "/work", 1_000) + &call_line("c1", 1_100, "m", 10, 5);
+    fs::write(&archive, zstd::encode_all(payload.as_bytes(), 1).unwrap()).unwrap();
+    let initial = f.sync(std::slice::from_ref(&archive));
+    assert_eq!(initial.files_read, 1);
+    assert_eq!(keys(&f.calls()), ["c1"]);
+
+    // Unchanged archive still fast-returns without invoking prepare_scan.
+    let mut rejecting = RejectingParser { prepare_calls: 0 };
+    let unchanged = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&archive), &mut rejecting)
+        .expect("unchanged compressed archive must skip prepare_scan");
+    assert_eq!(unchanged.files_unchanged, 1);
+    assert_eq!(rejecting.prepare_calls, 0);
+
+    // Replace with corrupt zstd data of a different size. If decoded_size ran
+    // before prepare_scan, sync_agent would record a file read error instead of
+    // aborting with backendUnavailable.
+    fs::write(&archive, b"not-valid-zstd-payload-extra-bytes").unwrap();
+    let err = f
+        .store
+        .sync_agent(AGENT, std::slice::from_ref(&archive), &mut rejecting)
+        .expect_err("changed archive must fail prepare_scan before decompressing");
+    assert_eq!(
+        err.details.as_deref(),
+        Some("agentSessions.backendUnavailable")
+    );
+    assert_eq!(rejecting.prepare_calls, 1);
+    assert_eq!(keys(&f.calls()), ["c1"]);
+
+    // Once the backend is available, full-stream validation still catches the
+    // corrupt archive without replacing previously cached records.
+    let failed = f.sync(std::slice::from_ref(&archive));
+    assert_eq!(failed.files_failed, 1);
+    assert_eq!(keys(&f.calls()), ["c1"]);
 }

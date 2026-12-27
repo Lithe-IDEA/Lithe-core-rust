@@ -201,6 +201,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
             ahead: 0,
             behind: 0,
             changes: Vec::new(),
+            ignored_paths: Vec::new(),
         });
     }
     let repository_root_text = String::from_utf8_lossy(&repository_root_output.stdout);
@@ -216,22 +217,25 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         "--untracked-files=all"
     };
     let status_started = std::time::Instant::now();
-    let status_output = run_git(
-        &repository_root,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "status",
-            "--porcelain=v2",
-            // The branch and its tracking counts come from this process, as header records:
-            // a separate `branch --show-current` and `rev-list` cost two more processes per read.
-            "--branch",
-            "--ahead-behind",
-            "--ignore-submodules=none",
-            "-z",
-            untracked_files,
-        ],
-    )?;
+    let mut arguments = vec![
+        "-c",
+        "core.quotepath=false",
+        "status",
+        "--porcelain=v2",
+        // The branch and its tracking counts come from this process, as header records:
+        // a separate `branch --show-current` and `rev-list` cost two more processes per read.
+        "--branch",
+        "--ahead-behind",
+        "--ignore-submodules=none",
+        "-z",
+        untracked_files,
+    ];
+    if request.include_ignored {
+        // `matching` keeps ignored directories as one collapsed entry with untracked-files=normal,
+        // so a single ignored file outside an ignored directory is still reported individually.
+        arguments.push("--ignored=matching");
+    }
+    let status_output = run_git(&repository_root, &arguments)?;
     let status_elapsed = status_started.elapsed();
     if status_output.exit_code != 0 {
         return Err(
@@ -251,6 +255,18 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         },
     };
     let mut changes = parse_status(&status_output.stdout, request.include_index_only_changes);
+    let mut ignored_paths = Vec::new();
+    if request.include_ignored {
+        let mut tracked_changes = Vec::with_capacity(changes.len());
+        for change in changes {
+            if change.status == "!!" {
+                ignored_paths.push(change.path);
+            } else {
+                tracked_changes.push(change);
+            }
+        }
+        changes = tracked_changes;
+    }
     if request.summarize_untracked_directories {
         changes = untracked_directories::expand_collapsed_directories(&repository_root, changes)?;
     }
@@ -268,6 +284,7 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         ahead,
         behind,
         changes,
+        ignored_paths,
     })
 }
 

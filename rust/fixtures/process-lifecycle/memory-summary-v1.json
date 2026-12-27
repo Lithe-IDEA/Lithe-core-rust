@@ -1836,6 +1836,197 @@
           ]
         }
       }
+    },
+    {
+      "name": "roles with groupId fold both multi-process and single-process plugins",
+      "request": {
+        "hostProcessId": 100,
+        "processes": [
+          {
+            "processId": 100,
+            "parentProcessId": 1,
+            "name": "Lithe",
+            "bytes": 300,
+            "compressedBytes": 10
+          },
+          {
+            "processId": 200,
+            "parentProcessId": 100,
+            "name": "backend",
+            "bytes": 40,
+            "compressedBytes": 2
+          },
+          {
+            "processId": 201,
+            "parentProcessId": 100,
+            "name": "backend",
+            "bytes": 60,
+            "compressedBytes": 4
+          },
+          {
+            "processId": 202,
+            "parentProcessId": 201,
+            "name": "make",
+            "bytes": 15,
+            "compressedBytes": 1
+          },
+          {
+            "processId": 210,
+            "parentProcessId": 100,
+            "name": "gopls",
+            "bytes": 90,
+            "compressedBytes": 5
+          },
+          {
+            "processId": 300,
+            "parentProcessId": 100,
+            "name": "backend",
+            "bytes": 50,
+            "compressedBytes": 3
+          },
+          {
+            "processId": 400,
+            "parentProcessId": 100,
+            "name": "git",
+            "bytes": 20,
+            "compressedBytes": 0
+          }
+        ],
+        "roles": [
+          {
+            "processId": 200,
+            "kind": "pluginService",
+            "name": "Plugin service",
+            "groupId": "dev.example.alpha",
+            "groupName": "Alpha"
+          },
+          {
+            "processId": 201,
+            "kind": "pluginService",
+            "name": "Build service",
+            "groupId": "dev.example.alpha",
+            "groupName": "Alpha"
+          },
+          {
+            "processId": 210,
+            "kind": "languageServer",
+            "name": "Alpha language server",
+            "groupId": "dev.example.alpha",
+            "groupName": "Alpha"
+          },
+          {
+            "processId": 300,
+            "kind": "pluginService",
+            "name": "Plugin service",
+            "groupId": "dev.example.beta",
+            "groupName": "Beta"
+          }
+        ]
+      },
+      "expected": {
+        "totalBytes": 575,
+        "compressedBytes": 25,
+        "categories": [
+          {
+            "kind": "host",
+            "bytes": 300,
+            "processCount": 1,
+            "compressedBytes": 10
+          },
+          {
+            "kind": "languageServer",
+            "bytes": 90,
+            "processCount": 1,
+            "compressedBytes": 5
+          },
+          {
+            "kind": "pluginService",
+            "bytes": 165,
+            "processCount": 4,
+            "compressedBytes": 10
+          },
+          {
+            "kind": "systemHelper",
+            "bytes": 0,
+            "processCount": 0,
+            "compressedBytes": 0
+          },
+          {
+            "kind": "childProcess",
+            "bytes": 20,
+            "processCount": 1,
+            "compressedBytes": 0
+          }
+        ],
+        "entries": [
+          {
+            "kind": "languageServer",
+            "name": "Alpha",
+            "processId": 210,
+            "bytes": 205,
+            "processCount": 4,
+            "groupId": "dev.example.alpha",
+            "compressedBytes": 12,
+            "children": [
+              {
+                "kind": "languageServer",
+                "name": "Alpha language server",
+                "processId": 210,
+                "bytes": 90,
+                "processCount": 1,
+                "compressedBytes": 5
+              },
+              {
+                "kind": "pluginService",
+                "name": "Build service",
+                "processId": 201,
+                "bytes": 75,
+                "processCount": 2,
+                "compressedBytes": 5
+              },
+              {
+                "kind": "pluginService",
+                "name": "Plugin service",
+                "processId": 200,
+                "bytes": 40,
+                "processCount": 1,
+                "compressedBytes": 2
+              }
+            ]
+          },
+          {
+            "kind": "pluginService",
+            "name": "Beta",
+            "processId": 300,
+            "bytes": 50,
+            "processCount": 1,
+            "groupId": "dev.example.beta",
+            "compressedBytes": 3,
+            "children": [
+              {
+                "kind": "pluginService",
+                "name": "Plugin service",
+                "processId": 300,
+                "bytes": 50,
+                "processCount": 1,
+                "compressedBytes": 3
+              }
+            ]
+          },
+          {
+            "kind": "childProcess",
+            "name": "git",
+            "processId": 400,
+            "bytes": 20,
+            "processCount": 1,
+            "compressedBytes": 0
+          }
+        ],
+        "omitted": {
+          "count": 0,
+          "bytes": 0
+        }
+      }
     }
   ],
   "invalid": [

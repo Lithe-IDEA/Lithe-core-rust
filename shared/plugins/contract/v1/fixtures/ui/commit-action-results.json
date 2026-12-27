@@ -1,0 +1,75 @@
+{
+  "cases": [
+    {
+      "name": "a result without a message changes nothing",
+      "result": {},
+      "decoded": {}
+    },
+    {
+      "name": "a function that returns nothing changes nothing",
+      "result": null,
+      "decoded": {}
+    },
+    {
+      "name": "a message with the token it was written for",
+      "result": {
+        "message": "fix(ui): keep the caret\n\nWhy it moved.",
+        "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "decoded": {
+        "message": "fix(ui): keep the caret\n\nWhy it moved.",
+        "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "name": "line ends become \\n and blank lines around the message go",
+      "result": {
+        "message": "\r\nfix: one\r\n\r\n\tindented\r\n\r\n"
+      },
+      "decoded": {
+        "message": "fix: one\n\n\tindented"
+      }
+    },
+    {
+      "name": "a blank message is refused",
+      "result": {
+        "message": " \n"
+      },
+      "rejectedField": "message"
+    },
+    {
+      "name": "control characters are refused",
+      "result": {
+        "message": "fix: \u0007bell"
+      },
+      "rejectedField": "message"
+    },
+    {
+      "name": "a token has the form git/stagedChanges returns",
+      "result": {
+        "message": "fix: one",
+        "token": "latest"
+      },
+      "rejectedField": "token"
+    },
+    {
+      "name": "a token belongs to a message",
+      "result": {
+        "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "rejectedField": "token"
+    },
+    {
+      "name": "an unknown member is refused",
+      "result": {
+        "mesage": "fix: one"
+      },
+      "rejectedField": null
+    },
+    {
+      "name": "a result is an object",
+      "result": "fix: one",
+      "rejectedField": null
+    }
+  ]
+}

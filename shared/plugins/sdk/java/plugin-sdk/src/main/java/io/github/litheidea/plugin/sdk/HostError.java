@@ -17,8 +17,9 @@ public final class HostError extends PluginSdkError {
 
     /**
      * Stable host failure codes and their JSON-RPC numbers, including the
-     * {@code plugin.function.*} codes of cross-plugin calls. A later host adds
-     * codes at numbers no code here uses yet.
+     * {@code plugin.function.*} codes of cross-plugin calls and the
+     * {@code plugin.channel.*} codes a channel fails and ends with. A later
+     * host adds codes at numbers no code here uses yet.
      */
     public static final Map<String, Integer> CODES;
     private static final Map<Integer, String> BY_RPC_CODE;
@@ -61,6 +62,11 @@ public final class HostError extends PluginSdkError {
         codes.put("plugin.host.platformUnavailable", -32079);
         codes.put("plugin.host.alreadyExists", -32080);
         codes.put("plugin.host.diskChanged", -32081);
+        codes.put("plugin.channel.notDeclared", -32084);
+        codes.put("plugin.channel.peerDisabled", -32085);
+        codes.put("plugin.channel.versionMismatch", -32086);
+        codes.put("plugin.channel.peerUnavailable", -32087);
+        codes.put("plugin.channel.closed", -32088);
         CODES = Collections.unmodifiableMap(codes);
         Map<Integer, String> byNumber = new HashMap<>();
         for (Map.Entry<String, Integer> entry : codes.entrySet()) {

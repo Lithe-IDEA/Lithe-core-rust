@@ -86,7 +86,7 @@ fn usage_backend(function: &str, params: &Value) -> Result<Value, AgentCallFailu
                     "durationMs": record["duration"],
                     "range": { "start": offset, "end": offset + line["length"].as_u64().unwrap() },
                 });
-                for field in ["account", "purpose", "cancelled", "toolUses"] {
+                for field in ["account", "purpose", "cancelled", "toolUses", "provider"] {
                     if !record[field].is_null() {
                         call[field] = record[field].clone();
                     }
@@ -433,7 +433,7 @@ fn usage_features_a_plugin_leaves_out_are_refused() {
     );
     assert_eq!(
         harness.run("agentUsage.read", json!({})),
-        json!({ "exchangeRates": [], "agents": [] })
+        json!({ "exchangeRates": [], "agents": [], "gateways": [] })
     );
 }
 
@@ -748,6 +748,128 @@ fn exchange_rates_come_from_the_plugin_and_choose_the_currency() {
             "agentUsage.invalidAnswer"
         );
     }
+}
+
+#[test]
+fn calls_through_a_marked_gateway_count_under_the_provider_the_model_names() {
+    let harness = Harness::new("usage gateways", ALL_GRANTS);
+    configure(&harness, manifest());
+    harness.link.set_answer(usage_backend);
+    let directory = harness
+        .dir
+        .path()
+        .join("home")
+        .join(".sample")
+        .join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let lines = [
+        json!({ "type": "session", "id": "g1", "cwd": "/work/project", "at": BASE_MS }),
+        json!({ "type": "call", "session": "g1", "key": "c1", "provider": "magpie", "model": "workbuddy-ai/deepseek-v4", "input": 10, "output": 10, "duration": 100, "at": BASE_MS }),
+        json!({ "type": "call", "session": "g1", "key": "c2", "provider": "magpie", "model": "deepseek-kimi/deepseek/deepseek-v4", "input": 10, "output": 10, "duration": 100, "at": BASE_MS + 1_000 }),
+        json!({ "type": "call", "session": "g1", "key": "c3", "provider": "magpie", "model": "plain-model", "input": 10, "output": 10, "duration": 100, "at": BASE_MS + 2_000 }),
+        json!({ "type": "call", "session": "g1", "key": "c4", "provider": "openai", "model": "team/model", "input": 10, "output": 10, "duration": 100, "at": BASE_MS + 3_000 }),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(directory.join("gateway.jsonl"), text).unwrap();
+    configure_data(&harness, None);
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    let groups = |group: &str| -> Vec<(String, String)> {
+        let stats = harness.run("agentSessions.stats", json!({ "groupBy": group }));
+        let mut keys: Vec<(String, String)> = stats["summaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|summary| {
+                let text = |field: &str| summary["key"][field].as_str().unwrap_or("").to_string();
+                (text("provider"), text("model"))
+            })
+            .collect();
+        keys.sort();
+        keys
+    };
+    let overview = || {
+        harness
+            .run(
+                "agentSessions.stats",
+                json!({ "groupBy": "day", "splitBy": "provider", "detail": true,
+                    "overview": { "todayMs": BASE_MS + 5 * DAY_MS, "initialOffset": 0 } }),
+            )
+            .to_string()
+    };
+    let pair = |provider: &str, model: &str| (provider.to_string(), model.to_string());
+    assert_eq!(
+        groups("modelProvider"),
+        vec![
+            pair("magpie", "deepseek-kimi/deepseek/deepseek-v4"),
+            pair("magpie", "plain-model"),
+            pair("magpie", "workbuddy-ai/deepseek-v4"),
+            pair("openai", "team/model"),
+        ]
+    );
+    assert!(!overview().contains("workbuddy-ai"));
+
+    // Only the user marks a gateway, and only by a name without a slash.
+    assert_eq!(
+        as_background(|| harness.refused(
+            "agentUsage.setGateway",
+            json!({ "provider": "magpie", "gateway": true })
+        )),
+        "agentUsage.userActionRequired"
+    );
+    for provider in ["", "a/b"] {
+        assert_eq!(
+            harness.refused(
+                "agentUsage.setGateway",
+                json!({ "provider": provider, "gateway": true })
+            ),
+            "agentUsage.invalidGateway"
+        );
+    }
+
+    harness.run(
+        "agentUsage.setGateway",
+        json!({ "provider": "magpie", "gateway": true }),
+    );
+    assert_eq!(
+        harness.run("agentUsage.read", json!({}))["gateways"],
+        json!(["magpie"])
+    );
+    // The prefix before the first slash is the provider; the gateway's name
+    // is not kept, except for a model with no prefix. Other providers keep
+    // their model IDs whole.
+    assert_eq!(
+        groups("modelProvider"),
+        vec![
+            pair("deepseek-kimi", "deepseek/deepseek-v4"),
+            pair("magpie", "plain-model"),
+            pair("openai", "team/model"),
+            pair("workbuddy-ai", "deepseek-v4"),
+        ]
+    );
+    // The overview's cached days are rebuilt under the new mark.
+    assert!(overview().contains("workbuddy-ai"));
+    let calls = harness.run(
+        "agentSessions.calls",
+        json!({ "limit": 10, "providers": ["workbuddy-ai"] }),
+    );
+    assert_eq!(calls["total"], 1, "{calls}");
+
+    // The mark is kept with the usage settings and can be taken back.
+    let settings =
+        fs::read_to_string(data_directory(&harness).join("usage-settings.json")).unwrap();
+    assert!(settings.contains("magpie"), "{settings}");
+    harness.run(
+        "agentUsage.setGateway",
+        json!({ "provider": "magpie", "gateway": false }),
+    );
+    assert_eq!(
+        harness.run("agentUsage.read", json!({}))["gateways"],
+        json!([])
+    );
+    assert!(!overview().contains("workbuddy-ai"));
 }
 
 fn snapshot(at_ms: i64, used_percent: f64, resets_at_ms: Option<i64>) -> RateSnapshot {

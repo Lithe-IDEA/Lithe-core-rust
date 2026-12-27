@@ -118,7 +118,7 @@ pub const MAX_CONFIGURATION_FILES: usize = 8;
 
 /// The changes a providers `edit` function can make, in the order the
 /// contract lists them. An agent declares the ones its CLI supports.
-pub const PROVIDER_OPERATIONS: [&str; 10] = [
+pub const PROVIDER_OPERATIONS: [&str; 12] = [
     "addProvider",
     "updateProvider",
     "removeProvider",
@@ -127,8 +127,10 @@ pub const PROVIDER_OPERATIONS: [&str; 10] = [
     "setEffort",
     "setSpeed",
     "setModelMenu",
+    "setProviderModels",
     "setProvider",
     "setProfile",
+    "setSetting",
 ];
 
 /// The transports an MCP server connects with, in the order the contract
@@ -750,7 +752,7 @@ pub enum SessionFormat {
 }
 
 /// One directory of an agent's session files.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionSourceDeclaration {
     /// The source's ID, unique within the agent.
@@ -766,12 +768,33 @@ pub struct SessionSourceDeclaration {
     pub roots: Vec<String>,
     /// Root-relative glob patterns of the files to read.
     pub include: Vec<String>,
-    /// The format of the files.
+    /// Format consumed by scan and read, after any conversion.
     pub format: SessionFormat,
+    /// Backend function returning a full snapshot of the matched raw inputs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub convert: Option<String>,
+    /// Only converters may opt into paged snapshots. Absence selects one-shot conversion.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub paged: Option<bool>,
     /// Backend function that parses new lines of one file.
     pub scan: String,
     /// Backend function that turns a byte range of one file into messages.
     pub read: String,
+}
+
+// Explicit null is not an omitted conversion field.
+fn deserialize_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 // A missing revision is allowed, but an explicit value must be a positive integer.
@@ -792,7 +815,7 @@ pub struct DeclarationContext<'a> {
     /// The plugin's `requiresTools`.
     pub required_tools: &'a BTreeSet<String>,
     /// Whether the plugin declares a backend, the only process that serves
-    /// launch, scan and read functions.
+    /// launch, conversion, scan and read functions.
     pub has_backend: bool,
 }
 
@@ -1072,7 +1095,21 @@ fn check_session_sources(
                 ));
             }
         }
-        for (name, function) in [("scan", &source.scan), ("read", &source.read)] {
+        if source.paged.is_some() && source.convert.is_none() {
+            return Err(invalid(
+                format!("{field}.paged"),
+                "Only a session source with a converter can declare paging.",
+            ));
+        }
+        for (name, function) in [("scan", &source.scan), ("read", &source.read)]
+            .into_iter()
+            .chain(
+                source
+                    .convert
+                    .as_ref()
+                    .map(|function| ("convert", function)),
+            )
+        {
             if !is_function_id(function) {
                 return Err(invalid(
                     format!("{field}.{name}"),
@@ -1457,6 +1494,21 @@ fn check_providers(
             ));
         }
     }
+    if providers
+        .operations
+        .iter()
+        .any(|op| op == "setProviderModels")
+    {
+        // Core adds the provider's entry before it writes its models: into
+        // the CLI's provider list, or into an entry Lithe keeps and the
+        // plugin reflects in the CLI's own model menu.
+        if !providers.operations.iter().any(|op| op == "addProvider") {
+            return Err(invalid(
+                format!("{field}.operations"),
+                "setProviderModels comes with addProvider.",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1753,14 +1805,21 @@ pub fn programs(agent: &AgentDeclaration) -> Vec<Value> {
         }));
     }
     for source in &agent.session_sources {
-        programs.push(json!({
+        let mut program = json!({
             "kind": "agentSessions",
             "agentID": agent.id,
             "tool": agent.tool,
             "source": source.id,
             "roots": source.roots,
             "include": source.include,
-        }));
+        });
+        if let Some(convert) = &source.convert {
+            program["convert"] = json!(convert);
+            if source.paged == Some(true) {
+                program["paged"] = json!(true);
+            }
+        }
+        programs.push(program);
     }
     if let Some(configuration) = &agent.configuration {
         let mut program = json!({

@@ -99,6 +99,13 @@
         {
           "id": "application",
           "source": "provider",
+          "editor": {
+            "displayName": "Application",
+            "runtimeArgumentsTitle": "Runtime options",
+            "environmentFields": [
+              { "variable": "APP_PROFILES", "displayName": "Active profiles" }
+            ]
+          },
           "name": "Run Application",
           "fromTargets": {
             "tags": [

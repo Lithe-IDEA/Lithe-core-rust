@@ -125,7 +125,7 @@ impl RuntimeSession {
                         document_version: None,
                         hover: None,
                         created_at: now,
-                        deadline: now + timeout,
+                        deadline: Some(now + timeout),
                     },
                 );
                 state
@@ -209,7 +209,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: Some(now + timeout),
                 },
             );
             state
@@ -279,7 +279,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: Some(now + timeout),
                 },
             );
             state
@@ -354,7 +354,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: Some(now + timeout),
                 },
             );
             state
@@ -419,14 +419,19 @@ impl RuntimeSession {
             let mut params = params;
             lithe_plugin_rpc::attach_context(&mut params, request.context.as_ref())?;
             lithe_plugin_rpc::attach_caller(&mut params, caller);
-            let timeout = request
-                .timeout_milliseconds
-                .map(|milliseconds| {
-                    Duration::from_millis(
-                        milliseconds.clamp(1, lithe_plugin_rpc::MAX_FUNCTION_TIMEOUT_MS),
-                    )
-                })
-                .unwrap_or(state.request_timeout);
+            let timeout = match (request.native_view, request.timeout_milliseconds) {
+                (true, None) if caller.is_none() => None,
+                (true, _) => {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Native view calls must be direct host calls without a timeout.",
+                    ))
+                }
+                (false, Some(ms)) => Some(Duration::from_millis(
+                    ms.clamp(1, lithe_plugin_rpc::MAX_FUNCTION_TIMEOUT_MS),
+                )),
+                (false, None) => Some(state.request_timeout),
+            };
             let response = allocate_raw_request(
                 state.client.clone(),
                 lithe_plugin_rpc::INVOKE_METHOD,
@@ -445,7 +450,7 @@ impl RuntimeSession {
                     document_version: None,
                     hover: None,
                     created_at: now,
-                    deadline: now + timeout,
+                    deadline: timeout.map(|duration| now + duration),
                 },
             );
             state
@@ -471,6 +476,9 @@ impl RuntimeSession {
         let outbound_order = self.lock_outbound_order()?;
         let message = {
             let mut state = self.lock_state()?;
+            if state.lifecycle.is_disposable() {
+                return Ok(());
+            }
             let backend_id = state
                 .host_requests
                 .remove(&response.host_request_id)
@@ -847,7 +855,7 @@ impl RuntimeSession {
                 }),
                 hover,
                 created_at: now,
-                deadline: now + state.request_timeout,
+                deadline: Some(now + state.request_timeout),
             };
             state.client = response.state;
             state.pending.insert(request_id.clone(), pending);
@@ -877,13 +885,23 @@ impl RuntimeSession {
                 Some(core_error_detail(&error)),
                 None,
             );
-            self.fail(
-                "transportFailed",
-                "request",
-                "Language-server stdin failed.",
-                Some(core_error_detail(&error)),
-                None,
-            );
+            if matches!(error.code, ErrorCode::ProcessFailed) {
+                self.fail_unless_stopping(
+                    "transportFailed",
+                    "request",
+                    "Language-server stdin failed.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            } else {
+                self.fail(
+                    "transportFailed",
+                    "request",
+                    "Language-server stdin failed.",
+                    Some(core_error_detail(&error)),
+                    None,
+                );
+            }
             self.kill_process();
             return Err(error);
         }

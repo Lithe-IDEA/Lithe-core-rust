@@ -98,6 +98,26 @@ backend.onCommand('db.refresh', async ({ commandID, workspaceContext }) => {
   }
 });
 
+backend.onSettingsChanged(({ context, revision, values }) => {
+  const enabled: boolean = values.enabled === true;
+  void [context.contextID, revision, enabled];
+});
+async function workspaceActions(context: ContextReference) {
+  const host = backend.host;
+  await host.window.openSettings(context, { target: 'plugin', pluginID: 'dev.lithe.test.notes' });
+  await host.window.setViewBadge(context, { target: 'editorTab', viewID: 'notes', visible: true, key: 'one' });
+  const { trusted } = await host.workspace.requestTrust(context);
+  await host.workspace.openFolder(context);
+  await host.editor.showWorkspaceChanges(context);
+  const { values } = await host.workspace.watchSettings(context);
+  // @ts-expect-error Trust is decided by the host, not the caller.
+  await host.workspace.requestTrust(context, { trusted: true });
+  // @ts-expect-error The marketplace does not take a plugin ID.
+  await host.window.openSettings(context, { target: 'marketplace', pluginID: 'other' });
+  return { trusted, values };
+}
+void workspaceActions;
+
 backend.onContextsChanged(async ({ revision }) => {
   const { contexts } = await backend.host.workspace.listContexts();
   const authority: 'local' | 'remote' = contexts[0]!.authority.kind;
@@ -123,6 +143,16 @@ async function edit(context: ContextReference) {
   await backend.host.editor.applyEdits(context, { documentID: 'd1', edits: [] });
   // @ts-expect-error A credential secret is a string.
   await backend.host.credentials.set('key', 42);
+  const view = await backend.host.editor.openView(context, { viewID: 'dev.example.notes.panel', title: 'Notes', key: 'today' });
+  const opened: true = view.opened;
+  void opened;
+  // @ts-expect-error Opening a view names the view.
+  await backend.host.editor.openView(context, { title: 'Notes' });
+  const generated = await backend.host.ai.generate(context, { prompt: 'Summarize the selection.', system: 'Be brief.' });
+  const text: string = generated.text;
+  void text;
+  // @ts-expect-error A completion needs a prompt.
+  await backend.host.ai.generate(context, { system: 'Be brief.' });
 }
 void edit;
 
@@ -211,4 +241,64 @@ async function fileChanges(context: WorkspaceContext) {
   void exists; void changed;
 }
 void fileChanges;
+
+async function git(context: WorkspaceContext) {
+  const { repositories, token } = await backend.host.git.stagedChanges(context, { maximumCharacters: 60000 });
+  const [file] = repositories[0].files;
+  const diff: string | undefined = file.omitted === 'binary' ? undefined : file.diff;
+  // @ts-expect-error A path list is not the plugin's to choose.
+  await backend.host.git.stagedChanges(context, { paths: ['a.txt'] });
+  const { repositories: [repository] } = await backend.host.git.repositories(context);
+  const other: string | undefined = repository.worktrees.find(({ root }) => root !== repository.root)?.branch;
+  // @ts-expect-error The method takes the workspace only.
+  await backend.host.git.repositories(context, { root: '/work' });
+  void other;
+  return { message: diff ?? '', token };
+}
+void git;
+
+async function tools(context: WorkspaceContext) {
+  const tool = await backend.host.tools.resolve('interpreter', context.trusted ? context : null);
+  const start: { executable: string; environment: Record<string, string>; version?: string } = tool;
+  // @ts-expect-error A tool is named by its definition ID.
+  await backend.host.tools.resolve();
+  return start;
+}
+void tools;
+
+async function windows(context: WorkspaceContext) {
+  const { shown }: { shown: true } = await backend.host.window.showView('dev.example.notes.manager');
+  await backend.host.window.showView('dev.example.notes.panel', context);
+  // @ts-expect-error A window is named by its declared ID.
+  await backend.host.window.showView();
+  const { notified }: { notified: number } = await backend.host.views.notify('account.changed', { revision: 2 });
+  await backend.host.views.notify('preferences', undefined, context);
+  // @ts-expect-error A view notification requires a topic.
+  await backend.host.views.notify();
+  void notified;
+  return shown;
+}
+void windows;
+
+async function channels() {
+  const [peer] = await backend.host.channels.peers('charts.themes');
+  const version: number | undefined = peer?.version;
+  const title: unknown = peer?.data?.title;
+  void version; void title;
+  const channel = await backend.host.channels.open('dev.lithe.fixture.chartthemes', 'charts.themes');
+  await channel.send('hello');
+  // @ts-expect-error A channel carries text.
+  await channel.send({ hello: 1 });
+  const next: string | null = await channel.receive({ signal: AbortSignal.timeout(1000) });
+  void next;
+  for await (const text of channel) text.toUpperCase();
+  const reason: string | undefined = channel.closed?.code;
+  void reason;
+  channel.close();
+  backend.onChannel(async (opened) => { await opened.send(opened.pluginID); });
+  backend.onChannelPeersChanged((point) => { point.toUpperCase(); });
+  const ended: -32088 = HOST_ERRORS['plugin.channel.closed'];
+  void ended;
+}
+void channels;
 void remoteRoots;

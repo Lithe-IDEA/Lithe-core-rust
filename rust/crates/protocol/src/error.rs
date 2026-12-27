@@ -60,6 +60,11 @@ pub enum ErrorCode {
     /// checkout has modified or untracked files, which a forced removal
     /// deletes. Reported as `operationError.code` of the failed response.
     GitWorktreeHasChanges,
+    /// Another Lithe Git writer still changes the same repository state (the
+    /// same branch, working tree, remote, configuration, ...) and the request's
+    /// deadline or Core's wait limit ended before it finished. Nothing was
+    /// changed; `details` names the running operation and the shared state.
+    GitOperationConflict,
     /// A commit's `author` is not `Name <email>`: a name, a space and an email address
     /// between angle brackets, without line breaks. Git would otherwise treat the value
     /// as a pattern that picks an earlier author.

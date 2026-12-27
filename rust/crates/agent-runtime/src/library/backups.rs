@@ -403,6 +403,49 @@ impl Taken {
     pub(super) fn write(&self, target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         directories::write(&self.directory, target, bytes).map_err(|_| write_failed())
     }
+
+    /// Restore only this edit's record; other files may have changed during a plugin call.
+    pub(super) fn revert(
+        self,
+        id: String,
+        path: PathBuf,
+        original: Option<Vec<u8>>,
+        written: String,
+    ) -> Result<(), CoreError> {
+        let mut record = load(&self.directory).ok_or_else(super::file_changed)?;
+        let now = read_bounded(&path, MAX_CONFIGURATION_FILE_BYTES).map_err(super::read_failure)?;
+        if !record
+            .files
+            .get(&id)
+            .is_some_and(|entry| entry.written == written && entry.left(now.as_deref()))
+        {
+            return Err(super::file_changed());
+        }
+        match original {
+            Some(bytes) => write_replacing(&path, &bytes).map_err(|_| write_failed())?,
+            None => {
+                fs::remove_file(&path).map_err(|_| write_failed())?;
+                if let Err(error) = directories::clean(&self.directory, &path) {
+                    leftover_kept(Leftover::Backup, &error);
+                }
+            }
+        }
+        if let Some(old) = self
+            .previous
+            .as_ref()
+            .and_then(|previous| previous.files.get(&id))
+        {
+            record.files.insert(id, old.clone());
+        } else {
+            record.files.remove(&id);
+        }
+        store(&self.directory, &record).map_err(|_| write_failed())?;
+        if let Some(path) = self.baseline {
+            remove_leftover(&path, Leftover::Backup);
+        }
+        remove_leftover(&self.history, Leftover::Backup);
+        Ok(())
+    }
 }
 
 /// Takes back a backup whose file could not be written.

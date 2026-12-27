@@ -5,6 +5,8 @@
 
 use super::*;
 
+mod conversion;
+
 /// The synthetic agent declaring how its terminal continues a session.
 fn resumable_manifest() -> Value {
     let mut manifest = manifest();
@@ -63,6 +65,7 @@ fn scan_sessions(params: &Value) -> Value {
         match record["type"].as_str() {
             Some("session") => sessions.push(json!({
                 "sessionID": record["id"],
+                "parentSessionID": record["parent"],
                 "cwd": record["cwd"],
                 "startedAtMs": record["at"],
                 "updatedAtMs": record["at"],
@@ -415,6 +418,34 @@ fn conversation() -> Vec<Value> {
         json!({ "type": "user", "id": "u2", "text": "Second question" }),
         json!({ "type": "assistant", "id": "a2", "text": "Second answer" }),
     ]
+}
+
+#[test]
+fn compressed_history_uses_the_existing_scan_read_and_page_protocol() {
+    let harness = Harness::new("compressed-history", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let path = write_records(&harness, "s1.jsonl.zst", &conversation());
+    let decoded = fs::read(&path).unwrap();
+    fs::write(&path, zstd::encode_all(decoded.as_slice(), 1).unwrap()).unwrap();
+    assert_eq!(sync(&harness)["filesRead"], 1);
+    let row = session_row(&harness, "s1");
+    assert_eq!(row["path"], path_text(&path));
+    assert_eq!(row["readBytes"], decoded.len());
+    let page = harness.run(
+        "agentSessions.page",
+        json!({
+            "agent": AGENT_KEY, "path": row["path"], "size": row["readBytes"],
+            "generation": row["generation"], "cursor": row["readBytes"], "direction": "before"
+        }),
+    );
+    assert_eq!(page["changed"], false);
+    assert_eq!(page["messages"][0]["text"], "First question");
+    let answer = harness.run("agentSessions.export", export_request(json!({})));
+    assert!(answer["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("Second answer"));
+    assert_eq!(sync(&harness)["filesUnchanged"], 1);
 }
 
 #[test]
@@ -1036,4 +1067,536 @@ fn calls_carry_prompt_previews_and_where_to_page_to_them() {
     assert_eq!(fields["reason"], "agentSessions.readFailed");
     assert_eq!(fields["ranges"], 1);
     assert!(!format!("{logs:?}").contains("Fix the"));
+}
+
+#[test]
+fn archived_sessions_hide_from_the_list_only_when_asked_and_keep_their_files() {
+    let harness = Harness::new("archive", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let configure_records = |data: bool| {
+        let mut payload = json!({
+            "cacheDirectory": path_text(&harness.dir.path().join("cache")),
+            "userHome": path_text(&harness.dir.path().join("home")),
+        });
+        if data {
+            payload["dataDirectory"] = json!(path_text(&harness.dir.path().join("data")));
+        }
+        harness.run("agentSessions.configure", payload);
+    };
+    configure_records(false);
+    write_records(
+        &harness,
+        "s.jsonl",
+        &[
+            json!({ "type": "session", "id": "a", "cwd": "/work/project", "at": 3_000 }),
+            json!({ "type": "session", "id": "b", "cwd": "/work/project", "at": 2_000 }),
+            json!({ "type": "session", "id": "c", "cwd": "/work/other", "at": 1_000 }),
+        ],
+    );
+    let sessions = harness.dir.path().join("home").join(".sample");
+    let before = snapshot(&sessions);
+    sync(&harness);
+    let archive = |session: &str, archived: bool| json!({ "agent": AGENT_KEY, "sessionID": session, "archived": archived });
+    assert_eq!(
+        harness.refused("agentSessions.archive", archive("b", true)),
+        "agentSessions.noDataDirectory"
+    );
+
+    configure_records(true);
+    let previous = trace::replace(trace::Context {
+        op: None,
+        source: Source::Background,
+    });
+    let background = harness.refused("agentSessions.archive", archive("b", true));
+    trace::replace(previous);
+    assert_eq!(background, "agentSessions.userActionRequired");
+    harness.run("agentSessions.archive", archive("b", true));
+    harness.run("agentSessions.archive", archive("b", true));
+    let listed = |archived: Option<&str>| {
+        let mut payload = json!({ "counts": true });
+        if let Some(archived) = archived {
+            payload["archived"] = json!(archived);
+        }
+        let answer = harness.run("agentSessions.list", payload);
+        let ids: Vec<(String, bool)> = answer["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .map(|session| {
+                (
+                    session["sessionID"].as_str().unwrap().to_owned(),
+                    session["archived"] == json!(true),
+                )
+            })
+            .collect();
+        (ids, answer["total"].clone())
+    };
+    let row = |id: &str, archived: bool| (id.to_owned(), archived);
+    assert_eq!(
+        listed(None),
+        (
+            vec![row("a", false), row("b", true), row("c", false)],
+            json!(3)
+        )
+    );
+    assert_eq!(
+        listed(Some("hide")),
+        (vec![row("a", false), row("c", false)], json!(2))
+    );
+    assert_eq!(listed(Some("only")), (vec![row("b", true)], json!(1)));
+
+    // The mark is user data: it outlives the cache and a new configure.
+    configure_records(true);
+    assert_eq!(listed(Some("only")), (vec![row("b", true)], json!(1)));
+
+    harness.run("agentSessions.archive", archive("b", false));
+    assert_eq!(listed(Some("only")), (vec![], json!(0)));
+    harness.run("agentSessions.archive", archive("c", true));
+    harness.run(
+        "agentSessions.forget",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    sync(&harness);
+    assert_eq!(listed(Some("only")), (vec![], json!(0)));
+
+    assert_eq!(
+        harness.refused(
+            "agentSessions.archive",
+            json!({ "agent": "nokey", "sessionID": "a", "archived": true })
+        ),
+        "agentSessions.unknownAgent"
+    );
+    assert_eq!(
+        harness.refused("agentSessions.archive", archive("", true)),
+        "agentSessions.invalidSession"
+    );
+    assert_eq!(
+        snapshot(&sessions),
+        before,
+        "archiving never changes the session files"
+    );
+}
+
+fn history_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../fixtures/agents/session-history-v1.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn archived_search_filters_before_the_hit_limit() {
+    let harness = Harness::new("archive-search", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": harness.dir.path().join("cache"),
+            "userHome": harness.dir.path().join("home"),
+            "dataDirectory": harness.dir.path().join("data")
+        }),
+    );
+    write_records(
+        &harness,
+        "history.jsonl",
+        &[
+            json!({"type":"user", "session":"a", "span":true, "text":"history"}),
+            json!({"type":"user", "session":"b", "span":true, "text":"history"}),
+        ],
+    );
+    sync(&harness);
+    let fixture = history_fixture();
+    harness.run("agentSessions.archive", fixture["archive"].clone());
+    for case in fixture["search"].as_array().unwrap() {
+        let answer = harness.run("agentSessions.search", case["request"].clone());
+        let ids: Vec<_> = answer["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| &hit["sessionID"])
+            .collect();
+        assert_eq!(json!(ids), case["sessionIDs"], "{case}");
+    }
+    assert_eq!(
+        harness.refused(
+            "agentSessions.search",
+            json!({"text":"history", "archived":"invalid"})
+        ),
+        "agents.invalidPayload"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_rejects_a_link_even_when_it_resolves_to_the_original_file() {
+    let harness = Harness::new("preflight-links", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": harness.dir.path().join("cache"),
+            "userHome": harness.dir.path().join("home")
+        }),
+    );
+    let path = write_records(
+        &harness,
+        "own.jsonl",
+        &[json!({"type":"session", "id":"c", "at":1})],
+    );
+    sync(&harness);
+    let check = || {
+        harness.run(
+            "agentSessions.files",
+            history_fixture()["files"]["request"].clone(),
+        )
+    };
+    assert_eq!(check()["trashable"], true);
+    for part in [
+        &*path,
+        path.parent().unwrap(),
+        path.parent().unwrap().parent().unwrap(),
+    ] {
+        let moved = part.with_extension("moved");
+        fs::rename(part, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, part).unwrap();
+        assert_eq!(check()["trashable"], false);
+        fs::remove_file(part).unwrap();
+        fs::rename(moved, part).unwrap();
+    }
+}
+
+#[test]
+fn session_files_say_which_other_sessions_share_them() {
+    let harness = Harness::new("session-files", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": path_text(&harness.dir.path().join("cache")),
+            "userHome": path_text(&harness.dir.path().join("home")),
+        }),
+    );
+    write_records(
+        &harness,
+        "shared.jsonl",
+        &[
+            json!({ "type": "session", "id": "a", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "session", "id": "b", "cwd": "/work", "at": 1_000 }),
+        ],
+    );
+    write_records(
+        &harness,
+        "family.jsonl",
+        &[
+            json!({"type":"session", "id":"parent", "at":1}),
+            json!({"type":"session", "id":"child", "parent":"parent", "at":2}),
+        ],
+    );
+    write_records(
+        &harness,
+        "punctuation.jsonl",
+        &[
+            json!({"type":"session", "id":"main", "at":1}),
+            json!({"type":"user", "session":"other", "span":true, "text":"..."}),
+        ],
+    );
+    let own = write_records(
+        &harness,
+        "own.jsonl",
+        &[json!({ "type": "session", "id": "c", "cwd": "/work", "at": 3_000 })],
+    );
+    sync(&harness);
+    let files = |session: &str| {
+        harness.run(
+            "agentSessions.files",
+            json!({ "agent": AGENT_KEY, "sessionID": session }),
+        )["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .map(|file| {
+                let path = file["path"].as_str().expect("path");
+                let name = path.rsplit(['/', '\\']).next().unwrap().to_owned();
+                (name, file["otherSessions"].as_u64().expect("count"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files("a"), vec![("shared.jsonl".to_owned(), 1)]);
+    assert_eq!(files("c"), vec![("own.jsonl".to_owned(), 0)]);
+    let fixture = history_fixture();
+    let request = &fixture["files"]["request"];
+    let check = || harness.run("agentSessions.files", request.clone());
+    let previous = trace::replace(trace::Context {
+        op: None,
+        source: Source::Background,
+    });
+    let background = harness.refused("agentSessions.files", request.clone());
+    trace::replace(previous);
+    assert_eq!(background, "agentSessions.userActionRequired");
+    for id in ["parent", "a", "main"] {
+        let answer = harness.run(
+            "agentSessions.files",
+            json!({"agent":AGENT_KEY,"sessionID":id}),
+        );
+        assert_eq!(answer["trashable"], false);
+    }
+    assert_eq!(files("parent"), vec![("family.jsonl".to_owned(), 0)]);
+    let first = check();
+    let metadata = fs::metadata(&own).unwrap();
+    let mut expected = fixture["files"]["response"].clone();
+    let row = &mut expected["files"][0];
+    row["path"] = json!(own);
+    row["size"] = json!(metadata.len());
+    row["modifiedMs"] = json!(metadata
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64);
+    row["generation"] = session_row(&harness, "c")["generation"].clone();
+    assert_eq!(first, expected);
+    assert_eq!(check(), first);
+    let mut excluded = manifest();
+    excluded["agents"][0]["sessionSources"][0]["include"] = json!(["**/*.other"]);
+    configure(&harness, excluded, ALL_GRANTS);
+    assert_eq!(check()["trashable"], false);
+    configure(&harness, manifest(), ALL_GRANTS);
+    let alias = own.with_extension("alias");
+    fs::hard_link(&own, &alias).unwrap();
+    assert_eq!(check()["trashable"], false);
+    fs::remove_file(&alias).unwrap();
+    assert_eq!(check(), first);
+    fs::write(&own, "changed").unwrap();
+    assert_eq!(check()["trashable"], false);
+    fs::remove_file(&own).unwrap();
+    assert_eq!(check()["trashable"], false);
+    assert_eq!(
+        harness.refused(
+            "agentSessions.files",
+            json!({ "agent": AGENT_KEY, "sessionID": "missing" })
+        ),
+        "agentSessions.unknownSession"
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.files",
+            json!({ "agent": "nokey", "sessionID": "a" })
+        ),
+        "agentSessions.unknownAgent"
+    );
+}
+
+#[test]
+fn sync_skips_backend_when_all_files_are_unchanged_and_refuses_when_new_or_changed() {
+    let harness = Harness::new("lazy-backend-sync", ALL_GRANTS);
+    harness.link.set_answer(session_backend);
+    let path = write_records(
+        &harness,
+        "already-indexed.jsonl",
+        &[
+            json!({ "type": "session", "id": "s1", "cwd": "/work", "at": 1_000 }),
+            json!({ "type": "call", "session": "s1", "key": "c1", "input": 12, "at": 1_100 }),
+        ],
+    );
+    let first = sync(&harness);
+    assert_eq!(first["filesRead"], 1);
+    assert_eq!(harness.link.calls_of("sessions.scan").len(), 1);
+
+    // Stop the backend: re-syncing unchanged files succeeds without calling the backend.
+    harness.link.set_backend(None);
+    let second = sync(&harness);
+    assert_eq!(second["filesRead"], 0);
+    assert_eq!(second["filesUnchanged"], 1);
+    assert_eq!(harness.link.calls_of("sessions.scan").len(), 1);
+
+    // Adding a new file while the backend is stopped reports backendUnavailable cleanly
+    // without losing already-indexed sessions.
+    let second_path = write_records(
+        &harness,
+        "new-session.jsonl",
+        &[
+            json!({ "type": "session", "id": "s2", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "call", "session": "s2", "key": "c2", "input": 34, "at": 2_100 }),
+        ],
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+    assert_eq!(session_row(&harness, "s1")["sessionID"], "s1");
+
+    // Once the backend starts, the pending new file is indexed cleanly.
+    harness.link.set_backend(Some(BACKEND));
+    let third = sync(&harness);
+    assert_eq!(third["filesRead"], 1);
+    assert_eq!(third["filesUnchanged"], 1);
+    assert_eq!(session_row(&harness, "s2")["sessionID"], "s2");
+
+    // Removing a file while the backend is stopped also succeeds without starting it.
+    fs::remove_file(second_path).unwrap();
+    harness.link.set_backend(None);
+    let fourth = sync(&harness);
+    assert_eq!(fourth["filesRemoved"], 1);
+    assert_eq!(fourth["filesUnchanged"], 1);
+    assert!(session_row(&harness, "s2").is_null());
+    assert!(path.exists());
+}
+
+#[test]
+fn sync_preserves_committed_rate_limits_on_partial_abort_without_publishing_uncommitted_snapshots()
+{
+    let harness = Harness::new("partial-abort-rate-limits", ALL_GRANTS);
+    let mut dual = manifest();
+    dual["agents"][0]["sessionSources"] = json!([
+        {
+            "id": "source-a",
+            "roots": ["${userHome}/.sample/sessions/a"],
+            "include": ["**/*.jsonl"],
+            "format": "jsonLines",
+            "scan": "sessions.scanA",
+            "read": "sessions.read"
+        },
+        {
+            "id": "source-b",
+            "roots": ["${userHome}/.sample/sessions/b"],
+            "include": ["**/*.jsonl"],
+            "format": "jsonLines",
+            "scan": "sessions.scanB",
+            "read": "sessions.read"
+        }
+    ]);
+    configure(&harness, dual, ALL_GRANTS);
+    harness.run(
+        "agentSessions.configure",
+        json!({
+            "cacheDirectory": path_text(&harness.dir.path().join("cache")),
+            "dataDirectory": path_text(&harness.dir.path().join("data")),
+            "userHome": path_text(&harness.dir.path().join("home")),
+        }),
+    );
+    harness.link.set_answer(|function, params| match function {
+        "sessions.scanA" | "sessions.scanB" => Ok(scan(params)),
+        _ => session_backend(function, params),
+    });
+
+    let write_under = |h: &Harness, rel: &str, records: &[Value]| -> PathBuf {
+        let path = h.dir.path().join("home/.sample/sessions").join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text: String = records.iter().map(|record| format!("{record}\n")).collect();
+        fs::write(&path, text).unwrap();
+        path
+    };
+
+    write_under(
+        &harness,
+        "a/one.jsonl",
+        &[
+            json!({ "type": "session", "id": "sa", "cwd": "/work", "at": 1_000 }),
+            json!({ "type": "call", "session": "sa", "key": "ca", "input": 10, "at": 1_100 }),
+            json!({ "type": "limits", "used": 42.0, "at": 5_000 }),
+        ],
+    );
+    write_under(
+        &harness,
+        "b/two.jsonl",
+        &[
+            json!({ "type": "session", "id": "sb", "cwd": "/work", "at": 2_000 }),
+            json!({ "type": "call", "session": "sb", "key": "cb", "input": 20, "at": 2_100 }),
+        ],
+    );
+
+    // First sync scans source-a (committing its cursor + rate limit) and aborts on source-b.
+    harness
+        .link
+        .unavailable_functions
+        .lock()
+        .unwrap()
+        .insert("sessions.scanB".to_string());
+    assert_eq!(
+        harness.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+
+    // Register scanB and retry: a/one.jsonl is already indexed (unchanged) and b/two.jsonl
+    // carries no rate limits, yet the committed rate limit from source-a must be preserved.
+    harness.link.unavailable_functions.lock().unwrap().clear();
+    let retried = sync(&harness);
+    assert_eq!(retried["filesUnchanged"], 1);
+    assert_eq!(retried["filesRead"], 1);
+    let stats = harness.run("agentSessions.stats", json!({ "groupBy": "agent" }));
+    assert_eq!(stats["rateLimits"][0]["windows"][0]["usedPercent"], 42.0);
+    let history = harness.run(
+        "agentUsage.rateLimitHistory",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+    assert_eq!(history["windows"][0]["points"][0]["usedPercent"], 42.0);
+
+    // Uncommitted converted snapshots must NOT publish their rate limits if snapshot sync aborts.
+    let snap = Harness::new("uncommitted-snapshot-rate-limits", ALL_GRANTS);
+    let mut mixed = manifest();
+    mixed["agents"][0]["sessionSources"] = json!([
+        {
+            "id": "converted",
+            "roots": ["${userHome}/.sample/sessions/raw"],
+            "include": ["**/*.db"],
+            "format": "jsonLines",
+            "convert": "sessions.convert",
+            "scan": "sessions.scanConverted",
+            "read": "sessions.read"
+        },
+        {
+            "id": "ordinary",
+            "roots": ["${userHome}/.sample/sessions/plain"],
+            "include": ["**/*.jsonl"],
+            "format": "jsonLines",
+            "scan": "sessions.scanPlain",
+            "read": "sessions.read"
+        }
+    ]);
+    configure(&snap, mixed, ALL_GRANTS);
+    let converted_line = format!(
+        "{}\n{}\n",
+        json!({ "type": "session", "id": "sc", "cwd": "/work", "at": 1_000 }),
+        json!({ "type": "limits", "used": 88.0, "at": 9_000 })
+    );
+    snap.link
+        .set_answer(move |function, params| match function {
+            "sessions.convert" => Ok(json!({
+                "files": [{ "name": "history.jsonl", "content": converted_line }]
+            })),
+            "sessions.scanConverted" | "sessions.scanPlain" => Ok(scan(params)),
+            _ => session_backend(function, params),
+        });
+    let raw_db = write_under(&snap, "raw/records.db", &[]);
+    fs::write(&raw_db, [0xff, 0, 1]).unwrap();
+    write_under(
+        &snap,
+        "plain/p.jsonl",
+        &[json!({ "type": "session", "id": "sp", "cwd": "/work", "at": 2_000 })],
+    );
+    snap.link
+        .unavailable_functions
+        .lock()
+        .unwrap()
+        .insert("sessions.scanPlain".to_string());
+    assert_eq!(
+        snap.refused(
+            "agentSessions.sync",
+            json!({ "pluginID": PLUGIN, "agentID": AGENT })
+        ),
+        "agentSessions.backendUnavailable"
+    );
+    let snap_stats = snap.run("agentSessions.stats", json!({ "groupBy": "agent" }));
+    assert!(
+        snap_stats["rateLimits"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "uncommitted conversion snapshot must not publish rate limits: {snap_stats}"
+    );
 }

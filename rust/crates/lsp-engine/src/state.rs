@@ -45,7 +45,8 @@ pub(crate) struct PendingRequest {
     /// Set for a host hover whose answer may be kept in `SessionState::hover_cache`.
     pub(crate) hover: Option<HoverRequest>,
     pub(crate) created_at: Instant,
-    pub(crate) deadline: Instant,
+    /// Native view calls stay pending until completion, cancellation or teardown.
+    pub(crate) deadline: Option<Instant>,
 }
 
 /// Links one host operation to the exact backend request and function it owns.
@@ -151,6 +152,9 @@ pub(crate) struct RuntimeSession {
     pub(crate) event_signal: Condvar,
     pub(crate) process: Arc<dyn LspProcessHandle>,
     pub(crate) active: AtomicBool,
+    /// The reader and destroy share framing state. Acquire before session
+    /// state, and release before blocking on the pipe. None seals the stream.
+    pub(super) stderr: SessionStderr,
     /// The engine's cross-plugin function relay; see `engine_function_relay`.
     pub(crate) relay: Arc<RelayHub>,
 }

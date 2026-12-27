@@ -13,6 +13,8 @@ pub(crate) const LANGUAGE_SERVER_DID_RECEIVE_NOTIFICATION: &str =
 /// How Core checks the params of one host-to-backend notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotificationParams {
+    /// A complete snapshot of this plugin's settings in one workspace.
+    Settings,
     /// Exactly `{ revision }`, a positive integer.
     Revision,
     /// Exactly `{ subscriptionID, sequence, event }`: the subscription the
@@ -35,6 +37,9 @@ pub(crate) enum NotificationParams {
     /// API-45). Only Core's agent runtime sends it, in session order; the
     /// host may not, so `host_notification` refuses it.
     Agent,
+    /// A notification about a channel to another plugin (plan API-35). Only
+    /// Core's relay sends it, in the channel's order; the host may not.
+    Channel,
 }
 
 /// One row of the host-notification table.
@@ -103,6 +108,12 @@ pub const AGENTS_DID_EXIT: &str = "lithe/host/agents/didExit";
 /// so the host cannot use the channel to call into the backend's own
 /// protocol (functions, build or VCS methods).
 pub(crate) const HOST_NOTIFICATIONS: &[HostNotification] = &[
+    HostNotification {
+        method: "lithe/host/settings/didChange",
+        service: "settings",
+        grant: Some(SETTINGS_WATCH),
+        params: NotificationParams::Settings,
+    },
     HostNotification {
         method: WORKSPACE_DID_CHANGE_CONTEXTS,
         service: HOST_SERVICE_WORKSPACE,
@@ -188,6 +199,30 @@ pub(crate) const HOST_NOTIFICATIONS: &[HostNotification] = &[
         grant: Some(AGENTS_WRITE),
         params: NotificationParams::Agent,
     },
+    HostNotification {
+        method: CHANNELS_DID_OPEN,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_RECEIVE,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_CLOSE,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_CHANGE_PEERS,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
 ];
 
 /// Whether `method` is one of the agent-session notifications only Core's
@@ -239,10 +274,13 @@ pub fn host_notification(
             codes::HOST_UNAVAILABLE,
         ));
     };
-    if entry.params == NotificationParams::Agent {
+    if matches!(
+        entry.params,
+        NotificationParams::Agent | NotificationParams::Channel
+    ) {
         return Err(refusal(
             ErrorCode::InvalidRequest,
-            "Only Core's agent runtime sends agent-session notifications.",
+            "Only Core sends agent-session and channel notifications.",
             codes::HOST_UNAVAILABLE,
         ));
     }
@@ -269,6 +307,27 @@ pub fn host_notification(
     };
     let only = |keys: &[&str]| object.keys().all(|key| keys.contains(&key.as_str()));
     let well_formed = match entry.params {
+        NotificationParams::Settings => {
+            use lithe_plugin_model::settings::{is_setting_identifier, MAX_SETTINGS};
+            only(&["context", "revision", "values"])
+                && object.get("context").is_some_and(is_context_reference)
+                && positive("revision")
+                && object
+                    .get("values")
+                    .and_then(Value::as_object)
+                    .is_some_and(|values| {
+                        values.len() <= MAX_SETTINGS
+                            && values.iter().all(|(id, value)| {
+                                is_setting_identifier(id)
+                                    && (value.is_boolean()
+                                        || value.is_i64()
+                                        || value.is_string()
+                                        || value.as_array().is_some_and(|items| {
+                                            items.iter().all(Value::is_string)
+                                        }))
+                            })
+                    })
+        }
         NotificationParams::Revision => only(&["revision"]) && positive("revision"),
         NotificationParams::SubscriptionEvent => {
             only(&["subscriptionID", "sequence", "event"])
@@ -316,7 +375,7 @@ pub fn host_notification(
                     .is_some_and(is_language_server_state)
                 && positive("generation")
         }
-        NotificationParams::Agent => false,
+        NotificationParams::Agent | NotificationParams::Channel => false,
         NotificationParams::LanguageServerNotification => {
             let truncated = object.get("truncated");
             only(&[

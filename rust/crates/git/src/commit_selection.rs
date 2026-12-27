@@ -1,8 +1,9 @@
 //! Prepares the real index for an explicitly selected set of changed files.
 
 use super::{
-    commit_state, execute_git_readonly_with_environment, is_safe_pathspec, parse_status,
-    pathspec_batches, rewrite::RewriteLease, stage_paths, unstage_paths, validate_root,
+    commit_state, execute_git_readonly_with_environment, is_safe_pathspec,
+    operation_lease::{Claim, OperationLease},
+    parse_status, pathspec_batches, stage_paths, unstage_paths, validate_root,
     LS_FILES_PATHSPEC_BUDGET,
 };
 use crate::contracts::GitChange;
@@ -368,7 +369,11 @@ pub fn prepare_commit_selection_command(payload: Value) -> Result<Value, CoreErr
     // A single-root request can hold its lease throughout preflight and writes,
     // avoiding a second complete index/status scan on the common path.
     let single_lease = if request.repositories.len() == 1 {
-        Some(RewriteLease::acquire(&request.repositories[0].root)?)
+        Some(OperationLease::acquire(
+            &request.repositories[0].root,
+            "selectCommitChanges",
+            &[Claim::Checkout],
+        )?)
     } else {
         None
     };
@@ -403,7 +408,11 @@ pub fn prepare_commit_selection_command(payload: Value) -> Result<Value, CoreErr
     for repo in &request.repositories {
         lithe_protocol::cancellation::check()?;
         let _lease = if single_lease.is_none() {
-            Some(RewriteLease::acquire(&repo.root)?)
+            Some(OperationLease::acquire(
+                &repo.root,
+                "selectCommitChanges",
+                &[Claim::Checkout],
+            )?)
         } else {
             None
         };

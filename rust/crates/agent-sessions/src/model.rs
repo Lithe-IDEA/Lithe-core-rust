@@ -98,7 +98,9 @@ pub struct CallRecord {
     pub effort: Option<String>,
     /// The provider that served the request, as a models.dev provider ID.
     /// Only set when the session file identifies it; never inferred from the
-    /// model name.
+    /// model name. Reads of a store whose provider is marked as a gateway
+    /// replace it with the upstream provider the model ID names; see
+    /// [`SessionStore::set_gateways`](crate::SessionStore::set_gateways).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// Token counts of the request.
@@ -295,8 +297,26 @@ pub trait SessionParser {
         0
     }
 
+    /// Revalidate a managed generation after all backend calls and before the
+    /// index transaction. Direct sources have no private generations to check.
+    fn verify_snapshot(&self, _path: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    /// Checks that the parser is ready to scan `path` (for example, that its
+    /// plugin backend is running) before the store mutates cached records or
+    /// opens the file for reading. An error aborts the sync without modifying
+    /// the file's existing cursor or records.
+    fn prepare_scan(&mut self, _path: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     /// Derives the records of one chunk. An error stops reading the file
     /// without moving its cursor, so the same chunk is offered again by the
     /// next sync.
     fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError>;
+
+    /// Notifies the parser that the chunk returned by the most recent
+    /// [`scan`](Self::scan) call has been durably committed to the store.
+    fn on_chunk_committed(&mut self) {}
 }

@@ -23,9 +23,9 @@ pub enum HostRoute {
     Forward(&'static str),
     /// Answered by Core with this result; the host never sees the request.
     Answer(Value),
-    /// Another plugin's function: Core's relay checks, dispatches, and
-    /// answers it. The host sees only the start request for a provider whose
-    /// backend is not running.
+    /// Another plugin's function, or a channel to its backend: Core's relay
+    /// checks, dispatches, and answers it. The host sees only the start
+    /// request for a plugin whose backend is not running.
     Relay,
     /// An agent-session method (plan API-45): Core's agent runtime checks
     /// that the session belongs to the backend and answers it. The host never
@@ -74,6 +74,16 @@ pub(crate) enum HostParams {
     FunctionProviders,
     /// `{ pluginID, functionID, context, params?, timeoutMilliseconds? }`.
     FunctionInvoke,
+    /// Exactly `{ point }`, a well-formed extension point ID (plan API-35).
+    ChannelPeers,
+    /// Exactly `{ pluginID, point }` (plan API-35).
+    ChannelOpen,
+    /// `{ channelID }`, or `{ channelID, text }` when `with_text` (plan
+    /// API-35).
+    Channel { with_text: bool },
+    /// `{ tool, context? }`: a tool ID, and the workspace whose choice of the
+    /// tool counts (plan API-23).
+    ToolResolve,
     /// `{ context, documentID, expectedVersion? }` (plan API-11).
     DocumentSave,
     /// `{ context, documentID, target }`: a save to a new file of the same
@@ -126,8 +136,8 @@ pub(crate) struct HostMethod {
 
 /// Every backend-to-host method Core admits. A method missing here is
 /// `plugin.host.unavailable` whatever the host could do, so a new host
-/// service adds its rows here, its grant to `GRANTABLE_HOST_SERVICES` and
-/// the manifest permission, and its handler to the host's dispatcher.
+/// service adds its rows here, its manifest permissions and a handler in
+/// the host's dispatcher. Aggregate grants are reserved for whole services.
 pub(crate) const HOST_METHODS: &[HostMethod] = &[
     HostMethod {
         method: "lithe/host/window/showQuickPick",
@@ -142,6 +152,64 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         params: HostParams::Workflow,
     },
     HostMethod {
+        method: WORKSPACE_REQUEST_TRUST,
+        service: "workspace",
+        permission: Some("workspace.requestTrust"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WORKSPACE_OPEN_FOLDER,
+        service: "workspace",
+        permission: Some("workspace.openFolder"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WINDOW_OPEN_SETTINGS,
+        service: "window",
+        permission: Some("window.openSettings"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WINDOW_SET_VIEW_BADGE,
+        service: "window",
+        permission: Some(PERMISSION_WINDOW_SHOW),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: EDITOR_SHOW_WORKSPACE_CHANGES,
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: SETTINGS_WATCH,
+        service: "settings",
+        permission: Some("settings.watch"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-42: what the user's next commit contains, bounded and read-only.
+    HostMethod {
+        method: GIT_STAGED_CHANGES,
+        service: "git",
+        permission: Some(PERMISSION_GIT_STAGED_READ),
+        params: HostParams::Workflow,
+    },
+    // Plan API-42: where the workspace's repository and its worktrees are.
+    HostMethod {
+        method: GIT_REPOSITORIES,
+        service: "git",
+        permission: Some(PERMISSION_GIT_REPOSITORIES_READ),
+        params: HostParams::Workflow,
+    },
+    // Plan API-13: opens one of the plugin's own windows. Core checks that the
+    // manifest declares it before the host sees the request.
+    HostMethod {
+        method: WINDOW_SHOW_VIEW,
+        service: "window",
+        permission: Some(PERMISSION_WINDOW_SHOW),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
         method: "lithe/host/preview/openMarkdown",
         service: "preview",
         permission: Some("preview.open"),
@@ -153,8 +221,34 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some("editor.open"),
         params: HostParams::Workflow,
     },
+    // Plan API-28: opens one of the plugin's own tool window views in an
+    // editor tab. Core checks that the view is declared before the host sees
+    // the request, so a backend cannot name another plugin's view.
+    HostMethod {
+        method: EDITOR_OPEN_VIEW,
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-34: one-shot text generation with the AI provider the user
+    // configured. The host resolves credentials and performs HTTP, like it
+    // does for commit messages and pull request descriptions.
+    HostMethod {
+        method: AI_GENERATE,
+        service: "ai",
+        permission: Some(PERMISSION_AI_GENERATE),
+        params: HostParams::Workflow,
+    },
     HostMethod {
         method: "lithe/host/views/refresh",
+        service: "views",
+        permission: Some("views.refresh"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-13: broadcasts a bounded topic notification to this plugin's
+    // open native views, optionally scoped to one workspace context.
+    HostMethod {
+        method: VIEWS_NOTIFY,
         service: "views",
         permission: Some("views.refresh"),
         params: HostParams::Workflow,
@@ -302,6 +396,36 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: HOST_SERVICE_FUNCTIONS,
         permission: None,
         params: HostParams::FunctionInvoke,
+    },
+    HostMethod {
+        method: CHANNELS_PEERS,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::ChannelPeers,
+    },
+    HostMethod {
+        method: CHANNELS_OPEN,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::ChannelOpen,
+    },
+    HostMethod {
+        method: CHANNELS_SEND,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::Channel { with_text: true },
+    },
+    HostMethod {
+        method: CHANNELS_CLOSE,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::Channel { with_text: false },
+    },
+    HostMethod {
+        method: TOOLS_RESOLVE,
+        service: HOST_SERVICE_TOOLS,
+        permission: None,
+        params: HostParams::ToolResolve,
     },
     HostMethod {
         method: "lithe/host/keymapImport/listInputs",
@@ -698,6 +822,13 @@ pub(crate) fn is_implicit_service(service: &str) -> bool {
         || service == HOST_SERVICE_COMMANDS
 }
 
+/// Services whose requests Core answers itself; the host never sees them.
+pub(crate) fn is_core_served(service: &str) -> bool {
+    service == HOST_SERVICE_FUNCTIONS
+        || service == HOST_SERVICE_CHANNELS
+        || service == HOST_SERVICE_AGENTS
+}
+
 /// Where a backend request for a host service goes, or why it is refused.
 /// `version` is the negotiated protocol version, `None` when the backend did
 /// not negotiate one, and `granted` the services the plugin's permissions
@@ -751,7 +882,7 @@ pub fn host_request(
     if entry.method == GET_CAPABILITIES {
         return Ok(HostRoute::Answer(capabilities_answer(version, granted)));
     }
-    if entry.service == HOST_SERVICE_FUNCTIONS {
+    if entry.service == HOST_SERVICE_FUNCTIONS || entry.service == HOST_SERVICE_CHANNELS {
         return Ok(HostRoute::Relay);
     }
     if entry.service == HOST_SERVICE_AGENTS {
@@ -761,13 +892,13 @@ pub fn host_request(
 }
 
 /// Bound of one serialized request of `method`: `hostRequestBytes`, except
-/// that an agent write carries a prompt's images to the CLI and has a bound of
-/// its own.
+/// that an agent write and a channel message can carry images and have bounds
+/// of their own.
 fn request_bytes(method: &str) -> usize {
-    if method == AGENTS_WRITE {
-        MAX_AGENT_WRITE_REQUEST_BYTES
-    } else {
-        MAX_RESULT_BYTES
+    match method {
+        AGENTS_WRITE => MAX_AGENT_WRITE_REQUEST_BYTES,
+        CHANNELS_SEND => MAX_CHANNEL_SEND_REQUEST_BYTES,
+        _ => MAX_RESULT_BYTES,
     }
 }
 

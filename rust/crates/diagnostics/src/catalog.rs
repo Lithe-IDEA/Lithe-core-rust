@@ -206,23 +206,21 @@ mod tests {
     fn catalog_lookup_and_span_contract() {
         assert!(EVENTS.windows(2).all(|pair| pair[0].id < pair[1].id));
         assert!(event_by_id("not.an.event").is_none());
-        let event = event_by_id("editor.sync.freeze.failed").unwrap();
-        assert_eq!(event.channel, "editor");
+        let event = event_by_id("app.shell.environment.failed").unwrap();
+        assert_eq!(event.channel, "app");
         assert_eq!(event.span, Some(SpanPhase::Failed));
         let fields = BTreeMap::from([
-            ("document".into(), json!("document-1")),
-            ("revision".into(), json!(2)),
-            ("status".into(), json!("mismatch")),
+            ("shell".into(), json!("zsh")),
+            ("source".into(), json!("refresh")),
             ("duration_ms".into(), json!(311)),
-            ("error".into(), json!("freeze failed")),
+            ("error".into(), json!("shell failed")),
             ("error_code".into(), json!(128)),
             ("error_domain".into(), json!("core")),
         ]);
         assert_eq!(validate_fields(event.id, &fields), Ok(()));
         for (key, value) in [
             ("duration_ms", json!(-1)),
-            ("document", json!("../bad")),
-            ("status", json!("fetch --token secret")),
+            ("source", json!("fetch --token secret")),
         ] {
             let mut invalid = fields.clone();
             invalid.insert(key.into(), value);
@@ -242,6 +240,25 @@ mod tests {
         assert_eq!(
             validate_fields(event.id, &extra).unwrap_err().code,
             CatalogErrorCode::UnknownField
+        );
+    }
+
+    #[test]
+    fn document_save_rejects_a_path_instead_of_an_identifier() {
+        let mut fields = BTreeMap::from([
+            ("document".into(), json!("document-1")),
+            ("revision".into(), json!(2)),
+            ("stage".into(), json!("post-write")),
+            ("error".into(), json!("save failed")),
+            ("error_code".into(), json!(128)),
+            ("error_domain".into(), json!("core")),
+        ]);
+        let id = "editor.document.save_failed";
+        assert_eq!(validate_fields(id, &fields), Ok(()));
+        fields.insert("document".into(), json!("../bad"));
+        assert_eq!(
+            validate_fields(id, &fields).unwrap_err().code,
+            CatalogErrorCode::InvalidField
         );
     }
 

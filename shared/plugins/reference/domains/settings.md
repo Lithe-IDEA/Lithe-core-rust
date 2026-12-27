@@ -11,8 +11,8 @@
 | 清单字段 | `settings`、`settingActions`、`settingRegions` |
 | 能力 | `settings`，版本 `0`。`workspaceConfiguration` 的展开和推送见[语言](languages.md) |
 | 协议 | 没有专用协议；`settingActions` 和设置区域的视图调用的是插件自己的[插件函数](backend.md)，视图结果交给 Core 命令 `plugins.ui.applyResult` 校验 |
-| API 编号 | [API-19](../api-catalog.md#现在能用的-api)：声明式设置和设置区域。运行期读取、查看来源、修改设置和变化事件仍在计划中。[API-37](../api-catalog.md#现在能用的-api)：设置文字的包内翻译 |
-| 权限 | 不需要额外权限。设置不会改变运行的程序，所以不进入安装审查的程序列表 |
+| API 编号 | [API-19](../api-catalog.md#现在能用的-api)：声明式设置和设置区域。`window.openSettings` 允许打开设置或市场；`settings.watch` 允许后端调用 [`settings/watch`](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) 并接收 `settings/didChange`，只读本插件的生效值。查看来源和修改设置仍在计划中。[API-37](../api-catalog.md#现在能用的-api)：设置文字的包内翻译 |
+| 权限 | 声明设置不需要额外权限。设置不会改变运行的程序，所以不进入安装审查的程序列表 |
 | 激活事件 | 不需要。值按设置的 `effect` 在下一次启动、模型重载、下一次运行或 `immediate` 推送时生效 |
 | 桌面端 | 已声明 `settings`：按语言和构建系统分页、分组、全部控件类型、项目层、生效方式、页面按钮和设置区域 `settingRegions`（搜索关键词和插件视图）都已呈现，并按界面语言显示包内翻译 `l10n/` |
 
@@ -74,7 +74,7 @@
 
 ### 设置区域
 
-声明的行画不出来的内容放进设置区域 `settingRegions`（最多 16 个，`id` 唯一，每页最多一个）：搜索关键词、一个[插件视图](../../contract/v1/README.md#plugin-views)，或两者都有。区域放在它的 `page` 上（和设置一样，另外可以写 `{ "compilerID": … }` 放到编译器页），不写 `page` 时放在插件自己的设置标签上。
+声明的行画不出来的内容放进设置区域 `settingRegions`（最多 16 个，`id` 唯一，每页最多一个）：搜索关键词、一个视图（后端或原生库），或两者都有。区域放在它的 `page` 上（和设置一样，另外可以写 `{ "compilerID": … }` 放到编译器页），不写 `page` 时放在插件自己的设置标签上。
 
 ```json
 "settingRegions": [
@@ -85,6 +85,7 @@
 
 - `keywords`：1–32 个，忽略大小写互不相同，每个 1–64 个字符、不换行、首尾没有空白。设置搜索除了页面标题和声明的行，也按这些词找到页面，并打开到这个插件的部分。
 - `view`：`{function}`，插件后端的视图函数，画在页面标题和插件声明的行之间。视图可以放宿主控件、画布，也可以用绑定控件编辑本插件的设置（和声明的行改的是同一份草稿）、放本插件按钮和显示本插件工具解析结果的工具行，但不能放树。工具行带 `choose` 时同时是该工具的[选择器](../../contract/v1/README.md#tool-rows-and-pickers)，旧宿主会拒绝带它的视图，要等包含它的桌面端发布后再写。需要 `backend`、`ui` 0 和 `ui.contribute` 权限；页面打开时宿主启动后端。
+- [`nativeView`](../../contract/v1/README.md#native-library-views)：`{library, sha256, maxPending?}`，与 `view` 互斥，可同时写关键词。需要 `settings`、`ui` 和 `nativeUI` 0 及 `ui.contribute`，后端可选。
 - 只写关键词的区域不需要后端。区域本身不保存任何值。声明区域也算使用了 `settings`。
 - 区域里的画布要跟随窗口宽度时，按事件里的 `width` 排版：`viewBox` 的宽度就设成 `width`，`height` 取在这个宽度下画出来需要的高度，并在画布的 `on` 里写 `resize`。用户调整窗口大小、停下 400 ms 后，宿主发 `resize` 和新的 `width`，插件按新宽度返回重新排版的场景，场景始终一个单位一个点。不写 `pan` 时，宿主在答复到达前按[画布](../../contract/v1/README.md#canvas)的规则显示整个 `viewBox`，不会放大到裁掉下半部分。事件里没有 `width` 的旧宿主不发 `resize`，也可能拒绝写了它的画布，所以这时不写 `resize`，按固定宽度排版：桌面端窗口最小时，语言页的区域约 610 点宽，构建系统页和编译器页右侧详情里的区域约 340 点宽。
 
@@ -164,8 +165,8 @@ A plugin declares, in its manifest, the options a user may change. The host draw
 | Manifest fields | `settings`, `settingActions`, `settingRegions` |
 | Capability | `settings`, version `0`. Expanding and pushing `workspaceConfiguration` is described in [Languages](languages.md) |
 | Protocol | None of its own; `settingActions` and settings-region views call the plugin's own [plugin functions](backend.md), and the Core command `plugins.ui.applyResult` checks view results |
-| API IDs | [API-19](../api-catalog.md#apis-usable-now): declarative settings and settings regions. Runtime reads, source inspection, writes, and change events are still planned. [API-37](../api-catalog.md#apis-usable-now): packaged translations of settings text |
-| Permissions | None. Settings never change which program runs, so they are not in the install review's program list |
+| API IDs | [API-19](../api-catalog.md#apis-usable-now): declarative settings and settings regions. `window.openSettings` opens settings or the marketplace. With `settings.watch`, the backend can call [`settings/watch`](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) and receive `settings/didChange` for its own effective values. Source inspection and writes are still planned. [API-37](../api-catalog.md#apis-usable-now): packaged translations of settings text |
+| Permissions | None to declare settings. Settings never change which program runs, so they are not in the install review's program list |
 | Activation | Not needed. Values take effect according to the setting's `effect`: at the next start, a model reload, the next run, or an `immediate` push |
 | Desktop | Declares `settings`: pages per language and build system, sections, every control type, the project layer, effects, page buttons, and settings regions `settingRegions` (search keywords and plugin views) are presented, in the interface language from the packaged translations `l10n/` |
 
@@ -227,7 +228,7 @@ Placement and use rules that Core checks at validation:
 
 ### Settings regions
 
-Content that declared rows cannot draw goes in `settingRegions` (at most 16, unique `id`s, at most one per page): search keywords, a [plugin view](../../contract/v1/README.md#plugin-views), or both. A region sits on its `page` (as for settings, plus `{ "compilerID": … }` for a compiler page), or on the plugin's own Settings tab when it names no page.
+Content that declared rows cannot draw goes in `settingRegions` (at most 16, unique `id`s, at most one per page): search keywords, one view (backend or native library), or both. A region sits on its `page` (as for settings, plus `{ "compilerID": … }` for a compiler page), or on the plugin's own Settings tab when it names no page.
 
 ```json
 "settingRegions": [
@@ -238,6 +239,7 @@ Content that declared rows cannot draw goes in `settingRegions` (at most 16, uni
 
 - `keywords`: 1–32, distinct ignoring case, each 1–64 characters without line breaks or surrounding spaces. Settings search finds the page by them in addition to the page title and the declared rows, and opens the page at this plugin's part.
 - `view`: `{function}`, a view function of the plugin's backend, drawn between the page header and the plugin's declared rows. The view may hold host controls and canvases, edit the plugin's own settings through bound controls (the same draft the declared rows edit), show the plugin's buttons and tool rows with how its tools resolve, but no tree. A tool row with `choose` is also the tool's [picker](../../contract/v1/README.md#tool-rows-and-pickers); an older host refuses a view that writes it, so write it once a desktop release that includes it is out. It needs `backend`, `ui` 0, and the `ui.contribute` permission; the host starts the backend when the page opens.
+- [`nativeView`](../../contract/v1/README.md#native-library-views): `{library, sha256, maxPending?}` instead of `view`, with optional keywords. Requires `settings`, `ui` and `nativeUI` 0 and `ui.contribute`, but no backend.
 - A region with keywords only needs no backend. A region stores no values. Declaring regions counts as using `settings`.
 - A canvas in a region that follows the window lays itself out for the event's `width`: its `viewBox` is `width` wide, its `height` is what the scene needs at that width, and its `on` lists `resize`. Once the user stops resizing the window for 400 ms, the host sends `resize` with the new `width`, and the plugin answers the scene laid out again, so it always draws at one point a unit. Without `pan`, the host shows the whole `viewBox` until the answer arrives (see [canvas](../../contract/v1/README.md#canvas)), never scaled up so far that its bottom is cut off. An older host sends no `width` and no `resize` and may refuse a canvas that lists it, so without `width` a plugin leaves `resize` out and lays the scene out for a fixed width: in Lithe desktop's smallest window a region is about 610 points wide on a language page and about 340 in the detail pane of a build system or compiler page.
 

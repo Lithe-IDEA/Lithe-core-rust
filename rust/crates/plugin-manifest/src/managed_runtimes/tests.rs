@@ -11,6 +11,216 @@ fn fixture() -> Value {
     .unwrap()
 }
 
+fn downloads() -> Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../shared/plugins/contract/v1/fixtures/toolchains/tool-downloads.plugin.json"
+    )))
+    .unwrap()
+}
+
+#[test]
+fn tool_downloads_are_optional_isolated_and_bound_to_review() {
+    let manifest = downloads();
+    let result = plan(manifest.clone());
+    let offers = result["plan"]["toolDownloads"].as_array().unwrap();
+    assert_eq!(offers.len(), 2);
+    assert_ne!(offers[0]["cacheKey"], offers[1]["cacheKey"]);
+    assert_eq!(result["plan"]["dependencies"].as_array().unwrap().len(), 1);
+    let mut request = json!({"manifest":manifest,"platform":fixture()["platform"],"confirmedDownload":offers[1]["approval"]});
+    let check = |request: &Value| managed_runtime_plan_command(request.clone()).unwrap();
+    assert_eq!(
+        check(&request)["plan"],
+        json!({"dependencies":[], "download":offers[1]})
+    );
+    request["observedVersion"] = json!("1.0");
+    assert_eq!(
+        check(&request)["error"]["code"],
+        "plugin.managedRuntime.invalidResolution"
+    );
+    request["observedVersion"] = json!("2.0");
+    assert_eq!(check(&request)["status"], "ok");
+    request["manifest"]["version"] = json!("1.0.1");
+    assert_eq!(
+        check(&request)["error"]["code"],
+        "plugin.managedRuntime.unavailable"
+    );
+    request["platform"]["os"] = json!("windows");
+    assert_eq!(check(&request)["status"], "rejected");
+    let other =
+        managed_runtime_plan_command(json!({"manifest":manifest,"platform":request["platform"]}))
+            .unwrap();
+    assert_eq!(other["status"], "ok");
+    assert!(other["plan"].get("toolDownloads").is_none());
+    let answer = managed_runtime_resolution_command(json!({"manifest":manifest,"platform":fixture()["platform"],"result":{"runtimes":[],"missing":["server"]}})).unwrap();
+    assert_eq!(answer["status"], "ok");
+}
+
+#[test]
+fn same_version_distributions_have_independent_approvals_and_caches() {
+    let mut manifest = downloads();
+    manifest["managedRuntimes"]["toolDownloads"][0]["version"] = json!("2.0");
+    let result = plan(manifest.clone());
+    let offers = result["plan"]["toolDownloads"].as_array().unwrap();
+    assert_eq!(offers.len(), 2);
+    assert_ne!(offers[0]["approval"], offers[1]["approval"]);
+    assert_ne!(offers[0]["cacheKey"], offers[1]["cacheKey"]);
+    for offer in offers {
+        let checked = managed_runtime_plan_command(json!({
+            "manifest": manifest, "platform": fixture()["platform"],
+            "confirmedDownload": offer["approval"], "observedVersion": "2.0"
+        }))
+        .unwrap();
+        assert_eq!(&checked["plan"]["download"], offer);
+    }
+    manifest["managedRuntimes"]["toolDownloads"][0]["artifacts"][0]["sha256"] =
+        offers[1]["sha256"].clone();
+    assert_eq!(plan(manifest)["status"], "rejected");
+}
+
+#[test]
+fn download_labels_group_choices_without_changing_cache_identity() {
+    let unlabeled = plan(downloads());
+    let mut manifest = downloads();
+    let offers = manifest["managedRuntimes"]["toolDownloads"]
+        .as_array_mut()
+        .unwrap();
+    let template = offers[0].clone();
+    offers.clear();
+    for (id, vendor, release, version, digest) in [
+        ("beta-8", Some("beta"), Some("8"), "8.0", "a"),
+        ("alpha-25", Some("Alpha"), Some("25"), "25.0.1", "b"),
+        ("beta-25", Some("beta"), Some("25"), "25.0.2", "c"),
+        ("plain", None, None, "11.0", "d"),
+    ] {
+        let mut offer = template.clone();
+        offer["id"] = json!(id);
+        offer["version"] = json!(version);
+        offer["artifacts"][0]["sha256"] = json!(digest.repeat(64));
+        if let (Some(vendor), Some(release)) = (vendor, release) {
+            offer["vendor"] = json!(vendor);
+            offer["release"] = json!(release);
+        }
+        offers.push(offer);
+    }
+    let result = plan(manifest.clone());
+    assert_eq!(
+        result["plan"]["toolDownloadReleases"],
+        json!([
+            {"tool":"fixture-runtime","release":"25","downloads":["alpha-25","beta-25"]},
+            {"tool":"fixture-runtime","release":"11.0","downloads":["plain"]},
+            {"tool":"fixture-runtime","release":"8","downloads":["beta-8"]},
+        ])
+    );
+    let plain = result["plan"]["toolDownloads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|offer| offer["id"] == "plain")
+        .unwrap();
+    assert_eq!(
+        (&plain["vendor"], &plain["release"]),
+        (&json!("plain"), &json!("11.0"))
+    );
+
+    // Naming a distribution must not orphan a home installed before the label existed.
+    let first = &unlabeled["plan"]["toolDownloads"][0];
+    let mut named = downloads();
+    named["managedRuntimes"]["toolDownloads"][0]["vendor"] = json!("Example");
+    named["managedRuntimes"]["toolDownloads"][0]["release"] = json!("1");
+    let relabeled = plan(named.clone());
+    assert_eq!(
+        relabeled["plan"]["toolDownloads"][0]["cacheKey"],
+        first["cacheKey"]
+    );
+    let checked = managed_runtime_plan_command(json!({
+        "manifest": named, "platform": fixture()["platform"],
+        "confirmedDownload": relabeled["plan"]["toolDownloads"][0]["approval"]
+    }))
+    .unwrap();
+    assert_eq!(checked["plan"]["download"]["vendor"], "Example");
+}
+
+#[test]
+fn refuses_labels_outside_tool_downloads_and_unbounded_labels() {
+    let mut manifest = downloads();
+    manifest["managedRuntimes"]["dependencies"][0]["vendor"] = json!("Example");
+    assert_eq!(plan(manifest)["status"], "rejected");
+    for (field, value) in [
+        ("vendor", json!("")),
+        ("release", json!(" 25")),
+        ("vendor", json!("x".repeat(65))),
+    ] {
+        let mut manifest = downloads();
+        manifest["managedRuntimes"]["toolDownloads"][0][field] = value;
+        assert_eq!(plan(manifest)["status"], "rejected", "{field}");
+    }
+}
+
+/// A label the plugin leaves out is simply absent, so the offer keeps the ID
+/// and version defaults. A written `null` is a manifest error, as in the
+/// schema: reading it as an absent label would let a label pass on a required
+/// dependency and let a download fall back to the version silently.
+#[test]
+fn omitted_labels_default_while_written_nulls_are_refused() {
+    let offered = plan(downloads());
+    assert_eq!(offered["status"], "ok", "{offered}");
+    for offer in offered["plan"]["toolDownloads"].as_array().unwrap() {
+        let (id, version) = (&offer["id"], &offer["version"]);
+        assert_eq!((&offer["vendor"], &offer["release"]), (id, version));
+    }
+    for group in ["dependencies", "toolDownloads"] {
+        for field in ["vendor", "release"] {
+            let mut manifest = downloads();
+            manifest["managedRuntimes"][group][0][field] = json!(null);
+            let refused = plan(manifest);
+            assert_eq!(refused["status"], "rejected", "{group}.{field}: {refused}");
+            assert_eq!(
+                refused["error"]["code"], "plugin.manifest.invalid",
+                "{group}.{field}: {refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn release_lines_compare_in_natural_order() {
+    use std::cmp::Ordering::*;
+    for (left, right, order) in [
+        ("8", "11", Less),
+        ("25", "11", Greater),
+        ("017", "17", Equal),
+        ("1.10", "1.9", Greater),
+        ("21-ea", "21", Greater),
+        ("", "1", Less),
+    ] {
+        assert_eq!(compare_release(left, right), order, "{left} {right}");
+    }
+}
+
+#[test]
+fn refuses_ambiguous_unbound_and_unsafe_downloads() {
+    for (path, value) in [
+        ("/id", json!("server")),
+        ("/id", json!("release-2")),
+        ("/tool", json!(null)),
+        ("/tool", json!("unknown")),
+        ("/artifacts/0/executable", json!("../escape")),
+        ("/artifacts/0/sha256", json!("bad")),
+        ("/artifacts/0/url", json!("http://example.invalid/archive")),
+    ] {
+        let mut manifest = downloads();
+        *manifest["managedRuntimes"]["toolDownloads"][0]
+            .pointer_mut(path)
+            .unwrap() = value;
+        assert_eq!(plan(manifest)["status"], "rejected", "{path}");
+    }
+    let mut manifest = downloads();
+    manifest["managedRuntimes"]["dependencies"][0] =
+        fixture()["manifest"]["managedRuntimes"]["dependencies"][0].clone();
+    assert_eq!(plan(manifest)["status"], "rejected");
+}
+
 fn plan(manifest: Value) -> Value {
     managed_runtime_plan_command(json!({"manifest": manifest, "platform": fixture()["platform"]}))
         .unwrap()

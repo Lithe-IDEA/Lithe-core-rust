@@ -66,8 +66,10 @@ mod tests {
             ("error_code", json!("PermissionDenied")),
             ("error_domain", json!("io")),
         ];
-        // Rejections carry only their reason; every other helper event is a failure.
+        // Rejections carry only their reason, a skipped held pipe its streams and
+        // wait; every other helper event is a failure.
         let rejection = [("reason", json!("token"))];
+        let held_pipe = [("streams", json!("both")), ("wait_ms", json!(12))];
         for (events, channel) in [
             (lithe_git_host::failure_log::EVENTS, "vcs/git"),
             (lithe_ide_host::failure_log::EVENTS, "app"),
@@ -75,12 +77,11 @@ mod tests {
         ] {
             for id in events {
                 assert_eq!(catalog::event_by_id(id).unwrap().owner, "lithe-core");
-                let input: &[(&'static str, Value)] =
-                    if *id == "vcs.authentication.request_rejected" {
-                        &rejection
-                    } else {
-                        &failure
-                    };
+                let input: &[(&'static str, Value)] = match *id {
+                    "vcs.authentication.request_rejected" => &rejection,
+                    "vcs.host.held_pipe_skipped" => &held_pipe,
+                    _ => &failure,
+                };
                 // Exercise the exact sink conversion/validation into an owned
                 // queue, so parallel host drains cannot steal this assertion.
                 let queue = RefCell::new(Vec::new());

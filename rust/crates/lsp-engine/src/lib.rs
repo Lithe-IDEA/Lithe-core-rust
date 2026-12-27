@@ -67,6 +67,7 @@ const MAX_PLUGIN_DIAGNOSTICS_PER_MINUTE: u16 = 600;
 
 static ENGINE: OnceLock<LspEngine> = OnceLock::new();
 
+mod channel_hub;
 mod relay_hub;
 use relay_hub::RelayHub;
 pub mod agent_host;
@@ -136,9 +137,11 @@ pub fn start_server(request: StartServerRequest) -> Result<StartServerResponse, 
     engine().start_server(request)
 }
 
-/// Performs a bounded graceful shutdown while retaining the session record.
-pub fn stop_server(request: SessionRequest) -> Result<(), CoreError> {
-    engine().session(&request.session_id)?.stop()
+/// Initiates a bounded graceful shutdown and optionally waits for a terminal state.
+pub fn stop_server(request: StopServerRequest) -> Result<StopServerResponse, CoreError> {
+    engine()
+        .session(&request.session_id)?
+        .stop_and_wait(request.wait_milliseconds)
 }
 
 /// Opens or replaces the synchronized contents of one document.
@@ -312,8 +315,8 @@ pub fn plugin_server_notify(
 }
 
 /// Replaces the host's view of the enabled plugins and live workspace
-/// contexts that the cross-plugin function relay checks calls against. Calls
-/// in flight that the new view forbids end with an error.
+/// contexts that calls and channels between plugins are checked against. Calls
+/// in flight and open channels that the new view forbids end with an error.
 pub fn configure_function_relay(
     snapshot: lithe_plugin_function_relay::RelaySnapshot,
 ) -> Result<(), CoreError> {
@@ -349,8 +352,8 @@ pub fn wait_events(request: WaitEventsRequest) -> Result<PollEventsResponse, Cor
     Ok(PollEventsResponse { events })
 }
 
-/// Stops a session if necessary and removes all state owned by it.
-pub fn destroy_server(request: SessionRequest) -> Result<(), CoreError> {
+/// Disposes of a terminal session, drains its remaining events, and removes it from the registry.
+pub fn destroy_server(request: SessionRequest) -> Result<DestroyServerResponse, CoreError> {
     engine().destroy(&request.session_id)
 }
 

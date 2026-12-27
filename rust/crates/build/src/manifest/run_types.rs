@@ -12,7 +12,7 @@
 
 use super::*;
 
-const MAX_RUN_TYPES: usize = 16;
+pub(super) const MAX_RUN_TYPES: usize = 16;
 const MAX_RUN_FIELDS: usize = 16;
 const MAX_FIELD_ARGUMENTS: usize = 8;
 /// Longest description of a type or a field.
@@ -211,6 +211,15 @@ impl RunTypeDeclaration {
         options: &BTreeSet<String>,
         role: RunTypeRole,
     ) -> Validation<()> {
+        let ids = self.validate_fields(field, role)?;
+        self.validate_templates(field, options, role, &ids)
+    }
+
+    pub(super) fn validate_fields(
+        &self,
+        field: &str,
+        role: RunTypeRole,
+    ) -> Validation<BTreeSet<String>> {
         check_text(
             &self.display_name,
             &format!("{field}.displayName"),
@@ -251,6 +260,16 @@ impl RunTypeDeclaration {
             }
             declared.validate(&field, &self.fields[..index])?;
         }
+        Ok(ids)
+    }
+
+    fn validate_templates(
+        &self,
+        field: &str,
+        options: &BTreeSet<String>,
+        role: RunTypeRole,
+        ids: &BTreeSet<String>,
+    ) -> Validation<()> {
         let arguments_field = format!("{field}.arguments");
         check_argument_count(&self.arguments, &arguments_field)?;
         // A before-launch task has no program arguments field, so its
@@ -259,7 +278,7 @@ impl RunTypeDeclaration {
             root: true,
             user_arguments: role == RunTypeRole::Configuration,
             options: Some(options),
-            fields: Some(&ids),
+            fields: Some(ids),
             ..Allowed::none()
         };
         template::validate_arguments(&self.arguments, &allowed, &arguments_field)?;

@@ -1,5 +1,7 @@
 # Lithe plugin backend SDK for Java
 
+[Optional tool downloads](../../contract/v1/README.md#optional-tool-downloads) are declared in `plugin.json`, not an SDK call. Use distinct IDs and archive digests for distributions reporting the same version on the same platform. Do not download these archives or include them in the server resolver response.
+
 `lithe-plugin-sdk-java` is the official way to write a plugin backend in Java:
 the process a plugin starts through a `runtime` launch
 (`{ "kind": "runtime", "tool": "java", "minimumVersion": "8", "entry": "backend/app.jar" }`).
@@ -25,7 +27,7 @@ next to the SDK and changes with it, with the same rules and error mapping:
   providers reading only explicitly selected source snapshots.
 - **`litheLogging`**: typed diagnostics, required in every session.
 
-The Java SDK has no VCS provider API; only the Node.js SDK has one. The SDK
+For VCS providers, use Rust or Node.js. The Java SDK
 requires Java 8 or newer and has no runtime dependencies. JSON values are plain
 `Map<String, Object>`, `List<Object>`, `String`, `Long`, `Double`, `Boolean`,
 and `null` (see `Json`).
@@ -116,6 +118,25 @@ Do not request release if any work needs to outlive the last view.
 Read the original button ID from `node` and the shared text from `value`.
 Do not reuse request IDs or log either message.
 
+A [Project root](../../contract/v1/README.md#project-tree-roots) is a tool window
+with `placement: "project"`. Its usual view handler returns a single `tree`.
+Use `hasChildren` with `expand` for lazy branches. A leaf's `contentURI` can
+open read-only source through the plugin's own registered content provider.
+
+Use `TerminalProvider.toMap()` to author a [native terminal provider](../../contract/v1/README.md#native-terminal-providers)
+(`ui.terminalProviders[]`). The [fixture](../../contract/v1/fixtures/ui/native-terminal.plugin.json)
+shows `nativeUI: 0`, `ui: 0`, `ui.contribute`, `terminal.provide` and
+`onTerminalProvider:<id>`. Core validates the manifest. The host owns consent,
+binding and `terminalProvider/open` diagnostics. This grants no `terminal.create`
+methods and adds no SDK process protocol or binary ABI.
+
+A [native library view](../../contract/v1/README.md#native-library-views)
+uses `nativeView: {library, sha256, maxPending?, dependencies?}` **instead of** `view` in the manifest.
+It requires `nativeUI: 0`, `ui: 0` and `ui.contribute` (also `settings: 0` for
+regions). The desktop host verifies and opens the library with consent, not
+this backend SDK. Do not register a view handler for it. An optional backend
+can still register ordinary plugin functions; their protocol is unchanged.
+
 A tool window or settings region whose manifest entry has
 `view: { function }` is drawn by that backend function
 ([Plugin views](../../contract/v1/README.md#plugin-views)). Declare it with
@@ -166,12 +187,14 @@ backend.view("explorer.draw", (event, context) -> {
 
 ## Getting the SDK
 
-Use the SDK sources from a pinned commit of this repository. The `0.5.0` in
-[`pom.xml`](pom.xml) is the source version; there is no corresponding
-`sdk-java-v0.5.0` release to download. The SDK is not published to a Maven
-repository.
+Download `lithe-plugin-sdk-java-0.5.0.jar` and its `.sha256` file from
+[Java SDK 0.5.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-java-v0.5.0).
+Pin and verify the SHA-256 at build time. Put the JAR on the compile and
+runtime classpaths or shade it into the backend JAR. Include the SDK license.
+The SDK is not published to a Maven repository.
 
-Vendor the SDK in your plugin repository:
+Alternatively, vendor the sources from the release commit
+`8ee6e70eb6200a9906c0f3dff11e36b2bbbec998`.
 
 1. Check out the reviewed **full Core commit SHA**, rather than a moving
    branch such as `main`. Copy the production sources from
@@ -237,6 +260,7 @@ stderr fallback and no plugin-owned file writer.
 | `onContextsChanged(handler)` | `lithe/host/workspace/didChangeContexts` with its `{ revision }`. |
 | `onHostNotification(method, handler)` | A `lithe/host/*` notification a later host adds. The three this SDK routes itself are reserved. |
 | `onAgentSessions(start)` | Translates the native sessions of the plugin's agents; see [Native agent sessions](#native-agent-sessions). |
+| `onChannel(handler)`, `onChannelPeersChanged(handler)` | Serve the channels other plugins open, and learn that the plugins at the other side of an extension point changed; see [Channels to other plugins](#channels-to-other-plugins). |
 | `onReady(hook)` | Runs once after the successful initialize answer and early diagnostics. Use the host handle here for the first workspace query. Context-change notifications may run concurrently. |
 | `onInitialize(hook)`, `onShutdown(hook)` | Lifecycle hooks. `onInitialize` receives the `initialize` params and what was negotiated. |
 | `onRequest(method, handler)`, `onNotification(method, handler)` | Ordinary LSP methods. Lifecycle and `lithe/*` methods are reserved. |
@@ -326,11 +350,18 @@ call. See the [build configuration contract](../../contract/v1/README.md#build-c
 | `negotiated()` | Whether the host offered plugin functions. When false, every other member fails or reports false locally. |
 | `credentials().get(key)`, `.set(key, secret)`, `.delete(key)` | Secrets in the platform's store. `get` completes with null when nothing is stored. A key is 1–128 of `[A-Za-z0-9._:-]`, a secret at most 16 KiB; others fail locally. |
 | `capabilities()`, `supports(method)` | What this session may call, from `lithe/host/getCapabilities` (asked once). `supports` is false when the host offered no plugin functions. |
-| `workspace().listContexts()`, `.getContext(context)`, `.getFolders(context)` | Workspace contexts; only `getContext` returns, and creates, the context's `stateDirectory`. |
+| `window().showView(viewID)`, `.showView(viewID, context)` | Opens or raises one of this plugin's own windows: a `ui.toolWindows` entry in the workspace of the context, or a `ui.windows` entry without one. Permission `window.show`. |
+| `views().notify(topic)`, `.notify(topic, payload)`, `.notify(topic, payload, context)` | Broadcasts a bounded topic notification (optional non-null JSON `payload` ≤4 KiB) to this plugin's open native views; omit `context` (or pass `null`) to notify across all workspaces and settings regions. Permission `views.refresh`. |
+| `git().stagedChanges(context, { maximumCharacters? })` | What the next commit contains, for a [commit action](../../contract/v1/README.md#staged-changes-and-commit-actions) or a check: repositories with their branch and files, bounded diffs, and a token that names this state. Permission `git.staged.read`. |
+| `git().repositories(context)` | The repository the workspace is in, with its branch and all its [worktrees](../../contract/v1/README.md#repositories-and-worktrees); empty outside a repository. Permission `git.repositories.read`. |
+| `tools().resolve(tool)`, `.resolve(tool, context)` | Where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself: `executable()`, `home()`, `version()` and the `environment()` it needs. Without a context, this machine's choice. Resolve again before each start. |
+| `workspace().listContexts()`, `.getContext(context)`, `.getFolders(context)` | Workspace contexts; only `getContext` returns, and creates, the context's `stateDirectory`. `trusted` says whether the user trusts the workspace; check it before you start a program that can run the project's code. |
 | `workspace().readDirectory`, `.stat`, `.readFile`, `.findFiles`, `.findText`, `.watch`, `.registerSearchProvider` | Files of a local context, addressed as `{ rootID, path }` from `getFolders`, and custom Search Everywhere providers. |
 | `workspace().getHostPaths(context, rootIds)`, `.processRoots(fullContext)` | Root paths on the remote host of a remote context; see [Remote workspaces](#remote-workspaces). |
 | `workspace().importRecentProjects(entries)` | Merges dated `RecentProjectEntry` values into the host's recent projects list; answers `RecentProjectsImport` (`added()`, `removed()`). Permission `workspace.recentProjects.import`; see [Recent projects import](../../reference/domains/recent-projects.md). |
 | `documents().list`, `.getSnapshot`; `editor().getActive`, `.getSelections`, `.applyEdits`, `.replaceSelections`, `.insertText`, `.open`, `.reveal`, `.registerActions` | Live documents and editors. Edits name the `expectedVersion` they were computed against. |
+| `editor().openView(context, { viewID, title?, key? })` | Opens one of this plugin's declared `ui.toolWindows` views in an editor tab: `{ opened: true }`. A `processView` has a tab for each `key`. Permission `editor.open`; a `viewID` the manifest does not declare fails with `plugin.host.invalidParams`. |
+| `ai().generate(context, { prompt, system? })` | One-shot text generation with the AI provider the user configured: `{ text }`. Permission `ai.generate`; `prompt` is at most 32000 UTF-8 bytes, `system` 16000. The host keeps the provider, model and credential. |
 | `documents().save`, `.saveAs`, `.close`; `workspace().create`, `.rename`, `.copy`, `.trash` | Saves, closes, and file changes, with the `documents.save` and `workspace.files.write` permissions. Nothing is overwritten, discarded, or deleted permanently; see [saving documents and changing files](../../contract/v1/README.md#saving-documents-and-changing-files). |
 | `preview().openHtml`, `browser().openExternal`, `window().showInformation`, `.showWarning`, `.showError` | Preview, browser, and messages. |
 | `functions().providers(functionId)`, `.invoke(context, call)` | [Calls to other plugins' functions](#calling-other-plugins), relayed by Core. |
@@ -495,6 +526,49 @@ What the SDK does for you, and what it leaves to you:
 - **Decide by `caller()`, never by params.** A plugin ID in `params` is data
   the caller wrote; `context.caller()` is the identity of the calling session.
 
+## Channels to other plugins
+
+An extension point connects two plugins: one offers it in
+`pluginExtensions.points` and the other extends it in
+`pluginExtensions.extensions`. Their backends can then open channels to each
+other, which carry text both ways and in order; the point's contract says what
+the text means. No permission is involved. The rules are in the contract,
+[Plugin channels](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#plugin-channels).
+
+```java
+// The plugin that offers charts.themes asks each of its extensions.
+backend.function("themes.load", (params, context) -> {
+    Host.Channels channels = context.host().channels();
+    List<String> themes = new ArrayList<>();
+    for (Host.ChannelPeer peer : channels.peers("charts.themes").get()) {
+        PluginChannel channel = channels.open(peer.pluginId(), "charts.themes").get();
+        channel.send("list").get();
+        themes.add(channel.receive().get());
+        channel.close();
+    }
+    return themes;
+});
+
+// An extension answers.
+backend.onChannel(channel -> {
+    while (channel.receive().get() != null) {
+        channel.send("[\"Nord\"]").get();
+    }
+});
+```
+
+- `channels().peers(point)` lists the plugins at the other side with the `data` an extension
+  declares, without starting them. `onChannelPeersChanged` runs when that list changed.
+- `channels().open(pluginId, point)` starts the other backend when it does not run, and fails with a
+  `plugin.channel.*` code when it cannot.
+- `onChannel` serves the channels others open. Each
+  runs on a thread of its own, and the channel closes when the handler returns.
+  The caller of `open` closes the channel it opened.
+- The future of `send` completes once the other backend's input took the text;
+  wait for it, and a sender never outruns its receiver.
+- `receive` completes with null once the channel ended and everything sent before
+  that was read; `closed()` then says why.
+
 ## Rules that keep Lithe in charge
 
 These are the [Node.js SDK's rules](../node/README.md#rules-that-keep-lithe-in-charge).
@@ -526,16 +600,46 @@ In Java:
      descendants still attached to the tool; Java 8 stops only the direct
      child.
 
-   A descendant that leaves the group (`setsid`) or that the fallback cannot
-   reach is ended by Lithe's process scope together with the backend.
+   Lithe ends a descendant that the fallback cannot reach together with the
+   backend. One that starts a session of its own (`setsid`) survives.
    A cancellation listener that throws is logged and does not keep the other
    listeners or the reply from running.
 
    On `shutdown`, `exit`, or the end of input the SDK ends every process it
-   started. `Processes.run` keeps Lithe's process-scope markers even when
-   `Options.environment` replaces the environment.
+   started.
 6. **Errors stay presentable.** Throw `PluginError` for failures the user
    should see; every other exception is reported generically.
+
+## Workspace applications
+
+For [an application without a build system](../../contract/v1/README.md#workspace-applications)
+declare `runConfigurationTypes` in the manifest. The picker returns `Application.targets`
+with suggestions for visible text fields. The planner reads `values` and
+optional `debugPort` and returns `Application.launch` with argument strings and optional
+temporary files. The host chooses the tool and appends program arguments.
+
+## Provider run editor
+
+Declare `run[].editor` in a provider run to name its group and label
+the existing launch options. When using `optionsTab`, set `configurationTab`
+to name the first page and `configurationOptions` to keep specific option IDs
+there. Leave at least one option on the second page. Set `hideProgramArguments`
+to hide an empty program arguments field. For a field such as
+`{"variable":"APP_PROFILES","displayName":"Active profiles"}`,
+the `onPrepareRun` handler receives the value under `APP_PROFILES` in
+`Json.object(Json.object(params.get("launchOptions")).get("environment"))` when launch options are present.
+Pass that environment to the application plan without printing values,
+joining arguments or duplicating the key. The host can omit launch
+options entirely. See [Provider run editor](../../contract/v1/README.md#provider-run-editor).
+
+## Commands for a packaged build provider
+
+If the provider launches with `kind: "packaged"`, declare its helpers in
+[commandInstallers](../../contract/v1/README.md#packaged-build-provider-commands)
+with `requires.commandInstallers: 1`, `commands.install` and `buildProvider: true`.
+The host checks each command and appends its managed directory to the provider's
+`PATH`. Inherit that environment when starting helpers. This manifest option
+adds no SDK call and does not apply to a `runtime` or shared server launch.
 
 ## Read-only build model inputs
 
@@ -683,6 +787,41 @@ in the [contract](../../contract/v1/README.md#native-sessions).
   `{sinceMs, untilMs, summaries, speeds, rateLimits}`: numbers and model names only,
   never conversation text, titles, session IDs or directories.
 
+### Session source conversion
+
+Register the optional [`sessionSources[].convert`](../../contract/v1/README.md#session-records)
+as an ordinary function. No SDK upgrade or new host method is needed. Core calls
+it on every authorized sync with all matching absolute file paths, even when
+mtimes are unchanged. No matches skip the call and clear the snapshot.
+
+For [`paged: true`](../../contract/v1/README.md#paged-conversion), register the
+same function. Keep `agentID`, `sourceID` and `paths` on every call. Branch on
+presence of `known` (even `{}`) for the first page or `cursor` for continuations.
+Use [these request and result shapes](../../contract/v1/fixtures/agents/record-convert.json):
+return `unchanged: true` only for a matching known digest, `more: true` only
+for consecutive LF-terminated fragments needing continuation, and `nextCursor`
+only before the final page. Enumerate one consistent, complete snapshot.
+
+The example below uses the single-call default (`paged` omitted or false).
+
+```java
+backend.function("example.sessions.convert", (params, context) -> {
+    context.suppressSuccessDiagnostics();
+    String agent = Json.string(params, "agentID");
+    String source = Json.string(params, "sourceID");
+    List<?> paths = (List<?>) params.get("paths");
+    List<Map<String, String>> files = snapshotReadOnly(agent, source, paths, context);
+    return Collections.singletonMap("files", files);
+});
+```
+
+Your `snapshotReadOnly` reads only the supplied inputs, honors cancellation and
+returns the complete bounded list of [files](../../contract/v1/fixtures/agents/record-convert.json):
+unique safe single-component `.jsonl` names and UTF-8 content ending in LF.
+Return an empty list only for an empty snapshot. Propagate failures without
+logging paths or contents. Core owns the isolated cache for `scan` and `read`;
+never modify or delete the originals.
+
 ### Agent configuration functions
 
 An agent that declares
@@ -750,9 +889,13 @@ seconds:
   speeds it takes and its context window), the `efforts` and `speeds` the CLI
   offers, the `effort` and `speed` in use and the CLI's own model menu
   (`modelMenu`); Core checks a pick against them before calling `edit`.
-  It may also list `presets`, the providers the user can add, and report a
-  provider's `headers` as `{name, valueSet?, variable?}` in place of
-  `headerNames`.
+  It may also list `presets`, the providers the user can add (each with an
+  optional `wire` in `chatCompletions`, `responses`, `anthropicMessages`,
+  `geminiGenerateContent` so Core can match global providers from
+  `aiProviders.*` to this agent), declare agent-specific `settings` (`toggle`,
+  `select` or `text`, changed through `setSetting` when listed in
+  `operations`), and report a provider's `headers` as
+  `{name, valueSet?, variable?}` in place of `headerNames`.
 - `providers.edit` receives `{agentID, file: {id, staging, exists}, change}`,
   where `change.op` is one of the declared `operations`, changes only the
   file at `staging` and answers
@@ -765,6 +908,17 @@ seconds:
   change is refused. A plugin that declares `setModelMenu` receives
   `{op: "setModelMenu", models}` from Core, never from the host, with the
   listed models Lithe shows, and writes them into the CLI's own menu.
+  Declare `setProviderModels` with `addProvider` to reflect activated models
+  through the same JSON functions. Report each entry's IDs in `read` as `models`.
+  With `listKeptBy: "cli"`, write `{op: "setProviderModels", id, models}`
+  (items `{id, name?, contextWindow?}`) to `targets.modelCatalog` if supplied,
+  otherwise `targets.providers`. Keep other entries and preserve lists on add
+  or update. For a separate catalog, handle repeated `setProvider` to bind it
+  and catalog refresh after switching, editing only the supplied staged file.
+  With `listKeptBy: "lithe"`, instead accept optional `provider.models` (IDs)
+  on provider edits and switches. Apply it to the active endpoint (empty clears,
+  absent preserves), keep the live model on list-only updates and report the
+  exact ID set. See [Global models](../../contract/v1/README.md#global-models).
 - Keys are write-only: a `change` may carry a `key` (or `clearKey`) for
   `edit` to write, and `read` reports only `keySet`, never the value; no
   answer, error or log carries a key. Headers are reported by name, with
@@ -835,3 +989,7 @@ The end-to-end script needs Rust, Node.js 20.3 or newer, Go 1.27.4 or newer, Jav
 already built sample JARs.
 
 Workflow host methods (quick pick, input, previews, diff, view refresh, output, progress, status, clipboard, reveal and HTTP) are documented in the [plugin workflow guide](../../guides/plugin-workflows.md). Discover each method before calling it; wrappers do not grant permissions.
+
+## Theme declarations (API-27)
+
+Use `ThemeContributions.add(new ThemeContributions.Theme(id, name, type))`, `.color(...)` and `.toMap()` to build the manifest’s optional `contributes` value at packaging time. Declare `requires.ui: 0` and `ui.contribute`. No backend, permission beyond that, or activation event is needed. Core validates the [manifest contract](../../contract/v1/README.md#theme-contributions). See the [shared example](../../contract/v1/fixtures/manifest/themes.plugin.json) for a palette and a namespaced color.

@@ -1,7 +1,8 @@
 //! Live agent sessions: the agent CLI processes Core runs for native
 //! sessions, and the requests their plugin backends make about them.
 //!
-//! Each session has three I/O threads and one ordered interaction worker.
+//! Each session has three I/O threads, an ordered interaction worker
+//! and one shutdown worker reserved before launch.
 //! The output thread reads the CLI's stdout
 //! line by line and hands the lines to the backend in `didOutput` batches; the
 //! error thread keeps the last bytes of stderr for the user to see when the
@@ -27,9 +28,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,10 @@ const MAX_OUTPUT_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// Bytes of stderr kept for the user.
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// Bound the final drain even when a descendant inherited stderr.
+// Give scripted readers more scheduling headroom on busy test hosts.
+const STDERR_FLUSH_GRACE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 50 });
 
 /// How long a closed session has to exit by itself before Core ends it.
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
@@ -89,6 +94,8 @@ enum EndReason {
     Exited,
     /// The user closed the session.
     Closed,
+    /// The host ended it because nobody used it ([`crate::idle`]).
+    Idle,
     /// The plugin backend stopped.
     BackendEnded,
     /// Core could not reach the backend or the CLI.
@@ -100,6 +107,7 @@ impl EndReason {
         match self {
             EndReason::Exited => "exited",
             EndReason::Closed => "closed",
+            EndReason::Idle => "idle",
             EndReason::BackendEnded => "backendEnded",
             EndReason::Failed => "failed",
         }
@@ -115,12 +123,21 @@ pub(crate) struct LiveSession {
     pub backend: String,
     /// The image types the agent declared when the session started.
     image_types: Vec<String>,
+    /// Whether the session goes on with one the agent recorded.
+    pub resumed: bool,
+    pub activity: crate::idle::Activity,
     started: Instant,
     handle: Arc<dyn LspProcessHandle>,
     input: SyncSender<Vec<String>>,
     pub turns: Mutex<TurnState>,
     pub interaction_sender: SyncSender<crate::interaction::Delivery>,
     end: Mutex<Option<EndReason>>,
+    /// A single-use signal independent of the CLI and backend I/O queues.
+    shutdown: Mutex<Option<SyncSender<Arc<LiveSession>>>>,
+    force_shutdown: AtomicBool,
+    terminated: Once,
+    outputs_closed: Once,
+    errors_done: Mutex<Receiver<()>>,
     stderr_tail: Mutex<VecDeque<u8>>,
 }
 
@@ -153,12 +170,85 @@ impl LiveSession {
             .unwrap_or(EndReason::Exited)
     }
 
+    /// Manual close allows a final response. Losing the backend or the
+    /// grant can shorten this grace period, even after close has started.
+    fn request_stop(self: &Arc<Self>, force: bool) {
+        if force {
+            self.force_shutdown.store(true, Ordering::Release);
+        }
+        let signal = self
+            .shutdown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(signal) = signal {
+            // One sender, one message. Never wait under the engine lock.
+            // log-exempt: expected absence: disposal may already have ended the worker.
+            let _ = signal.try_send(self.clone());
+        }
+    }
+
+    fn terminate(&self) {
+        self.terminated.call_once(|| self.handle.terminate());
+    }
+
+    /// Runs only on the reserved thread. Even an already exited CLI can
+    /// leave a descendant holding stdout and prevent the session finishing.
+    fn stop(&self) {
+        let deadline = Instant::now() + CLOSE_GRACE;
+        while !self.force_shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
+            if self.handle.exit_status().is_some() {
+                // Local readers drain queued bytes even when shutdown
+                // races with delivery of a previous batch.
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if self.handle.exit_status().is_none() {
+            self.terminate();
+        }
+        self.close_outputs();
+    }
+
+    /// A process can exit while its last diagnostic is still in the pipe.
+    /// Give the reader a bounded chance to drain, then interrupt inherited
+    /// pipes. Both the output worker and a simultaneous stop share this step.
+    fn close_outputs(&self) {
+        self.outputs_closed.call_once(|| {
+            let done = self
+                .errors_done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let pending = matches!(
+                done.recv_timeout(STDERR_FLUSH_GRACE),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            if let Err(error) = self.handle.close_output() {
+                log_cleanup_failed(&self.plugin_id, &self.agent_id, &self.id, &error);
+            }
+            if pending {
+                // A read may already have completed when cancellation won.
+                // log-exempt: expected absence: a disconnected sender finished reading; a timeout seals the tail.
+                let _ = done.recv_timeout(STDERR_FLUSH_GRACE);
+            }
+        });
+    }
+
     fn owned_by(&self, backend: &AgentBackend<'_>) -> bool {
         self.plugin_id == backend.plugin_id && self.backend == backend.session_id
     }
 
     pub(crate) fn lock_turns(&self) -> std::sync::MutexGuard<'_, TurnState> {
         self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn cli_process_id(&self) -> Option<u32> {
+        self.handle.process_id()
+    }
+
+    /// Whether ending the CLI would end the process too.
+    pub(crate) fn owns_process(&self, process_id: u32) -> bool {
+        self.handle.owns_process(process_id)
     }
 
     fn stderr_tail(&self) -> String {
@@ -270,7 +360,7 @@ impl Live {
             .collect();
         for session in ending {
             session.mark_end(EndReason::Closed, &self.queue);
-            session.handle.terminate();
+            session.request_stop(true);
         }
     }
 
@@ -285,7 +375,7 @@ impl Live {
             .collect();
         for session in ending {
             session.mark_end(EndReason::BackendEnded, &self.queue);
-            session.handle.terminate();
+            session.request_stop(true);
         }
     }
 
@@ -318,6 +408,7 @@ impl Live {
                 "A write carries 1 to 256 lines of at most 16 MiB in total, without line breaks.",
             ));
         }
+        session.activity.touch();
         match session.input.try_send(params.lines) {
             Ok(()) => Ok(json!({})),
             Err(TrySendError::Full(_)) => Err(AgentHostFailure::new(
@@ -405,6 +496,9 @@ impl Live {
                         input.code.as_deref().unwrap_or("agents.inputRejected"),
                     );
                 }
+            }
+            if matches!(event, SessionEvent::ToolCall(_)) {
+                session.activity.used_tool(crate::now_ms());
             }
             if let SessionEvent::RateLimits(limits) = event {
                 runtime.records.note_rate_limits(
@@ -633,6 +727,23 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
                 .with_details(rejection.code)
         })?;
 
+    // No engine callback may wait for delivery, stdin, or a process-tree
+    // walk. Reserve a worker before launching: thread exhaustion later
+    // cannot leave a live CLI without an independent shutdown path.
+    let (signal, shutdown) = mpsc::sync_channel::<Arc<LiveSession>>(1);
+    if !spawn("agent-backend-end", move || {
+        if let Ok(session) = shutdown.recv() {
+            session.stop();
+        }
+    }) {
+        return Err(refusal(
+            ErrorCode::ProcessStartFailed,
+            "agents.processStartFailed",
+            "Could not reserve cleanup for the agent CLI.",
+        ));
+    }
+    let (errors_finished, errors_done) = mpsc::sync_channel(1);
+
     let streams = link
         .launcher()
         .launch(LspProcessSpec {
@@ -661,12 +772,19 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
         agent_id: request.agent_id.clone(),
         backend: backend.clone(),
         image_types: native.image_types.clone(),
+        resumed: request.resume.is_some(),
+        activity: crate::idle::Activity::new(),
         started: Instant::now(),
         handle: streams.handle.clone(),
         input,
         turns: Mutex::new(TurnState::default()),
         interaction_sender,
         end: Mutex::new(None),
+        shutdown: Mutex::new(Some(signal)),
+        force_shutdown: AtomicBool::new(false),
+        terminated: Once::new(),
+        outputs_closed: Once::new(),
+        errors_done: Mutex::new(errors_done),
         stderr_tail: Mutex::new(VecDeque::new()),
     });
     if request.projection {
@@ -696,7 +814,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     if link.notify(&backend, AGENTS_DID_START, started).is_err() {
         runtime.live.queue.views.release(&id);
         runtime.live.lock().remove(&id);
-        streams.handle.terminate();
+        session.terminate();
         if let Err(error) = streams.handle.dispose(DISPOSE_TIMEOUT) {
             // The refusal below says why the start failed; this says what it
             // left: a CLI that may still be running.
@@ -736,7 +854,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
             crate::interaction::worker(owner, target, interaction_receiver)
         }) {
             session.mark_end(EndReason::Failed, &runtime.live.queue);
-            session.handle.terminate();
+            session.request_stop(true);
         }
     }
     crate::interaction::publish(runtime, &session, &session.lock_turns());
@@ -748,10 +866,14 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     let input_started = spawn("agent-input", move || write_input(handle, input_queue));
     let errors_session = session.clone();
     let errors = streams.errors;
-    let errors_started = spawn("agent-errors", move || read_errors(&errors_session, errors));
+    let errors_started = spawn("agent-errors", move || {
+        read_errors(&errors_session, errors);
+        // Disconnect on EOF, failure, or if the thread never starts.
+        drop(errors_finished);
+    });
     if !(input_started && errors_started) {
         session.mark_end(EndReason::Failed, &runtime.live.queue);
-        session.handle.terminate();
+        session.request_stop(true);
     }
     let output_runtime = runtime.clone();
     let output_session = session.clone();
@@ -763,7 +885,7 @@ fn start_checked(runtime: &Arc<Runtime>, request: StartRequest) -> Result<Value,
     if !output_started {
         // Only the output thread ends a session, so end this one here.
         session.mark_end(EndReason::Failed, &runtime.live.queue);
-        session.handle.terminate();
+        session.terminate();
         finish(runtime, &session);
     }
     Ok(json!({ "session": id, "mode": "native" }))
@@ -934,6 +1056,7 @@ fn read_output(runtime: &Arc<Runtime>, session: &Arc<LiveSession>, output: Box<d
             || batch_bytes >= MAX_OUTPUT_BATCH_BYTES
             || reader.buffer().is_empty();
         if flush && !batch.is_empty() {
+            session.activity.touch();
             let lines = std::mem::take(&mut batch);
             batch_bytes = 0;
             let params = json!({ "session": session.id, "lines": lines });
@@ -945,7 +1068,7 @@ fn read_output(runtime: &Arc<Runtime>, session: &Arc<LiveSession>, output: Box<d
                 // The backend can no longer translate the CLI: end it rather
                 // than let it act without anyone seeing what it does.
                 session.mark_end(EndReason::Failed, &runtime.live.queue);
-                session.handle.terminate();
+                session.terminate();
                 return;
             }
         }
@@ -987,7 +1110,7 @@ fn finish(runtime: &Arc<Runtime>, session: &Arc<LiveSession>) {
         status = handle.exit_status();
     }
     if status.is_none() {
-        handle.terminate();
+        session.terminate();
     }
     // `agent.session.finished` says only that the session failed; this says
     // what it left: a CLI that may still be running.
@@ -998,6 +1121,12 @@ fn finish(runtime: &Arc<Runtime>, session: &Arc<LiveSession>) {
             false
         }
     };
+    session
+        .shutdown
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    session.close_outputs();
     let exit_code = status.or_else(|| handle.exit_status()).flatten();
     session.mark_end(EndReason::Exited, &runtime.live.queue);
     let reason = if disposed {
@@ -1439,26 +1568,36 @@ pub(crate) fn set_config_option(
 }
 
 /// `agents.close`: closes the CLI's input, then ends it if it does not exit.
+/// With `idleMilliseconds` it ends only a session nobody has used for that
+/// long and that loses nothing by it ([`crate::idle`]), and answers whether
+/// it did.
 pub(crate) fn close(runtime: &Arc<Runtime>, payload: Value) -> Result<Value, CoreError> {
-    let request: SessionRequest = crate::decode(payload)?;
-    let session = runtime.live.session(&request.session)?;
-    session.mark_end(EndReason::Closed, &runtime.live.queue);
-    session.handle.close_input();
-    let handle = session.handle.clone();
-    let waiting = spawn("agent-close", move || {
-        let deadline = Instant::now() + CLOSE_GRACE;
-        while handle.exit_status().is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(50));
-        }
-        if handle.exit_status().is_none() {
-            handle.terminate();
-        }
-    });
-    if !waiting {
-        // Nothing can wait out the grace period, so end the CLI now.
-        session.handle.terminate();
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct CloseRequest {
+        session: String,
+        #[serde(default)]
+        idle_milliseconds: Option<u64>,
     }
-    Ok(json!({}))
+    let request: CloseRequest = crate::decode(payload)?;
+    let session = runtime.live.session(&request.session)?;
+    let Some(idle) = request.idle_milliseconds else {
+        end(runtime, &session, EndReason::Closed);
+        return Ok(json!({}));
+    };
+    match crate::idle::reserve(runtime, &session, Duration::from_millis(idle)) {
+        Ok(()) => {
+            end(runtime, &session, EndReason::Idle);
+            Ok(json!({ "closed": true }))
+        }
+        Err(kept) => Ok(kept.answer()),
+    }
+}
+
+fn end(runtime: &Runtime, session: &Arc<LiveSession>, reason: EndReason) {
+    session.mark_end(reason, &runtime.live.queue);
+    session.handle.close_input();
+    session.request_stop(false);
 }
 
 /// `agents.waitEvents`: the next session events for the host.

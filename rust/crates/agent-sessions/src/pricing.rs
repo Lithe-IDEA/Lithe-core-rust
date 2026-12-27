@@ -22,6 +22,31 @@ pub const MAX_PRICE_TABLE_BYTES: usize = 32 * 1024 * 1024;
 /// The prompt size above which models.dev's `context_over_200k` prices apply.
 const CONTEXT_OVER_200K_TOKENS: u64 = 200_000;
 
+/// First-party provider IDs in models.dev whose direct model listings are
+/// preferred when a call has no provider and resellers list different prices.
+const DIRECT_PROVIDERS: &[&str] = &[
+    "anthropic",
+    "openai",
+    "google",
+    "deepseek",
+    "xai",
+    "mistral",
+    "moonshotai",
+    "zhipuai",
+    "minimax",
+    "alibaba",
+    "cohere",
+    "perplexity",
+    "groq",
+    "fireworks-ai",
+    "togetherai",
+];
+
+/// Reasoning effort suffixes that some callers append to a model ID.
+const EFFORT_SUFFIXES: &[&str] = &[
+    "-xhigh", "-medium", "-minimal", "-high", "-low", "-max", "-none",
+];
+
 /// Prices of one model in one context range, in US dollars per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rates {
@@ -78,14 +103,27 @@ pub struct CallCost {
     pub approximate: bool,
 }
 
+/// Pointer to a model entry inside [`PriceTable::prices`].
+#[derive(Debug, Clone)]
+struct PriceRef {
+    provider: String,
+    model: String,
+}
+
 /// Prices by provider and model, and the prices the user set by agent and
 /// model.
 #[derive(Debug, Clone, Default)]
 pub struct PriceTable {
     prices: HashMap<String, HashMap<String, Price>>,
-    /// For a model without a known provider: the provider whose price to use,
-    /// or `None` when providers price it differently.
-    by_model: HashMap<String, Option<String>>,
+    /// Per-provider lookup by lower-cased bare model ID (without routing prefix).
+    provider_bare: HashMap<String, HashMap<String, String>>,
+    /// Per-provider lookup by bare model ID with `.` normalized to `-`.
+    provider_dashed: HashMap<String, HashMap<String, String>>,
+    /// For a model without a known provider: the entry whose price to use,
+    /// or `None` when no first-party maker is listed and providers disagree.
+    by_model: HashMap<String, Option<PriceRef>>,
+    /// Same as `by_model`, keyed by bare model ID with `.` normalized to `-`.
+    by_dashed: HashMap<String, Option<PriceRef>>,
     /// The prices the user set, by agent record key, then model name as calls
     /// are counted under it. They apply whatever provider served the call.
     overrides: HashMap<String, HashMap<String, Price>>,
@@ -114,6 +152,7 @@ impl PriceTable {
             ));
         };
         let mut table = PriceTable::default();
+        let mut canonicals: HashMap<(String, String), String> = HashMap::new();
         for (provider_id, provider) in providers {
             let Some(models) = provider.get("models").and_then(Value::as_object) else {
                 continue;
@@ -122,34 +161,59 @@ impl PriceTable {
             for (model_id, model) in models {
                 if let Some(price) = model.get("cost").and_then(price) {
                     prices.insert(model_id.clone(), price);
+                    if let Some(canonical) = model
+                        .get("canonical_model_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        canonicals.insert(
+                            (provider_id.clone(), model_id.clone()),
+                            canonical.to_string(),
+                        );
+                    }
                 }
             }
             if !prices.is_empty() {
                 table.prices.insert(provider_id.clone(), prices);
             }
         }
-        table.index_models();
+        table.index_models(&canonicals);
         Ok(table)
     }
 
-    /// The price of `model` from `provider`. Without a provider, the model's
-    /// price when every provider that lists it charges the same; otherwise
-    /// the call cannot be priced.
+    /// The price of `model` from `provider`. Without a provider, prefers the
+    /// model's first-party maker when listed, or uses the shared price when
+    /// every provider that lists it charges the same; otherwise the call
+    /// cannot be priced. Also normalizes routing prefixes, `:tag`/`(variant)`
+    /// or reasoning-effort suffixes, and `.`/`-` version separators when an
+    /// exact match is absent.
     pub fn lookup(&self, provider: Option<&str>, model: &str) -> Option<&Price> {
-        let provider = match provider {
-            Some(provider) => provider,
-            None => self.by_model.get(model)?.as_deref()?,
-        };
-        self.prices.get(provider)?.get(model)
+        if model.trim().is_empty() {
+            return None;
+        }
+        match provider {
+            Some(provider) => self.lookup_in_provider(provider, model),
+            None => self.lookup_global(model),
+        }
     }
 
     /// The price of `model` for a call of `agent`: the one the user set for
-    /// the agent's model, otherwise [`lookup`](Self::lookup).
+    /// the agent's model, otherwise [`lookup`](Self::lookup). When `provider`
+    /// is not a provider in this table (for example a local proxy or tool
+    /// identifier), falls back to looking up the model without a provider.
     pub fn lookup_for(&self, agent: &str, provider: Option<&str>, model: &str) -> Option<&Price> {
         self.overrides
             .get(agent)
             .and_then(|models| models.get(model))
             .or_else(|| self.lookup(provider, model))
+            .or_else(|| {
+                let p = provider?;
+                if self.prices.contains_key(p) {
+                    None
+                } else {
+                    self.lookup(None, model)
+                }
+            })
     }
 
     /// Replaces the prices the user set, by agent record key and model.
@@ -173,25 +237,201 @@ impl PriceTable {
         self.prices.is_empty()
     }
 
-    fn index_models(&mut self) {
-        let mut providers: Vec<&String> = self.prices.keys().collect();
-        providers.sort();
-        let mut by_model: HashMap<String, Option<String>> = HashMap::new();
-        for provider in providers {
-            for (model, price) in &self.prices[provider] {
-                match by_model.get(model) {
-                    None => {
-                        by_model.insert(model.clone(), Some(provider.clone()));
-                    }
-                    Some(Some(first)) if &self.prices[first][model] != price => {
-                        by_model.insert(model.clone(), None);
-                    }
-                    Some(_) => {}
+    fn lookup_in_provider(&self, provider: &str, model: &str) -> Option<&Price> {
+        let models = self.prices.get(provider)?;
+        if let Some(price) = models.get(model) {
+            return Some(price);
+        }
+        let bare_map = self.provider_bare.get(provider);
+        let dashed_map = self.provider_dashed.get(provider);
+        for candidate in normalized_candidates(model) {
+            if let Some(key) = bare_map.and_then(|m| m.get(&candidate)) {
+                if let Some(price) = models.get(key) {
+                    return Some(price);
+                }
+            }
+            let dashed = candidate.replace('.', "-");
+            if let Some(key) = dashed_map.and_then(|m| m.get(&dashed)) {
+                if let Some(price) = models.get(key) {
+                    return Some(price);
                 }
             }
         }
-        self.by_model = by_model;
+        None
     }
+
+    fn lookup_global(&self, model: &str) -> Option<&Price> {
+        for candidate in normalized_candidates(model) {
+            if let Some(Some(entry)) = self.by_model.get(&candidate) {
+                if let Some(price) = self
+                    .prices
+                    .get(&entry.provider)
+                    .and_then(|m| m.get(&entry.model))
+                {
+                    return Some(price);
+                }
+            }
+        }
+        for candidate in normalized_candidates(model) {
+            let dashed = candidate.replace('.', "-");
+            if let Some(Some(entry)) = self.by_dashed.get(&dashed) {
+                if let Some(price) = self
+                    .prices
+                    .get(&entry.provider)
+                    .and_then(|m| m.get(&entry.model))
+                {
+                    return Some(price);
+                }
+            }
+        }
+        None
+    }
+
+    fn index_models(&mut self, canonicals: &HashMap<(String, String), String>) {
+        let mut providers: Vec<String> = self.prices.keys().cloned().collect();
+        providers.sort();
+
+        // Collect candidates in deterministic (provider, model) order so
+        // tie-breaking and resolution never depend on HashMap iteration order.
+        let mut bare_candidates: HashMap<String, Vec<(bool, String, String)>> = HashMap::new();
+        let mut dashed_candidates: HashMap<String, Vec<(bool, String, String)>> = HashMap::new();
+
+        for provider in &providers {
+            let mut models: Vec<String> = self.prices[provider].keys().cloned().collect();
+            models.sort();
+            let mut p_bare = HashMap::new();
+            let mut p_dashed = HashMap::new();
+            for model in &models {
+                let bare = bare_id(model);
+                if bare.is_empty() {
+                    continue;
+                }
+                p_bare.entry(bare.clone()).or_insert_with(|| model.clone());
+                p_dashed
+                    .entry(bare.replace('.', "-"))
+                    .or_insert_with(|| model.clone());
+
+                let canonical = canonicals.get(&(provider.clone(), model.clone()));
+                let canon_maker = canonical
+                    .and_then(|c| c.split_once('/'))
+                    .map(|(maker, _)| maker.to_ascii_lowercase());
+                let is_maker = canon_maker.as_deref() == Some(provider.as_str())
+                    || (DIRECT_PROVIDERS.contains(&provider.as_str()) && !model.contains('/'));
+
+                let mut keys = vec![bare];
+                if let Some(canonical) = canonical {
+                    let cb = bare_id(canonical);
+                    if !cb.is_empty() && !keys.contains(&cb) {
+                        keys.push(cb);
+                    }
+                }
+                for key in keys {
+                    let dashed = key.replace('.', "-");
+                    bare_candidates.entry(key).or_default().push((
+                        is_maker,
+                        provider.clone(),
+                        model.clone(),
+                    ));
+                    dashed_candidates.entry(dashed).or_default().push((
+                        is_maker,
+                        provider.clone(),
+                        model.clone(),
+                    ));
+                }
+            }
+            self.provider_bare.insert(provider.clone(), p_bare);
+            self.provider_dashed.insert(provider.clone(), p_dashed);
+        }
+
+        self.by_model = bare_candidates
+            .into_iter()
+            .map(|(key, cands)| (key, self.resolve_candidates(&cands)))
+            .collect();
+        self.by_dashed = dashed_candidates
+            .into_iter()
+            .map(|(key, cands)| (key, self.resolve_candidates(&cands)))
+            .collect();
+    }
+
+    fn resolve_candidates(&self, candidates: &[(bool, String, String)]) -> Option<PriceRef> {
+        // 1. Prefer first-party makers when listed.
+        let mut maker_ref: Option<&(bool, String, String)> = None;
+        for cand in candidates.iter().filter(|c| c.0) {
+            match maker_ref {
+                None => maker_ref = Some(cand),
+                Some(first) => {
+                    if self.prices[&first.1][&first.2] != self.prices[&cand.1][&cand.2] {
+                        // Multiple first-party makers disagree; keep the first
+                        // only if its provider ID matches the exact direct
+                        // listing, otherwise fall through to strict check.
+                        if first.2.contains('/') && !cand.2.contains('/') {
+                            maker_ref = Some(cand);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, provider, model)) = maker_ref {
+            return Some(PriceRef {
+                provider: provider.clone(),
+                model: model.clone(),
+            });
+        }
+
+        // 2. Without a first-party maker, only price when all providers agree.
+        let (_, first_provider, first_model) = candidates.first()?;
+        let first_price = &self.prices[first_provider][first_model];
+        if candidates
+            .iter()
+            .skip(1)
+            .all(|(_, p, m)| &self.prices[p][m] == first_price)
+        {
+            Some(PriceRef {
+                provider: first_provider.clone(),
+                model: first_model.clone(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+fn bare_id(model: &str) -> String {
+    let trimmed = model.trim();
+    let tail = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    tail.to_ascii_lowercase()
+}
+
+fn strip_effort(model: &str) -> Option<&str> {
+    for suffix in EFFORT_SUFFIXES {
+        if let Some(stripped) = model.strip_suffix(suffix) {
+            if !stripped.is_empty() {
+                return Some(stripped);
+            }
+        }
+    }
+    None
+}
+
+fn normalized_candidates(model: &str) -> Vec<String> {
+    let bare = bare_id(model);
+    if bare.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![bare.clone()];
+    for delim in ['(', ':'] {
+        if let Some((head, _)) = bare.split_once(delim) {
+            if !head.is_empty() && !out.iter().any(|s| s == head) {
+                out.push(head.to_string());
+            }
+        }
+    }
+    if let Some(stripped) = strip_effort(&bare) {
+        if !out.iter().any(|s| s == stripped) {
+            out.push(stripped.to_string());
+        }
+    }
+    out
 }
 
 /// What a call would cost, or `None` without its input or output count.

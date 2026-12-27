@@ -25,8 +25,25 @@ pub const RESOURCE_LIMIT: usize = 16;
 pub const DIRECTORY_TYPES_LIMIT: usize = 32;
 /// Maximum directory marks one `workspace/setDirectoryMarks` call may register.
 pub const DIRECTORY_MARKS_LIMIT: usize = 500;
+/// Maximum UTF-8 bytes of an absolute folder offered for user confirmation.
+const OPEN_FOLDER_PATH_BYTES: usize = 4096;
 /// Maximum UTF-8 bytes of one directory mark path.
 pub const DIRECTORY_MARK_PATH_BYTES: usize = 1024;
+/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` prompt. It matches the
+/// bound the `ai.completion.plan` Core command enforces, so a prompt Core
+/// accepts is never refused here.
+pub const AI_GENERATE_PROMPT_BYTES: usize = 32_000;
+/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` system instruction,
+/// matching `ai.completion.plan`.
+pub const AI_GENERATE_SYSTEM_BYTES: usize = 16_000;
+/// Diff characters one `git/stagedChanges` answer may carry, the bounds of the
+/// `git.stagedChanges` Core command that answers it.
+pub const STAGED_CHANGES_CHARACTERS: std::ops::RangeInclusive<u64> = 1_000..=120_000;
+/// Maximum UTF-8 bytes of the optional tab title of `editor/openView`, the
+/// bound every other single-line workflow title uses.
+pub const OPEN_VIEW_TITLE_BYTES: usize = 256;
+/// Maximum compact UTF-8 JSON bytes in a `lithe/host/views/notify` payload.
+pub const VIEW_NOTIFY_PAYLOAD_BYTES: usize = 4 * 1024;
 /// Icon names a plugin directory type may use. They match the icons
 /// `workspace.resolveDirectoryPresentation` accepts, so a type the host
 /// stores never makes the resolver refuse the whole request.
@@ -117,6 +134,11 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "value",
             "password",
         ],
+        "window/showView" => &["context", "viewID"],
+        "window/openSettings" => &["context", "target", "pluginID"],
+        "window/setViewBadge" => &["context", "viewID", "target", "key", "visible"],
+        "workspace/openFolder" => &["context", "path"],
+        "workspace/requestTrust" | "editor/showWorkspaceChanges" | "settings/watch" => &["context"],
         "preview/openMarkdown" | "preview/openHTML" => &[
             "context",
             "resource",
@@ -134,7 +156,12 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "originalTitle",
             "modifiedTitle",
         ],
+        "editor/openView" => &["context", "viewID", "title", "key"],
+        "ai/generate" => &["context", "prompt", "system"],
+        "git/stagedChanges" => &["context", "maximumCharacters"],
+        "git/repositories" => &["context"],
         "views/refresh" => &["context", "instance"],
+        "views/notify" => &["context", "topic", "payload"],
         "output/create" => &["context", "name"],
         "output/append" => &["context", "channelID", "text"],
         "output/clear" | "output/show" | "output/dispose" => &["context", "channelID"],
@@ -161,7 +188,13 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
         _ => return Err(invalid()),
     };
     let p = object(params, fields)?;
-    if !p.get("context").is_some_and(is_context_reference) {
+    let context_valid = match p.get("context") {
+        Some(context) => is_context_reference(context),
+        // An application window belongs to no workspace, and a view notification
+        // without a context targets every open native view of this plugin.
+        None => matches!(name, "window/showView" | "views/notify"),
+    };
+    if !context_valid {
         return Err(invalid());
     }
     let valid = match name {
@@ -243,7 +276,63 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
                 .iter()
                 .all(|k| text(p, k, 256, false, true))
         }
+        // Whether `viewID` names a tool window of this plugin is a manifest
+        // question, checked in `command`'s `prepare` before the host sees it.
+        "editor/openView" => {
+            key(p, "viewID")
+                && text(p, "title", OPEN_VIEW_TITLE_BYTES, false, true)
+                && (!p.contains_key("key") || key(p, "key"))
+        }
+        // A prompt is free text and may span lines; a blank one is refused
+        // here so the host never asks the provider for nothing.
+        "ai/generate" => {
+            text(p, "prompt", AI_GENERATE_PROMPT_BYTES, true, false)
+                && text(p, "system", AI_GENERATE_SYSTEM_BYTES, false, false)
+        }
+        "window/showView" => key(p, "viewID"),
+        "window/openSettings" => match p.get("target").and_then(Value::as_str) {
+            Some("settings" | "marketplace") => !p.contains_key("pluginID"),
+            Some("plugin") => p.get("pluginID").is_none_or(|id| {
+                id.as_str().is_some_and(|id| {
+                    id.len() <= crate::MAX_PLUGIN_ID_BYTES && lithe_plugin_model::is_plugin_id(id)
+                })
+            }),
+            _ => false,
+        },
+        "window/setViewBadge" => {
+            key(p, "viewID")
+                && p.get("visible").is_some_and(Value::is_boolean)
+                && match p.get("target").and_then(Value::as_str) {
+                    Some("toolWindow") => !p.contains_key("key"),
+                    Some("editorTab") => !p.contains_key("key") || key(p, "key"),
+                    _ => false,
+                }
+        }
+        "workspace/openFolder" => p.get("path").is_none_or(|path| {
+            path.as_str().is_some_and(|path| {
+                path.len() <= OPEN_FOLDER_PATH_BYTES
+                    && !path.chars().any(char::is_control)
+                    && lithe_platform::paths::is_absolute_path(path, lithe_platform::Platform::HOST)
+            })
+        }),
+        "workspace/requestTrust"
+        | "editor/showWorkspaceChanges"
+        | "settings/watch"
+        | "git/repositories" => true,
+        "git/stagedChanges" => p.get("maximumCharacters").is_none_or(|value| {
+            value
+                .as_u64()
+                .is_some_and(|count| STAGED_CHANGES_CHARACTERS.contains(&count))
+        }),
         "views/refresh" => key(p, "instance"),
+        "views/notify" => {
+            key(p, "topic")
+                && p.get("payload").is_none_or(|value| {
+                    !value.is_null()
+                        && serde_json::to_vec(value)
+                            .is_ok_and(|bytes| bytes.len() <= VIEW_NOTIFY_PAYLOAD_BYTES)
+                })
+        }
         "output/create" => text(p, "name", 256, true, true),
         "output/append" => {
             key(p, "channelID")
@@ -502,6 +591,20 @@ fn cut_tail(text: &str, limit: usize) -> &str {
     &text[start..]
 }
 
+/// Whether `params.viewID` names an entry of the manifest's `ui.<section>`.
+fn declared_view<'a>(
+    manifest: Option<&'a Value>,
+    section: &str,
+    params: &Value,
+) -> Option<&'a Value> {
+    let id = params.get("viewID")?.as_str()?;
+    manifest?
+        .pointer(&format!("/ui/{section}"))?
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(id))
+}
+
 /// Plans native requests, filters bounded quick-pick candidates, and splits one
 /// output increment. No full output history crosses the application boundary.
 pub fn command(payload: Value) -> Result<Value, CoreError> {
@@ -536,6 +639,43 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
                         )
                         .with_details(codes::HOST_INVALID_PARAMS));
                     }
+                }
+            }
+            // A view the plugin did not declare in its own manifest is refused
+            // before the host sees the request, so no backend can open another
+            // plugin's view or a window that is not a view at all.
+            if matches!(name, "editor/openView" | "window/setViewBadge") {
+                let Some(view) = declared_view(p.get("manifest"), "toolWindows", &params) else {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "The view is not a tool window declared by this plugin.",
+                    )
+                    .with_details(codes::HOST_INVALID_PARAMS));
+                };
+                // Only a process view learns the key, so tabs of any other
+                // view would all show the same.
+                if params.get("key").is_some() && view.get("processView").is_none() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Only a process view has a tab for each key.",
+                    )
+                    .with_details(codes::HOST_UNSUPPORTED_OPTION));
+                }
+            }
+            // A tool window is shown in the window of a workspace, so it takes
+            // that workspace's context; an application window takes none.
+            if name == "window/showView" {
+                let section = if params.get("context").is_some() {
+                    "toolWindows"
+                } else {
+                    "windows"
+                };
+                if declared_view(p.get("manifest"), section, &params).is_none() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "The view is neither a tool window this plugin declares, given with a context, nor a window it declares, given without one.",
+                    )
+                    .with_details(codes::HOST_INVALID_PARAMS));
                 }
             }
             if matches!(
@@ -728,7 +868,69 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{host_request, HostRoute};
+    use crate::{host_request, HostRoute, AI_GENERATE, VIEWS_NOTIFY};
+
+    #[test]
+    fn workspace_actions_keep_host_decisions_and_targets_separate() {
+        let context = json!({"contextID":"w1","generation":1});
+        let prefix = "//server/share/";
+        let path = format!(
+            "{prefix}{}",
+            "x".repeat(OPEN_FOLDER_PATH_BYTES - prefix.len())
+        );
+        assert!(check_params(
+            "workspace/openFolder",
+            &json!({"context":context,"path":path})
+        )
+        .is_ok());
+        for target in ["settings", "plugin", "marketplace"] {
+            assert!(check_params(
+                "window/openSettings",
+                &json!({"context":context,"target":target})
+            )
+            .is_ok());
+        }
+        for (method, params) in [
+            (
+                "workspace/requestTrust",
+                json!({"context":context,"confirmed":true}),
+            ),
+            (
+                "workspace/requestTrust",
+                json!({"context":{"contextID":"w1","generation":0}}),
+            ),
+            (
+                "workspace/openFolder",
+                json!({"context":context,"path":"//example/\n"}),
+            ),
+            (
+                "workspace/openFolder",
+                json!({"context":context,"path":format!("//{}", "x".repeat(OPEN_FOLDER_PATH_BYTES))}),
+            ),
+            (
+                "editor/showWorkspaceChanges",
+                json!({"context":context,"path":"notes"}),
+            ),
+            (
+                "window/openSettings",
+                json!({"context":context,"target":"plugin","pluginID":"bad/id"}),
+            ),
+            (
+                "window/openSettings",
+                json!({"context":context,"target":"settings","pluginID":"dev.lithe.test.notes"}),
+            ),
+            (
+                "window/setViewBadge",
+                json!({"context":context,"viewID":"panel","target":"toolWindow","key":"tab","visible":true}),
+            ),
+        ] {
+            assert!(check_params(method, &params).is_err(), "{method}: {params}");
+        }
+        let badge = json!({"context":context,"viewID":"panel","target":"editorTab","key":"tab","visible":true});
+        for view in [json!({"id":"other"}), json!({"id":"panel","text":"Notes"})] {
+            assert!(command(json!({"operation":"prepare","method":"window/setViewBadge","params":badge,"manifest":{"ui":{"toolWindows":[view]}}})).is_err());
+        }
+    }
 
     #[test]
     fn grants_are_individual_and_workflow_params_are_strict() {
@@ -900,6 +1102,226 @@ mod tests {
         let drive_path = json!({"operation":"prepare","method":"workspace/setDirectoryMarks",
             "params":{"context":context,"marks":[{"path":"c:/x","role":"sources"}]}});
         assert!(command(drive_path).is_err());
+    }
+
+    #[test]
+    fn editor_open_view_requires_a_declared_tool_window_of_this_plugin() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let manifest = json!({"ui":{"toolWindows":[{"id":"com.example.notes.panel"}]}});
+        let request = |params: Value, manifest: &Value| {
+            command(json!({"operation":"prepare","method":"editor/openView",
+                "params":params,"manifest":manifest.clone()}))
+        };
+        let valid = json!({"context":context,"viewID":"com.example.notes.panel","title":"Notes"});
+        assert_eq!(request(valid.clone(), &manifest).unwrap()["params"], valid);
+        // Another plugin's view, an undeclared ID and a missing manifest are
+        // all refused before the host sees the request.
+        for view in ["com.example.other.panel", "com.example.notes"] {
+            let mut foreign = valid.clone();
+            foreign["viewID"] = json!(view);
+            assert_eq!(
+                request(foreign, &manifest).unwrap_err().details.as_deref(),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{view}"
+            );
+        }
+        let empty = json!({});
+        assert!(request(valid.clone(), &empty).is_err());
+        // The declared window must be a tool window entry, not a command ID.
+        let commands_only = json!({"ui":{"commands":[{"id":"com.example.notes.panel"}]}});
+        assert!(request(valid.clone(), &commands_only).is_err());
+        // A title is optional, single-line and bounded like other titles.
+        let mut long_title = valid.clone();
+        long_title["title"] = json!("t".repeat(OPEN_VIEW_TITLE_BYTES + 1));
+        assert!(request(long_title, &manifest).is_err());
+        let mut multiline = valid.clone();
+        multiline["title"] = json!("Notes\nsecond line");
+        assert!(request(multiline, &manifest).is_err());
+        // Unknown fields keep the distinct unsupported-option error.
+        let mut unknown = valid;
+        unknown["view"] = json!("panel");
+        assert_eq!(
+            request(unknown, &manifest).unwrap_err().details.as_deref(),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+    }
+
+    #[test]
+    fn editor_open_view_takes_a_key_only_for_a_process_view() {
+        let request = |view: &str, key: Value| {
+            command(json!({"operation":"prepare","method":"editor/openView",
+                "params":{"context":{"contextID":"workspace","generation":1},"viewID":view,"key":key},
+                "manifest":{"ui":{"toolWindows":[
+                    {"id":"com.example.db.table","processView":{"function":"table.open","protocol":1}},
+                    {"id":"com.example.db.panel","view":{"function":"panel.view"}}]}}}))
+        };
+        let refusal = |view: &str, key: Value| request(view, key).unwrap_err().details;
+        assert_eq!(
+            request("com.example.db.table", json!("orders")).unwrap()["params"]["key"],
+            "orders"
+        );
+        assert_eq!(
+            refusal("com.example.db.panel", json!("orders")).as_deref(),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+        for key in [json!(""), json!("a b"), json!("k".repeat(129)), json!(1)] {
+            assert_eq!(
+                refusal("com.example.db.table", key.clone()).as_deref(),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn show_view_names_a_window_of_this_plugin_and_a_context_only_for_a_tool_window() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let manifest = json!({"ui":{
+            "toolWindows":[{"id":"com.example.notes.panel"}],
+            "windows":[{"id":"com.example.notes.manager"}]
+        }});
+        let request = |params: Value| {
+            command(json!({"operation":"prepare","method":"window/showView",
+                "params":params,"manifest":manifest.clone()}))
+        };
+        for valid in [
+            json!({"viewID":"com.example.notes.panel","context":context}),
+            json!({"viewID":"com.example.notes.manager"}),
+        ] {
+            assert_eq!(request(valid.clone()).unwrap()["params"], valid);
+        }
+        for (invalid, code) in [
+            // The workspace of a tool window is never guessed, and an
+            // application window has none.
+            (
+                json!({"viewID":"com.example.notes.panel"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"viewID":"com.example.notes.manager","context":context}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"viewID":"com.example.other.manager"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (json!({}), codes::HOST_INVALID_PARAMS),
+            (
+                json!({"viewID":"com.example.notes.panel","context":"workspace"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"viewID":"com.example.notes.manager","title":"Notes"}),
+                codes::HOST_UNSUPPORTED_OPTION,
+            ),
+        ] {
+            assert_eq!(
+                request(invalid.clone()).unwrap_err().details.as_deref(),
+                Some(code),
+                "{invalid}"
+            );
+        }
+        // Every other method still needs a context.
+        assert!(check_params("views/refresh", &json!({"instance":"1"})).is_err());
+    }
+
+    #[test]
+    fn ai_generate_requires_a_bounded_prompt_and_an_optional_system_instruction() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let method = "ai/generate";
+        let grants = [AI_GENERATE.to_owned()].into_iter().collect();
+        let valid =
+            json!({"context":context,"prompt":"Summarize the selection.","system":"Be brief."});
+        assert_eq!(
+            host_request(AI_GENERATE, Some(&valid), Some(0), &grants).unwrap(),
+            HostRoute::Forward("ai")
+        );
+        // The system instruction is optional; a prompt may span lines.
+        let prompt_only = json!({"context":context,"prompt":"one\ntwo"});
+        assert!(check_params(method, &prompt_only).is_ok());
+        for invalid in [
+            json!({"context":context}),
+            json!({"context":context,"prompt":""}),
+            json!({"context":context,"prompt":"p".repeat(AI_GENERATE_PROMPT_BYTES + 1)}),
+            json!({"context":context,"prompt":"p","system":"s".repeat(AI_GENERATE_SYSTEM_BYTES + 1)}),
+            json!({"context":context,"prompt":"p","model":"other"}),
+            json!({"prompt":"p"}),
+        ] {
+            assert!(check_params(method, &invalid).is_err(), "{invalid}");
+        }
+        assert!(check_params(
+            method,
+            &json!({"context":context,"prompt":"p".repeat(AI_GENERATE_PROMPT_BYTES),"system":"s".repeat(AI_GENERATE_SYSTEM_BYTES)})
+        )
+        .is_ok());
+        // The permission is its own grant, not part of an aggregate service.
+        assert_eq!(
+            host_request(AI_GENERATE, Some(&valid), Some(0), &BTreeSet::new())
+                .unwrap_err()
+                .code,
+            codes::HOST_PERMISSION_DENIED
+        );
+    }
+
+    #[test]
+    fn views_notify_validates_topic_optional_context_and_bounded_payload() {
+        let context = json!({"contextID":"workspace","generation":1});
+        let grants = [VIEWS_NOTIFY.to_owned()].into_iter().collect();
+        let global = json!({"topic":"account.changed","payload":{"revision":2}});
+        let scoped = json!({"context":context,"topic":"preferences"});
+        for valid in [&global, &scoped] {
+            assert_eq!(
+                host_request(VIEWS_NOTIFY, Some(valid), Some(0), &grants).unwrap(),
+                HostRoute::Forward("views")
+            );
+            assert_eq!(
+                command(json!({"operation":"prepare","method":"views/notify","params":valid}))
+                    .unwrap()["params"],
+                *valid
+            );
+        }
+        // Compact payload at the exact 4 KiB budget passes; one byte more fails.
+        let exact = json!({"topic":"sync","payload":"a".repeat(VIEW_NOTIFY_PAYLOAD_BYTES - 2)});
+        assert!(check_params("views/notify", &exact).is_ok());
+        let oversized = json!({"topic":"sync","payload":"a".repeat(VIEW_NOTIFY_PAYLOAD_BYTES - 1)});
+        assert_eq!(
+            check_params("views/notify", &oversized).unwrap_err().code,
+            codes::HOST_INVALID_PARAMS
+        );
+        for (invalid, code) in [
+            (json!({}), codes::HOST_INVALID_PARAMS),
+            (json!({"topic":""}), codes::HOST_INVALID_PARAMS),
+            (json!({"topic":"has space"}), codes::HOST_INVALID_PARAMS),
+            (json!({"topic":"a".repeat(129)}), codes::HOST_INVALID_PARAMS),
+            (
+                json!({"topic":"account","payload":null}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"topic":"account","context":"workspace"}),
+                codes::HOST_INVALID_PARAMS,
+            ),
+            (
+                json!({"topic":"account","instance":"v1"}),
+                codes::HOST_UNSUPPORTED_OPTION,
+            ),
+        ] {
+            assert_eq!(
+                check_params("views/notify", &invalid).unwrap_err().code,
+                code,
+                "{invalid}"
+            );
+        }
+        // views/refresh grant does not authorize views/notify.
+        let refresh_only = ["lithe/host/views/refresh".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            host_request(VIEWS_NOTIFY, Some(&global), Some(0), &refresh_only)
+                .unwrap_err()
+                .code,
+            codes::HOST_PERMISSION_DENIED
+        );
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub struct RequestOrigin {
 pub enum CoreCommand {
     /// Plans CLI launch and native shell registration (`application.cli.*`).
     ApplicationCli,
+    /// Resolves desktop appearance and plans checked configuration edits (`theme.*`).
+    DesktopTheme,
     /// Plans built-in text format registration (`application.fileAssociations.*`).
     ApplicationFileAssociations,
     /// Controls the native IDE capability broker (`ideHost.control`).
@@ -78,6 +80,8 @@ pub enum CoreCommand {
     Toolchains(ToolchainsCommand),
     /// Validates a plugin backend's Run start request (`run.decodeStart`).
     RunDecodeStart,
+    /// Validates an application picker's suggestions or launch arguments.
+    RunDecodeApplication,
     /// Selects a plugin language from an extensionless document's first line.
     LanguagesMatchFirstLine,
     /// Finds the output links plugin matchers declare in console lines (`outputLinks.match`).
@@ -124,6 +128,11 @@ pub enum CoreCommand {
     History(HistoryCommand),
     /// Compares two host-supplied texts line by line (`diff.compareTexts`).
     DiffCompareTexts,
+    /// Compares two host-supplied texts and projects onto a selected line range
+    /// (`diff.compareSelection`).
+    DiffCompareSelection,
+    /// Lays out a conflicted text against both merge sides (`diff.mergeLayout`).
+    DiffMergeLayout,
     /// Resolve environment precedence after platform tool discovery.
     ExecutionResolveEnvironment,
     /// Resolves deterministic process search-path ordering (`execution.resolveSearchPath`).
@@ -143,6 +152,8 @@ pub enum CoreCommand {
     MarkdownRender,
     /// Outlines the headings of shared Markdown as document symbols (`markdown.outline`).
     MarkdownOutline,
+    /// Plans bounded Markdown formatting and slash insertion ("markdown.editPlan").
+    MarkdownEditPlan,
     /// Decides what a link or an image of a rendered Markdown document points at
     /// (`markdown.resolveReference`).
     MarkdownResolveReference,
@@ -153,6 +164,8 @@ pub enum CoreCommand {
     HtmlPreviewResolveRequest,
     /// Editor reducers: workbench state, text edits, find, navigation and preferences (`editor.*`).
     Editor(EditorCommand),
+    /// Resolves stored limits and choices (`workbench.preferences.resolve`).
+    WorkbenchPreferencesResolve,
     /// Applies one transition to the rearrangeable workbench chrome: stripe, title bar and status bar
     /// button placement, hidden stripe buttons and open tool panels (`workbench.chromeLayout.reduce`),
     /// from `lithe-core-rules`.
@@ -168,6 +181,15 @@ pub enum CoreCommand {
     WorkbenchWorkspaceSessionPlanRestore,
     /// Resolves terminal link candidates into file or external targets (`terminal.parseLinkTarget`).
     TerminalParseLinkTarget,
+    /// Selects a complete terminal provider variant without activating it.
+    TerminalResolveProvider,
+    /// Checks an installed selection and this load's grants before activation.
+    TerminalAuthorizeProvider,
+    /// Decides where a plugin's native library runs (`plugins.nativeExecution.resolve`).
+    PluginsNativeExecutionResolve,
+    /// Lists where a user may have a plugin's native libraries run
+    /// (`plugins.nativeExecution.options`).
+    PluginsNativeExecutionOptions,
     /// Decodes one chunk of console output with ANSI escapes into plain lines and styled ranges
     /// (`outputStyle.decode`), from `lithe-terminal`.
     OutputStyleDecode,
@@ -218,10 +240,24 @@ pub enum AiCommand {
     PullRequestPlan,
     /// Decodes a strict pull request title and description (`ai.pullRequest.decode`).
     PullRequestDecode,
+    /// Plans a credential-free one-shot completion request (`ai.completion.plan`).
+    CompletionPlan,
+    /// Extracts the generated text of a completion response (`ai.completion.decode`).
+    CompletionDecode,
     /// Plans a credential-free inline edit request (`ai.inlineEdit.plan`).
     InlineEditPlan,
     /// Decodes the replacement text of an inline edit response (`ai.inlineEdit.decode`).
     InlineEditDecode,
+    /// Plans one request that lists or tests a provider's models (`ai.providerProbe.plan`).
+    ProviderProbePlan,
+    /// Plans one request per wire protocol to detect an address's (`ai.providerProbe.detect`).
+    ProviderProbeDetect,
+    /// Decodes a provider check into a category and models (`ai.providerProbe.decode`).
+    ProviderProbeDecode,
+    /// Lists where a provider's icon may be (`ai.providerProbe.iconCandidates`).
+    ProviderProbeIconCandidates,
+    /// Groups model IDs by family, newest first (`ai.providerModels.families`).
+    ProviderModelFamilies,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -270,6 +306,10 @@ pub enum AgentsCommand {
     RecordsSync,
     /// Drops one agent's cached records (`agentSessions.forget`).
     RecordsForget,
+    /// Archives or restores one recorded session (`agentSessions.archive`).
+    RecordsArchive,
+    /// Lists the files that record one session (`agentSessions.files`).
+    RecordsFiles,
     /// Lists recorded sessions (`agentSessions.list`).
     RecordsList,
     /// Searches recorded session text (`agentSessions.search`).
@@ -300,6 +340,8 @@ pub enum AgentsCommand {
     UsageSetAlert,
     /// Chooses the currency costs are shown in (`agentUsage.setCurrency`).
     UsageSetCurrency,
+    /// Marks a provider as a gateway or unmarks it (`agentUsage.setGateway`).
+    UsageSetGateway,
     /// Asks an agent's plugin for its current rate limits
     /// (`agentUsage.refreshRateLimits`).
     UsageRefreshRateLimits,
@@ -351,6 +393,10 @@ pub enum AgentsCommand {
     ProvidersRead,
     /// Applies one declared model or provider change (`agentProviders.apply`).
     ProvidersApply,
+    /// Applies a model from Lithe's global provider list to an agent (`agentProviders.useGlobalModel`).
+    ProvidersUseGlobalModel,
+    /// Activates and deactivates models of Lithe's global provider list for an agent (`agentProviders.activateGlobalModels`).
+    ProvidersActivateGlobalModels,
     /// Puts an agent's configuration back as Lithe backed it up (`agentProviders.restore`).
     ProvidersRestore,
     /// Shows or hides listed models in Lithe's pickers (`agentProviders.showModels`).
@@ -382,6 +428,16 @@ pub enum AgentsCommand {
     /// Sends one provider the smallest request of its protocol, through the
     /// agent's plugin (`agentProviders.testConnection`).
     ProvidersTestConnection,
+    /// Lists Lithe's own global model providers (`aiProviders.list`).
+    AiProvidersList,
+    /// Adds or updates one provider of Lithe's global list (`aiProviders.save`).
+    AiProvidersSave,
+    /// Removes one provider and its icon from Lithe's global list (`aiProviders.remove`).
+    AiProvidersRemove,
+    /// Reorders Lithe's global provider list (`aiProviders.reorder`).
+    AiProvidersReorder,
+    /// Saves or removes the icon file of one provider in Lithe's global list (`aiProviders.setIcon`).
+    AiProvidersSetIcon,
 }
 
 impl AgentsCommand {
@@ -408,6 +464,8 @@ impl AgentsCommand {
             Self::RecordsConfigure => "agentSessions.configure",
             Self::RecordsSync => "agentSessions.sync",
             Self::RecordsForget => "agentSessions.forget",
+            Self::RecordsArchive => "agentSessions.archive",
+            Self::RecordsFiles => "agentSessions.files",
             Self::RecordsList => "agentSessions.list",
             Self::RecordsSearch => "agentSessions.search",
             Self::RecordsRead => "agentSessions.read",
@@ -421,6 +479,7 @@ impl AgentsCommand {
             Self::UsageSetPrice => "agentUsage.setPrice",
             Self::UsageSetAlert => "agentUsage.setAlert",
             Self::UsageSetCurrency => "agentUsage.setCurrency",
+            Self::UsageSetGateway => "agentUsage.setGateway",
             Self::UsageRefreshRateLimits => "agentUsage.refreshRateLimits",
             Self::UsageRefreshExchangeRates => "agentUsage.refreshExchangeRates",
             Self::UsageRateLimitHistory => "agentUsage.rateLimitHistory",
@@ -441,6 +500,8 @@ impl AgentsCommand {
             Self::LibraryEndServerProcess => "agentLibrary.endServerProcess",
             Self::ProvidersRead => "agentProviders.read",
             Self::ProvidersApply => "agentProviders.apply",
+            Self::ProvidersUseGlobalModel => "agentProviders.useGlobalModel",
+            Self::ProvidersActivateGlobalModels => "agentProviders.activateGlobalModels",
             Self::ProvidersRestore => "agentProviders.restore",
             Self::ProvidersShowModels => "agentProviders.showModels",
             Self::ProvidersReadModelSettings => "agentProviders.readModelSettings",
@@ -454,6 +515,11 @@ impl AgentsCommand {
             Self::PlansCurrent => "agentPlans.current",
             Self::ProvidersFetchModels => "agentProviders.fetchModels",
             Self::ProvidersTestConnection => "agentProviders.testConnection",
+            Self::AiProvidersList => "aiProviders.list",
+            Self::AiProvidersSave => "aiProviders.save",
+            Self::AiProvidersRemove => "aiProviders.remove",
+            Self::AiProvidersReorder => "aiProviders.reorder",
+            Self::AiProvidersSetIcon => "aiProviders.setIcon",
         }
     }
 }
@@ -545,6 +611,10 @@ pub enum PluginsCommand {
     DeclarativeDecodeGrammar,
     /// Validates independent editor action registration or results.
     EditorActionsDecode,
+    /// Reads what a plugin's commit panel button returned (`plugins.commitActions.decode`).
+    CommitActionsDecode,
+    /// Reads a new file or directory proposal from a plugin.
+    NewItemsDecode,
     /// Validates editor provider registrations and provider results.
     EditorProvidersDecode,
     /// Validates and filters a marketplace index (`plugins.marketplace.validateIndex`).
@@ -701,6 +771,8 @@ pub enum ToolchainsCommand {
     InstantiateLaunch,
     /// Projects the settings list of every enabled tool: status, filter, groups and counts.
     SettingsView,
+    /// Names the installation root a native executable path belongs to.
+    ExecutableLayoutHome,
 }
 
 #[derive(Debug, Clone)]
@@ -764,6 +836,8 @@ pub enum BuildCommand {
     DecodeTestDiscovery,
     /// Asks a provider for the entrypoints of a file (`build.runEntrypointsPlan`).
     RunEntrypointsPlan,
+    /// Orders detected providers for a source file (`build.runEntrypointCandidates`).
+    RunEntrypointCandidates,
     /// Validates the entrypoints a provider found (`build.decodeRunEntrypoints`).
     DecodeRunEntrypoints,
     /// Expands the command that prints a project's dependencies (`build.dependencyPlan`).
@@ -928,6 +1002,8 @@ pub enum EditorCommand {
     /// Applies a deterministic line-level editing transform
     /// (`editor.lineEdit`).
     LineEdit,
+    /// Checks for a no-op before dispatching a line shortcut (`editor.canApplyLineEdit`).
+    CanApplyLineEdit,
     /// Formats a symbol or file reference for one caret position (`editor.copyReferenceLocation`).
     CopyReferenceLocation,
     /// Finds text or plans bounded replacements in a borrowed document (`editor.find`).
@@ -1019,6 +1095,8 @@ pub enum LspCommand {
     UpdateWorkspaceConfiguration,
     /// Converts an absolute path to a file URI (`lsp.documentUri`).
     DocumentUri,
+    /// Resolves `file:` URIs into one platform's native paths (`lsp.documentPath`).
+    DocumentPath,
     /// Opens or updates a synchronized document (`lsp.syncDocument`).
     SyncDocument,
     /// Reports a successful native document save (`lsp.saveDocument`).
@@ -1130,6 +1208,10 @@ pub enum GitCommand {
     WorkspaceCommitStep,
     /// Classifies a bounded page of Git watcher paths (`git.classifyMetadataChanges`).
     ClassifyMetadataChanges,
+    /// Classifies what watched metadata paths can change (`git.classifyMetadataEffects`).
+    ClassifyMetadataEffects,
+    /// Classifies what watched workspace paths can change (`git.classifyWorkspacePaths`).
+    ClassifyWorkspacePaths,
     /// Resolves paths a Git-aware watcher must observe (`git.watchContext`).
     WatchContext,
     /// Lists worktrees registered for the repository (`git.worktrees`).
@@ -1148,6 +1230,12 @@ pub enum GitCommand {
     Write,
     /// Plans a checkout-local ignore rule without file I/O (git.localExcludePlan).
     LocalExcludePlan,
+    /// Checks a commit's message and staged TODO comments before it runs (`git.commitChecks`).
+    CommitChecks,
+    /// Plans the next background fetch from the interval setting and recent failures (`git.autoFetchPlan`).
+    AutoFetchPlan,
+    /// Reads the commit template and the user's recent commit messages (`git.commitMessageSources`).
+    CommitMessageSources,
     /// Plans whole-file rollback from Git change identities (`git.rollbackPlan`).
     RollbackPlan,
     /// Rechecks Git identities and plans rollback (`git.rollbackPrepare`).
@@ -1163,6 +1251,8 @@ pub enum GitCommand {
     Changelists,
     /// Captures or applies one guarded Shelf layer (`git.shelf`).
     Shelf,
+    /// Lists the staged changes with bounded diffs and rechecks a snapshot (`git.stagedChanges`).
+    StagedChanges,
     /// Captures and validates AI commit evidence (`git.commitMessageContext`).
     CommitMessageContext,
     /// Projects retained Git console records without executing Git (`git.consolePresentation`).
@@ -1189,6 +1279,14 @@ pub enum GitCommand {
     HistoryRewritePreview,
     /// Lists configured fetch remotes.
     Remotes,
+    /// Reports every local branch's upstream and push remote (`git.trackingOverview`).
+    TrackingOverview,
+    /// Asks a remote URL for its branches to test the connection (`git.testRemote`).
+    TestRemote,
+    /// Lists where a reference has pointed, marking commits no ref reaches (`git.reflog`).
+    Reflog,
+    /// Reads the index stages of one conflicted file (`git.conflictVersions`).
+    ConflictVersions,
     /// Lists tags with object and target identities.
     Tags,
     /// Parses a bounded HEAD snapshot without filesystem access.
@@ -1454,9 +1552,13 @@ impl CoreCommand {
     /// case variations that could behave differently across hosts.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "application.cli.planLaunch"
-            | "application.cli.openTarget"
-            | "application.cli.editRegistration" => Some(Self::ApplicationCli),
+            "application.cli.planLaunch" => Some(Self::ApplicationCli),
+            "application.cli.openTarget" => Some(Self::ApplicationCli),
+            "application.cli.editRegistration" => Some(Self::ApplicationCli),
+            "theme.planRead" => Some(Self::DesktopTheme),
+            "theme.resolve" => Some(Self::DesktopTheme),
+            "theme.planEdit" => Some(Self::DesktopTheme),
+            "theme.schema" => Some(Self::DesktopTheme),
             "application.fileAssociations.catalog" => Some(Self::ApplicationFileAssociations),
             "application.fileAssociations.plan" => Some(Self::ApplicationFileAssociations),
             "core.ping" => Some(Self::Ping),
@@ -1468,8 +1570,17 @@ impl CoreCommand {
             "ai.configuration.parse" => Some(Self::Ai(AiCommand::ConfigurationParse)),
             "ai.pullRequest.plan" => Some(Self::Ai(AiCommand::PullRequestPlan)),
             "ai.pullRequest.decode" => Some(Self::Ai(AiCommand::PullRequestDecode)),
+            "ai.completion.plan" => Some(Self::Ai(AiCommand::CompletionPlan)),
+            "ai.completion.decode" => Some(Self::Ai(AiCommand::CompletionDecode)),
             "ai.inlineEdit.plan" => Some(Self::Ai(AiCommand::InlineEditPlan)),
             "ai.inlineEdit.decode" => Some(Self::Ai(AiCommand::InlineEditDecode)),
+            "ai.providerProbe.plan" => Some(Self::Ai(AiCommand::ProviderProbePlan)),
+            "ai.providerProbe.detect" => Some(Self::Ai(AiCommand::ProviderProbeDetect)),
+            "ai.providerProbe.decode" => Some(Self::Ai(AiCommand::ProviderProbeDecode)),
+            "ai.providerProbe.iconCandidates" => {
+                Some(Self::Ai(AiCommand::ProviderProbeIconCandidates))
+            }
+            "ai.providerModels.families" => Some(Self::Ai(AiCommand::ProviderModelFamilies)),
             "agents.configure" => Some(Self::Agents(AgentsCommand::Configure)),
             "agents.catalog" => Some(Self::Agents(AgentsCommand::Catalog)),
             "agents.sessions" => Some(Self::Agents(AgentsCommand::Sessions)),
@@ -1490,6 +1601,8 @@ impl CoreCommand {
             "agentSessions.configure" => Some(Self::Agents(AgentsCommand::RecordsConfigure)),
             "agentSessions.sync" => Some(Self::Agents(AgentsCommand::RecordsSync)),
             "agentSessions.forget" => Some(Self::Agents(AgentsCommand::RecordsForget)),
+            "agentSessions.archive" => Some(Self::Agents(AgentsCommand::RecordsArchive)),
+            "agentSessions.files" => Some(Self::Agents(AgentsCommand::RecordsFiles)),
             "agentSessions.list" => Some(Self::Agents(AgentsCommand::RecordsList)),
             "agentSessions.search" => Some(Self::Agents(AgentsCommand::RecordsSearch)),
             "agentSessions.read" => Some(Self::Agents(AgentsCommand::RecordsRead)),
@@ -1503,6 +1616,7 @@ impl CoreCommand {
             "agentUsage.setPrice" => Some(Self::Agents(AgentsCommand::UsageSetPrice)),
             "agentUsage.setAlert" => Some(Self::Agents(AgentsCommand::UsageSetAlert)),
             "agentUsage.setCurrency" => Some(Self::Agents(AgentsCommand::UsageSetCurrency)),
+            "agentUsage.setGateway" => Some(Self::Agents(AgentsCommand::UsageSetGateway)),
             "agentUsage.refreshRateLimits" => {
                 Some(Self::Agents(AgentsCommand::UsageRefreshRateLimits))
             }
@@ -1537,6 +1651,12 @@ impl CoreCommand {
             }
             "agentProviders.read" => Some(Self::Agents(AgentsCommand::ProvidersRead)),
             "agentProviders.apply" => Some(Self::Agents(AgentsCommand::ProvidersApply)),
+            "agentProviders.useGlobalModel" => {
+                Some(Self::Agents(AgentsCommand::ProvidersUseGlobalModel))
+            }
+            "agentProviders.activateGlobalModels" => {
+                Some(Self::Agents(AgentsCommand::ProvidersActivateGlobalModels))
+            }
             "agentProviders.restore" => Some(Self::Agents(AgentsCommand::ProvidersRestore)),
             "agentProviders.showModels" => Some(Self::Agents(AgentsCommand::ProvidersShowModels)),
             "agentProviders.readModelSettings" => {
@@ -1556,6 +1676,11 @@ impl CoreCommand {
             "agentProviders.testConnection" => {
                 Some(Self::Agents(AgentsCommand::ProvidersTestConnection))
             }
+            "aiProviders.list" => Some(Self::Agents(AgentsCommand::AiProvidersList)),
+            "aiProviders.save" => Some(Self::Agents(AgentsCommand::AiProvidersSave)),
+            "aiProviders.remove" => Some(Self::Agents(AgentsCommand::AiProvidersRemove)),
+            "aiProviders.reorder" => Some(Self::Agents(AgentsCommand::AiProvidersReorder)),
+            "aiProviders.setIcon" => Some(Self::Agents(AgentsCommand::AiProvidersSetIcon)),
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }
@@ -1664,6 +1789,10 @@ impl CoreCommand {
             "plugins.editorActions.decode" => {
                 Some(Self::Plugins(PluginsCommand::EditorActionsDecode))
             }
+            "plugins.newItems.decode" => Some(Self::Plugins(PluginsCommand::NewItemsDecode)),
+            "plugins.commitActions.decode" => {
+                Some(Self::Plugins(PluginsCommand::CommitActionsDecode))
+            }
             "plugins.hostApi.describe" => Some(Self::Plugins(PluginsCommand::HostApiDescribe)),
             "plugins.hostApi.authorize" => Some(Self::Plugins(PluginsCommand::HostApiAuthorize)),
             "plugins.editorProviders.decode" => {
@@ -1703,7 +1832,11 @@ impl CoreCommand {
                 Some(Self::Toolchains(ToolchainsCommand::InstantiateLaunch))
             }
             "toolchains.settingsView" => Some(Self::Toolchains(ToolchainsCommand::SettingsView)),
+            "toolchains.executableLayoutHome" => {
+                Some(Self::Toolchains(ToolchainsCommand::ExecutableLayoutHome))
+            }
             "run.decodeStart" => Some(Self::RunDecodeStart),
+            "run.decodeApplication" => Some(Self::RunDecodeApplication),
             "debug.decodeBackendConfiguration" => {
                 Some(Self::Debug(DebugCommand::DecodeBackendConfiguration))
             }
@@ -1744,6 +1877,9 @@ impl CoreCommand {
             "build.decodeRunPreparation" => Some(Self::Build(BuildCommand::DecodeRunPreparation)),
             "build.testDiscoveryPlan" => Some(Self::Build(BuildCommand::TestDiscoveryPlan)),
             "build.decodeTestDiscovery" => Some(Self::Build(BuildCommand::DecodeTestDiscovery)),
+            "build.runEntrypointCandidates" => {
+                Some(Self::Build(BuildCommand::RunEntrypointCandidates))
+            }
             "build.runEntrypointsPlan" => Some(Self::Build(BuildCommand::RunEntrypointsPlan)),
             "build.decodeRunEntrypoints" => Some(Self::Build(BuildCommand::DecodeRunEntrypoints)),
             "build.dependencyPlan" => Some(Self::Build(BuildCommand::DependencyPlan)),
@@ -1871,6 +2007,8 @@ impl CoreCommand {
             "history.snapshotBatch" => Some(Self::History(HistoryCommand::SnapshotBatch)),
             "history.directoryEvents" => Some(Self::History(HistoryCommand::DirectoryEvents)),
             "diff.compareTexts" => Some(Self::DiffCompareTexts),
+            "diff.compareSelection" => Some(Self::DiffCompareSelection),
+            "diff.mergeLayout" => Some(Self::DiffMergeLayout),
             "execution.resolveEnvironment" => Some(Self::ExecutionResolveEnvironment),
             "execution.resolveSearchPath" => Some(Self::ExecutionResolveSearchPath),
             "processLifecycle.resolve" => Some(Self::ProcessLifecycleResolve),
@@ -1880,6 +2018,7 @@ impl CoreCommand {
             "process.listeningPorts" => Some(Self::ProcessListeningPorts),
             "markdown.render" => Some(Self::MarkdownRender),
             "markdown.outline" => Some(Self::MarkdownOutline),
+            "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),
             "htmlPreview.site" => Some(Self::HtmlPreviewSite),
             "htmlPreview.resolveRequest" => Some(Self::HtmlPreviewResolveRequest),
@@ -1903,6 +2042,7 @@ impl CoreCommand {
             "workspace.configureVisibility" => {
                 Some(Self::Workspace(WorkspaceCommand::ConfigureVisibility))
             }
+            "workbench.preferences.resolve" => Some(Self::WorkbenchPreferencesResolve),
             "workbench.chromeLayout.reduce" => Some(Self::WorkbenchChromeLayoutReduce),
             "workbench.notifications.reduceReadState" => {
                 Some(Self::WorkbenchNotificationsReduceReadState)
@@ -1913,6 +2053,10 @@ impl CoreCommand {
             "workbench.workspaceSession.planRestore" => {
                 Some(Self::WorkbenchWorkspaceSessionPlanRestore)
             }
+            "terminal.resolveProvider" => Some(Self::TerminalResolveProvider),
+            "terminal.authorizeProvider" => Some(Self::TerminalAuthorizeProvider),
+            "plugins.nativeExecution.resolve" => Some(Self::PluginsNativeExecutionResolve),
+            "plugins.nativeExecution.options" => Some(Self::PluginsNativeExecutionOptions),
             "terminal.parseLinkTarget" => Some(Self::TerminalParseLinkTarget),
             "outputStyle.decode" => Some(Self::OutputStyleDecode),
             "outputEncoding.resolve" => Some(Self::OutputEncodingResolve),
@@ -1958,6 +2102,7 @@ impl CoreCommand {
             "lsp.implementationOrDeclaration" => {
                 Some(Self::Lsp(LspCommand::ImplementationOrDeclaration))
             }
+            "editor.canApplyLineEdit" => Some(Self::Editor(EditorCommand::CanApplyLineEdit)),
             "editor.lineEdit" => Some(Self::Editor(EditorCommand::LineEdit)),
             "editor.copyReferenceLocation" => {
                 Some(Self::Editor(EditorCommand::CopyReferenceLocation))
@@ -2006,6 +2151,7 @@ impl CoreCommand {
                 Some(Self::Lsp(LspCommand::UpdateWorkspaceConfiguration))
             }
             "lsp.documentUri" => Some(Self::Lsp(LspCommand::DocumentUri)),
+            "lsp.documentPath" => Some(Self::Lsp(LspCommand::DocumentPath)),
             "lsp.syncDocument" => Some(Self::Lsp(LspCommand::SyncDocument)),
             "lsp.saveDocument" => Some(Self::Lsp(LspCommand::SaveDocument)),
             "lsp.workspaceFilesChanged" => Some(Self::Lsp(LspCommand::WorkspaceFilesChanged)),
@@ -2084,6 +2230,8 @@ impl CoreCommand {
             "git.workspaceCommitPrepare" => Some(Self::Git(GitCommand::WorkspaceCommitPrepare)),
             "git.workspaceCommitStep" => Some(Self::Git(GitCommand::WorkspaceCommitStep)),
             "git.classifyMetadataChanges" => Some(Self::Git(GitCommand::ClassifyMetadataChanges)),
+            "git.classifyMetadataEffects" => Some(Self::Git(GitCommand::ClassifyMetadataEffects)),
+            "git.classifyWorkspacePaths" => Some(Self::Git(GitCommand::ClassifyWorkspacePaths)),
             "git.watchContext" => Some(Self::Git(GitCommand::WatchContext)),
             "git.worktrees" => Some(Self::Git(GitCommand::Worktrees)),
             "git.pullRequestContext" => Some(Self::Git(GitCommand::PullRequestContext)),
@@ -2093,6 +2241,9 @@ impl CoreCommand {
             "git.workspaceStatusMerge" => Some(Self::Git(GitCommand::WorkspaceStatusMerge)),
             "git.write" => Some(Self::Git(GitCommand::Write)),
             "git.localExcludePlan" => Some(Self::Git(GitCommand::LocalExcludePlan)),
+            "git.commitChecks" => Some(Self::Git(GitCommand::CommitChecks)),
+            "git.autoFetchPlan" => Some(Self::Git(GitCommand::AutoFetchPlan)),
+            "git.commitMessageSources" => Some(Self::Git(GitCommand::CommitMessageSources)),
             "git.rollbackPlan" => Some(Self::Git(GitCommand::RollbackPlan)),
             "git.rollbackPrepare" => Some(Self::Git(GitCommand::RollbackPrepare)),
             "git.rollbackTargets" => Some(Self::Git(GitCommand::RollbackTargets)),
@@ -2102,6 +2253,7 @@ impl CoreCommand {
             }
             "git.changelists" => Some(Self::Git(GitCommand::Changelists)),
             "git.shelf" => Some(Self::Git(GitCommand::Shelf)),
+            "git.stagedChanges" => Some(Self::Git(GitCommand::StagedChanges)),
             "git.commitMessageContext" => Some(Self::Git(GitCommand::CommitMessageContext)),
             "git.consolePresentation" => Some(Self::Git(GitCommand::ConsolePresentation)),
             "git.remoteUrl" => Some(Self::Git(GitCommand::RemoteUrl)),
@@ -2157,6 +2309,10 @@ impl CoreCommand {
             "remote.endPrograms" => Some(Self::Remote(RemoteCommand::EndPrograms)),
             "git.historyRewritePreview" => Some(Self::Git(GitCommand::HistoryRewritePreview)),
             "git.remotes" => Some(Self::Git(GitCommand::Remotes)),
+            "git.trackingOverview" => Some(Self::Git(GitCommand::TrackingOverview)),
+            "git.testRemote" => Some(Self::Git(GitCommand::TestRemote)),
+            "git.reflog" => Some(Self::Git(GitCommand::Reflog)),
+            "git.conflictVersions" => Some(Self::Git(GitCommand::ConflictVersions)),
             "git.tags" => Some(Self::Git(GitCommand::Tags)),
             "git.parseCheckoutMetadata" => Some(Self::Git(GitCommand::ParseCheckoutMetadata)),
             "git.parseGitdirPointer" => Some(Self::Git(GitCommand::ParseGitdirPointer)),
@@ -2469,6 +2625,7 @@ mod tests {
         for command in [
             "toolchains.instantiateLaunch",
             "run.decodeStart",
+            "run.decodeApplication",
             "debug.decodeBackendConfiguration",
             "languages.matchFirstLine",
             "outputLinks.match",

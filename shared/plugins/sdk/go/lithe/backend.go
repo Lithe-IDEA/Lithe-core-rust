@@ -102,6 +102,10 @@ type shared struct {
 	// capabilities caches the session's getCapabilities answer.
 	capabilitiesMu sync.Mutex
 	capabilities   any
+
+	// channels are the channels to other plugins; its lock is never held
+	// while another one is taken.
+	channels inboxes
 }
 
 // notifySlots wakes every request waiting for a slot. The caller holds mu.
@@ -193,6 +197,7 @@ func (s *shared) finish(code int) int {
 	for _, token := range tokens {
 		token.Cancel()
 	}
+	s.channels.endAll()
 	s.outputMu.Lock()
 	s.output = nil
 	s.outputMu.Unlock()
@@ -252,6 +257,8 @@ type Backend struct {
 	hostNotifications map[string]NotificationHandler
 	agentSessions     AgentSessionStarter
 	agentWorkers      agentWorkers
+	channelOpened     ChannelHandler
+	peersChanged      func(point string) error
 }
 
 // NewBackend returns a backend; name is reported as serverInfo.name.
@@ -376,6 +383,11 @@ func (b *Backend) OnCommand(commandID string, handler CommandHandler) error {
 	return nil
 }
 
+// OnSettingsChanged receives {context, revision, values} after Workspace.WatchSettings.
+func (b *Backend) OnSettingsChanged(handler NotificationHandler) error {
+	return b.OnHostNotification(methodSettingsDidChange, handler)
+}
+
 // OnContextsChanged handles lithe/host/workspace/didChangeContexts with
 // { revision }; call Host().Workspace().ListContexts() for the contexts.
 func (b *Backend) OnContextsChanged(handler NotificationHandler) {
@@ -383,8 +395,8 @@ func (b *Backend) OnContextsChanged(handler NotificationHandler) {
 }
 
 // OnHostNotification handles a lithe/host/* notification a later host adds.
-// Commands, context changes, subscription events and agent sessions have
-// their own APIs.
+// Commands, context changes, subscription events, agent sessions and channels
+// have their own APIs.
 func (b *Backend) OnHostNotification(method string, handler NotificationHandler) error {
 	if !strings.HasPrefix(method, hostPrefix) {
 		return newSdkError("sdk.method.invalid", method+" is not a host notification.")
@@ -394,6 +406,9 @@ func (b *Backend) OnHostNotification(method string, handler NotificationHandler)
 	}
 	if isAgentNotification(method) {
 		return newSdkError("sdk.method.reserved", method+" is routed by the SDK; use OnAgentSessions.")
+	}
+	if isChannelNotification(method) {
+		return newSdkError("sdk.method.reserved", method+" is routed by the SDK; use OnChannel or OnChannelPeersChanged.")
 	}
 	b.hostNotifications[method] = handler
 	return nil
@@ -539,6 +554,10 @@ func (b *Backend) hostNotification(method string, params any) {
 	}
 	if isAgentNotification(method) {
 		b.routeAgentNotification(method, object)
+		return
+	}
+	if isChannelNotification(method) {
+		b.routeChannelNotification(method, object)
 		return
 	}
 	switch method {

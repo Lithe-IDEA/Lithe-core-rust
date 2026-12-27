@@ -1,7 +1,8 @@
-//! Workbench chrome rules that a host runs when the user rearranges the window.
+//! Workbench preferences, chrome, notification and workspace session rules.
 
 mod chrome_layout;
 mod notification_read;
+mod preferences;
 mod workspace_session;
 
 pub use chrome_layout::{
@@ -12,6 +13,10 @@ pub use chrome_layout::{
 pub use notification_read::{
     reduce_read_state, reduce_read_state_json, ReadAction, ReadReduction, ReadState,
     REDUCE_NOTIFICATION_READ_STATE,
+};
+
+pub use preferences::{
+    resolve_preferences_json, DEFAULT_MAX_HISTORY_COMMITS, MAX_LOG_COMMITS, RESOLVE_PREFERENCES,
 };
 
 pub use workspace_session::{

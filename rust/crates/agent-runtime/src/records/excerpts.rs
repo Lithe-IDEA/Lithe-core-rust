@@ -101,7 +101,7 @@ impl Records {
                 continue;
             };
             let route = agents.entry(excerpt.agent).or_insert_with(|| {
-                let agent = runtime.catalog.find_key(excerpt.agent)?;
+                let agent = super::readable_key(runtime, excerpt.agent).ok()?;
                 let sources = rooted_sources(&agent, &config);
                 Some((agent, sources))
             });
@@ -135,7 +135,7 @@ impl Records {
                     })
                     .collect();
                 let answers = match call_read(
-                    &*runtime.link,
+                    runtime,
                     agent,
                     &sources[source].source,
                     "messages",

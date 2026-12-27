@@ -1,0 +1,35 @@
+{
+  "issue": {
+    "number": 7,
+    "title": "Fix scrolling",
+    "state": "open",
+    "body": "Steps to reproduce",
+    "html_url": "https://github.com/octo/fixture/issues/7",
+    "user": {"login": "octo", "html_url": "https://github.com/octo"},
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-02T00:00:00Z",
+    "comments": 2
+  },
+  "expected": {
+    "number": 7,
+    "title": "Fix scrolling",
+    "state": "open",
+    "body": "Steps to reproduce",
+    "url": "https://github.com/octo/fixture/issues/7",
+    "author": {"login": "octo"},
+    "createdAt": "2026-01-01T00:00:00Z",
+    "updatedAt": "2026-01-02T00:00:00Z",
+    "commentsCount": 2
+  },
+  "comments": [
+    {
+      "id": 9, "user": {"login": "octo"}, "body": "Confirmed",
+      "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+      "html_url": "https://github.com/octo/fixture/issues/7#issuecomment-9"
+    },
+    {
+      "id": 8, "user": {"login": "cat"}, "body": "Reproduced",
+      "created_at": "2026-01-01T01:00:00Z", "updated_at": "2026-01-01T01:00:00Z"
+    }
+  ]
+}

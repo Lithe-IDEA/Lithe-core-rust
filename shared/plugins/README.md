@@ -30,7 +30,7 @@ io.github.<你的用户名>.zig-support/
 └── …            # plugin.json 引用的资源
 ```
 
-Lithe 读取并校验 `plugin.json`，然后自己启动其中声明的外部进程。插件代码不会加载进 Lithe 进程，所以同一个插件包不需要为每个 Lithe 版本重新构建。
+Lithe 读取并校验 `plugin.json`，然后自己启动其中声明的外部进程。只有显式声明 [原生库视图](contract/v1/README.md#native-library-views) 的插件才可能在宿主进程中运行代码；需要宿主支持 `nativeUI` 0、每次加载前明确同意并重新校验文件。
 
 社区插件必须遵守这几条：
 
@@ -105,14 +105,14 @@ Schema 只检查 JSON 结构。ID 引用、权限、激活事件、模板变量�
 
 只用语言服务器、运行和测试的插件不需要后端。需要构建后端（`buildProviders`）、插件函数，或给插件自己的网页配一个后端进程（`backend`）时，用官方 SDK 写：协议、取消、进程清理和错误处理由 SDK 负责，你只写处理函数。
 
-**新插件优先用 Rust 或 Go SDK。** 两者把后端编译成每个平台各一份的原生可执行文件，用户机器上不需要 Node.js 或 Java 运行时，常驻的后端也不会多占一份 JVM 的内存和启动时间。插件管理的是 JVM 工具（例如 Maven、Gradle、Tomcat）时也一样：后端用 Rust 或 Go 启动这些工具的进程即可。只有后端必须在 JVM 里直接调用 Java 库时，才用 Java SDK。Go SDK 源码也支持构建后端（`buildProviders`），请固定包含该实现的提交。构建后端的发布版目前只有 Node.js 和 Java SDK 支持；`main` 上的 Rust SDK 源码也支持，随下一次 Rust SDK 发布提供，在那之前可以用 Git 依赖锁定包含它的 commit。VCS 后端（`vcsProviders`）的发布版只有 Node.js SDK 支持；`main` 上的 Rust SDK 源码也支持，同样随下一次 Rust SDK 发布提供，可以先用 Git 依赖锁定 commit。
+**新插件优先用 Rust 或 Go SDK。** 两者把后端编译成每个平台各一份的原生可执行文件，用户机器上不需要 Node.js 或 Java 运行时，常驻的后端也不会多占一份 JVM 的内存和启动时间。插件管理的是 JVM 工具（例如 Maven、Gradle、Tomcat）时也一样：后端用 Rust 或 Go 启动这些工具的进程即可。只有后端必须在 JVM 里直接调用 Java 库时，才用 Java SDK。下表四个发布版均支持构建后端（`buildProviders`）。VCS 后端（`vcsProviders`）可用 Rust 或 Node.js。只有 Rust 提供类型化的工具链发现接口（`litheToolchains`）。
 
 | SDK | 版本 | 运行时 | Release | 怎么放进插件 |
 | --- | --- | --- | --- | --- |
 | [Rust](sdk/rust/README.md) | 0.4.0 | Rust 1.87+ | [`sdk-rust-v0.4.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0)：`lithe-plugin-sdk-rust-0.4.0.crate` 和 `.sha256` | 用 Git 依赖锁定标签（`Cargo.lock` 记录 commit），或解压后作为 `path` 依赖；编译成每个平台各一份的插件后端可执行文件 |
-| [Go](sdk/go/README.md) | 未发布 | Go 1.27.4+ | Go 模块标签 `shared/plugins/sdk/go/v<版本>`，由 Go 模块代理分发，没有 Release 附件；还没有打过标签 | `go get` 锁定标签或 commit（`go.sum` 记录内容哈希）；编译成每个平台各一份的插件后端可执行文件 |
+| [Go](sdk/go/README.md) | v0.1.0 | Go 1.27.4+ | Go 模块标签 `shared/plugins/sdk/go/v0.1.0`，Release 附件为 `lithe-plugin-sdk-go-0.1.0.tar.gz` 和 `lithe-plugin-sdk-go-0.1.0.tar.gz.sha256` | 用 `go get` 和 `go.sum` 锁定依赖，按平台编译可执行文件 |
 | [Node.js](sdk/node/README.md) | 0.5.0 | Node.js 20.3+ | [`sdk-node-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-node-v0.5.0)：`lithe-plugin-sdk-node-0.5.0.tgz` 和 `.sha256` | 解压后把 `package/` 复制进插件包，用相对路径导入 |
-| [Java](sdk/java/README.md) | 0.5.0（源码版本） | Java 8+ | 尚无对应 Release；[固定 Core commit 引入源码](sdk/java/README.md#getting-the-sdk) | `sdk.lock.json` 固定 commit 和每个文件的 SHA-256，和后端一起编译进 JAR |
+| [Java](sdk/java/README.md) | 0.5.0 | Java 8+ | [`sdk-java-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-java-v0.5.0) `lithe-plugin-sdk-java-0.5.0.jar` 和 `.sha256` | 将校验后的 JAR 与后端一起打包，或[固定提交引入源码](sdk/java/README.md#getting-the-sdk) |
 
 Rust 的 Git 依赖这样写：
 
@@ -120,13 +120,15 @@ Rust 的 Git 依赖这样写：
 lithe-plugin-sdk = { git = "https://github.com/Lithe-IDEA/Lithe-core-rust", tag = "sdk-rust-v0.4.0" }
 ```
 
-Go 这样引入（第一个标签发布前写 `main` 上的 commit，Go 会记成伪版本）：
+安装已发布的 Go 模块版本
 
 ```sh
-go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@<标签或 commit>
+go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@v0.1.0
 ```
 
-SDK 的源码都在本目录的 `sdk/` 下。Node.js 和 Rust SDK 的发布入口是 [Core 仓库的 Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases)（标签 `sdk-node-v<版本>`、`sdk-rust-v<版本>`），不在 npm 或 crates.io 上；Java SDK 暂无对应 Release，也不发布到 Maven 仓库，按[获取说明](sdk/java/README.md#getting-the-sdk)固定 Core commit 引入源码；Go SDK 是本仓库子目录里的 Go 模块，版本就是标签 `shared/plugins/sdk/go/v<版本>`，由 Go 模块代理和校验和数据库分发。Rust 和 Go SDK 的源码实现插件后端（`backend`）和构建后端（`buildProviders`）；构建后端也可用 Node.js 或 Java SDK，VCS 后端请用 Node.js SDK 或 `main` 上的 Rust SDK 源码。各 SDK 的 README 有 “What the Lithe desktop serves” 一节，说明 Lithe 桌面端提供哪些协议；各协议的版本见[进程协议版本](reference/capabilities-and-versions.md#进程协议版本)。以上版本说的都是版本 `0` 的协议；已退役的 `lithe-plugin-docs` 仓库发布过更早的 SDK，它们说的是旧协议，Lithe 桌面端不接受用它们写的插件，请只使用 Core 仓库中的 SDK。
+SDK 源码位于 `sdk/`。四个 SDK 的发布包可从 [Core Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases) 下载。Go 通过模块标签发布。Rust 0.4.0、Java 0.5.0 和 Go v0.1.0 均来自 `8ee6e70e`。Node.js 0.5.0 来自 `f7b93972`，不含后来加入的 `backend.onReady`、`workspace.registerSearchProvider` 等接口，详见[该标签下的 Node.js README](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md)。
+
+SDK 版本与协议版本相互独立。桌面端支持的协议见各 SDK README 的 “What the Lithe desktop serves” 一节和[进程协议版本](reference/capabilities-and-versions.md#进程协议版本)。
 
 SDK 与插件后端在构建时下载，并按锁定的 SHA-256（或 Git commit、`go.sum`）校验；插件包安装后没有 `npm install` 步骤。独立的大型依赖可声明 [`managedRuntimes`](contract/v1/README.md#managed-runtimes)：宿主在用户批准安装后校验并准备，完整缓存可离线复用；插件自身不能用启动脚本绕过这项声明或自行改写包。
 
@@ -219,7 +221,9 @@ fixture 放在 `fixtures/<功能>/` 下，文件按演示的能力命名，例�
 
 端到端测试需要 Rust、Go 1.27.4+（`PATH` 上的 `go`）、Node.js 20.3+、Java（`LITHE_PLUGIN_SDK_JAVA_RUNTIME` 指定，或 `PATH` 上的 `java`）和 Maven。场景文件在 [`sdk/e2e/`](sdk/e2e)：Node.js 和 Java 跑同一套构建后端场景，Rust 和 Go 跑同一套插件后端场景（`plugin_sdk/backend.rs`），测试代替宿主应答凭据请求。`LITHE_PLUGIN_SDK_JAVA_SAMPLE`、`LITHE_PLUGIN_SDK_JAVA_NATIVE_SAMPLE`、`LITHE_PLUGIN_SDK_RUST_SAMPLE` 和 `LITHE_PLUGIN_SDK_GO_SAMPLE` 可以指定已构建好的示例，跳过构建。
 
-发版：先改版本号（Node.js 改 `shared/plugins/sdk/node/package.json`；Java 运行 `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<版本> -DgenerateBackupPoms=false`，三个 pom 一起改；Rust 改 `shared/plugins/sdk/rust/Cargo.toml` 的 `workspace.package.version` 并更新 `Cargo.lock`），合并后推送对应标签 `sdk-node-v<版本>`、`sdk-java-v<版本>` 或 `sdk-rust-v<版本>`。仓库根的发版工作流 `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` 由标签触发，检查标签和版本一致，测试通过后把包和 `.sha256` 发到 Core 仓库的 Releases。Go SDK 没有版本文件，也没有发版工作流：合并后推送标签 `shared/plugins/sdk/go/v<版本>` 就是发布，Go 模块代理按需从标签取源码；校验和数据库会记住每个版本的内容，所以标签推送后不能移动或删除，版本号也不能重用。发版后更新本页和各 SDK README 里的版本号。
+发版：先改版本号（Node.js 改 `shared/plugins/sdk/node/package.json`；Java 运行 `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<版本> -DgenerateBackupPoms=false`，三个 pom 一起改；Rust 改 `shared/plugins/sdk/rust/Cargo.toml` 的 `workspace.package.version` 并更新 `Cargo.lock`），合并后推送对应标签 `sdk-node-v<版本>`、`sdk-java-v<版本>` 或 `sdk-rust-v<版本>`。仓库根的发版工作流 `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` 由标签触发，检查标签和版本一致，测试通过后把包和 `.sha256` 发到 Core 仓库的 Releases。
+
+Go SDK 没有版本文件。合并后照常推送模块标签 `shared/plugins/sdk/go/v<版本>`，Go 模块代理按需从标签取源码。同一次推送会触发 **Release Go Plugin SDK**（`.github/workflows/plugins-release-go-sdk.yml`），自动为该标签发布 GitHub Release，附上 SDK 源码包和 SHA-256 校验文件。要为已有标签补发 Release，在 GitHub Actions 中从 `main` 手动运行该工作流，在 `tag` 中输入完整标签，例如 `shared/plugins/sdk/go/v0.1.0`。校验和数据库会记住每个版本的内容，所以标签推送后不能移动或删除，版本号也不能重用。发版后更新本页和各 SDK README 里的版本号。
 
 ### 许可证
 
@@ -255,7 +259,7 @@ io.github.<your-user-name>.zig-support/
 └── …            # resources referenced by plugin.json
 ```
 
-Lithe reads and validates `plugin.json` and then starts the external processes it declares itself. Plugin code is never loaded into the Lithe process, so the same package does not need rebuilding for each Lithe version.
+Lithe reads and validates `plugin.json` and then starts the external processes it declares itself. Only [native library views](contract/v1/README.md#native-library-views) can load code into the host process, with `nativeUI` 0 support, explicit consent and file verification before every load.
 
 Community plugins must follow these rules:
 
@@ -330,14 +334,14 @@ A schema checks only JSON structure. Rules such as ID references, permissions, a
 
 A plugin that uses only language servers, run, and test needs no backend. When you need a build backend (`buildProviders`), plugin functions, or a backend process for the plugin's own web page (`backend`), write it with an official SDK: the SDK handles the protocol, cancellation, process cleanup, and errors, and you write only the handlers.
 
-**New plugins should prefer the Rust or Go SDK.** Both compile the backend to one native executable per platform, so users need no Node.js or Java runtime, and a long-running backend does not cost an extra JVM heap and startup. The same holds when the plugin manages JVM tools such as Maven, Gradle, or Tomcat: a Rust or Go backend starts those tools as processes. Use the Java SDK only when the backend must call Java libraries inside the JVM. The Go SDK source supports build providers; pin a commit containing the implementation. Among released SDKs, build backends (`buildProviders`) are supported only by the Node.js and Java SDKs; the Rust SDK source on `main` supports them too and ships in the next Rust SDK release, and until then a Git dependency can pin a commit that contains it. Among released SDKs, VCS backends (`vcsProviders`) are supported only by the Node.js SDK; the Rust SDK source on `main` supports them too and ships in the next Rust SDK release, which a Git dependency can pin until then.
+**New plugins should prefer the Rust or Go SDK.** Both compile the backend to one native executable per platform, so users need no Node.js or Java runtime, and a long-running backend does not cost an extra JVM heap and startup. The same holds when the plugin manages JVM tools such as Maven, Gradle, or Tomcat: a Rust or Go backend starts those tools as processes. Use the Java SDK only when the backend must call Java libraries inside the JVM. All four releases below support `buildProviders`. For `vcsProviders`, use Rust or Node.js. Only Rust provides typed toolchain discovery (`litheToolchains`).
 
 | SDK | Version | Runtime | Release | How it goes into the plugin |
 | --- | --- | --- | --- | --- |
 | [Rust](sdk/rust/README.md) | 0.4.0 | Rust 1.87+ | [`sdk-rust-v0.4.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0): `lithe-plugin-sdk-rust-0.4.0.crate` and `.sha256` | Pin the tag as a Git dependency (`Cargo.lock` records the commit), or unpack it as a `path` dependency; compile one backend executable per platform |
-| [Go](sdk/go/README.md) | Unreleased | Go 1.27.4+ | Go module tags `shared/plugins/sdk/go/v<version>`, served by the Go module proxy with no Release assets; not tagged yet | Pin a tag or commit with `go get` (`go.sum` records the content hash); compile one backend executable per platform |
+| [Go](sdk/go/README.md) | v0.1.0 | Go 1.27.4+ | Go module tag `shared/plugins/sdk/go/v0.1.0`, with Release assets `lithe-plugin-sdk-go-0.1.0.tar.gz` and `lithe-plugin-sdk-go-0.1.0.tar.gz.sha256` | Pin with `go get` and `go.sum`, then compile one executable per platform |
 | [Node.js](sdk/node/README.md) | 0.5.0 | Node.js 20.3+ | [`sdk-node-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-node-v0.5.0): `lithe-plugin-sdk-node-0.5.0.tgz` and `.sha256` | Unpack it, copy `package/` into the plugin package, and import it by relative path |
-| [Java](sdk/java/README.md) | 0.5.0 (source version) | Java 8+ | No corresponding Release; [vendor sources from a pinned Core commit](sdk/java/README.md#getting-the-sdk) | Pin the commit and per-file SHA-256 in `sdk.lock.json`, then compile into the backend JAR |
+| [Java](sdk/java/README.md) | 0.5.0 | Java 8+ | [`sdk-java-v0.5.0`](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-java-v0.5.0) `lithe-plugin-sdk-java-0.5.0.jar` and `.sha256` | Bundle the verified JAR with the backend or [vendor pinned sources](sdk/java/README.md#getting-the-sdk) |
 
 The Rust Git dependency looks like this:
 
@@ -345,13 +349,15 @@ The Rust Git dependency looks like this:
 lithe-plugin-sdk = { git = "https://github.com/Lithe-IDEA/Lithe-core-rust", tag = "sdk-rust-v0.4.0" }
 ```
 
-Add the Go SDK like this (until the first tag, name a commit of `main`; Go records it as a pseudo-version):
+Install the Go module at its published version
 
 ```sh
-go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@<tag or commit>
+go get github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go@v0.1.0
 ```
 
-All SDK sources live under `sdk/` in this directory. The Node.js and Rust SDK release location is the [Core repository's Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases) (tags `sdk-node-v<version>` and `sdk-rust-v<version>`), not npm or crates.io; the Java SDK has no corresponding Release or Maven repository publication, so [vendor its sources from a pinned Core commit](sdk/java/README.md#getting-the-sdk); the Go SDK is a Go module in a subdirectory of this repository, its versions are the tags `shared/plugins/sdk/go/v<version>`, and the Go module proxy and checksum database serve it. The Rust and Go SDK sources implement plugin backends (`backend`) and build providers (`buildProviders`); Node.js and Java also support build providers. For VCS backends use the Node.js SDK or the Rust SDK source on `main`. Each SDK's README has a "What the Lithe desktop serves" section naming the protocols the Lithe desktop client provides; the version of each protocol is in [Process protocol versions](reference/capabilities-and-versions.md#process-protocol-versions). The versions above all speak the version `0` protocols; the retired `lithe-plugin-docs` repository published earlier SDKs that speak an older protocol, and the Lithe desktop client does not accept plugins written with them, so use only SDKs from the Core repository.
+The SDK sources live under `sdk/`. Download all four SDK packages from [Core Releases](https://github.com/Lithe-IDEA/Lithe-core-rust/releases). Go uses module tags. Rust 0.4.0, Java 0.5.0 and Go v0.1.0 come from `8ee6e70e`. Node.js 0.5.0 comes from `f7b93972` and lacks later APIs such as `backend.onReady` and `workspace.registerSearchProvider`. See the [Node.js README at the release tag](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/sdk-node-v0.5.0/shared/plugins/sdk/node/README.md).
+
+Check “What the Lithe desktop serves” in each SDK README and [Process protocol versions](reference/capabilities-and-versions.md#process-protocol-versions) for host support. SDK versions and protocol versions are independent.
 
 Download SDKs and plugin backends at build time and verify against the SHA-256 (or Git commit, or `go.sum`) you pinned. An installed package has no `npm install` step. Large independent dependencies can declare [`managedRuntimes`](contract/v1/README.md#managed-runtimes): the host verifies and prepares them after approved installation, and complete cached sets work offline. Plugin launch scripts must not bypass this declaration or rewrite the package.
 
@@ -444,7 +450,9 @@ When a change touches the contract, a capability version, or the plugin function
 
 The end-to-end tests need Rust, Go 1.27.4+ (`go` on `PATH`), Node.js 20.3+, Java (set `LITHE_PLUGIN_SDK_JAVA_RUNTIME`, or have `java` on `PATH`), and Maven. The scenario files are in [`sdk/e2e/`](sdk/e2e): Node.js and Java run the same build backend scenarios, Rust and Go run the same plugin backend scenario (`plugin_sdk/backend.rs`), and the test answers credential requests in place of the host. `LITHE_PLUGIN_SDK_JAVA_SAMPLE`, `LITHE_PLUGIN_SDK_JAVA_NATIVE_SAMPLE`, `LITHE_PLUGIN_SDK_RUST_SAMPLE`, and `LITHE_PLUGIN_SDK_GO_SAMPLE` can point at already built samples to skip building them.
 
-Releasing: first bump the version (Node.js in `shared/plugins/sdk/node/package.json`; for Java run `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<version> -DgenerateBackupPoms=false`, which updates all three poms; for Rust change `workspace.package.version` in `shared/plugins/sdk/rust/Cargo.toml` and update `Cargo.lock`), then after merging push the tag `sdk-node-v<version>`, `sdk-java-v<version>`, or `sdk-rust-v<version>`. The release workflows `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` at the repository root start from the tag, check that it matches the version, and, once tests pass, publish the package and its `.sha256` to the Core repository's Releases. The Go SDK has no version file and no release workflow: after merging, pushing the tag `shared/plugins/sdk/go/v<version>` is the release, and the Go module proxy fetches the source from the tag on demand. The checksum database remembers each version's content, so never move or delete a pushed tag or reuse a version. After a release, update the version numbers in this page and in each SDK README.
+Releasing: first bump the version (Node.js in `shared/plugins/sdk/node/package.json`; for Java run `mvn -f shared/plugins/sdk/java/pom.xml versions:set -DnewVersion=<version> -DgenerateBackupPoms=false`, which updates all three poms; for Rust change `workspace.package.version` in `shared/plugins/sdk/rust/Cargo.toml` and update `Cargo.lock`), then after merging push the tag `sdk-node-v<version>`, `sdk-java-v<version>`, or `sdk-rust-v<version>`. The release workflows `.github/workflows/plugins-release-{node,java,rust}-sdk.yml` at the repository root start from the tag, check that it matches the version, and, once tests pass, publish the package and its `.sha256` to the Core repository's Releases.
+
+The Go SDK has no version file. After merging, push the usual module tag `shared/plugins/sdk/go/v<version>`. The Go module proxy fetches the source from the tag on demand. The same push triggers **Release Go Plugin SDK** (`.github/workflows/plugins-release-go-sdk.yml`), which automatically publishes a GitHub Release for that tag with the SDK source archive and its SHA-256 checksum. To publish a missing Release for an existing tag, run the workflow manually from `main` in GitHub Actions and enter the full tag, such as `shared/plugins/sdk/go/v0.1.0`, in `tag`. The checksum database remembers each version's content, so never move or delete a pushed tag or reuse a version. After a release, update the version numbers in this page and in each SDK README.
 
 ### License
 

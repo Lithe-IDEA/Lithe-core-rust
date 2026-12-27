@@ -1,0 +1,24 @@
+{
+  "description": "A complete replacement reuses an indexed UTF-8 file, assembles one more across pages and drops the omitted file.",
+  "initial": {
+    "files": [
+      {"name":"history.jsonl","content":"{\"type\":\"session\",\"id\":\"first\",\"at\":1}\n{\"type\":\"user\",\"session\":\"first\",\"text\":\"private 你好\",\"span\":true,\"title\":true}\n"},
+      {"name":"removed.jsonl","content":"{\"type\":\"session\",\"id\":\"removed\",\"at\":2}\n"}
+    ]
+  },
+  "pages": [
+    {
+      "files": [
+        {"name":"history.jsonl","unchanged":true},
+        {"name":"another.jsonl","content":"{\"type\":\"session\",\"id\":\"another\",\"at\":3}\n","more":true}
+      ],
+      "nextCursor":"batch:2"
+    },
+    {
+      "files": [
+        {"name":"another.jsonl","content":"{\"type\":\"user\",\"session\":\"another\",\"text\":\"完成\",\"span\":true,\"title\":true}\n"}
+      ]
+    }
+  ],
+  "historyHash": "5201a9ebaaa3f3fae87ef30b5f3e641240dbc042eafdefdfbb813b33dfb88ab9"
+}

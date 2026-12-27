@@ -41,8 +41,15 @@ const SETTINGS_FIXTURE: &str = contract_file!("fixtures/settings/settings.plugin
 const BACKEND_FIXTURE: &str = contract_file!("fixtures/backend/backend.plugin.json");
 const WORKSPACE_BACKEND_FIXTURE: &str =
     contract_file!("fixtures/backend/backend-workspace.plugin.json");
+const COMMAND_BACKEND_FIXTURE: &str =
+    contract_file!("fixtures/backend/command-backend.plugin.json");
+const EDITOR_VIEW_AI_FIXTURE: &str =
+    contract_file!("fixtures/backend/editor-view-ai-generate.plugin.json");
 const RECENT_PROJECTS_IMPORT_FIXTURE: &str =
     contract_file!("fixtures/backend/recent-projects-import.plugin.json");
+const EXTENSION_POINT_FIXTURE: &str =
+    contract_file!("fixtures/extensions/extension-point.plugin.json");
+const EXTENSION_FIXTURE: &str = contract_file!("fixtures/extensions/extension.plugin.json");
 const FUNCTION_EXPORTER_FIXTURE: &str =
     contract_file!("fixtures/backend/plugin-functions-exporter.plugin.json");
 const FUNCTION_CALLER_FIXTURE: &str =
@@ -73,6 +80,8 @@ const COMMAND_INSTALLER_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer.plugin.json");
 const COMMAND_INSTALLER_DOWNLOAD_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer-download.plugin.json");
+const COMMAND_INSTALLER_BUILD_FIXTURE: &str =
+    contract_file!("fixtures/command-installers/command-installer-build.plugin.json");
 const COMMAND_INSTALLER_AGENT_FIXTURE: &str =
     contract_file!("fixtures/command-installers/command-installer-agent.plugin.json");
 const COMMAND_INSTALLER_PLANS: &str =
@@ -82,6 +91,8 @@ const RUN_CONFIGURATION_TYPES_FIXTURE: &str =
 const BEFORE_LAUNCH_TASKS_FIXTURE: &str =
     contract_file!("fixtures/before-launch-tasks/before-launch-tasks.plugin.json");
 const INVALID_MANIFESTS: &str = contract_file!("fixtures/manifest/invalid-manifests.json");
+const TOOL_DOWNLOADS_FIXTURE: &str =
+    contract_file!("fixtures/toolchains/tool-downloads.plugin.json");
 const AGENTS_FIXTURE: &str = contract_file!("fixtures/agents/agents.plugin.json");
 const TERMINAL_AGENT_FIXTURE: &str = contract_file!("fixtures/agents/terminal-agent.plugin.json");
 const COMMAND_PLANS: &str = contract_file!("fixtures/languages/command-plans.json");
@@ -92,6 +103,15 @@ fn fixture(name: &str) -> Value {
         "language-system-command.plugin.json" => GO_FIXTURE,
         "hello-lithe.plugin.json" => HELLO_FIXTURE,
         "web-panel.plugin.json" => WEB_PANEL_FIXTURE,
+        "native-terminal.plugin.json" => contract_file!("fixtures/ui/native-terminal.plugin.json"),
+        "native-panel.plugin.json" => contract_file!("fixtures/ui/native-panel.plugin.json"),
+        "process-view.plugin.json" => contract_file!("fixtures/ui/process-view.plugin.json"),
+        "new-items.plugin.json" => contract_file!("fixtures/ui/new-items.plugin.json"),
+        "commit-actions.plugin.json" => contract_file!("fixtures/ui/commit-actions.plugin.json"),
+        "native-settings.plugin.json" => contract_file!("fixtures/ui/native-settings.plugin.json"),
+        "native-dependencies.plugin.json" => {
+            contract_file!("fixtures/ui/native-dependencies.plugin.json")
+        }
         "node-runtime.plugin.json" => NODE_RUNTIME_FIXTURE,
         "language-server-untrusted.plugin.json" => UNTRUSTED_SERVER_FIXTURE,
         "build-toolchains.plugin.json" => BUILD_TOOLCHAINS_FIXTURE,
@@ -104,7 +124,11 @@ fn fixture(name: &str) -> Value {
         "settings.plugin.json" => SETTINGS_FIXTURE,
         "backend.plugin.json" => BACKEND_FIXTURE,
         "backend-workspace.plugin.json" => WORKSPACE_BACKEND_FIXTURE,
+        "command-backend.plugin.json" => COMMAND_BACKEND_FIXTURE,
+        "editor-view-ai-generate.plugin.json" => EDITOR_VIEW_AI_FIXTURE,
         "recent-projects-import.plugin.json" => RECENT_PROJECTS_IMPORT_FIXTURE,
+        "extension-point.plugin.json" => EXTENSION_POINT_FIXTURE,
+        "extension.plugin.json" => EXTENSION_FIXTURE,
         "plugin-functions-exporter.plugin.json" => FUNCTION_EXPORTER_FIXTURE,
         "plugin-functions-caller.plugin.json" => FUNCTION_CALLER_FIXTURE,
         "debug-adapter.plugin.json" => DEBUG_ADAPTER_FIXTURE,
@@ -119,11 +143,13 @@ fn fixture(name: &str) -> Value {
         "project-generator-tool-field.plugin.json" => PROJECT_GENERATOR_TOOL_FIXTURE,
         "command-installer.plugin.json" => COMMAND_INSTALLER_FIXTURE,
         "command-installer-download.plugin.json" => COMMAND_INSTALLER_DOWNLOAD_FIXTURE,
+        "command-installer-build.plugin.json" => COMMAND_INSTALLER_BUILD_FIXTURE,
         "command-installer-agent.plugin.json" => COMMAND_INSTALLER_AGENT_FIXTURE,
         "run-configuration-types.plugin.json" => RUN_CONFIGURATION_TYPES_FIXTURE,
         "before-launch-tasks.plugin.json" => BEFORE_LAUNCH_TASKS_FIXTURE,
         "agents.plugin.json" => AGENTS_FIXTURE,
         "terminal-agent.plugin.json" => TERMINAL_AGENT_FIXTURE,
+        "tool-downloads.plugin.json" => TOOL_DOWNLOADS_FIXTURE,
         other => panic!("unknown fixture {other}"),
     };
     serde_json::from_str(source).expect("fixture manifest is JSON")
@@ -145,6 +171,8 @@ fn contract_fixtures_and_official_plugins_validate() {
         PUBLISHER_BUNDLED_FIXTURE,
         BACKEND_FIXTURE,
         WORKSPACE_BACKEND_FIXTURE,
+        COMMAND_BACKEND_FIXTURE,
+        EDITOR_VIEW_AI_FIXTURE,
         RECENT_PROJECTS_IMPORT_FIXTURE,
         FUNCTION_EXPORTER_FIXTURE,
         FUNCTION_CALLER_FIXTURE,
@@ -331,7 +359,7 @@ fn agents_are_reviewed_programs() {
                 "instructions": ["${env:EXAMPLE_HOME}/INSTRUCTIONS.md", "${userHome}/.example/INSTRUCTIONS.md"],
                 "skills": ["${userHome}/.example/skills"],
                 "providers": {
-                    "operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProvider"],
+                    "operations": ["addProvider", "updateProvider", "removeProvider", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProviderModels", "setProvider"],
                     "probes": ["fetchModels", "testConnection"],
                     "editsHeaders": true
                 },
@@ -437,6 +465,13 @@ fn command_installers_are_reviewed_programs() {
         .filter(|program| program["kind"] == "commandInstaller")
         .collect();
     assert_eq!(installers.len(), 2);
+    assert!(installers
+        .iter()
+        .all(|item| item.get("buildProvider").is_none()));
+    let build = programs(fixture("command-installer-build.plugin.json"));
+    assert!(build
+        .iter()
+        .any(|item| item["kind"] == "commandInstaller" && item["buildProvider"] == true));
     assert_eq!(installers[0]["installer"], "sample-dap");
     assert_eq!(installers[1]["timeoutSeconds"], 300);
     let mut changed = manifest;
@@ -911,6 +946,329 @@ fn web_tool_windows_need_a_host_that_offers_ui_and_a_package_page() {
     }
 }
 
+/// A native library is a distinct capability, never an implicit part of UI.
+#[test]
+fn native_views_require_host_support_and_can_use_an_optional_backend() {
+    for name in ["native-panel.plugin.json", "native-settings.plugin.json"] {
+        let mut manifest = fixture(name);
+        let host = json!({"ui":[0], "settings":[0], "nativeUI":[0]});
+        let admitted =
+            validate_command(json!({"manifest":manifest, "hostCapabilities":host})).unwrap();
+        assert_eq!(admitted["status"], "ok", "{admitted}");
+        assert!(admitted["plugin"].get("backend").is_none());
+        for versions in [
+            json!({"ui":[0], "settings":[0]}),
+            json!({"ui":[0], "settings":[0], "nativeUI":[1]}),
+        ] {
+            let request = json!({"manifest":manifest,"hostCapabilities":versions});
+            for result in [
+                validate_command(request.clone()).unwrap(),
+                lithe_plugin_marketplace::install_review_command(request).unwrap(),
+            ] {
+                assert_eq!(
+                    result["error"]["code"], "plugin.api.unsupported",
+                    "{result}"
+                );
+                assert_eq!(result["error"]["field"], "requires.nativeUI");
+            }
+        }
+        manifest["backend"] = json!({"launch":{"kind":"packaged", "path":"bin/backend"}});
+        manifest["requires"]["backend"] = json!(0);
+        assert_eq!(
+            validate(manifest.clone())["error"]["code"],
+            "plugin.permission.undeclared"
+        );
+        manifest["permissions"] = json!(["ui.contribute", "backend.launch"]);
+        let result = validate(manifest);
+        assert_eq!(result["status"], "ok", "{result}");
+    }
+}
+
+/// Native bodies bypass the backend tree/patch decoder on both surfaces.
+#[test]
+fn native_views_keep_their_pins_in_settings_and_install_review() {
+    use lithe_plugin_manifest::{
+        apply_result_command, settings_catalog_command, settings_state_command,
+    };
+    use lithe_plugin_marketplace::install_review_command;
+
+    let settings = fixture("native-settings.plugin.json");
+    let owner = json!({"pluginID":settings["id"], "version":settings["version"]});
+    let state = settings_state_command(json!({"manifest":settings,"owner":owner})).unwrap();
+    let own = &settings["settingRegions"][0]["nativeView"];
+    let placed = &settings["settingRegions"][1]["nativeView"];
+    assert_eq!(
+        state["state"]["region"],
+        json!({"id":"general", "keywords":[], "nativeView":own})
+    );
+    let page = json!({"id":"options", "keywords":["options"], "nativeView":placed});
+    assert_eq!(state["state"]["pages"][0]["region"], page);
+    let catalog = |enabled: bool| {
+        settings_catalog_command(json!({"plugins":[{
+            "manifest":settings, "enabled":enabled, "owner":owner
+        }]}))
+        .unwrap()
+    };
+    assert_eq!(catalog(true)["pages"][0]["contributors"][0]["region"], page);
+    assert_eq!(catalog(false)["pages"], json!([]));
+
+    let mut panel = fixture("native-panel.plugin.json");
+    let window = &panel["ui"]["toolWindows"][0];
+    let native = window["nativeView"].clone();
+    for (manifest, surface) in [
+        (&panel, json!({"toolWindowID":window["id"]})),
+        (&settings, json!({"settingRegionID":"general"})),
+    ] {
+        let result =
+            apply_result_command(json!({"manifest":manifest,"surface":surface,"result":{}}))
+                .unwrap();
+        assert_eq!(result["error"]["code"], "plugin.ui.invalidView");
+    }
+    panel["requires"]["settings"] = json!(0);
+    panel["settingRegions"] = json!([{"id":"same", "nativeView":native}]);
+    let first = install_review_command(json!({"manifest":panel})).unwrap();
+    let approved = &first["review"]["programs"];
+    assert_eq!(
+        *approved,
+        json!([{"kind":"nativeView", "library":native["library"], "sha256":native["sha256"]}])
+    );
+    let review = |manifest: &Value| {
+        install_review_command(json!({"manifest":manifest,"approvedPrograms":approved})).unwrap()
+    };
+    for limit in [1, 64, 65, 256] {
+        panel["settingRegions"][0]["nativeView"]["maxPending"] = json!(limit);
+        assert_eq!(review(&panel)["review"]["programs"], *approved);
+    }
+    assert_eq!(review(&panel)["review"]["newPrograms"], json!([]));
+    panel["settingRegions"][0]["nativeView"] = own.clone();
+    let changed = review(&panel);
+    assert_eq!(changed["review"]["newPrograms"][0]["sha256"], own["sha256"]);
+    panel["ui"]["toolWindows"][0]["nativeView"]["sha256"] = json!("a".repeat(64));
+    assert_eq!(
+        review(&panel)["review"]["newPrograms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn native_views_reject_nonportable_libraries_malformed_pins_and_mixed_bodies() {
+    let panel = fixture("native-panel.plugin.json");
+    for path in [
+        "",
+        ".dll",
+        "lib/.so",
+        "../x.so",
+        "lib/./x.dll",
+        "lib//x.dll",
+        "lib/../x.dylib",
+        "/x.so",
+        "C:/x.dll",
+        "lib\\x.dll",
+        "lib/x.so:stream",
+        "lib/NUL.dll",
+        "lib./x.so",
+        "lib/x\n.so",
+        "lib/%2e%2e/x.so",
+        "https://example.org/x.so",
+        "lib/${arch}/x.dll",
+        "x.so.1",
+        &format!("{}.so", "a".repeat(254)),
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["library"] = json!(path);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            "ui.toolWindows[0].nativeView.library",
+            "{path}"
+        );
+    }
+    for hash in [
+        "0".repeat(63),
+        "f".repeat(65),
+        "g".repeat(64),
+        "A".repeat(64),
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["sha256"] = json!(hash);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            "ui.toolWindows[0].nativeView.sha256"
+        );
+    }
+    for (key, body) in [
+        ("text", json!("")),
+        ("web", json!({"entry":"ui/index.html"})),
+        ("view", json!({"function":"draw"})),
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0][key] = body;
+        assert_eq!(validate(invalid)["error"]["field"], "ui.toolWindows[0]");
+    }
+    let mut missing_event = panel;
+    missing_event["activationEvents"] = json!([]);
+    assert_eq!(
+        validate(missing_event)["error"]["code"],
+        "plugin.activation.invalid"
+    );
+}
+
+/// Declared dependencies are part of what a native load runs: projections keep
+/// them, install review pins them, and a changed dependency needs a new
+/// approval. A view without them stays exactly as before.
+#[test]
+fn native_view_dependencies_stay_pinned_in_projections_and_install_review() {
+    use lithe_plugin_manifest::settings_state_command;
+    use lithe_plugin_marketplace::install_review_command;
+
+    let mut panel = fixture("native-dependencies.plugin.json");
+    assert_eq!(validate(panel.clone())["status"], "ok");
+    let native = panel["ui"]["toolWindows"][0]["nativeView"].clone();
+
+    // A settings region projects the declaration unchanged, dependencies
+    // included.
+    panel["requires"]["settings"] = json!(0);
+    panel["settingRegions"] = json!([{"id":"general", "nativeView":native}]);
+    let owner = json!({"pluginID":panel["id"], "version":panel["version"]});
+    let state = settings_state_command(json!({"manifest":panel, "owner":owner})).unwrap();
+    assert_eq!(
+        state["state"]["region"],
+        json!({"id":"general", "keywords":[], "nativeView":native})
+    );
+
+    let first = install_review_command(json!({"manifest": panel})).unwrap();
+    let programs = first["review"]["programs"].as_array().unwrap().clone();
+    assert_eq!(programs.len(), 1, "{programs:?}");
+    assert_eq!(programs[0]["kind"], "nativeView");
+    assert_eq!(programs[0]["library"], native["library"]);
+    assert_eq!(programs[0]["sha256"], native["sha256"]);
+    assert_eq!(programs[0]["dependencies"], native["dependencies"]);
+
+    let approved = json!(programs);
+    let review = |manifest: &Value| {
+        install_review_command(json!({"manifest":manifest, "approvedPrograms":approved})).unwrap()
+    };
+    assert_eq!(review(&panel)["review"]["newPrograms"], json!([]));
+
+    // A changed dependency digest is a new program; the entry pin alone does
+    // not cover it.
+    let mut changed = panel.clone();
+    changed["ui"]["toolWindows"][0]["nativeView"]["dependencies"][1]["sha256"] =
+        json!("3".repeat(64));
+    let new_programs = review(&changed)["review"]["newPrograms"].clone();
+    assert_eq!(new_programs.as_array().unwrap().len(), 1, "{new_programs}");
+    assert_eq!(
+        new_programs[0]["dependencies"],
+        changed["ui"]["toolWindows"][0]["nativeView"]["dependencies"]
+    );
+
+    // A view without dependencies is reviewed and projected as before.
+    let plain = fixture("native-panel.plugin.json");
+    let plain_review = install_review_command(json!({"manifest": plain})).unwrap();
+    let plain_program = &plain_review["review"]["programs"][0];
+    assert_eq!(
+        *plain_program,
+        json!({
+            "kind":"nativeView",
+            "library":plain["ui"]["toolWindows"][0]["nativeView"]["library"],
+            "sha256":plain["ui"]["toolWindows"][0]["nativeView"]["sha256"]
+        })
+    );
+}
+
+/// Dependency declarations are refused for the same portable paths and
+/// digests as the entry library, and for the shapes a staging host cannot
+/// resolve unambiguously.
+#[test]
+fn native_view_dependencies_reject_unusable_declarations() {
+    let panel = fixture("native-dependencies.plugin.json");
+    let field = "ui.toolWindows[0].nativeView";
+    for path in [
+        "",
+        ".dll",
+        "lib/.so",
+        "../x.so",
+        "lib/./x.dll",
+        "lib//x.dll",
+        "/x.so",
+        "C:/x.dll",
+        "lib\\x.dll",
+        "lib/NUL.dll",
+        "lib/x.so.1",
+        "https://example.org/x.so",
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"][0]["library"] = json!(path);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            format!("{field}.dependencies[0].library"),
+            "{path}"
+        );
+    }
+    for hash in [
+        "0".repeat(63),
+        "f".repeat(65),
+        "g".repeat(64),
+        "A".repeat(64),
+    ] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"][1]["sha256"] = json!(hash);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            format!("{field}.dependencies[1].sha256")
+        );
+    }
+    // The view's own library is not a dependency of itself.
+    let mut own = panel.clone();
+    own["ui"]["toolWindows"][0]["nativeView"]["dependencies"][0]["library"] =
+        json!("lib/panel.dll");
+    assert_eq!(
+        validate(own)["error"]["field"],
+        format!("{field}.dependencies[0].library")
+    );
+    // Two dependencies that a host stages beside the entry library must not
+    // name the same file, on any platform.
+    for duplicate in ["lib/helper.dll", "vendor/Helper.dll"] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"][1]["library"] =
+            json!(duplicate);
+        assert_eq!(
+            validate(invalid)["error"]["field"],
+            format!("{field}.dependencies[1].library"),
+            "{duplicate}"
+        );
+    }
+    let mut many = panel.clone();
+    let libraries: Vec<Value> = (0..33)
+        .map(|index| {
+            json!({
+                "library": format!("lib/helper{index:02}.dll"),
+                "sha256": "1".repeat(64)
+            })
+        })
+        .collect();
+    many["ui"]["toolWindows"][0]["nativeView"]["dependencies"] = json!(libraries);
+    assert_eq!(
+        validate(many)["error"]["field"],
+        format!("{field}.dependencies")
+    );
+    for dependencies in [json!(null), json!([]), json!({"library":"lib/helper.dll"})] {
+        let mut invalid = panel.clone();
+        invalid["ui"]["toolWindows"][0]["nativeView"]["dependencies"] = dependencies.clone();
+        assert_eq!(
+            validate(invalid)["error"]["code"],
+            "plugin.manifest.invalid",
+            "{dependencies}"
+        );
+    }
+    let mut tuple = panel;
+    tuple["ui"]["toolWindows"][0]["nativeView"]["dependencies"][0] =
+        json!(["lib/helper.dll", "1".repeat(64)]);
+    assert_eq!(validate(tuple)["error"]["code"], "plugin.manifest.invalid");
+}
+
 /// A plugin backend is a reviewed server process of the plugin itself. It is
 /// planned without a workspace, its plan names exactly the host services its
 /// permissions grant, and a host that does not run `backend` never gets it.
@@ -1205,6 +1563,59 @@ fn plugin_functions_are_normalized_and_granted_only_to_callers() {
         caller_plan["plan"]["backend"],
         json!({ "hostServices": ["functions"], "version": 0 })
     );
+}
+
+/// A backend of a plugin with extension points may open channels, whichever
+/// side of a point the plugin is on, and needs no permission for it.
+#[test]
+fn a_backend_with_extension_points_is_granted_channels() {
+    let functions = fixture("plugin-functions-caller.plugin.json");
+    for name in ["extension-point.plugin.json", "extension.plugin.json"] {
+        let mut manifest = fixture(name);
+        manifest["backend"] = functions["backend"].clone();
+        manifest["requires"]["backend"] = json!(0);
+        let permissions = manifest["permissions"].as_array_mut().unwrap();
+        permissions.push(json!("backend.launch"));
+        let planned = language_server_launch_plan_command(json!({
+            "manifest": manifest,
+            "backend": true,
+            "request": {
+                "pluginDirectory": "/plugins/charts",
+                "stateDirectory": "/state/charts",
+                "architecture": "arm64"
+            },
+        }))
+        .expect("payload is well formed");
+        assert_eq!(planned["status"], "ok", "{planned}");
+        assert_eq!(
+            planned["plan"]["backend"],
+            json!({ "hostServices": ["channels"], "version": 0 })
+        );
+    }
+}
+
+/// A backend of a plugin that requires tools may ask where they are, and needs
+/// no permission for it.
+#[test]
+fn a_backend_that_requires_tools_may_resolve_them() {
+    let services = |manifest: Value| {
+        let planned = language_server_launch_plan_command(json!({
+            "manifest": manifest,
+            "backend": true,
+            "request": {
+                "pluginDirectory": "/plugins/backend",
+                "stateDirectory": "/state/backend",
+                "architecture": "arm64"
+            },
+        }))
+        .expect("payload is well formed");
+        assert_eq!(planned["status"], "ok", "{planned}");
+        planned["plan"]["backend"]["hostServices"].clone()
+    };
+    let mut manifest = fixture("backend.plugin.json");
+    assert_eq!(services(manifest.clone()), json!(["credentials"]));
+    manifest["requiresTools"] = json!(["interpreter"]);
+    assert_eq!(services(manifest), json!(["credentials", "tools"]));
 }
 
 /// A host that does not know `pluginFunctions` never runs a plugin that uses
@@ -2648,6 +3059,45 @@ fn pure_backend_commands_need_ui_and_grant_methods_individually() {
     assert!(grants.contains(&json!("lithe/host/editor/applyEdits")));
     assert!(!grants.contains(&json!("editor")));
     assert!(!grants.contains(&json!("lithe/host/workspace/readFile")));
+}
+
+#[test]
+fn terminal_provider_permission_is_not_an_owned_terminal_grant() {
+    let mut manifest = fixture("native-terminal.plugin.json");
+    let request = json!({"manifest":manifest,"hostCapabilities":{"ui":[0]}});
+    let denied = lithe_plugin_marketplace::install_review_command(request).unwrap();
+    assert_eq!(denied["error"]["field"], "requires.nativeUI");
+    manifest["backend"] = json!({"launch":{"kind":"packaged","path":"bin/backend"}});
+    manifest["requires"]["backend"] = json!(0);
+    manifest["permissions"] = json!(["ui.contribute", "terminal.provide", "backend.launch"]);
+    let plan = language_server_launch_plan_command(json!({
+        "manifest":manifest,"backend":true,
+        "request":{"pluginDirectory":"/plugins/terminal","stateDirectory":"/state/terminal","architecture":"arm64"}
+    })).unwrap();
+    assert_eq!(plan["status"], "ok", "{plan}");
+    let grants = plan["plan"]["backend"]["hostServices"].as_array().unwrap();
+    assert!(!grants
+        .iter()
+        .any(|s| s.as_str().unwrap().contains("terminal")));
+    manifest["permissions"] = json!(["ui.contribute", "terminal.create", "backend.launch"]);
+    assert_eq!(
+        validate(manifest)["error"]["code"],
+        "plugin.permission.undeclared"
+    );
+}
+
+#[test]
+fn terminal_provider_declares_no_native_dependencies() {
+    let mut manifest = fixture("native-terminal.plugin.json");
+    manifest["ui"]["terminalProviders"][0]["nativeView"]["dependencies"] = json!([
+        {"library":"lib/helper.dll","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}
+    ]);
+    let rejected = validate(manifest);
+    assert_eq!(rejected["error"]["code"], "plugin.manifest.invalid");
+    assert_eq!(
+        rejected["error"]["field"],
+        "ui.terminalProviders[0].nativeView.dependencies"
+    );
 }
 
 #[test]

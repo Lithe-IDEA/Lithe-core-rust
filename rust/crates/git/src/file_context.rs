@@ -253,7 +253,19 @@ impl IndexedPath {
     }
 }
 
-pub(super) fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath, CoreError> {
+fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath, CoreError> {
+    resolve_indexed_path_with(root, path, || {
+        super::commits::git_bool_config(root, "core.ignorecase")
+    })
+}
+
+/// Resolve aliases only in the configuration scope used by the caller.
+/// Most lookups finish before a configuration read is needed.
+pub(super) fn resolve_indexed_path_with(
+    root: &str,
+    path: &str,
+    ignore_case: impl FnOnce() -> Result<bool, CoreError>,
+) -> Result<IndexedPath, CoreError> {
     let depth = path.bytes().filter(|&byte| byte == b'/').count();
     let narrow = scan_index(root, path, true, |candidate| {
         candidate.iter().filter(|&&byte| byte == b'/').count() == depth
@@ -272,7 +284,7 @@ pub(super) fn resolve_indexed_path(root: &str, path: &str) -> Result<IndexedPath
     if !may_miss_unicode && matches!(narrow, IndexMatch::Missing) {
         return Ok(IndexedPath::MissingOrAmbiguous);
     }
-    if !super::commits::git_bool_config(root, "core.ignorecase")? {
+    if !ignore_case()? {
         return Ok(IndexedPath::MissingOrAmbiguous);
     }
     if !may_miss_unicode {
@@ -314,17 +326,28 @@ fn scan_index(
     // A literal same-depth Git match has the pathspec's byte length.
     // Simple case folding matches one Unicode scalar to one scalar.
     let max_path_bytes = path.chars().count().saturating_mul(4);
-    let mut records = IndexRecords::new(max_path_bytes);
     let mut selection = IndexMatch::Missing;
-    super::observe_git_index_paths(root, &arguments, &mut |chunk| {
-        records.read(chunk, |candidate| {
-            if !matches!(selection, IndexMatch::Exact) && accepts(candidate) {
-                selection.add(path.as_bytes(), candidate);
-            }
-        });
+    visit_index_paths(root, &arguments, max_path_bytes, |candidate| {
+        if !matches!(selection, IndexMatch::Exact) && accepts(candidate) {
+            selection.add(path.as_bytes(), candidate);
+        }
     })?;
-    records.check_complete()?;
     Ok(selection)
+}
+
+/// Stream candidates no longer than a possible match. Require the end
+/// marker before trusting the result, including for a remote workspace.
+pub(super) fn visit_index_paths(
+    root: &str,
+    arguments: &[String],
+    max_path_bytes: usize,
+    mut visit: impl FnMut(&[u8]),
+) -> Result<(), CoreError> {
+    let mut records = IndexRecords::new(max_path_bytes);
+    super::observe_git_index_paths(root, arguments, &mut |chunk| {
+        records.read(chunk, &mut visit);
+    })?;
+    records.check_complete()
 }
 
 /// Raw identity counts, independent of repeated conflict stages or UTF-8 decoding.

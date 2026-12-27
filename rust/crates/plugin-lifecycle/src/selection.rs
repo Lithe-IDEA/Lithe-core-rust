@@ -2,10 +2,15 @@
 //!
 //! Core reuses its existing compatibility version comparator. The host keeps
 //! paths and maps the returned indices back to the native records it supplied.
+//!
+//! The selection is also where a plugin that lacks a plugin it depends on is
+//! stopped: only here are the version in use and the enablement of every
+//! plugin known together.
 
-use crate::version::PluginVersion;
+use lithe_plugin_extensions::{InstalledDeclaration, PluginExtensionsDeclaration, UnmetDependency};
+use lithe_plugin_model::{is_semantic_version, PluginVersion};
 use lithe_protocol::{CoreError, ErrorCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +24,19 @@ struct InstalledFact {
     plugin_id: String,
     version: String,
     enabled: bool,
+    /// The package's `pluginExtensions` as `plugins.installed.contributions`
+    /// reports it; absent when it declares none or could not be read.
+    #[serde(default)]
+    plugin_extensions: Option<PluginExtensionsDeclaration>,
+}
+
+/// A dependency the selected version of a plugin lacks.
+#[derive(Serialize)]
+struct UnmetRecord {
+    /// Index of the plugin's selected record.
+    index: usize,
+    #[serde(flatten)]
+    dependency: UnmetDependency,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +52,10 @@ struct SelectionRequest {
 /// Invalid and duplicate records are returned as indexed diagnostics while
 /// healthy plugins remain available. Enablement filters the selected version,
 /// never reviving an older enabled record behind a disabled newest one.
+///
+/// An enabled plugin that extends a point no other enabled plugin offers is
+/// not selected to run. `unmetDependencies` says what each such plugin lacks,
+/// also when the request lists disabled plugins, which leaves it selected.
 pub fn select_command(payload: Value) -> Result<Value, CoreError> {
     let request: SelectionRequest = serde_json::from_value(payload).map_err(|error| {
         CoreError::new(ErrorCode::InvalidRequest, "Invalid installed plugin facts.")
@@ -56,7 +78,7 @@ pub fn select_command(payload: Value) -> Result<Value, CoreError> {
             rejected.push(json!({"index":index,"code":"plugin.installed.invalidIdentity"}));
             continue;
         }
-        let Some(version) = crate::is_semantic_version(&entry.version)
+        let Some(version) = is_semantic_version(&entry.version)
             .then(|| PluginVersion::parse(&entry.version))
             .flatten()
         else {
@@ -74,10 +96,33 @@ pub fn select_command(payload: Value) -> Result<Value, CoreError> {
             *selected = (index, version, entry.enabled);
         }
     }
-    let selected: Vec<_> = newest
-        .into_values()
-        .filter(|(_, _, enabled)| request.include_disabled || *enabled)
-        .map(|(index, _, _)| index)
+    let current: Vec<_> = newest.into_values().collect();
+    let declarations: Vec<_> = current
+        .iter()
+        .map(|&(index, _, enabled)| InstalledDeclaration {
+            section: request.entries[index].plugin_extensions.as_ref(),
+            enabled,
+        })
         .collect();
-    Ok(json!({"selected":selected,"rejected":rejected,"maximumEntries":MAX_INSTALLED_ENTRIES}))
+    let mut selected = Vec::with_capacity(current.len());
+    let mut unmet_dependencies = Vec::new();
+    for ((index, _, enabled), unmet) in current
+        .into_iter()
+        .zip(lithe_plugin_extensions::unmet_dependencies(&declarations))
+    {
+        if request.include_disabled || (enabled && unmet.is_empty()) {
+            selected.push(index);
+        }
+        unmet_dependencies.extend(
+            unmet
+                .into_iter()
+                .map(|dependency| UnmetRecord { index, dependency }),
+        );
+    }
+    Ok(json!({
+        "selected": selected,
+        "rejected": rejected,
+        "unmetDependencies": unmet_dependencies,
+        "maximumEntries": MAX_INSTALLED_ENTRIES,
+    }))
 }

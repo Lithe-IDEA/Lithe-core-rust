@@ -101,8 +101,8 @@ pub struct Overview {
     pub groups: Vec<Summary>,
     /// Sparse hour or local day buckets, split by that dimension.
     pub series: Vec<Summary>,
-    /// The models ranked by median output speed over the same calls, as
-    /// [`rank_speed`] ranks them; empty unless [`OverviewQuery::speeds`].
+    /// Median output speed ranking for the same calls, empty unless
+    /// [`OverviewQuery::speeds`] is enabled.
     pub speeds: Vec<SpeedRank>,
     /// Cache fallback reason for the runtime log; never included in the command response.
     #[serde(skip)]
@@ -222,13 +222,7 @@ impl Samples {
             Self::Stored(id) => {
                 let blob = store
                     .connection
-                    .blob_open(
-                        rusqlite::DatabaseName::Main,
-                        "usage_days",
-                        "samples",
-                        *id,
-                        true,
-                    )
+                    .blob_open(rusqlite::MAIN_DB, "usage_days", "samples", *id, true)
                     .map_err(db_error)?;
                 let mut bytes = vec![0; size];
                 blob.read_at_exact(&mut bytes, block.offset)
@@ -435,7 +429,15 @@ impl Period<'_> {
     // Only the rates used by this day's models matter. Updating an unrelated
     // model in the price catalog, or a price the user set for another agent
     // or model, keeps every statistic of this day reusable.
-    fn day_prices(&self, cells: &[Cell]) -> Result<Vec<u8>, CoreError> {
+    //
+    // Gateway marks change which provider and model a call is read as, so a
+    // day built under other marks is rebuilt. Without marks the saved key is
+    // the bare price list.
+    fn day_prices(
+        &self,
+        gateways: &std::collections::BTreeSet<String>,
+        cells: &[Cell],
+    ) -> Result<Vec<u8>, CoreError> {
         let used = self.prices.map(|table| {
             cells
                 .iter()
@@ -458,10 +460,32 @@ impl Period<'_> {
                 })
                 .collect::<Vec<_>>()
         });
-        serde_json::to_vec(&used).map_err(|_| cache_error())
+        if gateways.is_empty() {
+            serde_json::to_vec(&used)
+        } else {
+            serde_json::to_vec(&serde_json::json!({ "gateways": gateways, "prices": used }))
+        }
+        .map_err(|_| cache_error())
     }
 
-    fn prices_match(&self, saved: &[u8]) -> bool {
+    fn prices_match(&self, gateways: &std::collections::BTreeSet<String>, saved: &[u8]) -> bool {
+        if gateways.is_empty() {
+            return self.bare_prices_match(saved);
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keyed {
+            gateways: std::collections::BTreeSet<String>,
+            prices: serde_json::Value,
+        }
+        serde_json::from_slice::<Keyed>(saved).is_ok_and(|keyed| {
+            &keyed.gateways == gateways
+                && serde_json::to_vec(&keyed.prices)
+                    .is_ok_and(|prices| self.bare_prices_match(&prices))
+        })
+    }
+
+    fn bare_prices_match(&self, saved: &[u8]) -> bool {
         let Some(table) = self.prices else {
             return saved == b"null";
         };
@@ -503,7 +527,23 @@ impl Period<'_> {
         } else {
             &self.filter.agents
         };
+        // Gateway history depends on other agents' presence and grants. Its
+        // totals cannot be reused from an agent-only cache. Probe the session
+        // ID index once per snapshot, keeping native days on the fast path.
+        let mut sources = store
+            .connection
+            .prepare_cached(
+                "SELECT DISTINCT f.agent FROM sessions s JOIN files f ON f.id = s.file_id
+             WHERE s.session_id GLOB 'gateway:?*:?*'",
+            )
+            .map_err(db_error)?;
+        let history = sources
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
+            .map_err(db_error)?;
         for agent in agents.iter().collect::<std::collections::BTreeSet<_>>() {
+            let cacheable = !history.contains(agent);
             let mut from = self.filter.since_ms.unwrap_or(i64::MIN);
             let last = match self.filter.until_ms {
                 Some(ms) => match ms.checked_sub(1) {
@@ -526,7 +566,7 @@ impl Period<'_> {
                     && end <= self.filter.until_ms.unwrap_or(i64::MAX)
                     && end <= self.calendar.today_ms
                     && end > at;
-                visit(agent, start, end, date, complete)?;
+                visit(agent, start, end, date, complete && cacheable)?;
                 if end <= at || end == i64::MAX {
                     break;
                 }
@@ -564,7 +604,7 @@ impl Period<'_> {
             )
             .optional()
             .map_err(db_error)?;
-        if !repair && saved.is_some_and(|saved| self.prices_match(&saved)) {
+        if !repair && saved.is_some_and(|saved| self.prices_match(&store.gateways, &saved)) {
             return Ok(None);
         }
         let filter = CallFilter {
@@ -572,6 +612,7 @@ impl Period<'_> {
             since_ms: Some(start),
             until_ms: Some(end),
             session_id: None,
+            session_ids: Vec::new(),
         };
         let mut cells = BTreeMap::new();
         store.for_each_call(&filter, |entry| {
@@ -591,7 +632,7 @@ impl Period<'_> {
 
         // Build under a read snapshot. If a sync has taken the writer or changed
         // that snapshot, skip publishing. The final read still has its exact path.
-        let prices = self.day_prices(&cells)?;
+        let prices = self.day_prices(&store.gateways, &cells)?;
         let publish = || -> rusqlite::Result<()> {
             tx.execute(
                 "DELETE FROM usage_days WHERE agent=?1 AND start_ms < ?3 AND end_ms > ?2",
@@ -658,7 +699,8 @@ impl SessionStore {
         let reusable = matches!(series, GroupBy::Day { .. })
             && selector.words.is_empty()
             && selector.cwds.is_empty()
-            && filter.session_id.is_none();
+            && filter.session_id.is_none()
+            && filter.session_ids.is_empty();
         let mut warning = if reusable { period.warm(self)? } else { None };
         let snapshot = self.connection.unchecked_transaction().map_err(db_error)?;
         let mut repair: Option<(String, i64, i64)> = None;
@@ -715,7 +757,7 @@ impl Period<'_> {
         let Some((id, bytes, rates, length)) = cached else {
             return Ok(None);
         };
-        if !self.prices_match(&rates) {
+        if !self.prices_match(&store.gateways, &rates) {
             return Ok(None);
         }
         let cells: Vec<Cell> =
@@ -784,7 +826,7 @@ impl Period<'_> {
                 part.until_ms = Some(end.min(filter.until_ms.unwrap_or(i64::MAX)));
             }
             let mut buckets = BTreeMap::<GroupKey, BTreeMap<CellKey, Accumulator>>::new();
-            store.for_each_call(&part, |entry| {
+            store.for_each_call_in_scope(&part, &filter.agents, |entry| {
                 if selector.keeps(&entry) {
                     let time = match series {
                         GroupBy::Hour { .. } => group_key(series, &entry),

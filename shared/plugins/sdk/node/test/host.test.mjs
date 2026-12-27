@@ -163,6 +163,120 @@ test('host paths: root IDs Core refuses fail locally, and the answer holds HostP
   await host.close();
 });
 
+test('staged changes list the next commit', async () => {
+  const { backend, host } = await session();
+  const staged = {
+    token: 'token-1',
+    repositories: [{ root: '/work/orders', branch: 'main', files: [{ path: '.env', changeKind: 'added', omitted: 'sensitive' }] }],
+  };
+  const asking = backend.host.git.stagedChanges({ ...CONTEXT, name: 'orders' }, { maximumCharacters: 60000 });
+  const request = await nextRequest(host, 'lithe/host/git/stagedChanges', new Set());
+  assert.deepEqual(request.params, { context: CONTEXT, maximumCharacters: 60000 });
+  host.send({ id: request.id, result: staged });
+  assert.deepEqual(await asking, staged);
+  await host.close();
+});
+
+test('repositories list their branch and worktrees', async () => {
+  const { backend, host } = await session();
+  const found = { repositories: [{
+    root: '/work/orders', branch: 'main',
+    worktrees: [{ root: '/work/orders', branch: 'main' }, { root: '/work/orders-bisect' }],
+  }] };
+  const asking = backend.host.git.repositories({ ...CONTEXT, name: 'orders' });
+  const request = await nextRequest(host, 'lithe/host/git/repositories', new Set());
+  assert.deepEqual(request.params, { context: CONTEXT });
+  host.send({ id: request.id, result: found });
+  assert.deepEqual(await asking, found);
+  await host.close();
+});
+
+test('a required tool resolves for a workspace or the machine', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  const resolve = async (context, result) => {
+    const asking = backend.host.tools.resolve('interpreter', context);
+    asking.catch(() => {});
+    const request = await nextRequest(host, 'lithe/host/tools/resolve', taken);
+    host.send({ id: request.id, result });
+    return { params: request.params, asking };
+  };
+  const installed = {
+    executable: '/opt/interpreter/bin/interpreter', home: '/opt/interpreter', version: '3.2.1',
+    environment: { PATH: '/opt/interpreter/bin:/usr/bin' },
+  };
+  // A full context names its reference only.
+  const workspace = await resolve({ ...CONTEXT, name: 'orders', trusted: true }, installed);
+  assert.deepEqual(workspace.params, { tool: 'interpreter', context: CONTEXT });
+  assert.deepEqual(await workspace.asking, installed);
+
+  // Without a workspace the machine's choice counts.
+  const machine = await resolve(undefined, { executable: '/usr/bin/interpreter' });
+  assert.deepEqual(machine.params, { tool: 'interpreter' });
+  assert.deepEqual(await machine.asking, { executable: '/usr/bin/interpreter', environment: {} });
+
+  const malformed = await resolve(undefined, {});
+  await assert.rejects(malformed.asking, (error) => error.code === 'sdk.host.invalidResult');
+  await host.close();
+});
+
+test('workspace actions send the reference only and preserve cancellation results', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  const { workspace, window, editor } = backend.host;
+  const context = { ...CONTEXT, trusted: true };
+  for (const [method, call, params, result] of [
+    ['workspace/requestTrust', workspace.requestTrust, {}, { trusted: false }],
+    ['workspace/openFolder', workspace.openFolder, { path: '/projects/notes' }, { opened: false }],
+    ['window/openSettings', window.openSettings, { target: 'plugin', pluginID: 'dev.lithe.test.notes' }, { opened: true }],
+    ['editor/showWorkspaceChanges', editor.showWorkspaceChanges, {}, { opened: true }],
+    ['window/setViewBadge', window.setViewBadge, { viewID: 'notes', target: 'editorTab', key: 'one', visible: false }, null],
+    ['settings/watch', workspace.watchSettings, {}, { revision: 1, values: {} }],
+  ]) {
+    const pending = method === 'workspace/requestTrust'
+      ? call(context, { trusted: true, prompt: 'Example' })
+      : call(context, params);
+    const request = await nextRequest(host, `lithe/host/${method}`, taken);
+    assert.deepEqual(request.params, { context: CONTEXT, ...params });
+    host.send({ id: request.id, result });
+    assert.deepEqual(await pending, result);
+  }
+  await host.close();
+});
+
+test('showView names a context only for a tool window', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  for (const [viewID, context, params] of [
+    ['dev.example.notes.panel', { ...CONTEXT, name: 'orders' }, { viewID: 'dev.example.notes.panel', context: CONTEXT }],
+    ['dev.example.notes.manager', undefined, { viewID: 'dev.example.notes.manager' }],
+  ]) {
+    const showing = backend.host.window.showView(viewID, context);
+    const request = await nextRequest(host, 'lithe/host/window/showView', taken);
+    assert.deepEqual(request.params, params);
+    host.send({ id: request.id, result: { shown: true } });
+    assert.deepEqual(await showing, { shown: true });
+  }
+  await host.close();
+});
+
+test('views.notify broadcasts with optional payload and optional context', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  for (const [topic, payload, context, params, notified] of [
+    ['account.changed', { revision: 2 }, undefined, { topic: 'account.changed', payload: { revision: 2 } }, 2],
+    ['preferences', undefined, { ...CONTEXT, name: 'orders' }, { topic: 'preferences', context: CONTEXT }, 1],
+    ['auth.revoked', undefined, null, { topic: 'auth.revoked' }, 0],
+  ]) {
+    const notifying = backend.host.views.notify(topic, payload, context);
+    const request = await nextRequest(host, 'lithe/host/views/notify', taken);
+    assert.deepEqual(request.params, params);
+    host.send({ id: request.id, result: { notified } });
+    assert.deepEqual(await notifying, { notified });
+  }
+  await host.close();
+});
+
 test('recent projects methods round-trip and keep their bounds', async () => {
   const { backend, host } = await session();
   const taken = new Set();
@@ -447,6 +561,10 @@ test('commands, context changes, and later host notifications reach their handle
   // A method gets one generic handler, however many fixture cases use it.
   for (const method of new Set(delivered.map((entry) => entry.method))) {
     if (method === COMMAND_DID_RUN || method === CONTEXTS_DID_CHANGE) continue;
+    if (method === 'lithe/host/settings/didChange') {
+      backend.onSettingsChanged((params) => record([method, params]));
+      continue;
+    }
     backend.onHostNotification(method, (params) => record([method, params]));
   }
   assert.throws(() => backend.onHostNotification('lithe/host/commands/didRun', () => {}), (error) => error.code === 'sdk.method.reserved');

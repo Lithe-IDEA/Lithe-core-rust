@@ -25,6 +25,9 @@ impl lithe_vcs::VcsManifest for DeclarativePluginManifest {
 }
 
 impl lithe_build::BuildManifest for DeclarativePluginManifest {
+    fn backend_run_types(&self) -> &[lithe_build::BackendRunType] {
+        &self.run_configuration_types
+    }
     /// Validated build systems, sorted by ID.
     fn build_systems(&self) -> &[lithe_build::BuildSystemDeclaration] {
         &self.build_systems

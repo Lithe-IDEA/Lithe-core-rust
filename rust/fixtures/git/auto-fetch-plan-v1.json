@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "unset interval uses the default and is not yet due",
+      "request": {},
+      "response": {
+        "intervalSeconds": 300,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": false,
+        "due": false,
+        "delaySeconds": 300
+      }
+    },
+    {
+      "name": "elapsed interval is due now",
+      "request": { "intervalSeconds": 600, "elapsedSeconds": 601 },
+      "response": {
+        "intervalSeconds": 600,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": false,
+        "due": true,
+        "delaySeconds": 0
+      }
+    },
+    {
+      "name": "too short and too long intervals are clamped",
+      "request": { "intervalSeconds": 5, "elapsedSeconds": 20 },
+      "response": {
+        "intervalSeconds": 60,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": false,
+        "due": false,
+        "delaySeconds": 40
+      }
+    },
+    {
+      "name": "longest interval caps a larger setting",
+      "request": { "intervalSeconds": 86400 },
+      "response": {
+        "intervalSeconds": 3600,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": false,
+        "due": false,
+        "delaySeconds": 3600
+      }
+    },
+    {
+      "name": "two failures quadruple the wait",
+      "request": { "intervalSeconds": 180, "elapsedSeconds": 200, "consecutiveFailures": 2 },
+      "response": {
+        "intervalSeconds": 180,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": false,
+        "due": false,
+        "delaySeconds": 520
+      }
+    },
+    {
+      "name": "backoff never exceeds the longest interval",
+      "request": { "intervalSeconds": 900, "elapsedSeconds": 3600, "consecutiveFailures": 3 },
+      "response": {
+        "intervalSeconds": 900,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": false,
+        "due": true,
+        "delaySeconds": 0
+      }
+    },
+    {
+      "name": "refused credentials pause background fetching",
+      "request": { "elapsedSeconds": 99999, "consecutiveFailures": 1, "authenticationFailed": true },
+      "response": {
+        "intervalSeconds": 300,
+        "defaultIntervalSeconds": 300,
+        "choices": [60, 180, 300, 600, 900, 1800, 3600],
+        "paused": true,
+        "due": false,
+        "delaySeconds": null
+      }
+    }
+  ]
+}

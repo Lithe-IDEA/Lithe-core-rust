@@ -628,6 +628,37 @@ fn catalog_with(index: usize, change: impl FnOnce(&mut Value)) -> Value {
 }
 
 #[test]
+fn global_selection_preflights_the_same_defaults_it_writes() {
+    let mut ops = ALL_OPERATIONS.to_vec();
+    ops.extend(["setEffort", "setSpeed"]);
+    let test = ProvidersTest::new("global model defaults", PROVIDER_GRANTS, &ops);
+    test.write_config(json!({"model": "alpha-large", "effort": "xhigh", "speed": "fast"}));
+    let catalog = catalog_with(1, |mini| mini["defaultSpeed"] = json!("standard"));
+    test.harness.link.set_answer(move |function, params| match function {
+        "providers.read" => {
+            let mut answer = models_read(params, &catalog);
+            let base = providers_read(params)?;
+            answer["provider"] = base["provider"].clone();
+            answer["providers"] = base["providers"].clone();
+            answer["providers"].as_array_mut().unwrap().push(json!({"id":"gateway", "name":"Gateway"}));
+            answer["targets"] = base["targets"].clone();
+            answer["presets"] = json!([{"id":"custom-chat", "name":"Chat", "wire":"chatCompletions", "protocol":"chat"}]);
+            Ok(answer)
+        }
+        "providers.edit" if params["change"]["op"] == "setModel" => models_edit(params),
+        "providers.edit" => providers_edit(params, Edit::Apply),
+        other => sample_backend(other, params),
+    });
+    test.harness.run("aiProviders.save", json!({"provider": {"id":"relay", "name":"Relay", "baseUrl":"https://relay.example.test", "protocol":"chatCompletions", "models":[{"id":"alpha-mini"}]}}));
+    let answer = test.harness.run(
+        "agentProviders.useGlobalModel",
+        json!({"agent":AGENT_KEY, "providerId":"relay", "modelId":"alpha-mini"}),
+    );
+    assert_eq!(answer["replaced"]["effort"]["to"], "medium");
+    assert_eq!(answer["replaced"]["speed"]["to"], "standard");
+}
+
+#[test]
 fn a_model_change_carries_the_new_models_defaults() {
     let test = ModelsTest::new("models carried", MODEL_OPERATIONS);
     test.set_catalog(catalog_with(1, |mini| {

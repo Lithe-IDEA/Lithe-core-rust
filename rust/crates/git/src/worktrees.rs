@@ -23,6 +23,7 @@ pub fn worktrees(request: GitWorktreesRequest) -> Result<GitWorktreesResponse, C
                 include_index_only_changes: true,
                 repository_roots: Vec::new(),
                 summarize_untracked_directories: true,
+                include_ignored: false,
             })
             .ok()
             .map(|status| status.changes.len());

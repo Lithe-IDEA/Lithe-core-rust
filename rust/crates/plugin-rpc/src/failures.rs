@@ -48,6 +48,11 @@ pub fn host_rpc_code(code: &str) -> i64 {
         codes::HOST_PLATFORM_UNAVAILABLE => -32079,
         codes::HOST_ALREADY_EXISTS => -32080,
         codes::HOST_DISK_CHANGED => -32081,
+        codes::CHANNEL_NOT_DECLARED => -32084,
+        codes::CHANNEL_PEER_DISABLED => -32085,
+        codes::CHANNEL_VERSION_MISMATCH => -32086,
+        codes::CHANNEL_PEER_UNAVAILABLE => -32087,
+        codes::CHANNEL_CLOSED => -32088,
         _ => -32603,
     }
 }

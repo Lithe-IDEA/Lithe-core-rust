@@ -12,7 +12,7 @@ const (
 	CodeSessionClosed = "sdk.session.closed"
 )
 
-// ErrorCode pairs a host or relay error code with its JSON-RPC number.
+// ErrorCode pairs a host, relay or channel error code with its JSON-RPC number.
 type ErrorCode struct {
 	Code   string
 	Number int64
@@ -61,6 +61,16 @@ var RelayErrorCodes = []ErrorCode{
 	{"plugin.function.providerUnavailable", -32069},
 	{"plugin.function.failed", -32070},
 	{"plugin.function.invalidResult", -32071},
+}
+
+// ChannelErrorCodes are the codes a channel to another plugin fails and ends
+// with.
+var ChannelErrorCodes = []ErrorCode{
+	{"plugin.channel.notDeclared", -32084},
+	{"plugin.channel.peerDisabled", -32085},
+	{"plugin.channel.versionMismatch", -32086},
+	{"plugin.channel.peerUnavailable", -32087},
+	{"plugin.channel.closed", -32088},
 }
 
 // PluginError is a failure the plugin reports to the caller with its own
@@ -157,7 +167,7 @@ func sdkErrorFromResponse(method string, value any) *SdkError {
 		if strings.HasPrefix(method, hostPrefix) {
 			code = "plugin.host.failed"
 			if number != nil {
-				for _, table := range [][]ErrorCode{HostErrorCodes, RelayErrorCodes} {
+				for _, table := range [][]ErrorCode{HostErrorCodes, RelayErrorCodes, ChannelErrorCodes} {
 					for _, known := range table {
 						if known.Number == *number {
 							code = known.Code

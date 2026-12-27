@@ -31,6 +31,7 @@
 | `vcsProviders` | `vcsProviders`（桌面端未声明） | [VCS](vcs.md) |
 | `backend` | `backend` | [插件后端](backend.md) |
 | `pluginFunctions` | `pluginFunctions`、`backend`；不授予权限 | [插件后端](backend.md) |
+| `pluginExtensions` | `pluginExtensions`（桌面端未声明）；不授予权限；有 `backend` 时可用插件间通道 | [扩展点](../../contract/v1/README.md#extension-points)、[插件间通道](backend.md#插件间通道) |
 | `projectGenerators` | `projectGenerators` | [项目生成器](project-generators.md) |
 | `toolDefinitions` | `toolDefinitions` | [工具链](toolchains.md) |
 | `toolchainProviders` | `toolchainProviders`、`backend`（桌面端未声明） | [工具链](toolchains.md) |
@@ -70,7 +71,7 @@ Lithe 桌面端声明下列能力，版本都是 `0`：`backend`、`buildProvide
 | `debug.start` | 后端在自己的调试适配器上启动调试会话（`debug/start`）；需要 `backend` 和已声明的 `debugAdapters` | [插件后端](backend.md)、[调试适配器](debug-adapters.md) |
 | `languageServer.request` | `languageServers` 中有服务器列出 `requestMethods` 或 `forwardNotifications` 时才可声明；需要 `backend`。只授予对本插件自己服务器的 `languageServer/*` 宿主方法和两个通知 | [语言](languages.md) |
 | `documents.contentProvider` | 后端注册只读文档内容提供者；需要 `backend`。只授予 `documents/registerContentProvider`，不授予读取或编辑文档 | [语言](languages.md) |
-| `credentials.store`、`workspace.metadata`、`documents.read`、`editor.actions`、`editor.providers`、`preview.open`、`browser.open`、`window.messages`、`terminal.create` | 后端调用对应的宿主方法 | [API 总表](../api-catalog.md#已公开的宿主方法) |
+| `credentials.store`、`workspace.metadata`、`documents.read`、`editor.actions`、`editor.providers`、`preview.open`、`browser.open`、`window.messages`、`window.show`、`git.staged.read`、`git.repositories.read`、`terminal.create` | 后端调用对应的宿主方法 | [API 总表](../api-catalog.md#已公开的宿主方法) |
 
 | 激活事件 | 含义 |
 | --- | --- |
@@ -80,6 +81,7 @@ Lithe 桌面端声明下列能力，版本都是 `0`：`backend`、`buildProvide
 | `onBuildSystem:<id>` | 构建系统第一次计划、建模或解码之前激活；若插件同时声明了 `backend`，在受信任的本地非独立工作区里检测到该构建系统胜出实例时按需启动后端（旧版宿主不支持仅靠此事件激活后端，会以 `plugin.manifest.invalid` 拒绝） |
 | `onVcsRoot:<id>` | 工作区里检测到该 VCS 的根目录后启动 VCS 提供者 |
 | `onDebug:<id>` | 调试会话需要该适配器时启动 |
+| `onTerminalProvider:<id>` | 仅在选定原生终端提供者并获准加载后激活，不在发现时执行代码 |
 | `onView:<window-id>`、`onCommand:<command-id>` | 打开工具窗口、执行命令时激活界面模块；后端命令的 `onCommand` 同时启动后端 |
 | `onWorkspaceOpen` | 工作区打开后启动 `backend` 进程；唯一可选的事件，不带 ID |
 
@@ -143,6 +145,7 @@ Every plugin package has a `plugin.json` at its root. It says who the plugin is,
 | `vcsProviders` | `vcsProviders` (not declared by the desktop host) | [VCS](vcs.md) |
 | `backend` | `backend` | [Plugin backend](backend.md) |
 | `pluginFunctions` | `pluginFunctions`, `backend`; grants no permission | [Plugin backend](backend.md) |
+| `pluginExtensions` | `pluginExtensions` (not declared by the desktop host); grants no permission; with `backend`, opens plugin channels | [Extension points](../../contract/v1/README.md#extension-points), [Plugin channels](backend.md#plugin-channels) |
 | `projectGenerators` | `projectGenerators` | [Project generators](project-generators.md) |
 | `toolDefinitions` | `toolDefinitions` | [Toolchains](toolchains.md) |
 | `toolchainProviders` | `toolchainProviders`, `backend` (not declared by the desktop host) | [Toolchains](toolchains.md) |
@@ -182,7 +185,7 @@ Declaring a capability does not mean every feature of it is visible. What the de
 | `debug.start` | the backend starts a debug session on one of its own adapters (`debug/start`); needs `backend` and a declared `debugAdapters` entry | [Plugin backend](backend.md), [Debug adapters](debug-adapters.md) |
 | `languageServer.request` | a `languageServers` server lists `requestMethods` or `forwardNotifications`, and only then; needs `backend`. Grants the `languageServer/*` host methods for the plugin's own servers and their two notifications, nothing else | [Languages](languages.md) |
 | `documents.contentProvider` | the backend registers a read-only document content provider; needs `backend`. Grants `documents/registerContentProvider` only, not reading or editing documents | [Languages](languages.md) |
-| `credentials.store`, `workspace.metadata`, `documents.read`, `editor.actions`, `editor.providers`, `preview.open`, `browser.open`, `window.messages`, `terminal.create` | the backend calls the matching host methods | [API catalog](../api-catalog.md#public-host-methods) |
+| `credentials.store`, `workspace.metadata`, `documents.read`, `editor.actions`, `editor.providers`, `preview.open`, `browser.open`, `window.messages`, `window.show`, `git.staged.read`, `git.repositories.read`, `terminal.create` | the backend calls the matching host methods | [API catalog](../api-catalog.md#public-host-methods) |
 
 | Activation event | Meaning |
 | --- | --- |
@@ -192,6 +195,7 @@ Declaring a capability does not mean every feature of it is visible. What the de
 | `onBuildSystem:<id>` | Activate the build system before its first plan, model, or decode; when the plugin also declares a `backend`, start it on demand in a trusted local non-standalone workspace once workspace detection matches a winning instance of that build system (pre-feature hosts reject a backend relying solely on this event with `plugin.manifest.invalid`) |
 | `onVcsRoot:<id>` | Start the VCS provider once a root of its VCS is detected |
 | `onDebug:<id>` | Start the debug adapter when a debug session needs it |
+| `onTerminalProvider:<id>` | Activate a selected native terminal provider only after consent, never during discovery |
 | `onView:<window-id>`, `onCommand:<command-id>` | Activate the UI module when a tool window opens or a command runs; an `onCommand` for a backend command also starts the backend |
 | `onWorkspaceOpen` | Start a `backend` process once a workspace is open; the only optional event, and it names no ID |
 

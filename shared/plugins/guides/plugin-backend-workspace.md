@@ -10,7 +10,7 @@
 
 > **宿主支持。** Lithe 桌面端声明 `backend` 和 `pluginFunctions`（版本都是 `0`），所以本篇的函数协议、宿主服务和跨插件调用都在桌面端运行。宿主只授予它实现了的服务：一次会话能调用哪些方法，以运行时 `lithe/host/getCapabilities` 的 `services` 为准，不要按文档假定（第 5 节、第 10 节）。桌面端的声明和说明见
 > [`pluginhost.go`](https://github.com/1lck/Lithe-IDEA/blob/main/desktop/internal/pluginhost/pluginhost.go) 中 `Declared()` 上方的注释。
-> 四个官方 SDK 都实现了本篇的协议：Node.js SDK 0.5.0、Java SDK 0.5.0、Rust SDK 0.4.0 和 Go SDK（还没有发布标签）
+> 四个官方 SDK 都实现了本篇的协议：Node.js SDK 0.5.0、Java SDK 0.5.0、Rust SDK 0.4.0 和 Go SDK v0.1.0
 > （见各自 README 的 Host services：[Node.js](../sdk/node/README.md#host-services)、[Java](../sdk/java/README.md#host-services)、
 > [Rust](../sdk/rust/README.md#host-services)、[Go](../sdk/go/README.md#host-services)；发布页：[sdk-node-v0.5.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-node-v0.5.0)、
 > [sdk-rust-v0.4.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0)；Java SDK [固定 Core commit 引入源码](../sdk/java/README.md#getting-the-sdk)）。用其他语言需要自己处理下文的请求和通知。
@@ -49,7 +49,7 @@
 ```
 
 - `requires` 必须恰好列出清单用到的能力。启动进程（[Process start](../contract/v1/README.md#process-start)）属于基础契约，不是能力，不写进 `requires`。
-- `backend` 至少要有一种启动方式：网页工具窗口（首次页面调用）、`ui.commands[]` 里的命令（`onCommand:<id>` 也会启动后端）、`onWorkspaceOpen`，或宿主向它查询的提供者（工具链提供者、快捷键导入提供者，或 `launch.kind` 为 `backend` 的语言服务器，它们启动时向后端要命令行）。一种都没有是 `plugin.manifest.invalid`。
+- `backend` 至少要有一种启动方式：网页工具窗口（首次页面调用）、`ui.commands[]` 里的命令（`onCommand:<id>` 也会启动后端）、`onWorkspaceOpen`，或宿主向它查询的提供者（工具链提供者、快捷键导入提供者，或 `launch.kind` 为 `backend` 的语言服务器，它们启动时向后端要命令行），或另一个插件（调用本插件导出的函数，或经 `pluginExtensions` 的扩展点打开[通道](../contract/v1/README.md#plugin-channels)）。一种都没有是 `plugin.manifest.invalid`。
 - 只想要命令、不要工具窗口时，在 `requires` 里加 `ui: 0`：命令可以不写 `toolWindowID`，`toolWindows` 可以为空或省略，见第 7 节。
 - `workspace.metadata` 只让后端知道打开的工作区名字、根目录、ID、来源（本地或远程）和每个工作区的私有状态目录，
   不读任何文件内容。不需要这些信息就不要声明，安装审查会把它列给用户。
@@ -126,6 +126,7 @@
   "name": "orders",
   "authority": { "kind": "local" },
   "folders": [{ "rootID": "r0c1d2e3f4a5b6c7d", "name": "orders", "path": "/Users/me/orders" }],
+  "trusted": true,
   "stateDirectory": "/path/chosen/by/the/host/<digest>"
 }
 ```
@@ -136,6 +137,7 @@
 | `generation` | 从 1 起；同一工作区的根目录或来源变化时加一。请求里带旧的 `generation`，或上下文已关闭，会得到 `plugin.host.contextExpired`，重新 `listContexts` 即可 |
 | `rootID` | 同一位置跨重启稳定，不暴露路径；按插件加密派生，两个插件对同一目录看到的 ID 不同 |
 | `path` | 只有本地工作区有。远程工作区（`authority.kind` 为 `remote`，另有不透明的 `authority.id` 和远端主机的 `authority.platform`）没有 `path`，宿主在本地为它保留的目录只是空占位；根目录在远端主机上的路径另用 `getHostPaths` 获取，见[远程工作区](plugin-backend-remote-workspaces.md) |
+| `trusted` | 用户是否信任这个工作区，没有这个字段按不信任处理。后端自己启动会运行项目代码的程序之前先看它。用户改变决定时 `generation` 不变，会收到 `didChangeContexts` |
 | `stateDirectory` | 插件与工作区私有，在插件包和应用包之外，插件被禁用或更新后保留、卸载时删除。只有 `getContext` 返回它并在那时创建；`listContexts` 不创建目录 |
 
 常用请求：
@@ -146,6 +148,7 @@
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | 完整上下文 |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders }` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs? }` | `{ folders: [{ rootID, hostPath }] }`；只对远程上下文，单独授权 |
+| `lithe/host/tools/resolve` | `{ tool, context? }` | `{ executable, home?, version?, environment }`；清单 `requiresTools` 里某个工具的安装，供后端自己启动，每次启动前重新查询 |
 
 页面调用后端函数时，宿主会按页面所在窗口填好上下文：后端在 `lithe/function/invoke` 的
 `params.context` 里收到 `{ contextID, generation }`，直接拿它调 `getContext`。
@@ -181,7 +184,7 @@
 ```
 
 不写 `toolWindowID` 的命令要求 `backend`、`ui.contribute` 与 `backend.launch` 权限，以及对应的 `onCommand:<id>`。
-桌面端会呈现挂在工具窗口上的命令；不属于任何工具窗口的 `ui` 命令桌面端尚未呈现（见本页开头的宿主说明）。完整示例见
+桌面端把这两类命令都放在命令面板里，也可以绑定快捷键。完整示例见
 [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json)。
 
 ### 8. 文档、文件与窗口方法
@@ -201,11 +204,20 @@
 | `editor/open`、`editor/reveal` | `editor.open` | 打开文件并定位到某处 |
 | `preview/openHTML` | `preview.open` | 用内置预览打开 HTML 文件 |
 | `browser/openExternal` | `browser.open` | 用系统浏览器打开 HTTP(S) 链接或 HTML 文件 |
+| `git/stagedChanges` | `git.staged.read` | 下一次提交包含的文件和有上限的差异；可能含密钥的文件只列出、不给内容 |
+| `git/repositories` | `git.repositories.read` | 工作区所在的仓库、当前分支和它的全部工作树 |
 | `window/showInformation`、`window/showWarning`、`window/showError` | `window.messages` | 显示消息，可带最多 3 个按钮，返回用户选了哪个 |
+| `workspace/requestTrust` | `workspace.requestTrust` | 只传工作区引用，宿主向用户确认；不要替用户决定或自动重试 |
+| `workspace/openFolder` | `workspace.openFolder` | 不传 `path` 时由宿主选目录，绝对路径也须用户确认 |
+| `editor/showWorkspaceChanges` | `editor.open` | 显示整个工作区的改动，不返回内容 |
+| `window/openSettings` | `window.openSettings` | `target` 是 `settings`、`plugin`（可选 `pluginID`）或 `marketplace` |
+| `window/setViewBadge` | `window.show` | 在自己的工具窗口按钮或编辑器标签上显示或清除圆点 |
+| `settings/watch` | `settings.watch` | 先注册 `onSettingsChanged`，再调用 `workspace.watchSettings`；按工作区和 `revision` 应用[完整快照](../contract/v1/README.md#workspace-actions-and-live-plugin-settings) |
+| `window/showView` | `window.show` | 打开插件自己的工具窗口（带 `context`）或独立窗口（不带 `context`） |
 
 参数、结果和上限的权威定义在[契约](../contract/v1/README.md#public-document-file-and-window-methods)。写后端时要注意：
 
-- 每个方法都要带 `context: { contextID, generation }`。文件用 `{ rootID, path }` 指明，`path` 用 `/`、相对于
+- 除了打开独立窗口的 `window/showView`，每个方法都要带 `context: { contextID, generation }`。文件用 `{ rootID, path }` 指明，`path` 用 `/`、相对于
   `getFolders` 返回的根目录。这组方法明确拒绝远程工作区（`authorityUnsupported`）。
 - `workspace.metadata` 只给工作区信息，**不授权读文件**；读文件要另外声明 `workspace.files.read`。
 - 位置 `{ line, column }` 从 1 开始、按 UTF-16 计；范围是半开区间。
@@ -220,7 +232,7 @@
 另有几组方法，各自带权限，调用前同样先查 `getCapabilities.services`，清单条件见对应的契约章节：
 
 - 插件自有的编辑器动作（`editor.actions`）、编辑器语言功能 Provider（`editor.providers`）和原生终端（`terminal.create`），分别见[编辑器、文档与预览](../reference/domains/editor.md)和[从插件打开 Lithe 原生终端](native-terminals.md)。
-- 运行与调试会话（权限 `run.start`、`debug.start`）：`run/start`、`run/stop` 启动并停止由宿主拥有的 Run 会话（Run 窗口条目、控制台、停止按钮、退出状态），`debug/start` 在本插件自己声明的调试适配器上启动调试会话，`run/didExit` 通知运行结束；见[插件后端与插件函数](../reference/domains/backend.md)、[调试适配器](../reference/domains/debug-adapters.md)和契约的[运行与调试会话](../contract/v1/README.md#run-and-debug-sessions)。
+- 运行与调试会话（权限 `run.start`、`debug.start`）：`run/start`、`run/stop` 启动并停止由宿主拥有的 Run 会话（Run 窗口条目、控制台、停止按钮、退出状态），`debug/start` 在本插件自己声明的调试适配器上启动调试会话，`run/didExit` 通知运行结束；见[插件后端与插件函数](../reference/domains/backend.md)、[调试适配器](../reference/domains/debug-adapters.md)和契约的[运行与调试会话](../contract/v1/README.md#run-and-debug-sessions)。同一目标需要在顶栏切换运行和调试时，给 `rerun.alternateData` 传入另一种模式的参数对象，最多 64 KiB。两种模式使用同一函数，重启前都须重新确认目标。省略可兼容只支持原模式重跑的旧宿主。
 - 自有语言服务器（权限 `languageServer.request`，只对声明了 `requestMethods` 或 `forwardNotifications` 的服务器开放）：`languageServer/request`、`languageServer/notify` 向本插件自己声明的语言服务器发送请求和通知，`languageServer/setStatus` 在宿主状态界面显示它的准备状态；见[语言、语言服务器与运行/测试](../reference/domains/languages.md)和契约的[语言服务器宿主方法](../contract/v1/README.md#language-server-host-methods)。
 - 内容 Provider（权限 `documents.contentProvider`）：`documents/registerContentProvider` 把一个 URI scheme 绑定到后端函数，用户打开该 scheme 的文档时宿主调用这个函数取只读内容；见[编辑器、文档与预览](../reference/domains/editor.md)和契约的[内容 Provider](../contract/v1/README.md#content-providers)。
 
@@ -258,7 +270,7 @@
 | `plugin.host.alreadyExists` | `-32080` | 新建、复制、重命名或另存为的目标已存在，宿主不会覆盖；换一个目标，或先问用户 |
 | `plugin.host.diskChanged` | `-32081` | 文件在文档读入后被磁盘上的改动修改或删除，什么都没写；由用户在编辑器里选择保留哪一版，不要重试保存 |
 
-`-32000` 到 `-32009` 留给后端自己的失败，宿主号码从 `-32010` 起。跨插件调用另有 `plugin.function.failed`（`-32070`）和 `plugin.function.invalidResult`（`-32071`），见第 11 节。
+`-32000` 到 `-32009` 留给后端自己的失败，宿主号码从 `-32010` 起。跨插件调用另有 `plugin.function.failed`（`-32070`）和 `plugin.function.invalidResult`（`-32071`），见第 11 节；插件间通道另有 `plugin.channel.*`（`-32084` 到 `-32088`）。
 
 一个会话最多同时有 16 个未应答的宿主请求，第 17 个得到 `plugin.host.limitExceeded`。后端可以用 `$/cancelRequest` 取消自己挂起的宿主请求，Core 立刻回 `-32800`。
 
@@ -321,7 +333,7 @@ backend.function('document.format', async (params, context) => {
 
 - 用契约里的 [`fixtures/backend/function-protocol.json`](../contract/v1/fixtures/backend/function-protocol.json) 核对你的实现：
   `hostRequests` 有不认识的选项等请求用例，`invocationContexts` 有调用上下文，`invocationCallers` 有被中转调用的 `caller`，
-  `hostFailures` 有失败码映射，`relayErrors` 有中转失败码，`hostNotifications` 有通知用例。
+  `hostFailures` 有失败码映射，`relayErrors` 有中转失败码，`channelErrors` 有通道失败码，`hostNotifications` 有通知用例。
 - 清单示例是 [`fixtures/backend/backend-workspace.plugin.json`](../contract/v1/fixtures/backend/backend-workspace.plugin.json)；
   纯后端命令的示例是 [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json)；
   跨插件调用的示例是 [`fixtures/backend/plugin-functions-exporter.plugin.json`](../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) 和
@@ -340,7 +352,7 @@ The [contract](../contract/v1/README.md#backend-lifecycle-and-workspace-contexts
 
 > **Host support.** The Lithe desktop declares `backend` and `pluginFunctions` (both version `0`), so the function protocol, host services, and cross-plugin calls in this guide run there. The host grants only the services it implements: which methods a session can call is decided by `services` in the run-time `lithe/host/getCapabilities` answer, so do not assume it from this document (sections 5 and 10). The desktop's declarations and notes are in the comment above `Declared()` in
 > [`pluginhost.go`](https://github.com/1lck/Lithe-IDEA/blob/main/desktop/internal/pluginhost/pluginhost.go).
-> All four official SDKs implement the protocol in this guide: Node.js SDK 0.5.0, Java SDK 0.5.0, Rust SDK 0.4.0, and the Go SDK (not tagged yet)
+> All four official SDKs implement the protocol in this guide: Node.js SDK 0.5.0, Java SDK 0.5.0, Rust SDK 0.4.0, and the Go SDK v0.1.0
 > (see Host services in each README: [Node.js](../sdk/node/README.md#host-services), [Java](../sdk/java/README.md#host-services),
 > [Rust](../sdk/rust/README.md#host-services), [Go](../sdk/go/README.md#host-services); release pages: [sdk-node-v0.5.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-node-v0.5.0),
 > [sdk-rust-v0.4.0](https://github.com/Lithe-IDEA/Lithe-core-rust/releases/tag/sdk-rust-v0.4.0); Java uses [sources from a pinned Core commit](../sdk/java/README.md#getting-the-sdk)). With another language, handle the requests and notifications below yourself.
@@ -379,7 +391,7 @@ The manifest only declares. The host reads it to decide whether to install and w
 ```
 
 - `requires` must list exactly the capabilities the manifest uses. Starting a process ([Process start](../contract/v1/README.md#process-start)) is part of the base contract, not a capability, and is not written in `requires`.
-- A `backend` needs at least one way to start: a web tool window (the first page call), a command in `ui.commands[]` (`onCommand:<id>` also starts the backend), `onWorkspaceOpen`, or a provider the host queries (a toolchain provider, a keymap import provider, or a language server whose `launch.kind` is `backend`, which asks the backend for its command line when it starts). Having none is `plugin.manifest.invalid`.
+- A `backend` needs at least one way to start: a web tool window (the first page call), a command in `ui.commands[]` (`onCommand:<id>` also starts the backend), `onWorkspaceOpen`, or a provider the host queries (a toolchain provider, a keymap import provider, or a language server whose `launch.kind` is `backend`, which asks the backend for its command line when it starts), or another plugin (one that calls an exported function, or opens a [channel](../contract/v1/README.md#plugin-channels) of a point in `pluginExtensions`). Having none is `plugin.manifest.invalid`.
 - For commands without a tool window, add `ui: 0` to `requires`: commands may omit `toolWindowID`, and `toolWindows` may be empty or omitted; see section 7.
 - `workspace.metadata` only tells the backend the open workspaces' names, roots, IDs, authority (local or remote), and each workspace's private state directory;
   it reads no file contents. Do not declare it unless you need this information; installation review lists it to the user.
@@ -456,6 +468,7 @@ A context is "one workspace open in one window":
   "name": "orders",
   "authority": { "kind": "local" },
   "folders": [{ "rootID": "r0c1d2e3f4a5b6c7d", "name": "orders", "path": "/Users/me/orders" }],
+  "trusted": true,
   "stateDirectory": "/path/chosen/by/the/host/<digest>"
 }
 ```
@@ -466,6 +479,7 @@ A context is "one workspace open in one window":
 | `generation` | Starts at 1 and increments when the same workspace's roots or authority change. A request with a stale `generation`, or for a closed context, gets `plugin.host.contextExpired`; call `listContexts` again |
 | `rootID` | Stable for the same location across restarts and does not reveal the path; derived cryptographically per plugin, so two plugins see different IDs for the same folder |
 | `path` | Present only for local workspaces. A remote workspace (`authority.kind` is `remote`, with an opaque `authority.id` and the remote host's `authority.platform`) has no `path`, and the local directory the host keeps for it is only an empty placeholder; the roots' paths on the remote host come from `getHostPaths`, see [remote workspaces](plugin-backend-remote-workspaces.md) |
+| `trusted` | Whether the user trusts this workspace; absent means no. Check it before the backend itself starts a program that can run the project's code. When the user changes the decision, `generation` stays and `didChangeContexts` arrives |
 | `stateDirectory` | Private to the plugin and the workspace, outside the plugin package and the app bundle; it survives disabling and updating the plugin and is deleted on uninstall. Only `getContext` returns it, creating it at that moment; `listContexts` creates no directory |
 
 Common requests:
@@ -476,6 +490,7 @@ Common requests:
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | The full context |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders }` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs? }` | `{ folders: [{ rootID, hostPath }] }`; remote contexts only, granted on its own |
+| `lithe/host/tools/resolve` | `{ tool, context? }` | `{ executable, home?, version?, environment }`; where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself; ask again before each start |
 
 When a page calls a backend function, the host fills in the context of the page's window: the backend receives `{ contextID, generation }`
 in `params.context` of `lithe/function/invoke` and can pass it straight to `getContext`.
@@ -511,7 +526,7 @@ A backend that starts late gets no replay of earlier `didChangeContexts`; call `
 ```
 
 A command without `toolWindowID` requires `backend`, the `ui.contribute` and `backend.launch` permissions, and the matching `onCommand:<id>`.
-The desktop presents commands that belong to a tool window; `ui` commands that belong to no tool window are not presented on the desktop yet (see the host note at the top of this page). For a complete example, see
+The desktop lists both kinds of command in the command palette, where they can also be bound to shortcuts. For a complete example, see
 [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json).
 
 ### 8. Document, file, and window methods
@@ -531,11 +546,20 @@ The host opens a set of public methods, each group behind a permission. `getCapa
 | `editor/open`, `editor/reveal` | `editor.open` | Open a file and go to a location |
 | `preview/openHTML` | `preview.open` | Open an HTML file in the built-in preview |
 | `browser/openExternal` | `browser.open` | Open an HTTP(S) link or HTML file in the system browser |
+| `git/stagedChanges` | `git.staged.read` | The files of the next commit with bounded diffs; files that may hold credentials are listed without their contents |
+| `git/repositories` | `git.repositories.read` | The repository the workspace is in, its branch and all its worktrees |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | Show a message with up to 3 buttons and return which one the user chose |
+| `workspace/requestTrust` | `workspace.requestTrust` | Send only a context reference. The host confirms with the user; never decide or retry automatically |
+| `workspace/openFolder` | `workspace.openFolder` | Omit `path` for the picker. Even an absolute path requires confirmation |
+| `editor/showWorkspaceChanges` | `editor.open` | Show changes across the workspace without reading their contents |
+| `window/openSettings` | `window.openSettings` | `target` is `settings`, `plugin` (optional `pluginID`) or `marketplace` |
+| `window/setViewBadge` | `window.show` | Show or clear a dot on an owned tool-window button or editor tab |
+| `settings/watch` | `settings.watch` | Register `onSettingsChanged` before `workspace.watchSettings`; apply [full snapshots](../contract/v1/README.md#workspace-actions-and-live-plugin-settings) by context and `revision` |
+| `window/showView` | `window.show` | Open one of the plugin's own tool windows (with a `context`) or application windows (without one) |
 
 The [contract](../contract/v1/README.md#public-document-file-and-window-methods) is normative for params, results, and limits. When writing a backend:
 
-- Every method takes `context: { contextID, generation }`. Files are named by `{ rootID, path }`, where `path` uses `/` and is relative to
+- Every method takes `context: { contextID, generation }`, except `window/showView` for an application window. Files are named by `{ rootID, path }`, where `path` uses `/` and is relative to
   a root returned by `getFolders`. These methods refuse remote workspaces explicitly (`authorityUnsupported`).
 - `workspace.metadata` only gives workspace information and **does not grant file reads**; declare `workspace.files.read` separately to read files.
 - Positions `{ line, column }` start at 1 and count UTF-16 units; ranges are half-open.
@@ -550,7 +574,7 @@ The [contract](../contract/v1/README.md#public-document-file-and-window-methods)
 Several more groups of methods, each behind its own permission, also need a `getCapabilities.services` check before calling; their manifest conditions are in the contract sections named below:
 
 - The plugin's own editor actions (`editor.actions`), editor language-feature providers (`editor.providers`), and native terminals (`terminal.create`); see [Editor, documents, and previews](../reference/domains/editor.md) and [Open a native Lithe terminal from a plugin](native-terminals.md).
-- Run and debug sessions (permissions `run.start`, `debug.start`): `run/start` and `run/stop` start and stop a host-owned Run session (Run window entry, console, Stop button, exit status), `debug/start` starts a debug session on a debug adapter the plugin itself declares, and the `run/didExit` notification reports that a run ended; see [Plugin backend and plugin functions](../reference/domains/backend.md), [Debug adapters](../reference/domains/debug-adapters.md), and the contract's [Run and debug sessions](../contract/v1/README.md#run-and-debug-sessions).
+- Run and debug sessions (permissions `run.start`, `debug.start`): `run/start` and `run/stop` start and stop a host-owned Run session (Run window entry, console, Stop button, exit status), `debug/start` starts a debug session on a debug adapter the plugin itself declares, and the `run/didExit` notification reports that a run ended; see [Plugin backend and plugin functions](../reference/domains/backend.md), [Debug adapters](../reference/domains/debug-adapters.md), and the contract's [Run and debug sessions](../contract/v1/README.md#run-and-debug-sessions). To offer the same target in both modes, set `rerun.alternateData` to the other mode's argument object (up to 64 KiB). Revalidate both modes in the same function. Omit this field on older hosts, which only repeat the original mode.
 - Own language servers (permission `languageServer.request`, open only for servers that list `requestMethods` or `forwardNotifications`): `languageServer/request` and `languageServer/notify` send requests and notifications to a language server the plugin itself declares, and `languageServer/setStatus` shows its preparation state in the host's status UI; see [Languages, language servers, run and test](../reference/domains/languages.md) and the contract's [Language server host methods](../contract/v1/README.md#language-server-host-methods).
 - Content providers (permission `documents.contentProvider`): `documents/registerContentProvider` binds a URI scheme to a backend function, and the host calls that function for read-only content when the user opens a document of that scheme; see [Editor, documents, and previews](../reference/domains/editor.md) and the contract's [Content providers](../contract/v1/README.md#content-providers).
 
@@ -588,7 +612,7 @@ Host failures are typed: each JSON-RPC number maps one-to-one to an `error.data.
 | `plugin.host.alreadyExists` | `-32080` | The target of a create, copy, rename, or save-as already exists, and the host never overwrites it; pick another target or ask the user first |
 | `plugin.host.diskChanged` | `-32081` | The file changed or was deleted on disk after the document read it, and nothing was written; the user chooses in the editor which version to keep, so do not retry the save |
 
-`-32000` through `-32009` are reserved for the backend's own failures; host numbers start at `-32010`. Cross-plugin calls add `plugin.function.failed` (`-32070`) and `plugin.function.invalidResult` (`-32071`); see section 11.
+`-32000` through `-32009` are reserved for the backend's own failures; host numbers start at `-32010`. Cross-plugin calls add `plugin.function.failed` (`-32070`) and `plugin.function.invalidResult` (`-32071`); see section 11. Plugin channels add `plugin.channel.*` (`-32084` through `-32088`).
 
 A session has at most 16 unanswered host requests, and the 17th gets `plugin.host.limitExceeded`. A backend can cancel its own pending host request with `$/cancelRequest`, and Core answers it at once with `-32800`.
 
@@ -651,7 +675,7 @@ backend.function('document.format', async (params, context) => {
 
 - Check your implementation against the contract's [`fixtures/backend/function-protocol.json`](../contract/v1/fixtures/backend/function-protocol.json):
   `hostRequests` has request cases such as unknown options, `invocationContexts` has invocation contexts, `invocationCallers` has the `caller` of a relayed call,
-  `hostFailures` has the failure code mapping, `relayErrors` has the relay failure codes, and `hostNotifications` has notification cases.
+  `hostFailures` has the failure code mapping, `relayErrors` has the relay failure codes, `channelErrors` has the channel failure codes, and `hostNotifications` has notification cases.
 - The manifest example is [`fixtures/backend/backend-workspace.plugin.json`](../contract/v1/fixtures/backend/backend-workspace.plugin.json);
   the backend-only command example is [`fixtures/backend/command-backend.plugin.json`](../contract/v1/fixtures/backend/command-backend.plugin.json);
   the cross-plugin call examples are [`fixtures/backend/plugin-functions-exporter.plugin.json`](../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) and

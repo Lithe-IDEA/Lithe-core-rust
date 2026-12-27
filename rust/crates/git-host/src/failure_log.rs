@@ -9,6 +9,7 @@ pub const EVENTS: &[&str] = &[
     "vcs.authentication.response_failed",
     "vcs.authentication.request_rejected",
     "vcs.host.cleanup_failed",
+    "vcs.host.held_pipe_skipped",
 ];
 
 /// Borrowed scalar fields; callers supply only fixed summaries and stable categories.

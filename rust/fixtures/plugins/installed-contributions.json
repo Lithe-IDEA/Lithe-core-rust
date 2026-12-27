@@ -2,6 +2,107 @@
   "description": "plugins.installed.contributions: the contribution catalog of installed plugins, projected from their manifests. Every manifest is a synthetic dev.lithe.fixture plugin, most copied from shared/plugins/contract/v1/fixtures. A rejected or unreadable manifest contributes nothing but keeps its Installed tab summary; the cross-plugin lists are ordered by Core.",
   "cases": [
     {
+      "name": "a native tool window retains its library and digest without a backend",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.native-panel",
+              "displayName": "Native Panel",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.native-panel.window"
+              ],
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.native-panel.window",
+                    "title": "Native Panel",
+                    "placement": "right",
+                    "nativeView": {
+                      "library": "lib/panel.dylib",
+                      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                      "maxPending": 128
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "identity": {
+              "id": "dev.lithe.fixture.native-panel",
+              "displayName": "Native Panel",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onView:dev.lithe.fixture.native-panel.window"
+            ]
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "pluginName": "Native Panel",
+            "id": "dev.lithe.fixture.native-panel.window",
+            "title": "Native Panel",
+            "placement": "right",
+            "order": 0,
+            "nativeView": {
+              "library": "lib/panel.dylib",
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "maxPending": 128
+            }
+          }
+        ],
+        "toolCommands": [],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.native-panel",
+            "name": "Native Panel",
+            "vendor": "Example",
+            "permissions": [
+              "ui.contribute"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.native-panel.window",
+                "title": "Native Panel"
+              }
+            ],
+            "interfaces": [
+              "nativeView"
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
       "name": "tool windows and commands are ordered by plugin ID, then order, then ID",
       "request": {
         "plugins": [
@@ -292,16 +393,59 @@
       "response": {
         "plugins": [
           {
-            "pluginID": "dev.lithe.fixture.ui-b"
+            "pluginID": "dev.lithe.fixture.ui-b",
+            "identity": {
+              "id": "dev.lithe.fixture.ui-b",
+              "displayName": "beta panels",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.ui-b.open-alpha",
+              "onCommand:dev.lithe.fixture.ui-b.open-zeta",
+              "onView:dev.lithe.fixture.ui-b.alpha",
+              "onView:dev.lithe.fixture.ui-b.first",
+              "onView:dev.lithe.fixture.ui-b.zeta"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.web-panel"
+            "pluginID": "dev.lithe.fixture.web-panel",
+            "identity": {
+              "id": "dev.lithe.fixture.web-panel",
+              "displayName": "Web Panel",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.web-panel.open",
+              "onView:dev.lithe.fixture.web-panel.notes",
+              "onView:dev.lithe.fixture.web-panel.window"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.ui-a"
+            "pluginID": "dev.lithe.fixture.ui-a",
+            "identity": {
+              "id": "dev.lithe.fixture.ui-a",
+              "displayName": "Alpha Panels",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.ui-a.open",
+              "onView:dev.lithe.fixture.ui-a.only"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.view-panel"
+            "pluginID": "dev.lithe.fixture.view-panel",
+            "identity": {
+              "id": "dev.lithe.fixture.view-panel",
+              "displayName": "View Panel",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onView:dev.lithe.fixture.view-panel.explorer"
+            ],
+            "requiresTools": [
+              "node"
+            ]
           }
         ],
         "toolWindows": [
@@ -511,6 +655,9 @@
                 "id": "dev.lithe.fixture.view-panel.explorer",
                 "title": "Module Explorer"
               }
+            ],
+            "interfaces": [
+              "view"
             ]
           },
           {
@@ -537,6 +684,526 @@
                 "kind": "command",
                 "id": "dev.lithe.fixture.web-panel.open",
                 "title": "Open Web Panel"
+              }
+            ],
+            "interfaces": [
+              "web"
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
+      "name": "summaries name how plugins draw their interface, across tool windows, settings regions and terminals",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.region-native",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.region-native",
+              "displayName": "A Native Region",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "ui": 0,
+                "settings": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [],
+              "settingRegions": [
+                {
+                  "id": "general",
+                  "nativeView": {
+                    "library": "lib/settings.so",
+                    "sha256": "abcde123abcde123abcde123abcde123abcde123abcde123abcde123abcde123"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "pluginID": "dev.lithe.fixture.region-view",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.region-view",
+              "displayName": "B View Region",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "settings": 0,
+                "ui": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "ui.contribute"
+              ],
+              "activationEvents": [],
+              "settingRegions": [
+                {
+                  "id": "overview",
+                  "view": {
+                    "function": "settings.overview"
+                  }
+                }
+              ],
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.test.terminal",
+              "displayName": "C Terminal",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute",
+                "terminal.provide"
+              ],
+              "activationEvents": [
+                "onTerminalProvider:dev.lithe.test.terminal.main"
+              ],
+              "ui": {
+                "terminalProviders": [
+                  {
+                    "id": "dev.lithe.test.terminal.main",
+                    "title": "Test Terminal",
+                    "nativeView": {
+                      "library": "lib/terminal.dylib",
+                      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    },
+                    "variants": [
+                      {
+                        "id": "A",
+                        "session": "managed",
+                        "surface": "child",
+                        "authority": [
+                          "local"
+                        ],
+                        "features": [
+                          "interactive"
+                        ]
+                      },
+                      {
+                        "id": "B",
+                        "session": "stream",
+                        "surface": "canvas",
+                        "authority": [
+                          "local",
+                          "remote"
+                        ],
+                        "features": [
+                          "interactive",
+                          "hiddenStart"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "pluginID": "dev.lithe.fixture.mixed",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.mixed",
+              "displayName": "D Mixed",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "ui.contribute",
+                "ui.web"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.mixed.tree",
+                "onView:dev.lithe.fixture.mixed.page",
+                "onView:dev.lithe.fixture.mixed.library",
+                "onView:dev.lithe.fixture.mixed.graph"
+              ],
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.mixed.tree",
+                    "title": "Tree",
+                    "placement": "left",
+                    "view": {
+                      "function": "tree.draw"
+                    }
+                  },
+                  {
+                    "id": "dev.lithe.fixture.mixed.page",
+                    "title": "Page",
+                    "placement": "right",
+                    "web": {
+                      "entry": "ui/index.html"
+                    }
+                  },
+                  {
+                    "id": "dev.lithe.fixture.mixed.library",
+                    "title": "Library",
+                    "placement": "right",
+                    "nativeView": {
+                      "library": "lib/panel.so",
+                      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    }
+                  },
+                  {
+                    "id": "dev.lithe.fixture.mixed.graph",
+                    "title": "Graph",
+                    "placement": "right",
+                    "view": {
+                      "function": "graph.draw"
+                    }
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          },
+          {
+            "pluginID": "dev.lithe.fixture.text-only",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.text-only",
+              "displayName": "E Text",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "ui": 0,
+                "settings": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.text-only.notes"
+              ],
+              "settingRegions": [
+                {
+                  "id": "words",
+                  "keywords": [
+                    "notes"
+                  ]
+                }
+              ],
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.text-only.notes",
+                    "title": "Notes",
+                    "placement": "bottom",
+                    "text": "Plain text."
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.region-native",
+            "identity": {
+              "id": "dev.lithe.fixture.region-native",
+              "displayName": "A Native Region",
+              "version": "1.0.0"
+            }
+          },
+          {
+            "pluginID": "dev.lithe.fixture.region-view",
+            "identity": {
+              "id": "dev.lithe.fixture.region-view",
+              "displayName": "B View Region",
+              "version": "1.0.0"
+            },
+            "hasBackend": true
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "identity": {
+              "id": "dev.lithe.test.terminal",
+              "displayName": "C Terminal",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onTerminalProvider:dev.lithe.test.terminal.main"
+            ],
+            "terminalProviders": [
+              {
+                "id": "dev.lithe.test.terminal.main",
+                "title": "Test Terminal",
+                "nativeView": {
+                  "library": "lib/terminal.dylib",
+                  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                "candidates": [
+                  {
+                    "pluginID": "dev.lithe.test.terminal",
+                    "providerID": "dev.lithe.test.terminal.main",
+                    "variantID": "A",
+                    "session": "managed",
+                    "surface": "child",
+                    "authority": [
+                      "local"
+                    ],
+                    "features": [
+                      "interactive"
+                    ]
+                  },
+                  {
+                    "pluginID": "dev.lithe.test.terminal",
+                    "providerID": "dev.lithe.test.terminal.main",
+                    "variantID": "B",
+                    "session": "stream",
+                    "surface": "canvas",
+                    "authority": [
+                      "local",
+                      "remote"
+                    ],
+                    "features": [
+                      "interactive",
+                      "hiddenStart"
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.fixture.mixed",
+            "identity": {
+              "id": "dev.lithe.fixture.mixed",
+              "displayName": "D Mixed",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onView:dev.lithe.fixture.mixed.graph",
+              "onView:dev.lithe.fixture.mixed.library",
+              "onView:dev.lithe.fixture.mixed.page",
+              "onView:dev.lithe.fixture.mixed.tree"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.fixture.text-only",
+            "identity": {
+              "id": "dev.lithe.fixture.text-only",
+              "displayName": "E Text",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onView:dev.lithe.fixture.text-only.notes"
+            ]
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 3,
+            "pluginID": "dev.lithe.fixture.mixed",
+            "pluginName": "D Mixed",
+            "id": "dev.lithe.fixture.mixed.graph",
+            "title": "Graph",
+            "placement": "right",
+            "order": 0,
+            "view": "graph.draw"
+          },
+          {
+            "pluginIndex": 3,
+            "pluginID": "dev.lithe.fixture.mixed",
+            "pluginName": "D Mixed",
+            "id": "dev.lithe.fixture.mixed.library",
+            "title": "Library",
+            "placement": "right",
+            "order": 0,
+            "nativeView": {
+              "library": "lib/panel.so",
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }
+          },
+          {
+            "pluginIndex": 3,
+            "pluginID": "dev.lithe.fixture.mixed",
+            "pluginName": "D Mixed",
+            "id": "dev.lithe.fixture.mixed.page",
+            "title": "Page",
+            "placement": "right",
+            "order": 0,
+            "web": "ui/index.html"
+          },
+          {
+            "pluginIndex": 3,
+            "pluginID": "dev.lithe.fixture.mixed",
+            "pluginName": "D Mixed",
+            "id": "dev.lithe.fixture.mixed.tree",
+            "title": "Tree",
+            "placement": "left",
+            "order": 0,
+            "view": "tree.draw"
+          },
+          {
+            "pluginIndex": 4,
+            "pluginID": "dev.lithe.fixture.text-only",
+            "pluginName": "E Text",
+            "id": "dev.lithe.fixture.text-only.notes",
+            "title": "Notes",
+            "placement": "bottom",
+            "order": 0,
+            "text": "Plain text."
+          }
+        ],
+        "toolCommands": [],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.region-native",
+            "name": "A Native Region",
+            "vendor": "Example",
+            "permissions": [
+              "ui.contribute"
+            ],
+            "interfaces": [
+              "nativeView"
+            ]
+          },
+          {
+            "pluginIndex": 1,
+            "pluginID": "dev.lithe.fixture.region-view",
+            "name": "B View Region",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "ui.contribute"
+            ],
+            "interfaces": [
+              "view"
+            ]
+          },
+          {
+            "pluginIndex": 2,
+            "pluginID": "dev.lithe.test.terminal",
+            "name": "C Terminal",
+            "vendor": "Example",
+            "permissions": [
+              "terminal.provide",
+              "ui.contribute"
+            ],
+            "capabilities": [
+              {
+                "kind": "terminalProvider",
+                "id": "dev.lithe.test.terminal.main",
+                "title": "Test Terminal"
+              }
+            ],
+            "interfaces": [
+              "nativeView"
+            ]
+          },
+          {
+            "pluginIndex": 3,
+            "pluginID": "dev.lithe.fixture.mixed",
+            "name": "D Mixed",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "ui.contribute",
+              "ui.web"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.mixed.graph",
+                "title": "Graph"
+              },
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.mixed.library",
+                "title": "Library"
+              },
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.mixed.page",
+                "title": "Page"
+              },
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.mixed.tree",
+                "title": "Tree"
+              }
+            ],
+            "interfaces": [
+              "nativeView",
+              "web",
+              "view"
+            ]
+          },
+          {
+            "pluginIndex": 4,
+            "pluginID": "dev.lithe.fixture.text-only",
+            "name": "E Text",
+            "vendor": "Example",
+            "permissions": [
+              "ui.contribute"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.text-only.notes",
+                "title": "Notes"
               }
             ]
           }
@@ -670,7 +1337,13 @@
                       "kind": "boolean",
                       "arguments": [
                         "--offline"
-                      ]
+                      ],
+                      "presentation": "toolbar",
+                      "icon": {
+                        "path": "icons/offline.svg",
+                        "darkPath": "icons/dark.svg"
+                      },
+                      "description": "Use cached packages."
                     }
                   ],
                   "model": {
@@ -2687,8 +3360,38 @@
                     "project"
                   ],
                   "source": "provider"
-                }
+                },
+                "markers": [
+                  "build.gradle",
+                  "build.gradle.kts",
+                  "settings.gradle",
+                  "settings.gradle.kts"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "description": "Use cached packages.",
+                    "kind": "boolean",
+                    "toolbarIcon": {
+                      "mode": "template",
+                      "path": "icons/offline.svg",
+                      "darkPath": "icons/dark.svg"
+                    }
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-provider-run-entrypoints",
+              "displayName": "Provider Run Entrypoints Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:gradle"
+            ],
+            "requiresTools": [
+              "java"
             ]
           },
           {
@@ -2741,8 +3444,32 @@
                     "project"
                   ],
                   "source": "provider"
-                }
+                },
+                "markers": [
+                  "build.gradle",
+                  "build.gradle.kts",
+                  "settings.gradle",
+                  "settings.gradle.kts"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "kind": "boolean"
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-provider-tests",
+              "displayName": "Build Provider Tests Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:gradle"
+            ],
+            "requiresTools": [
+              "java"
             ]
           },
           {
@@ -2766,8 +3493,26 @@
                   ],
                   "discovery": true,
                   "discoveryCommand": true
-                }
+                },
+                "markers": [
+                  "sample.toml"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "kind": "boolean"
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-command-test-discovery",
+              "displayName": "Command Test Discovery Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:sample"
             ]
           },
           {
@@ -2801,8 +3546,32 @@
                     "project"
                   ],
                   "source": "provider"
-                }
+                },
+                "markers": [
+                  "build.gradle",
+                  "build.gradle.kts",
+                  "settings.gradle",
+                  "settings.gradle.kts"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "kind": "boolean"
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-provider",
+              "displayName": "Build Provider Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:gradle"
+            ],
+            "requiresTools": [
+              "java"
             ]
           },
           {
@@ -2865,7 +3634,20 @@
                     "project"
                   ],
                   "source": "provider"
-                }
+                },
+                "markers": [
+                  "build.gradle",
+                  "build.gradle.kts",
+                  "settings.gradle",
+                  "settings.gradle.kts"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "kind": "boolean"
+                  }
+                ]
               }
             ],
             "debugAdapters": [
@@ -2882,6 +3664,18 @@
                   "native"
                 ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-provider-debug-preparation",
+              "displayName": "Native Debug Preparation Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:gradle",
+              "onDebug:native"
+            ],
+            "requiresTools": [
+              "java"
             ]
           },
           {
@@ -2923,8 +3717,31 @@
                     "project"
                   ],
                   "source": "command"
-                }
+                },
+                "markers": [
+                  "go.mod"
+                ],
+                "options": [
+                  {
+                    "id": "tags",
+                    "displayName": "Build Tags",
+                    "kind": "text"
+                  },
+                  {
+                    "id": "race",
+                    "displayName": "Race Detector",
+                    "kind": "boolean"
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-command-stdout",
+              "displayName": "Command Stdout Build Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:go"
             ]
           },
           {
@@ -2976,8 +3793,34 @@
                     "project"
                   ],
                   "source": "command"
-                }
+                },
+                "markers": [
+                  "build.gradle",
+                  "build.gradle.kts",
+                  "settings.gradle",
+                  "settings.gradle.kts"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "kind": "boolean"
+                  },
+                  {
+                    "id": "buildCache",
+                    "displayName": "Build Cache",
+                    "kind": "boolean"
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-command-output-file",
+              "displayName": "Command Output File Build Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:gradle"
             ]
           },
           {
@@ -3027,8 +3870,31 @@
                     "project"
                   ],
                   "source": "command"
-                }
+                },
+                "markers": [
+                  "go.mod"
+                ],
+                "options": [
+                  {
+                    "id": "tags",
+                    "displayName": "Build Tags",
+                    "kind": "text"
+                  },
+                  {
+                    "id": "race",
+                    "displayName": "Race Detector",
+                    "kind": "boolean"
+                  }
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-presentation",
+              "displayName": "Build Presentation",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:go"
             ]
           },
           {
@@ -3090,7 +3956,20 @@
                     "project"
                   ],
                   "source": "provider"
-                }
+                },
+                "markers": [
+                  "build.gradle",
+                  "build.gradle.kts",
+                  "settings.gradle",
+                  "settings.gradle.kts"
+                ],
+                "options": [
+                  {
+                    "id": "offline",
+                    "displayName": "Offline",
+                    "kind": "boolean"
+                  }
+                ]
               }
             ],
             "debugAdapters": [
@@ -3107,6 +3986,18 @@
                   "native"
                 ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.build-unnamed-run",
+              "displayName": "Build Unnamed Run",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onBuildSystem:gradle",
+              "onDebug:native"
+            ],
+            "requiresTools": [
+              "java"
             ]
           }
         ],
@@ -4016,6 +4907,15 @@
                   "native"
                 ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.debug-adapter",
+              "displayName": "Debug Adapter Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onDebug:example",
+              "onDebug:native"
             ]
           },
           {
@@ -4058,6 +4958,21 @@
                   "command": "example.startDebugSession"
                 }
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.debug-adapter-language-server",
+              "displayName": "Debug Adapter In Language Server Fixture",
+              "version": "0.1.0"
+            },
+            "languageServers": [
+              {
+                "languageID": "example",
+                "backendLaunch": false
+              }
+            ],
+            "activationEvents": [
+              "onDebug:example",
+              "onLanguage:example"
             ]
           },
           {
@@ -4129,6 +5044,19 @@
                 "launchKind": "packaged",
                 "acceptsConnection": true
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.debug-adapter-remote-attach",
+              "displayName": "Debug Adapter Remote Attach Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onDebug:flat",
+              "onDebug:joined",
+              "onDebug:keyed",
+              "onDebug:nested",
+              "onDebug:paired",
+              "onDebug:scalar"
             ]
           },
           {
@@ -4169,6 +5097,16 @@
                   }
                 }
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.debug-adapter-features",
+              "displayName": "Debug Adapter Features Fixture",
+              "version": "0.1.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onDebug:script",
+              "onWorkspaceOpen"
             ]
           }
         ],
@@ -4836,7 +5774,12 @@
                   ]
                 }
               }
-            ]
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.httpgrammar",
+              "displayName": "HTTP Request Syntax",
+              "version": "1.0.0"
+            }
           },
           {
             "pluginID": "dev.lithe.test.first-line",
@@ -4855,7 +5798,12 @@
                   "lineComment": "//"
                 }
               }
-            ]
+            ],
+            "identity": {
+              "id": "dev.lithe.test.first-line",
+              "displayName": "First-line fixture",
+              "version": "1.0.0"
+            }
           },
           {
             "pluginID": "dev.lithe.fixture.language-system-command",
@@ -4883,6 +5831,25 @@
                   "go.work"
                 ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.language-system-command",
+              "displayName": "System Command Language Server Fixture",
+              "version": "0.1.0"
+            },
+            "languageServers": [
+              {
+                "languageID": "go",
+                "backendLaunch": false
+              }
+            ],
+            "activationEvents": [
+              "onLanguage:go",
+              "onRun:go",
+              "onTest:go"
+            ],
+            "requiresTools": [
+              "go"
             ]
           },
           {
@@ -4912,6 +5879,25 @@
                   "composer.json"
                 ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.language-packaged-server",
+              "displayName": "Packaged Language Server Fixture",
+              "version": "0.1.0"
+            },
+            "languageServers": [
+              {
+                "languageID": "php",
+                "backendLaunch": false
+              }
+            ],
+            "activationEvents": [
+              "onLanguage:php",
+              "onRun:php",
+              "onTest:php"
+            ],
+            "requiresTools": [
+              "node"
             ]
           },
           {
@@ -4949,6 +5935,25 @@
                   "go.work"
                 ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.first-line-only",
+              "displayName": "System Command Language Server Fixture",
+              "version": "0.1.0"
+            },
+            "languageServers": [
+              {
+                "languageID": "go",
+                "backendLaunch": false
+              }
+            ],
+            "activationEvents": [
+              "onLanguage:go",
+              "onRun:go",
+              "onTest:go"
+            ],
+            "requiresTools": [
+              "go"
             ]
           }
         ],
@@ -5107,6 +6112,127 @@
                 "kind": "test",
                 "id": "go",
                 "title": "Go"
+              }
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
+      "name": "commit actions are listed on their own, ordered within their plugin",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.commit-actions",
+              "displayName": "Commit Convention",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "git.staged.read",
+                "ui.contribute",
+                "workspace.metadata"
+              ],
+              "activationEvents": [],
+              "languages": [],
+              "ui": {
+                "commitActions": [
+                  {
+                    "id": "dev.lithe.fixture.commit-actions.template",
+                    "title": "Start from the ticket",
+                    "function": "commit.template",
+                    "order": 10
+                  },
+                  {
+                    "id": "dev.lithe.fixture.commit-actions.scope",
+                    "title": "Fill in the scope",
+                    "function": "commit.scope",
+                    "order": 20,
+                    "needsStagedChanges": true
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "identity": {
+              "id": "dev.lithe.fixture.commit-actions",
+              "displayName": "Commit Convention",
+              "version": "1.0.0"
+            },
+            "hasBackend": true
+          }
+        ],
+        "toolWindows": [],
+        "toolCommands": [],
+        "commitActions": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "pluginName": "Commit Convention",
+            "id": "dev.lithe.fixture.commit-actions.template",
+            "title": "Start from the ticket",
+            "function": "commit.template",
+            "order": 10
+          },
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "pluginName": "Commit Convention",
+            "id": "dev.lithe.fixture.commit-actions.scope",
+            "title": "Fill in the scope",
+            "function": "commit.scope",
+            "order": 20,
+            "needsStagedChanges": true
+          }
+        ],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.commit-actions",
+            "name": "Commit Convention",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "git.staged.read",
+              "ui.contribute",
+              "workspace.metadata"
+            ],
+            "capabilities": [
+              {
+                "kind": "commitAction",
+                "id": "dev.lithe.fixture.commit-actions.template",
+                "title": "Start from the ticket"
+              },
+              {
+                "kind": "commitAction",
+                "id": "dev.lithe.fixture.commit-actions.scope",
+                "title": "Fill in the scope"
               }
             ]
           }
@@ -5659,6 +6785,7 @@
                         "setEffort",
                         "setSpeed",
                         "setModelMenu",
+                        "setProviderModels",
                         "setProvider"
                       ],
                       "editsHeaders": true,
@@ -5764,6 +6891,8 @@
                     },
                     {
                       "id": "projects-again",
+                      "convert": "example.sessions.convert",
+                      "paged": true,
                       "parserVersion": 1,
                       "roots": [
                         "${userHome}/.example/sessions",
@@ -5878,6 +7007,7 @@
                         "setEffort",
                         "setSpeed",
                         "setModelMenu",
+                        "setProviderModels",
                         "setProvider"
                       ],
                       "editsHeaders": true,
@@ -5958,6 +7088,17 @@
                 "id": "svn",
                 "displayName": "Subversion"
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.vcs-provider",
+              "displayName": "VCS Provider Fixture",
+              "version": "0.1.0"
+            },
+            "activationEvents": [
+              "onVcsRoot:svn"
+            ],
+            "requiresTools": [
+              "node"
             ]
           },
           {
@@ -6005,6 +7146,26 @@
                 "pattern": "File \"(?P<path>[^\"]+)\", line (?P<line>\\d+)",
                 "scope": "run"
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.tool-reference-launch",
+              "displayName": "Tool Reference Launch Fixture",
+              "version": "0.1.0"
+            },
+            "hasBackend": true,
+            "languageServers": [
+              {
+                "languageID": "script",
+                "backendLaunch": false
+              }
+            ],
+            "activationEvents": [
+              "onDebug:script",
+              "onLanguage:script",
+              "onWorkspaceOpen"
+            ],
+            "requiresTools": [
+              "interpreter"
             ]
           },
           {
@@ -6017,7 +7178,16 @@
                 }
               ],
               "exports": []
-            }
+            },
+            "identity": {
+              "id": "dev.lithe.fixture.functioncaller",
+              "displayName": "Plugin function caller fixture",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onWorkspaceOpen"
+            ]
           },
           {
             "pluginID": "dev.lithe.fixture.functionexporter",
@@ -6035,19 +7205,75 @@
                 }
               ],
               "calls": []
-            }
+            },
+            "identity": {
+              "id": "dev.lithe.fixture.functionexporter",
+              "displayName": "Plugin function exporter fixture",
+              "version": "1.0.0"
+            },
+            "hasBackend": true
           },
           {
-            "pluginID": "dev.lithe.fixture.terminal-agent"
+            "pluginID": "dev.lithe.fixture.terminal-agent",
+            "identity": {
+              "id": "dev.lithe.fixture.terminal-agent",
+              "displayName": "Terminal agent",
+              "version": "1.0.0"
+            },
+            "agentTools": {
+              "example": "example-agent"
+            },
+            "requiresTools": [
+              "example-agent"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.agents"
+            "pluginID": "dev.lithe.fixture.agents",
+            "identity": {
+              "id": "dev.lithe.fixture.agents",
+              "displayName": "Agents",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "agentTools": {
+              "example": "example-agent"
+            },
+            "activationEvents": [
+              "onAgent:example"
+            ],
+            "requiresTools": [
+              "example-agent"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.agents-roots"
+            "pluginID": "dev.lithe.fixture.agents-roots",
+            "identity": {
+              "id": "dev.lithe.fixture.agents-roots",
+              "displayName": "agents roots",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "agentTools": {
+              "example": "example-agent"
+            },
+            "activationEvents": [
+              "onAgent:example"
+            ],
+            "requiresTools": [
+              "example-agent"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.usage-reader"
+            "pluginID": "dev.lithe.fixture.usage-reader",
+            "identity": {
+              "id": "dev.lithe.fixture.usage-reader",
+              "displayName": "Usage Reader",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onWorkspaceOpen"
+            ]
           }
         ],
         "toolWindows": [],
@@ -6876,10 +8102,24 @@
             "pluginID": "dev.lithe.fixture.invalid"
           },
           {
-            "pluginID": "dev.lithe.fixture.hello"
+            "pluginID": "dev.lithe.fixture.hello",
+            "identity": {
+              "id": "dev.lithe.fixture.hello",
+              "displayName": "Hello Lithe",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.hello.open",
+              "onView:dev.lithe.fixture.hello.window"
+            ]
           },
           {
-            "pluginID": "dev.lithe.fixture.project-generator"
+            "pluginID": "dev.lithe.fixture.project-generator",
+            "identity": {
+              "id": "dev.lithe.fixture.project-generator",
+              "displayName": "Project Generator Fixture",
+              "version": "1.0.0"
+            }
           },
           {
             "pluginID": "dev.lithe.fixture.settings",
@@ -6938,12 +8178,39 @@
                     "workspace"
                   ],
                   "source": "provider"
-                }
+                },
+                "markers": [
+                  "mix.exs"
+                ]
               }
+            ],
+            "identity": {
+              "id": "dev.lithe.fixture.settings",
+              "displayName": "Settings Fixture",
+              "version": "0.1.0"
+            },
+            "languageServers": [
+              {
+                "languageID": "elixir",
+                "backendLaunch": false
+              }
+            ],
+            "activationEvents": [
+              "onBuildSystem:mix",
+              "onLanguage:elixir"
             ]
           },
           {
-            "pluginID": "dev.lithe.fixture.ui-a"
+            "pluginID": "dev.lithe.fixture.ui-a",
+            "identity": {
+              "id": "dev.lithe.fixture.ui-a",
+              "displayName": "Alpha Panels",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.ui-a.open",
+              "onView:dev.lithe.fixture.ui-a.only"
+            ]
           }
         ],
         "toolWindows": [
@@ -7119,10 +8386,327 @@
             "index": 1,
             "error": {
               "code": "plugin.manifest.invalid",
-              "message": "The plugin manifest is invalid: unknown field `unexpected`, expected one of `schemaVersion`, `id`, `displayName`, `version`, `pluginAPIVersion`, `requires`, `vendor`, `repository`, `permissions`, `activationEvents`, `languages`, `ui`, `languageServers`, `executionProviders`, `settings`, `settingActions`, `settingRegions`, `buildSystems`, `vcsProviders`, `debugAdapters`, `commandInstallers`, `managedRuntimes`, `projectGenerators`, `backend`, `toolDefinitions`, `toolchainProviders`, `keymapImportProviders`, `requiresTools`, `outputLinkMatchers`, `pluginFunctions`, `agents`"
+              "message": "The plugin manifest is invalid: unknown field `unexpected`, expected one of `schemaVersion`, `id`, `displayName`, `version`, `pluginAPIVersion`, `requires`, `vendor`, `repository`, `permissions`, `activationEvents`, `languages`, `ui`, `contributes`, `languageServers`, `executionProviders`, `settings`, `settingActions`, `settingRegions`, `buildSystems`, `runConfigurationTypes`, `vcsProviders`, `debugAdapters`, `commandInstallers`, `managedRuntimes`, `projectGenerators`, `backend`, `toolDefinitions`, `toolchainProviders`, `keymapImportProviders`, `requiresTools`, `outputLinkMatchers`, `pluginFunctions`, `pluginExtensions`, `agents`"
             }
           }
         ]
+      }
+    },
+    {
+      "name": "extension points and extensions are reported as declared",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.chartthemes",
+              "displayName": "Chart Themes",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "pluginExtensions": 0,
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Fixture publisher",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "ui.contribute"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.chartthemes.window"
+              ],
+              "pluginExtensions": {
+                "extensions": [
+                  {
+                    "point": "charts.themes",
+                    "version": 1,
+                    "provider": {
+                      "id": "dev.lithe.fixture.charts",
+                      "name": "Charts"
+                    }
+                  }
+                ]
+              },
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.chartthemes.window",
+                    "title": "Chart Themes",
+                    "placement": "right",
+                    "nativeView": {
+                      "library": "lib/panel.dylib",
+                      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "identity": {
+              "id": "dev.lithe.fixture.chartthemes",
+              "displayName": "Chart Themes",
+              "version": "1.0.0"
+            },
+            "activationEvents": [
+              "onView:dev.lithe.fixture.chartthemes.window"
+            ],
+            "pluginExtensions": {
+              "extensions": [
+                {
+                  "point": "charts.themes",
+                  "version": 1,
+                  "provider": {
+                    "id": "dev.lithe.fixture.charts",
+                    "name": "Charts"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "pluginName": "Chart Themes",
+            "id": "dev.lithe.fixture.chartthemes.window",
+            "title": "Chart Themes",
+            "placement": "right",
+            "order": 0,
+            "nativeView": {
+              "library": "lib/panel.dylib",
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }
+          }
+        ],
+        "toolCommands": [],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.chartthemes",
+            "name": "Chart Themes",
+            "vendor": "Fixture publisher",
+            "permissions": [
+              "ui.contribute"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.chartthemes.window",
+                "title": "Chart Themes"
+              }
+            ],
+            "interfaces": [
+              "nativeView"
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
+      "name": "process views name their function and protocol, and application windows are listed on their own",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.process-view",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.process-view",
+              "displayName": "Palette Lab",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "ui.contribute",
+                "window.show",
+                "workspace.metadata"
+              ],
+              "activationEvents": [
+                "onCommand:dev.lithe.fixture.process-view.manage",
+                "onView:dev.lithe.fixture.process-view.manager",
+                "onView:dev.lithe.fixture.process-view.palette"
+              ],
+              "languages": [],
+              "ui": {
+                "toolWindows": [
+                  {
+                    "id": "dev.lithe.fixture.process-view.palette",
+                    "title": "Palette",
+                    "header": "plugin",
+                    "placement": "right",
+                    "order": 400,
+                    "processView": {
+                      "function": "palette.open",
+                      "protocol": 1
+                    }
+                  }
+                ],
+                "windows": [
+                  {
+                    "id": "dev.lithe.fixture.process-view.manager",
+                    "title": "Palette Manager",
+                    "processView": {
+                      "function": "manager.open",
+                      "protocol": 1
+                    },
+                    "size": {
+                      "width": 960,
+                      "height": 640
+                    },
+                    "minimumSize": {
+                      "width": 640,
+                      "height": 420
+                    }
+                  }
+                ],
+                "commands": [
+                  {
+                    "id": "dev.lithe.fixture.process-view.manage",
+                    "title": "Manage Palettes…",
+                    "windowID": "dev.lithe.fixture.process-view.manager",
+                    "placements": [
+                      "commandPalette",
+                      "menu"
+                    ]
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.process-view",
+            "identity": {
+              "id": "dev.lithe.fixture.process-view",
+              "displayName": "Palette Lab",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onCommand:dev.lithe.fixture.process-view.manage",
+              "onView:dev.lithe.fixture.process-view.manager",
+              "onView:dev.lithe.fixture.process-view.palette"
+            ]
+          }
+        ],
+        "toolWindows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "pluginName": "Palette Lab",
+            "id": "dev.lithe.fixture.process-view.palette",
+            "title": "Palette",
+            "header": "plugin",
+            "placement": "right",
+            "order": 400,
+            "processView": {
+              "function": "palette.open",
+              "protocol": 1
+            }
+          }
+        ],
+        "windows": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "pluginName": "Palette Lab",
+            "id": "dev.lithe.fixture.process-view.manager",
+            "title": "Palette Manager",
+            "processView": {
+              "function": "manager.open",
+              "protocol": 1
+            },
+            "size": {
+              "width": 960,
+              "height": 640
+            },
+            "minimumSize": {
+              "width": 640,
+              "height": 420
+            }
+          }
+        ],
+        "toolCommands": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "id": "dev.lithe.fixture.process-view.manage",
+            "title": "Manage Palettes…",
+            "order": 0,
+            "placements": [
+              "commandPalette",
+              "menu"
+            ],
+            "windowID": "dev.lithe.fixture.process-view.manager"
+          }
+        ],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.process-view",
+            "name": "Palette Lab",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "ui.contribute",
+              "window.show",
+              "workspace.metadata"
+            ],
+            "capabilities": [
+              {
+                "kind": "toolWindow",
+                "id": "dev.lithe.fixture.process-view.palette",
+                "title": "Palette"
+              },
+              {
+                "kind": "window",
+                "id": "dev.lithe.fixture.process-view.manager",
+                "title": "Palette Manager"
+              },
+              {
+                "kind": "command",
+                "id": "dev.lithe.fixture.process-view.manage",
+                "title": "Manage Palettes…"
+              }
+            ],
+            "interfaces": [
+              "processView"
+            ]
+          }
+        ],
+        "rejected": []
       }
     }
   ],

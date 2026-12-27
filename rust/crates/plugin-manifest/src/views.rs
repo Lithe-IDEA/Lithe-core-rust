@@ -108,7 +108,10 @@ fn view_surface(
             .as_ref()
             .and_then(|ui| ui.tool_windows.iter().find(|window| &window.id == id))
             .filter(|window| window.view.is_some())
-            .map(|_| Surface::ToolWindow)
+            .map(|window| match window.placement {
+                crate::UIDock::Project => Surface::Project,
+                _ => Surface::ToolWindow,
+            })
             .ok_or_else(|| {
                 PluginRejection::at(
                     INVALID_VIEW,

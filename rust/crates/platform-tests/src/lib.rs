@@ -30,6 +30,10 @@ pub enum Mode {
     /// Writes [`STREAM_LINE`] lines until writing fails or
     /// [`STREAM_DURATION`] passes.
     Stream,
+    /// Like [`Mode::Parent`], but the child is a [`Mode::Linger`] in a
+    /// process group of its own, as a plugin backend starts a program it may
+    /// stop alone. The child ends only when it is ended.
+    Regroup,
     /// Writes its remaining arguments, one per line, to the file named by
     /// [`ECHO_FILE_ENV`], exactly as the platform passed them.
     EchoArguments,
@@ -52,6 +56,16 @@ pub enum Mode {
     EchoEnv,
     /// Copies standard input to standard output until EOF and exits with status 0.
     EchoInput,
+    /// Starts a [`Mode::Linger`] child that shares its standard streams and
+    /// exits with status 0 without waiting for it: a helper that outlives Git
+    /// and still holds its output pipes.
+    Abandon,
+    /// Writes [`QUICK_OUTPUT`] and then as many `O` bytes as its second
+    /// argument says to standard output, copies its standard output and error
+    /// handles into the running process whose ID is its first argument, and
+    /// exits with status 0. On Windows this is what a process outside the tree
+    /// that inherited the output pipes looks like; elsewhere it fails.
+    HandOff,
 }
 
 /// How a [`Mode::McpServer`] fixture behaves.
@@ -114,11 +128,12 @@ pub fn parse_process_mark(mark: &str) -> Option<(u32, u64)> {
 
 impl Mode {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::Hold,
         Self::Parent,
         Self::Failure,
         Self::Stream,
+        Self::Regroup,
         Self::EchoArguments,
         Self::AskPass,
         Self::McpServer,
@@ -127,6 +142,8 @@ impl Mode {
         Self::Burst,
         Self::EchoEnv,
         Self::EchoInput,
+        Self::Abandon,
+        Self::HandOff,
     ];
 
     /// The argument that selects this mode.
@@ -136,6 +153,7 @@ impl Mode {
             Self::Parent => "parent",
             Self::Failure => "failure",
             Self::Stream => "stream",
+            Self::Regroup => "regroup",
             Self::EchoArguments => "echo-arguments",
             Self::AskPass => "askpass",
             Self::McpServer => "mcp-server",
@@ -144,6 +162,8 @@ impl Mode {
             Self::Burst => "burst",
             Self::EchoEnv => "echo-env",
             Self::EchoInput => "echo-input",
+            Self::Abandon => "abandon",
+            Self::HandOff => "hand-off",
         }
     }
 

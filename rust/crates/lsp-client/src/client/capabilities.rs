@@ -143,18 +143,6 @@ pub(crate) fn feature_names_from_capabilities(capabilities: &Value) -> Vec<Strin
         "workspaceSymbolProvider",
         "workspaceSymbols",
     );
-    add_capability(
-        &mut values,
-        capabilities,
-        "codeActionProvider",
-        "codeActions",
-    );
-    add_capability(
-        &mut values,
-        capabilities,
-        "executeCommandProvider",
-        "executeCommand",
-    );
     if capabilities
         .get("completionProvider")
         .and_then(|value| value.get("resolveProvider"))
@@ -162,14 +150,6 @@ pub(crate) fn feature_names_from_capabilities(capabilities: &Value) -> Vec<Strin
         == Some(true)
     {
         insert_unique(&mut values, "completionResolve");
-    }
-    if capabilities
-        .get("codeActionProvider")
-        .and_then(|value| value.get("resolveProvider"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        insert_unique(&mut values, "codeActionResolve");
     }
     if inlay_hint_registration_resolves(capabilities.get("inlayHintProvider")) {
         insert_unique(&mut values, "inlayHintResolve");
@@ -194,6 +174,76 @@ fn add_capability(values: &mut Vec<String>, capabilities: &Value, key: &str, fea
     }
 }
 
+/// Retain only actionable server commands. Unknown kinds still participate in
+/// the unfiltered chooser, never in a menu that promises a specific operation.
+pub(crate) fn register_action_provider(
+    state: &mut LspClientState,
+    method: &str,
+    id: &str,
+    options: &Value,
+) {
+    if method == "workspace/executeCommand" {
+        let commands = options
+            .get("commands")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        state.command_providers.insert(id.into(), commands);
+    } else {
+        state
+            .code_action_providers
+            .insert(id.into(), options.clone());
+    }
+    update_action_features(state);
+}
+
+fn update_action_features(state: &mut LspClientState) {
+    let providers = &state.code_action_providers;
+    let features = &mut state.server_capabilities;
+    features.retain(|f| {
+        !matches!(
+            f.as_str(),
+            "codeActions" | "codeActionResolve" | "executeCommand"
+        ) && !f.starts_with("codeAction.")
+    });
+    if state
+        .command_providers
+        .values()
+        .any(|commands| !commands.is_empty())
+    {
+        features.push("executeCommand".into());
+    }
+    if providers.is_empty() {
+        return;
+    }
+    features.push("codeActions".into());
+    if providers
+        .values()
+        .any(|options| options.get("resolveProvider") == Some(&Value::Bool(true)))
+    {
+        features.push("codeActionResolve".into());
+    }
+    for kind in ["quickfix", "refactor", "source", "source.organizeImports"] {
+        if providers
+            .values()
+            .filter_map(|options| options.get("codeActionKinds")?.as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|s| {
+                s == kind
+                    || s.strip_prefix(kind)
+                        .is_some_and(|tail| tail.starts_with('.'))
+            })
+        {
+            features.push(format!("codeAction.{kind}"));
+        }
+    }
+}
+
 pub(crate) fn apply_dynamic_registration(state: &mut LspClientState, message: &Value) {
     let Some(registrations) = message
         .get("params")
@@ -203,6 +253,18 @@ pub(crate) fn apply_dynamic_registration(state: &mut LspClientState, message: &V
         return;
     };
     for registration in registrations {
+        if let Some(method @ ("textDocument/codeAction" | "workspace/executeCommand")) =
+            registration.get("method").and_then(Value::as_str)
+        {
+            if let Some(id) = registration
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                register_action_provider(state, method, id, &registration["registerOptions"]);
+            }
+            continue;
+        }
         if registration.get("method").and_then(Value::as_str) == Some("textDocument/inlayHint") {
             if let Some(id) = registration.get("id").and_then(Value::as_str) {
                 let resolve = inlay_hint_registration_resolves(registration.get("registerOptions"));
@@ -227,16 +289,17 @@ pub(crate) fn apply_dynamic_registration(state: &mut LspClientState, message: &V
             continue;
         }
         if registration.get("method").and_then(Value::as_str) == Some("textDocument/completion") {
-            if let (Some(id), Some(options)) = (
-                registration.get("id").and_then(Value::as_str),
-                registration
-                    .get("registerOptions")
-                    .filter(|options| options.is_object()),
-            ) {
+            if let Some(id) = registration
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 state
                     .completion_providers
-                    .insert(id.to_string(), options.clone());
+                    .insert(id.to_string(), registration["registerOptions"].clone());
+                update_completion_features(state);
             }
+            continue;
         }
         if registration.get("method").and_then(Value::as_str) == Some("textDocument/signatureHelp")
         {
@@ -258,21 +321,22 @@ pub(crate) fn apply_dynamic_registration(state: &mut LspClientState, message: &V
         {
             insert_unique(&mut state.server_capabilities, feature);
         }
-        if registration
-            .get("registerOptions")
-            .and_then(|options| options.get("resolveProvider"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            if registration.get("method").and_then(Value::as_str) == Some("textDocument/completion")
-            {
-                insert_unique(&mut state.server_capabilities, "completionResolve");
-            }
-            if registration.get("method").and_then(Value::as_str) == Some("textDocument/codeAction")
-            {
-                insert_unique(&mut state.server_capabilities, "codeActionResolve");
-            }
-        }
+    }
+}
+
+fn update_completion_features(state: &mut LspClientState) {
+    state
+        .server_capabilities
+        .retain(|f| f != "completion" && f != "completionResolve");
+    if !state.completion_providers.is_empty() {
+        state.server_capabilities.push("completion".into());
+    }
+    if state
+        .completion_providers
+        .values()
+        .any(|options| options.get("resolveProvider") == Some(&Value::Bool(true)))
+    {
+        state.server_capabilities.push("completionResolve".into());
     }
 }
 
@@ -289,6 +353,23 @@ pub(crate) fn apply_dynamic_unregistration(state: &mut LspClientState, message: 
         return;
     };
     for unregistration in unregistrations {
+        if let Some(method @ ("textDocument/codeAction" | "workspace/executeCommand")) =
+            unregistration.get("method").and_then(Value::as_str)
+        {
+            if let Some(id) = unregistration
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if method == "textDocument/codeAction" {
+                    state.code_action_providers.remove(id);
+                } else {
+                    state.command_providers.remove(id);
+                }
+                update_action_features(state);
+            }
+            continue;
+        }
         if unregistration.get("method").and_then(Value::as_str)
             == Some("textDocument/semanticTokens")
         {
@@ -304,8 +385,11 @@ pub(crate) fn apply_dynamic_unregistration(state: &mut LspClientState, message: 
         }
         if unregistration.get("method").and_then(Value::as_str) == Some("textDocument/completion") {
             if let Some(id) = unregistration.get("id").and_then(Value::as_str) {
-                state.completion_providers.remove(id);
+                if !id.is_empty() && state.completion_providers.remove(id).is_some() {
+                    update_completion_features(state);
+                }
             }
+            continue;
         }
         if unregistration.get("method").and_then(Value::as_str)
             == Some("textDocument/signatureHelp")

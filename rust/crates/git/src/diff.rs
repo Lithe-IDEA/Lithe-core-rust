@@ -552,14 +552,7 @@ fn structured_patch_sections(
 ) -> Result<GitDiffResponse, CoreError> {
     let mut files = Vec::new();
     if !patch.is_empty() {
-        let mut starts = Vec::new();
-        let mut offset = 0;
-        for line in patch.split_inclusive('\n') {
-            if line.starts_with("diff --git ") {
-                starts.push(offset);
-            }
-            offset += line.len();
-        }
+        let mut starts = patch_exchange::file_section_starts(patch);
         if starts.first() != Some(&0) || starts.len() != identities.len() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -569,15 +562,16 @@ fn structured_patch_sections(
         starts.push(patch.len());
         for (identity, range) in identities.into_iter().zip(starts.windows(2)) {
             let section = &patch[range[0]..range[1]];
-            let status = if section
+            let added = section
                 .lines()
-                .any(|line| line.starts_with("new file mode "))
-            {
+                .any(|line| line.starts_with("new file mode "));
+            let deleted = section
+                .lines()
+                .any(|line| line.starts_with("deleted file mode "));
+            // A type change carries both headers; the path itself is modified.
+            let status = if added && !deleted {
                 "A"
-            } else if section
-                .lines()
-                .any(|line| line.starts_with("deleted file mode "))
-            {
+            } else if deleted && !added {
                 "D"
             } else if identity.original_path.is_some() {
                 "R"
@@ -692,7 +686,11 @@ pub fn parse_patch_command(payload: serde_json::Value) -> Result<serde_json::Val
 /// Applies a validated patch using the requested index or working-tree mode.
 pub fn apply(request: GitApplyRequest) -> Result<GitCommandResponse, CoreError> {
     let root = validate_root(&request.root)?;
-    let _lease = rewrite::RewriteLease::acquire(&root)?;
+    let _lease = operation_lease::OperationLease::acquire(
+        &root,
+        "applyDiff",
+        &[operation_lease::Claim::Checkout],
+    )?;
     let arguments = match request.mode.as_str() {
         "stage" => vec![
             "apply".to_string(),
@@ -755,7 +753,7 @@ pub fn apply(request: GitApplyRequest) -> Result<GitCommandResponse, CoreError> 
             ))
         }
     };
-    command(GitCommandRequest {
+    process::command_under_lease(GitCommandRequest {
         root: request.root,
         arguments,
         input: Some(request.patch),
@@ -763,9 +761,9 @@ pub fn apply(request: GitApplyRequest) -> Result<GitCommandResponse, CoreError> 
 }
 
 /// One removed or added line retained with its original side's line number.
-struct DiffEntry {
-    number: usize,
-    text: String,
+pub(crate) struct DiffEntry {
+    pub(crate) number: usize,
+    pub(crate) text: String,
 }
 
 /// Parsed patch hunk before it is aligned into side-by-side rows.
@@ -779,6 +777,48 @@ fn without_one_trailing_cr(value: &str) -> &str {
     value.strip_suffix('\r').unwrap_or(value)
 }
 
+/// Builds one side-by-side row from an already decided pairing, with the
+/// stretches in which a paired line changed. `None` when both sides are absent.
+pub(crate) fn aligned_row(
+    left: Option<&DiffEntry>,
+    right: Option<&DiffEntry>,
+    hunk_id: Option<&str>,
+) -> Option<GitDiffRowResponse> {
+    let kind = match (left.is_some(), right.is_some()) {
+        (true, true) => "changed",
+        (true, false) => "removal",
+        (false, true) => "addition",
+        (false, false) => return None,
+    };
+    let is_invisible_change = left.zip(right).and_then(|(left, right)| {
+        (without_one_trailing_cr(&left.text) == without_one_trailing_cr(&right.text))
+            .then_some(true)
+    });
+    let (left_changes, right_changes) = match left.zip(right) {
+        Some((left, right)) if is_invisible_change.is_none() => {
+            match lithe_diff::inline_changes(
+                without_one_trailing_cr(&left.text),
+                without_one_trailing_cr(&right.text),
+            ) {
+                Some((left, right)) => (Some(left), Some(right)),
+                None => (None, None),
+            }
+        }
+        _ => (None, None),
+    };
+    Some(GitDiffRowResponse {
+        old_line: left.map(|entry| entry.number),
+        new_line: right.map(|entry| entry.number),
+        left: left.map(|entry| entry.text.clone()),
+        right: right.map(|entry| entry.text.clone()),
+        kind: kind.to_string(),
+        hunk_id: hunk_id.map(String::from),
+        is_invisible_change,
+        left_changes,
+        right_changes,
+    })
+}
+
 fn flush_diff_changes(
     rows: &mut Vec<GitDiffRowResponse>,
     removed: &mut Vec<DiffEntry>,
@@ -788,41 +828,11 @@ fn flush_diff_changes(
     let removed_text: Vec<&str> = removed.iter().map(|entry| entry.text.as_str()).collect();
     let added_text: Vec<&str> = added.iter().map(|entry| entry.text.as_str()).collect();
     for (left_index, right_index) in lithe_diff::pair_lines(&removed_text, &added_text) {
-        let left = left_index.map(|index| &removed[index]);
-        let right = right_index.map(|index| &added[index]);
-        let kind = match (left.is_some(), right.is_some()) {
-            (true, true) => "changed",
-            (true, false) => "removal",
-            (false, true) => "addition",
-            (false, false) => continue,
-        };
-        let is_invisible_change = left.zip(right).and_then(|(left, right)| {
-            (without_one_trailing_cr(&left.text) == without_one_trailing_cr(&right.text))
-                .then_some(true)
-        });
-        let (left_changes, right_changes) = match left.zip(right) {
-            Some((left, right)) if is_invisible_change.is_none() => {
-                match lithe_diff::inline_changes(
-                    without_one_trailing_cr(&left.text),
-                    without_one_trailing_cr(&right.text),
-                ) {
-                    Some((left, right)) => (Some(left), Some(right)),
-                    None => (None, None),
-                }
-            }
-            _ => (None, None),
-        };
-        rows.push(GitDiffRowResponse {
-            old_line: left.map(|entry| entry.number),
-            new_line: right.map(|entry| entry.number),
-            left: left.map(|entry| entry.text.clone()),
-            right: right.map(|entry| entry.text.clone()),
-            kind: kind.to_string(),
-            hunk_id: hunk_id.map(String::from),
-            is_invisible_change,
-            left_changes,
-            right_changes,
-        });
+        rows.extend(aligned_row(
+            left_index.map(|index| &removed[index]),
+            right_index.map(|index| &added[index]),
+            hunk_id,
+        ));
     }
     removed.clear();
     added.clear();

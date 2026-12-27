@@ -44,6 +44,10 @@ pub struct GitStatusRequest {
     /// the file-level `--untracked-files=all` projection.
     #[serde(default)]
     pub summarize_untracked_directories: bool,
+    /// Also report ignored paths in `ignoredPaths` instead of mixing them into `changes`.
+    /// Omission keeps the existing status projection without an ignored scan.
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,6 +332,15 @@ pub struct GitWriteRequest {
     pub signed: Option<bool>,
     #[serde(default)]
     pub(crate) remote: Option<String>,
+    /// `addRemote` and `setRemoteUrl`: the remote's fetch URL.
+    #[serde(default)]
+    pub(crate) url: Option<String>,
+    /// `setRemoteUrls`: every fetch URL of the remote, in order.
+    #[serde(default)]
+    pub(crate) urls: Option<Vec<String>>,
+    /// `setRemoteUrls`: every push URL of the remote, in order; empty pushes to `urls`.
+    #[serde(default)]
+    pub(crate) push_urls: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) destination: Option<String>,
     /// Operation-specific strategy, such as reset mode or pull reconciliation.
@@ -338,6 +351,9 @@ pub struct GitWriteRequest {
     /// Omission preserves interactive Pull compatibility.
     #[serde(default)]
     pub expected_branch: Option<String>,
+    /// Required only by `pullReviewed`; taken unchanged from `git.pullPreflight`.
+    #[serde(default)]
+    pub(crate) expected_update: Option<contracts::GitUpdateTarget>,
     /// Exact full object ID reviewed for `deleteBranch`; mandatory with `force`.
     /// Core refuses a changed target instead of deleting commits the user did not review.
     #[serde(default)]

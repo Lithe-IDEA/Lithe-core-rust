@@ -9,7 +9,8 @@
 //! workspace contexts with a workspace context on invocations, typed host
 //! failure codes and details, host notifications), and the cross-plugin
 //! function relay (`lithe/host/functions/*`) with the Core-written `caller`
-//! of an invocation. Functions never replace a domain
+//! of an invocation, and the channels between two plugins
+//! (`lithe/host/channels/*`). Functions never replace a domain
 //! operation: a build model, dependency tree, or task still travels over its
 //! typed `lithe/build/*` method and Core's plan and decode commands. This
 //! crate holds the deterministic rules (identifiers, registration, invocation
@@ -27,23 +28,27 @@ use lithe_plugin_language_servers::is_protocol_name;
 use lithe_plugin_model::capabilities::{
     offered_versions, versions as capability_versions, BACKEND,
 };
-use lithe_plugin_model::{is_function_id, MAX_FUNCTION_ID_BYTES};
+use lithe_plugin_model::{is_content_scheme, is_function_id, is_tool_id, MAX_FUNCTION_ID_BYTES};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+mod channels;
 mod failures;
 mod functions;
 mod host_notifications;
 mod host_params;
 mod host_requests;
+mod tools;
 
+pub use channels::*;
 pub use failures::*;
 pub use functions::*;
 pub use host_notifications::*;
 pub use host_params::*;
 pub use host_requests::*;
+pub use tools::*;
 
 /// Key under `capabilities.experimental` on both sides of the exchange.
 const EXPERIMENTAL_KEY: &str = "litheFunctions";
@@ -126,6 +131,8 @@ pub(crate) const GRANTABLE_HOST_SERVICES: &[&str] = &[
     HOST_SERVICE_CREDENTIALS,
     HOST_SERVICE_WORKSPACE,
     HOST_SERVICE_FUNCTIONS,
+    HOST_SERVICE_CHANNELS,
+    HOST_SERVICE_TOOLS,
 ];
 
 /// Whether a launch grant names a service granted as a whole or an implemented
@@ -150,6 +157,11 @@ pub fn methods_for_permission(permission: &str) -> Vec<&'static str> {
 /// Permissions for the additive host services.
 pub const HOST_PERMISSIONS: &[&str] = &[
     "window.input",
+    PERMISSION_WINDOW_SHOW,
+    "window.openSettings",
+    "workspace.requestTrust",
+    "workspace.openFolder",
+    "settings.watch",
     "views.refresh",
     "output.write",
     "window.progress",
@@ -186,7 +198,65 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     PERMISSION_WORKSPACE_FILES_WRITE,
     PERMISSION_AGENTS_NATIVE,
     PERMISSION_AGENTS_USAGE,
+    PERMISSION_AI_GENERATE,
+    PERMISSION_GIT_STAGED_READ,
+    PERMISSION_GIT_REPOSITORIES_READ,
 ];
+
+/// Permission of `lithe/host/git/stagedChanges` (plan API-42): the backend
+/// reads what the next commit contains. Files that may hold credentials are
+/// listed without their contents, and nothing else of the repository is read.
+pub const PERMISSION_GIT_STAGED_READ: &str = "git.staged.read";
+
+/// Reads the staged changes the commit panel would commit (plan API-42).
+pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
+
+/// Permission of `lithe/host/git/repositories` (plan API-42): the backend reads
+/// where the workspace's repository and its worktrees are and which branch each
+/// has checked out. Commits, changes and file contents are not part of it.
+pub const PERMISSION_GIT_REPOSITORIES_READ: &str = "git.repositories.read";
+
+/// Reads the repositories of a workspace with their worktrees (plan API-42).
+pub const GIT_REPOSITORIES: &str = "lithe/host/git/repositories";
+
+/// Permission of `lithe/host/ai/generate` (plan API-34): the backend asks the
+/// host to generate text once with the AI provider the user configured, the
+/// same provider setup the host uses for commit messages and pull request
+/// descriptions. It grants nothing else and reads no other AI data.
+pub const PERMISSION_AI_GENERATE: &str = "ai.generate";
+
+/// Permission to show the plugin's own windows and mark its own views
+/// with a badge (plan API-13), never another plugin's or the host's.
+pub const PERMISSION_WINDOW_SHOW: &str = "window.show";
+
+/// Asks the host to confirm trust; a plugin never supplies the decision.
+pub const WORKSPACE_REQUEST_TRUST: &str = "lithe/host/workspace/requestTrust";
+/// Requests a user-confirmed folder open or the native picker.
+pub const WORKSPACE_OPEN_FOLDER: &str = "lithe/host/workspace/openFolder";
+/// Navigates to a host-owned settings destination.
+pub const WINDOW_OPEN_SETTINGS: &str = "lithe/host/window/openSettings";
+/// Updates a dot on the caller’s own tool window or editor tab.
+pub const WINDOW_SET_VIEW_BADGE: &str = "lithe/host/window/setViewBadge";
+/// Shows the workspace changes without returning their contents.
+pub const EDITOR_SHOW_WORKSPACE_CHANGES: &str = "lithe/host/editor/showWorkspaceChanges";
+/// Starts or resynchronizes live settings for one context.
+pub const SETTINGS_WATCH: &str = "lithe/host/settings/watch";
+
+/// Opens or raises one of the plugin's own tool windows or application
+/// windows (plan API-13).
+pub const WINDOW_SHOW_VIEW: &str = "lithe/host/window/showView";
+
+/// Broadcasts a bounded topic notification to this plugin's open native views
+/// (plan API-13), optionally scoped to one workspace context.
+pub const VIEWS_NOTIFY: &str = "lithe/host/views/notify";
+
+/// Opens one of the plugin's own tool window views in an editor tab of the
+/// host (plan API-28).
+pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";
+
+/// Generates text once with the AI provider the user configured (plan
+/// API-34).
+pub const AI_GENERATE: &str = "lithe/host/ai/generate";
 
 /// Host service of agent sessions (plan API-45). Core answers its methods
 /// itself; the host never sees them.
@@ -445,6 +515,23 @@ pub mod codes {
     /// The provider's backend could not serve the call: it did not start in
     /// time, exited, or withdrew the function while the call ran.
     pub const PROVIDER_UNAVAILABLE: &str = "plugin.function.providerUnavailable";
+
+    // Channels between two plugins (`lithe/host/channels/*`). `didClose`
+    // carries the same codes as the reason a channel ended.
+
+    /// The calling plugin, or the plugin it names, neither offers nor extends
+    /// the extension point, or both are on the same side of it.
+    pub const CHANNEL_NOT_DECLARED: &str = "plugin.channel.notDeclared";
+    /// The other plugin is not installed or not enabled, or stopped being so
+    /// while the channel was open.
+    pub const CHANNEL_PEER_DISABLED: &str = "plugin.channel.peerDisabled";
+    /// One plugin extends the point in a version the other does not offer.
+    pub const CHANNEL_VERSION_MISMATCH: &str = "plugin.channel.versionMismatch";
+    /// The other plugin's backend did not start in time, or its process ended.
+    pub const CHANNEL_PEER_UNAVAILABLE: &str = "plugin.channel.peerUnavailable";
+    /// The channel is not open: one of its ends closed it, or this backend
+    /// never had it.
+    pub const CHANNEL_CLOSED: &str = "plugin.channel.closed";
 }
 
 #[cfg(test)]
@@ -715,7 +802,10 @@ mod tests {
 
     #[test]
     fn relay_errors_follow_the_fixture() {
-        for case in cases("relayErrors") {
+        for case in cases("relayErrors")
+            .into_iter()
+            .chain(cases("channelErrors"))
+        {
             let code = case["code"].as_str().unwrap();
             assert_eq!(host_rpc_code(code), case["rpcCode"], "{}", name(&case));
         }
@@ -737,6 +827,11 @@ mod tests {
             codes::TOO_MANY_CALLS,
             codes::PAYLOAD_TOO_LARGE,
             codes::PROVIDER_UNAVAILABLE,
+            codes::CHANNEL_NOT_DECLARED,
+            codes::CHANNEL_PEER_DISABLED,
+            codes::CHANNEL_VERSION_MISMATCH,
+            codes::CHANNEL_PEER_UNAVAILABLE,
+            codes::CHANNEL_CLOSED,
         ];
         let numbers: BTreeSet<i64> = relay_codes.iter().map(|code| host_rpc_code(code)).collect();
         assert_eq!(numbers.len(), relay_codes.len());
@@ -843,6 +938,44 @@ mod tests {
             host_notification(SUBSCRIPTIONS_NOTIFY, &params, Some(0), &granted)
                 .expect("a negotiated backend receives it")
         );
+    }
+
+    /// Adding a workflow method must not turn it into a metadata grant.
+    #[test]
+    fn workspace_actions_are_discovered_individually() {
+        let metadata =
+            capabilities_answer(0, &BTreeSet::from([HOST_SERVICE_WORKSPACE.to_string()]));
+        for (service, method) in [
+            ("workspace", WORKSPACE_REQUEST_TRUST),
+            ("workspace", WORKSPACE_OPEN_FOLDER),
+            ("editor", EDITOR_SHOW_WORKSPACE_CHANGES),
+            ("window", WINDOW_OPEN_SETTINGS),
+            ("window", WINDOW_SET_VIEW_BADGE),
+            ("settings", SETTINGS_WATCH),
+        ] {
+            assert!(is_host_grant(method));
+            assert!(!metadata["services"][service]["methods"]
+                .as_array()
+                .is_some_and(|list| list.contains(&json!(method))));
+            let grants = BTreeSet::from([method.to_string()]);
+            let answer = capabilities_answer(0, &grants);
+            assert_eq!(answer["services"][service]["methods"], json!([method]));
+            if method == SETTINGS_WATCH {
+                assert_eq!(
+                    answer["services"][service]["notifications"],
+                    json!(["lithe/host/settings/didChange"])
+                );
+                let params =
+                    json!({"context":{"contextID":"w1","generation":1},"revision":1,"values":{}});
+                assert!(!host_notification(
+                    "lithe/host/settings/didChange",
+                    &params,
+                    None,
+                    &grants
+                )
+                .unwrap());
+            }
+        }
     }
 
     /// Capability discovery lists only what the session may call.
@@ -1400,6 +1533,26 @@ mod tests {
         let failure = invocation_outcome(&json!({ "error": { "code": 1, "message": message } }))
             .expect_err("an error response fails");
         assert_eq!(failure.message, "a".repeat(MAX_MESSAGE_BYTES - 1));
+    }
+
+    #[test]
+    fn only_internal_conversion_accepts_large_snapshots() {
+        let response =
+            json!({"result": {"files":[{"name":"x.jsonl", "content":"0\n".repeat(1 << 19)}]}});
+        assert_eq!(
+            invocation_outcome(&response).unwrap_err().code,
+            codes::INVALID_RESULT
+        );
+        assert_eq!(
+            conversion_outcome(&response).unwrap()["value"],
+            response["result"]
+        );
+        // The serialized string includes two quotes and one escape per newline.
+        let oversized = json!({"result": "\n".repeat(16 << 20)});
+        assert_eq!(
+            conversion_outcome(&oversized).unwrap_err().code,
+            codes::INVALID_RESULT
+        );
     }
 
     #[test]

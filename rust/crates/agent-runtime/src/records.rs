@@ -2,8 +2,9 @@
 //! the agents keep, and the lists, searches, reads and statistics the host and
 //! plugins ask for.
 //!
-//! Core reads the files; the agent's plugin only interprets lines Core hands
-//! it, through the `scan` and `read` functions its session sources declare.
+//! For ordinary sources Core hands lines to the plugin's scan/read functions.
+//! For converted sources it supplies only approved input paths to convert,
+//! then reads lines from immutable private copies of the resulting snapshot.
 //! The cache lives in the directory the host names, which is in the platform's
 //! Caches directory and never in the application bundle; deleting it loses
 //! nothing the agents' own files do not hold, except the last rate-limit
@@ -29,12 +30,14 @@ use lithe_agent_sessions::pricing::{call_cost, Price, PriceTable};
 use lithe_agent_sessions::stats::messages::MessageCounter;
 use lithe_agent_sessions::stats::sessions::SessionTally;
 use lithe_agent_sessions::stats::{
-    call_speed, model_name, CallSelector, GroupBy, Overview, OverviewQuery, SpeedRanker, Summarizer,
+    call_speed, model_name, sort_summaries, CallSelector, GroupBy, Overview, OverviewQuery,
+    SpeedRanker, Summarizer, Summary, SummaryOrder,
 };
 use lithe_agent_sessions::{
-    discover, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput, SearchQuery, SessionEntry,
-    SessionFilter, SessionOrder, SessionParser, SessionSource, SessionStore,
-    MAX_FILTER_DIRECTORIES, MAX_READ_BYTES, MAX_SEARCH_HITS, MAX_SESSIONS_PAGE,
+    discover_outside, ArchiveView, ByteRange, CallEntry, CallFilter, ScanChunk, ScanOutput,
+    SearchQuery, SessionEntry, SessionFilter, SessionOrder, SessionParser, SessionSource,
+    SessionStore, MAX_FILTER_DIRECTORIES, MAX_ID_BYTES, MAX_READ_BYTES, MAX_SEARCH_HITS,
+    MAX_SESSIONS_PAGE,
 };
 use lithe_lsp_engine::agent_host::AgentHostFailure;
 use lithe_plugin_agents::SessionSourceDeclaration;
@@ -92,8 +95,30 @@ const RATE_FILE: &str = "rate-limits.json";
 
 const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 
+mod archive;
+
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum ListArchived {
+    #[default]
+    Include,
+    Hide,
+    Only,
+}
+
+impl Records {
+    fn archive_filter(&self, view: ListArchived, agents: &[String]) -> (ArchiveView, Vec<String>) {
+        match view {
+            ListArchived::Include => (ArchiveView::All, Vec::new()),
+            ListArchived::Hide => (ArchiveView::Hide, self.archived_keys(agents)),
+            ListArchived::Only => (ArchiveView::Only, self.archived_keys(agents)),
+        }
+    }
+}
+mod conversion;
 mod excerpts;
 mod export;
+mod files;
 pub(crate) mod history;
 mod previews;
 mod resume;
@@ -145,6 +170,68 @@ struct RateFile {
     agents: BTreeMap<String, RateSnapshot>,
 }
 
+/// Most resolved session titles held in memory across `agentSessions.list`
+/// calls so repeated tab/period switches do not re-read session files or wake
+/// plugin backends.
+const MAX_TITLE_CACHE_ENTRIES: usize = 2048;
+
+/// Cache key for a resolved session title: invalidated automatically when the
+/// file is re-indexed (`generation`) or its title byte range changes.
+type TitleCacheKey = (String, String, i64, u64, u64);
+
+/// Bounded FIFO cache of resolved session titles.
+#[derive(Default)]
+struct TitleCache {
+    entries: HashMap<TitleCacheKey, Option<String>>,
+    order: VecDeque<TitleCacheKey>,
+}
+
+impl TitleCache {
+    fn get(&self, key: &TitleCacheKey) -> Option<Option<String>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: TitleCacheKey, title: Option<String>) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = title;
+            return;
+        }
+        while self.entries.len() >= MAX_TITLE_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, title);
+    }
+
+    fn remove_agent(&mut self, agent: &str) {
+        self.entries.retain(|key, _| key.0 != agent);
+        self.order.retain(|key| key.0 != agent);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+fn validate_session_ids(session_ids: &[String]) -> Result<(), CoreError> {
+    if session_ids.len() > MAX_SESSIONS_PAGE
+        || session_ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control))
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid agent command payload: sessionIDs",
+        )
+        .with_details("agents.invalidPayload"));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct Records {
     writer: Mutex<Option<SessionStore>>,
@@ -156,6 +243,7 @@ pub(crate) struct Records {
     prices: RwLock<Option<PriceTable>>,
     rate_limits: Mutex<BTreeMap<String, RateSnapshot>>,
     usage: Mutex<usage::UsageState>,
+    title_cache: Mutex<TitleCache>,
 }
 
 fn not_configured() -> CoreError {
@@ -238,6 +326,7 @@ impl Records {
 
         // Everything that can fail is opened before anything is replaced, so
         // a refused configure leaves the previous one in place.
+        let mut writer_guard = self.lock_writer();
         let same_data = self.lock_usage().directory() == data_directory.as_deref();
         let usage = match (&data_directory, same_data) {
             (_, true) => None,
@@ -250,9 +339,13 @@ impl Records {
         if !same_directory {
             let writer = SessionStore::open(&cache_directory)?;
             let reader = SessionStore::open(&cache_directory)?;
-            *self.lock_writer() = Some(writer);
+            *writer_guard = Some(writer);
             *self.lock_reader() = Some(reader);
             *self.lock_rates() = load_rate_file(&cache_directory);
+            self.title_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         }
         if let Some(usage) = usage {
             *self.lock_usage() = usage;
@@ -262,6 +355,7 @@ impl Records {
             user_home: request.user_home,
             environment: request.environment,
         });
+        drop(writer_guard);
 
         let mut answer = json!({});
         let table = match request.prices_file.as_deref().map(load_prices) {
@@ -278,7 +372,20 @@ impl Records {
         *self.table.write().unwrap_or_else(PoisonError::into_inner) = table;
         let overrides = self.lock_usage().overrides();
         self.apply_overrides(overrides);
+        self.apply_gateways();
         Ok(answer)
+    }
+
+    /// Gives both stores the gateways the user marked. The stores are locked
+    /// first, so no read runs between the two and a later change is never
+    /// overwritten by an earlier one.
+    fn apply_gateways(&self) {
+        let mut writer = self.lock_writer();
+        let mut reader = self.lock_reader();
+        let gateways = self.lock_usage().gateways();
+        for store in [writer.as_mut(), reader.as_mut()].into_iter().flatten() {
+            store.set_gateways(gateways.clone());
+        }
     }
 
     /// Makes the prices every cost uses: the host's table with the prices
@@ -338,12 +445,48 @@ impl Records {
     }
 
     fn sync_checked(&self, runtime: &Runtime, request: &AgentRequest) -> Result<Value, CoreError> {
+        let mut writer = self.lock_writer();
+        let store = writer.as_mut().ok_or_else(not_configured)?;
         let config = self.config().ok_or_else(not_configured)?;
         let agent = readable_agent(runtime, &request.plugin_id, &request.agent_id)?;
+        let key = agent.record_key();
+        let converted = agent
+            .agent
+            .session_sources
+            .iter()
+            .any(|source| source.convert.is_some());
+        let cache = conversion::Cache::open(&config, &key, converted)?;
+        let result = self.sync_sources(runtime, store, &config, &agent, cache.is_some());
+        if let Some(cache) = cache {
+            // Only committed paths survive. This also reclaims interrupted writes.
+            cache.prune(&store.snapshot_paths(&key)?)?;
+        }
+        result
+    }
+
+    fn sync_sources(
+        &self,
+        runtime: &Runtime,
+        store: &mut SessionStore,
+        config: &Config,
+        agent: &CatalogAgent,
+        snapshot: bool,
+    ) -> Result<Value, CoreError> {
         let mut routes = Vec::new();
         let mut files = Vec::new();
         let mut truncated = Vec::new();
         let mut unreadable_entries = 0u64;
+        let sources = rooted_sources(agent, config);
+        let committed = if agent
+            .agent
+            .session_sources
+            .iter()
+            .any(|source| source.paged == Some(true))
+        {
+            store.snapshot_paths(&agent.record_key())?
+        } else {
+            Default::default()
+        };
         for source in &agent.agent.session_sources {
             let Some(root) = lithe_plugin_agents::resolve_root(
                 &source.roots,
@@ -352,25 +495,51 @@ impl Records {
             ) else {
                 continue;
             };
-            let discovery = discover(&SessionSource {
+            let input = SessionSource {
                 root: root.clone(),
                 include: source.include.clone(),
-            })
-            .map_err(|error| {
-                let code = error.code;
-                CoreError::new(code, "Could not list the agent's session files.")
-                    .with_details("agentSessions.discoveryFailed")
-            })?;
-            if discovery.truncated {
-                truncated.push(source.id.clone());
-            }
-            unreadable_entries += discovery.unreadable_entries;
-            files.extend(discovery.files);
-            let backend = backend_for(&*runtime.link, &agent.plugin_id, &source.scan)?;
+            };
+            let root = if source.convert.is_some() {
+                let root = conversion::source_root(config, agent, source);
+                let output = conversion::convert(
+                    runtime,
+                    agent,
+                    source,
+                    input,
+                    &root,
+                    &config.cache_directory,
+                    &committed,
+                )?;
+                if output.is_empty() {
+                    continue;
+                }
+                files.extend(output);
+                root
+            } else {
+                if root.starts_with(&config.cache_directory) {
+                    continue;
+                }
+                let discovery =
+                    discover_outside(&input, Some(&config.cache_directory)).map_err(|error| {
+                        CoreError::new(error.code, "Could not list the agent's session files.")
+                            .with_details("agentSessions.discoveryFailed")
+                    })?;
+                if discovery.truncated {
+                    truncated.push(source.id.clone());
+                }
+                unreadable_entries += discovery.unreadable_entries;
+                // Raw inputs take precedence even if a sibling source uses **/*.
+                files.extend(
+                    discovery
+                        .files
+                        .into_iter()
+                        .filter(|path| !raw_input(&sources, path)),
+                );
+                root
+            };
             routes.push(Route {
                 root,
                 source: source.clone(),
-                backend,
             });
         }
 
@@ -380,16 +549,23 @@ impl Records {
             plugin_id: &agent.plugin_id,
             agent_id: &agent.agent.id,
             routes: &routes,
-            rate_limits: None,
+            backends: vec![None; routes.len()],
+            pending_rate_limits: None,
+            snapshot_rate_limits: None,
+            committed_rate_limits: None,
         };
-        let report = {
-            let mut writer = self.lock_writer();
-            let store = writer.as_mut().ok_or_else(not_configured)?;
-            store.sync_agent(&key, &files, &mut parser)?
+        let result = if snapshot {
+            store.sync_snapshot(&key, &files, &mut parser, || check_access(runtime, agent))
+        } else {
+            store.sync_agent(&key, &files, &mut parser)
         };
-        if let Some(snapshot) = parser.rate_limits.take() {
+        if result.is_ok() {
+            parser.commit_snapshot_rate_limits();
+        }
+        if let Some(snapshot) = parser.committed_rate_limits.take() {
             self.keep_rate_snapshot(&key, snapshot);
         }
+        let report = result?;
         let mut answer = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
         answer["truncatedSources"] = json!(truncated);
         answer["unreadableEntries"] = json!(unreadable_entries);
@@ -404,13 +580,24 @@ impl Records {
         let files = {
             let mut writer = self.lock_writer();
             let store = writer.as_mut().ok_or_else(not_configured)?;
-            store.remove_agent(&key)?
+            let config = self.config().ok_or_else(not_configured)?;
+            let cache = conversion::Cache::open(&config, &key, false)?;
+            let count = store.remove_agent(&key)?;
+            if let Some(cache) = cache {
+                cache.prune(&Default::default())?;
+            }
+            count
         };
         let removed_limits = self.lock_rates().remove(&key).is_some();
         if removed_limits {
             self.save_rate_file();
         }
         self.forget_history(&key);
+        self.forget_archived(&key);
+        self.title_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove_agent(&key);
         log(
             "agent.records.removed",
             [
@@ -446,6 +633,8 @@ impl Records {
             active_since_ms: Option<i64>,
             #[serde(rename = "sessionID", default)]
             session_id: Option<String>,
+            #[serde(rename = "sessionIDs", default)]
+            session_ids: Vec<String>,
             #[serde(default)]
             order: ListOrder,
             #[serde(default)]
@@ -456,6 +645,8 @@ impl Records {
             titles: bool,
             #[serde(default)]
             counts: bool,
+            #[serde(default)]
+            archived: ListArchived,
         }
         let request: ListRequest = crate::decode(payload)?;
         if request.cwd_under.len() > MAX_FILTER_DIRECTORIES
@@ -471,6 +662,7 @@ impl Records {
             )
             .with_details("agents.invalidPayload"));
         }
+        validate_session_ids(&request.session_ids)?;
         let Some(agents) = allowed_agents(runtime, request.agents) else {
             let mut answer = json!({ "sessions": [] });
             if request.counts {
@@ -480,20 +672,24 @@ impl Records {
             }
             return Ok(answer);
         };
+        let (archive, archived) = self.archive_filter(request.archived, &agents);
         let filter = SessionFilter {
-            agents,
             cwd: request.cwd,
             cwd_under: request.cwd_under,
             active_since_ms: request.active_since_ms,
             session_id: request.session_id,
+            session_ids: request.session_ids,
             order: match request.order {
                 ListOrder::Updated => SessionOrder::Updated,
                 ListOrder::Started => SessionOrder::Started,
             },
             offset: request.offset,
             limit: request.limit.unwrap_or(100).clamp(1, MAX_SESSIONS_PAGE),
+            archive,
+            archived,
+            agents,
         };
-        let (entries, title_bytes, counts) = {
+        let (entries, counts) = {
             let reader = self.lock_reader();
             let store = reader.as_ref().ok_or_else(not_configured)?;
             let entries = store.sessions(&filter)?;
@@ -502,69 +698,128 @@ impl Records {
             } else {
                 None
             };
-            let mut title_bytes = Vec::with_capacity(entries.len());
-            for entry in &entries {
-                let bytes = match (request.titles, entry.title_range) {
-                    (true, Some(range)) => store
-                        .read_range(&entry.agent, &entry.path, range)
-                        .ok()
-                        .flatten(),
-                    _ => None,
-                };
-                title_bytes.push(bytes);
-            }
-            (entries, title_bytes, counts)
+            (entries, counts)
         };
 
         let mut titles: Vec<Option<String>> = vec![None; entries.len()];
         if request.titles {
-            let config = self.config().ok_or_else(not_configured)?;
-            // One read call per agent and source, with every title of it.
-            let mut groups: BTreeMap<(String, usize), Vec<usize>> = BTreeMap::new();
-            let mut routes: BTreeMap<String, Option<(CatalogAgent, Vec<RootedSource>)>> =
-                BTreeMap::new();
-            for (index, entry) in entries.iter().enumerate() {
-                if title_bytes[index].is_none() {
-                    continue;
-                }
-                let rooted = routes.entry(entry.agent.clone()).or_insert_with(|| {
-                    let agent = runtime.catalog.find_key(&entry.agent)?;
-                    let sources = rooted_sources(&agent, &config);
-                    Some((agent, sources))
-                });
-                let Some((_, sources)) = rooted else { continue };
-                if let Some(source) = source_index(sources, Path::new(&entry.path)) {
-                    groups
-                        .entry((entry.agent.clone(), source))
-                        .or_default()
-                        .push(index);
+            let mut title_keys: Vec<Option<TitleCacheKey>> = Vec::with_capacity(entries.len());
+            let mut missing_indexes: Vec<usize> = Vec::new();
+            {
+                let cache = self
+                    .title_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for (index, entry) in entries.iter().enumerate() {
+                    let Some(range) = entry.title_range else {
+                        title_keys.push(None);
+                        continue;
+                    };
+                    let key = (
+                        entry.agent.clone(),
+                        entry.path.clone(),
+                        entry.generation,
+                        range.start,
+                        range.end,
+                    );
+                    if let Some(cached) = cache.get(&key) {
+                        titles[index] = cached;
+                    } else {
+                        missing_indexes.push(index);
+                    }
+                    title_keys.push(Some(key));
                 }
             }
-            for ((key, source), indexes) in groups {
-                let Some(Some((agent, sources))) = routes.get(&key) else {
-                    continue;
-                };
-                let items: Vec<Value> = indexes
-                    .iter()
-                    .map(|index| {
-                        json!({
-                            "path": entries[*index].path,
-                            "lines": text_lines(title_bytes[*index].as_deref().unwrap_or_default()),
+            if !missing_indexes.is_empty() {
+                let mut title_bytes: Vec<Option<Vec<u8>>> = vec![None; entries.len()];
+                {
+                    let reader = self.lock_reader();
+                    let store = reader.as_ref().ok_or_else(not_configured)?;
+                    // One archive can hold many sessions: read its titles together.
+                    let mut files: BTreeMap<(&str, &str), Vec<(usize, ByteRange)>> =
+                        BTreeMap::new();
+                    for &index in &missing_indexes {
+                        let entry = &entries[index];
+                        if let Some(range) = entry.title_range {
+                            files
+                                .entry((&entry.agent, &entry.path))
+                                .or_default()
+                                .push((index, range));
+                        }
+                    }
+                    for ((agent, path), titles) in files {
+                        let (indexes, ranges): (Vec<usize>, Vec<ByteRange>) =
+                            titles.into_iter().unzip();
+                        if let Ok(contents) = store.read_ranges(agent, path, &ranges) {
+                            for (index, bytes) in indexes.into_iter().zip(contents) {
+                                title_bytes[index] = bytes;
+                            }
+                        }
+                    }
+                }
+                let config = self.config().ok_or_else(not_configured)?;
+                // One read call per agent and source, with every uncached title of it.
+                let mut groups: BTreeMap<(String, usize), Vec<usize>> = BTreeMap::new();
+                let mut routes: BTreeMap<String, Option<(CatalogAgent, Vec<RootedSource>)>> =
+                    BTreeMap::new();
+                for &index in &missing_indexes {
+                    if title_bytes[index].is_none() {
+                        continue;
+                    }
+                    let entry = &entries[index];
+                    let rooted = routes.entry(entry.agent.clone()).or_insert_with(|| {
+                        let agent = readable_key(runtime, &entry.agent).ok()?;
+                        let sources = rooted_sources(&agent, &config);
+                        Some((agent, sources))
+                    });
+                    let Some((_, sources)) = rooted else { continue };
+                    if let Some(source) = source_index(sources, Path::new(&entry.path)) {
+                        groups
+                            .entry((entry.agent.clone(), source))
+                            .or_default()
+                            .push(index);
+                    }
+                }
+                let mut resolved: Vec<(TitleCacheKey, Option<String>)> = Vec::new();
+                for ((key, source), indexes) in groups {
+                    let Some(Some((agent, sources))) = routes.get(&key) else {
+                        continue;
+                    };
+                    let items: Vec<Value> = indexes
+                        .iter()
+                        .map(|index| {
+                            json!({
+                                "path": entries[*index].path,
+                                "lines": text_lines(title_bytes[*index].as_deref().unwrap_or_default()),
+                            })
                         })
-                    })
-                    .collect();
-                let Ok(answers) = call_read(
-                    &*runtime.link,
-                    agent,
-                    &sources[source].source,
-                    "titles",
-                    items,
-                    false,
-                ) else {
-                    continue;
-                };
-                for (index, answer) in indexes.iter().zip(answers) {
-                    titles[*index] = decode_title(&answer);
+                        .collect();
+                    let Ok(answers) = call_read(
+                        runtime,
+                        agent,
+                        &sources[source].source,
+                        "titles",
+                        items,
+                        false,
+                    ) else {
+                        continue;
+                    };
+                    for (index, answer) in indexes.iter().zip(answers) {
+                        let title = decode_title(&answer);
+                        titles[*index] = title.clone();
+                        if let Some(cache_key) = title_keys[*index].take() {
+                            resolved.push((cache_key, title));
+                        }
+                    }
+                }
+                if !resolved.is_empty() {
+                    let mut cache = self
+                        .title_cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for (cache_key, title) in resolved {
+                        cache.insert(cache_key, title);
+                    }
                 }
             }
         }
@@ -585,6 +840,9 @@ impl Records {
                 value["resumable"] = json!(agent
                     .as_ref()
                     .is_some_and(|agent| resume::resumable(agent, &entry.session_id)));
+                if self.is_archived(&entry.agent, &entry.session_id) {
+                    value["archived"] = json!(true);
+                }
                 value
             })
             .collect();
@@ -620,16 +878,21 @@ impl Records {
             limit: Option<usize>,
             #[serde(default)]
             snippets: bool,
+            #[serde(default)]
+            archived: ListArchived,
         }
         let request: SearchRequest = crate::decode(payload)?;
         let Some(agents) = allowed_agents(runtime, request.agents) else {
             return Ok(json!({ "hits": [] }));
         };
+        let (archive, archived) = self.archive_filter(request.archived, &agents);
         let hits = {
             let reader = self.lock_reader();
             let store = reader.as_ref().ok_or_else(not_configured)?;
             store.search(&SearchQuery {
                 text: request.text.clone(),
+                archive,
+                archived,
                 agents,
                 session_id: request.session_id,
                 limit: request.limit.unwrap_or(50).clamp(1, MAX_SEARCH_HITS),
@@ -716,7 +979,7 @@ impl Records {
         }
         let items = vec![json!({ "path": request.path, "lines": text_lines(&bytes) })];
         let answers = call_read(
-            &*runtime.link,
+            runtime,
             &agent,
             &sources[source].source,
             "messages",
@@ -929,7 +1192,7 @@ impl Records {
                     continue;
                 }
                 let answer = call_read(
-                    &*runtime.link,
+                    runtime,
                     &agent,
                     &sources[source].source,
                     "messages",
@@ -1012,12 +1275,34 @@ impl Records {
     /// `agentSessions.stats`: usage of the readable agents for the host.
     pub fn stats(&self, runtime: &Runtime, payload: Value) -> Result<Value, CoreError> {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum SummaryOrderRequest {
+            Tokens,
+            UncachedTokens,
+            Cost,
+            CostUncached,
+            LastStartedAt,
+        }
+        impl SummaryOrderRequest {
+            fn into_order(self) -> SummaryOrder {
+                match self {
+                    Self::Tokens => SummaryOrder::Tokens,
+                    Self::UncachedTokens => SummaryOrder::UncachedTokens,
+                    Self::Cost => SummaryOrder::Cost,
+                    Self::CostUncached => SummaryOrder::CostUncached,
+                    Self::LastStartedAt => SummaryOrder::LastStartedAt,
+                }
+            }
+        }
+        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct StatsRequest {
             #[serde(default)]
             agents: Option<Vec<String>>,
             #[serde(rename = "sessionID", default)]
             session_id: Option<String>,
+            #[serde(rename = "sessionIDs", default)]
+            session_ids: Vec<String>,
             #[serde(default)]
             since_ms: Option<i64>,
             #[serde(default)]
@@ -1025,6 +1310,12 @@ impl Records {
             group_by: String,
             #[serde(default)]
             split_by: Option<String>,
+            #[serde(default)]
+            order_by: Option<SummaryOrderRequest>,
+            #[serde(default)]
+            offset: Option<usize>,
+            #[serde(default)]
+            limit: Option<usize>,
             #[serde(default)]
             utc_offset_seconds: i32,
             #[serde(default)]
@@ -1063,6 +1354,17 @@ impl Records {
             top: usize,
         }
         let request: StatsRequest = crate::decode(payload)?;
+        validate_session_ids(&request.session_ids)?;
+        if request
+            .limit
+            .is_some_and(|limit| limit == 0 || limit > MAX_SESSIONS_PAGE)
+        {
+            return Err(refusal(
+                ErrorCode::InvalidRequest,
+                "agentSessions.invalidPage",
+                "Ask for 1 to 500 summaries.",
+            ));
+        }
         let group_by = parse_group_by(
             &request.group_by,
             request.utc_offset_seconds,
@@ -1118,9 +1420,12 @@ impl Records {
         let filter = readable.map(|agents| CallFilter {
             agents,
             session_id: request.session_id,
+            session_ids: request.session_ids,
             since_ms: request.since_ms,
             until_ms: request.until_ms,
         });
+        let paged =
+            request.order_by.is_some() || request.offset.is_some() || request.limit.is_some();
         let mut answer = match &request.overview {
             Some(calendar) => self.overview(
                 filter.as_ref(),
@@ -1131,11 +1436,17 @@ impl Records {
                 request.detail,
             )?,
             None => match &filter {
-                None => json!({ "summaries": [], "speeds": [] }),
+                None => {
+                    let mut empty = json!({ "summaries": [], "speeds": [] });
+                    if paged {
+                        empty["totalSummaries"] = json!(0);
+                    }
+                    empty
+                }
                 Some(filter) => {
                     let reader = self.lock_reader();
                     let store = reader.as_ref().ok_or_else(not_configured)?;
-                    let (summaries, speeds) = self.summarize(
+                    let (mut summaries, speeds) = self.summarize(
                         store,
                         filter,
                         group_by,
@@ -1143,7 +1454,25 @@ impl Records {
                         &selector,
                         request.detail,
                     )?;
-                    json!({ "summaries": summaries, "speeds": speeds })
+                    let total_summaries = summaries.len();
+                    if let Some(order) = request.order_by {
+                        sort_summaries(&mut summaries, order.into_order());
+                    }
+                    if request.offset.is_some() || request.limit.is_some() {
+                        let start = request.offset.unwrap_or(0).min(summaries.len());
+                        let end = request.limit.map_or(summaries.len(), |limit| {
+                            start.saturating_add(limit).min(summaries.len())
+                        });
+                        summaries = summaries[start..end].to_vec();
+                    }
+                    let mut result = json!({
+                        "summaries": serde_json::to_value(summaries).unwrap_or_else(|_| json!([])),
+                        "speeds": speeds,
+                    });
+                    if paged {
+                        result["totalSummaries"] = json!(total_summaries);
+                    }
+                    result
                 }
             },
         };
@@ -1351,6 +1680,7 @@ impl Records {
         let filter = CallFilter {
             agents,
             session_id: request.session_id,
+            session_ids: Vec::new(),
             since_ms: request.since_ms,
             until_ms: request.until_ms,
         };
@@ -1416,7 +1746,7 @@ impl Records {
         split_by: Option<GroupBy>,
         selector: &CallSelector,
         detailed: bool,
-    ) -> Result<(Value, Value), CoreError> {
+    ) -> Result<(Vec<Summary>, Value), CoreError> {
         let prices = self.prices.read().unwrap_or_else(PoisonError::into_inner);
         let mut summarizer = Summarizer::new(group_by, prices.as_ref());
         if let Some(split_by) = split_by {
@@ -1435,7 +1765,7 @@ impl Records {
             Ok(())
         })?;
         Ok((
-            serde_json::to_value(summarizer.finish()).unwrap_or_else(|_| json!([])),
+            summarizer.finish(),
             serde_json::to_value(speeds.finish()).unwrap_or_else(|_| json!([])),
         ))
     }
@@ -1511,20 +1841,26 @@ impl Records {
             let filter = CallFilter {
                 agents,
                 session_id: None,
+                session_ids: Vec::new(),
                 since_ms: Some(since_ms),
                 until_ms: Some(until_ms),
             };
-            self.summarize(
-                store,
-                &filter,
-                group_by,
-                None,
-                &CallSelector::default(),
-                false,
+            let (summaries, speeds) = self
+                .summarize(
+                    store,
+                    &filter,
+                    group_by,
+                    None,
+                    &CallSelector::default(),
+                    false,
+                )
+                .map_err(|_| {
+                    AgentHostFailure::new(codes::HOST_FAILED, "Could not sum the session records.")
+                })?;
+            (
+                serde_json::to_value(summaries).unwrap_or_else(|_| json!([])),
+                speeds,
             )
-            .map_err(|_| {
-                AgentHostFailure::new(codes::HOST_FAILED, "Could not sum the session records.")
-            })?
         };
         Ok(json!({
             "sinceMs": since_ms,
@@ -1663,6 +1999,17 @@ fn unknown_agent() -> CoreError {
         "agentSessions.unknownAgent",
         "No installed plugin declares this agent.",
     )
+}
+
+// Backend calls can outlive the grant or even the installed declaration.
+fn check_access(runtime: &Runtime, agent: &CatalogAgent) -> Result<(), CoreError> {
+    let current = readable_agent(runtime, &agent.plugin_id, &agent.agent.id)?;
+    if current.plugin_version != agent.plugin_version
+        || current.agent.session_sources != agent.agent.session_sources
+    {
+        return Err(unknown_agent());
+    }
+    Ok(())
 }
 
 /// The agent a record key `<pluginID>/<agentID>` names, when the user lets
@@ -1911,6 +2258,17 @@ fn call_selector(selector: CallSelector, search: Option<&str>) -> Result<CallSel
 struct RootedSource {
     root: PathBuf,
     source: SessionSourceDeclaration,
+    raw: Option<lithe_agent_sessions::SourceMatcher>,
+    cache: PathBuf,
+}
+
+fn raw_input(sources: &[RootedSource], path: &Path) -> bool {
+    sources.iter().any(|source| {
+        source
+            .raw
+            .as_ref()
+            .is_some_and(|matcher| matcher.matches(path))
+    })
 }
 
 fn rooted_sources(agent: &CatalogAgent, config: &Config) -> Vec<RootedSource> {
@@ -1924,8 +2282,22 @@ fn rooted_sources(agent: &CatalogAgent, config: &Config) -> Vec<RootedSource> {
                 &config.user_home,
                 &config.environment,
             )?;
+            let (root, raw) = if source.convert.is_some() {
+                let input = SessionSource {
+                    root,
+                    include: source.include.clone(),
+                };
+                (
+                    conversion::source_root(config, agent, source),
+                    Some(input.matcher().ok()?),
+                )
+            } else {
+                (root, None)
+            };
             Some(RootedSource {
                 root,
+                raw,
+                cache: config.cache_directory.clone(),
                 source: source.clone(),
             })
         })
@@ -1934,13 +2306,24 @@ fn rooted_sources(agent: &CatalogAgent, config: &Config) -> Vec<RootedSource> {
 
 /// The source whose root holds `path`, the deepest one when roots nest.
 fn source_index(sources: &[RootedSource], path: &Path) -> Option<usize> {
-    if !path.is_absolute() {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return None;
     }
     sources
         .iter()
         .enumerate()
-        .filter(|(_, source)| path.starts_with(&source.root))
+        .filter(|(_, source)| {
+            path.starts_with(&source.root)
+                && if source.raw.is_some() {
+                    path.starts_with(&source.cache)
+                } else {
+                    !path.starts_with(&source.cache) && !raw_input(sources, path)
+                }
+        })
         .max_by_key(|(_, source)| source.root.components().count())
         .map(|(index, _)| index)
 }
@@ -2039,13 +2422,14 @@ fn text_lines(bytes: &[u8]) -> Vec<String> {
 /// Calls a source's `read` function with `items` and returns one answer
 /// item per request item.
 fn call_read(
-    link: &dyn BackendLink,
+    runtime: &Runtime,
     agent: &CatalogAgent,
     source: &SessionSourceDeclaration,
     mode: &str,
     items: Vec<Value>,
     message_ids: bool,
 ) -> Result<Vec<Value>, CoreError> {
+    let link = &*runtime.link;
     let backend = backend_for(link, &agent.plugin_id, &source.read)?;
     let count = items.len();
     let mut params = json!({
@@ -2063,6 +2447,7 @@ fn call_read(
         params["toolCalls"] = true.into();
         params["toolCommands"] = true.into();
     }
+    check_access(runtime, agent)?;
     let answer = link
         .call(
             &backend,
@@ -2078,6 +2463,7 @@ fn call_read(
                 "The agent plugin could not read the session.",
             )
         })?;
+    check_access(runtime, agent)?;
     let invalid = || {
         refusal(
             ErrorCode::ParseFailed,
@@ -2265,17 +2651,22 @@ pub(crate) fn validate_projection_page(messages: &[Value]) -> Result<(), CoreErr
 struct Route {
     root: PathBuf,
     source: SessionSourceDeclaration,
-    backend: String,
 }
 
-/// A [`SessionParser`] that asks the agent plugin's backend.
+/// A [`SessionParser`] that asks the agent plugin's backend, resolving each
+/// route's backend lazily only when a file actually needs scanning.
 struct PluginParser<'a> {
     link: &'a dyn BackendLink,
     plugin_id: &'a str,
     agent_id: &'a str,
     routes: &'a [Route],
-    /// The newest rate-limit snapshot the scans found.
-    rate_limits: Option<RateSnapshot>,
+    backends: Vec<Option<String>>,
+    /// Rate-limit snapshot from the current uncommitted ordinary chunk.
+    pending_rate_limits: Option<RateSnapshot>,
+    /// Newest rate-limit snapshot from converted snapshot files pending commit.
+    snapshot_rate_limits: Option<RateSnapshot>,
+    /// Newest rate-limit snapshot whose corresponding chunk has committed.
+    committed_rate_limits: Option<RateSnapshot>,
 }
 
 #[derive(Deserialize)]
@@ -2288,14 +2679,44 @@ struct ScannedRateLimits {
 }
 
 impl PluginParser<'_> {
-    fn route(&self, path: &Path) -> Option<&Route> {
+    fn route_index(&self, path: &Path) -> Option<usize> {
         self.routes
             .iter()
-            .filter(|route| path.starts_with(&route.root))
-            .max_by_key(|route| route.root.components().count())
+            .enumerate()
+            .filter(|(_, route)| path.starts_with(&route.root))
+            .max_by_key(|(_, route)| route.root.components().count())
+            .map(|(index, _)| index)
     }
 
-    fn note(&mut self, limits: Value) -> Result<(), CoreError> {
+    fn route(&self, path: &Path) -> Option<&Route> {
+        self.route_index(path).map(|index| &self.routes[index])
+    }
+
+    fn resolve_backend(&mut self, index: usize) -> Result<String, CoreError> {
+        if let Some(backend) = &self.backends[index] {
+            return Ok(backend.clone());
+        }
+        let backend = backend_for(self.link, self.plugin_id, &self.routes[index].source.scan)?;
+        self.backends[index] = Some(backend.clone());
+        Ok(backend)
+    }
+
+    fn merge_rate_snapshot(slot: &mut Option<RateSnapshot>, snapshot: RateSnapshot) {
+        if slot
+            .as_ref()
+            .is_none_or(|current| current.at_ms <= snapshot.at_ms)
+        {
+            *slot = Some(snapshot);
+        }
+    }
+
+    fn commit_snapshot_rate_limits(&mut self) {
+        if let Some(snapshot) = self.snapshot_rate_limits.take() {
+            Self::merge_rate_snapshot(&mut self.committed_rate_limits, snapshot);
+        }
+    }
+
+    fn note(&mut self, limits: Value, is_snapshot: bool) -> Result<(), CoreError> {
         let invalid = || {
             CoreError::new(
                 ErrorCode::ParseFailed,
@@ -2313,12 +2734,10 @@ impl PluginParser<'_> {
             plan: limits.plan,
         };
         snapshot.check().map_err(|_| invalid())?;
-        if self
-            .rate_limits
-            .as_ref()
-            .is_none_or(|current| current.at_ms <= snapshot.at_ms)
-        {
-            self.rate_limits = Some(snapshot);
+        if is_snapshot {
+            Self::merge_rate_snapshot(&mut self.snapshot_rate_limits, snapshot);
+        } else {
+            self.pending_rate_limits = Some(snapshot);
         }
         Ok(())
     }
@@ -2349,19 +2768,43 @@ fn chunk_lines(offset: u64, bytes: &[u8]) -> Vec<Value> {
 }
 
 impl SessionParser for PluginParser<'_> {
+    fn verify_snapshot(&self, path: &Path) -> Result<(), CoreError> {
+        if self
+            .route(path)
+            .is_some_and(|route| route.source.paged == Some(true))
+        {
+            conversion::verify_snapshot(path)?;
+        }
+        Ok(())
+    }
+
     fn parser_version(&self, path: &Path) -> u32 {
         self.route(path)
             .and_then(|route| route.source.parser_version)
             .map_or(0, |version| version.get())
     }
 
-    fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
-        let Some(route) = self.route(chunk.path) else {
+    fn prepare_scan(&mut self, path: &Path) -> Result<(), CoreError> {
+        let Some(index) = self.route_index(path) else {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "The file is not in a session directory of the agent.",
             ));
         };
+        self.resolve_backend(index).map(|_| ())
+    }
+
+    fn scan(&mut self, chunk: ScanChunk<'_>) -> Result<ScanOutput, CoreError> {
+        self.pending_rate_limits = None;
+        let Some(index) = self.route_index(chunk.path) else {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "The file is not in a session directory of the agent.",
+            ));
+        };
+        let backend = self.resolve_backend(index)?;
+        let route = &self.routes[index];
+        let is_snapshot = route.source.convert.is_some();
         // `threads` asks for the subagent threads the lines describe, and
         // `promptRanges` for the prompt of each call's turn; a backend sends
         // them only when asked.
@@ -2379,7 +2822,7 @@ impl SessionParser for PluginParser<'_> {
         let mut answer = self
             .link
             .call(
-                &route.backend,
+                &backend,
                 self.plugin_id,
                 &route.source.scan,
                 params,
@@ -2396,7 +2839,7 @@ impl SessionParser for PluginParser<'_> {
             .as_object_mut()
             .and_then(|object| object.remove("rateLimits"))
         {
-            self.note(limits)?;
+            self.note(limits, is_snapshot)?;
         }
         serde_json::from_value(answer).map_err(|_| {
             CoreError::new(
@@ -2405,6 +2848,12 @@ impl SessionParser for PluginParser<'_> {
             )
             .with_details("agentSessions.invalidScan")
         })
+    }
+
+    fn on_chunk_committed(&mut self) {
+        if let Some(snapshot) = self.pending_rate_limits.take() {
+            Self::merge_rate_snapshot(&mut self.committed_rate_limits, snapshot);
+        }
     }
 }
 

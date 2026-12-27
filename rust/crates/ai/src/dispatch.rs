@@ -1,6 +1,6 @@
 //! Command routing and the JSON envelope shared with `lithe-core`.
 
-use crate::{agent_configuration, commands, inline_edit, AiError, AiErrorCode};
+use crate::{agent_configuration, commands, inline_edit, provider_probe, AiError, AiErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -13,8 +13,15 @@ pub const COMMANDS: &[&str] = &[
     "ai.configuration.parse",
     "ai.pullRequest.plan",
     "ai.pullRequest.decode",
+    "ai.completion.plan",
+    "ai.completion.decode",
     "ai.inlineEdit.plan",
     "ai.inlineEdit.decode",
+    "ai.providerProbe.plan",
+    "ai.providerProbe.detect",
+    "ai.providerProbe.decode",
+    "ai.providerProbe.iconCandidates",
+    "ai.providerModels.families",
 ];
 
 /// Reports whether `command` is owned by this crate.
@@ -32,8 +39,15 @@ pub fn execute(command: &str, payload: Value) -> Result<Value, AiError> {
         "ai.configuration.parse" => agent_configuration::parse_configuration_command(payload),
         "ai.pullRequest.plan" => commands::plan_pull_request_command(payload),
         "ai.pullRequest.decode" => commands::decode_pull_request_command(payload),
+        "ai.completion.plan" => commands::plan_completion_command(payload),
+        "ai.completion.decode" => commands::decode_completion_command(payload),
         "ai.inlineEdit.plan" => inline_edit::plan_command(payload),
         "ai.inlineEdit.decode" => inline_edit::decode_command(payload),
+        "ai.providerProbe.plan" => provider_probe::plan_command(payload),
+        "ai.providerProbe.detect" => provider_probe::detect_command(payload),
+        "ai.providerProbe.decode" => provider_probe::decode_command(payload),
+        "ai.providerProbe.iconCandidates" => provider_probe::icon_candidates_command(payload),
+        "ai.providerModels.families" => provider_probe::families_command(payload),
         _ => Err(AiError::new(
             AiErrorCode::NotSupported,
             "Unknown AI command",

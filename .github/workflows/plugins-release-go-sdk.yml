@@ -1,0 +1,96 @@
+name: Release Go Plugin SDK
+
+on:
+  push:
+    tags: ['shared/plugins/sdk/go/v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing module tag (shared/plugins/sdk/go/vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-go-plugin-sdk-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  SDK: shared/plugins/sdk/go
+  MODULE: github.com/Lithe-IDEA/Lithe-core-rust/shared/plugins/sdk/go
+
+jobs:
+  verify:
+    if: github.repository == 'Lithe-IDEA/Lithe-core-rust' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Validate module tag
+        run: |
+          number='(0|[1-9][0-9]*)'
+          [[ "$TAG" =~ ^shared/plugins/sdk/go/v[01]\.$number\.$number$ ]]
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify merged source and module path
+        id: source
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          fi
+          grep -Fx "module $MODULE" "$SDK/go.mod"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shared/plugins/sdk/go/go.mod
+          cache: false
+      - name: Test the packaged SDK with its contract fixtures
+        run: |
+          version=${TAG##*/v}
+          base="lithe-plugin-sdk-go-$version"
+          mkdir dist
+          git archive --prefix="$base/" HEAD "$SDK" shared/plugins/LICENSE shared/plugins/contract/v1/fixtures | gzip -n > "dist/$base.tar.gz"
+          tar -xzf "dist/$base.tar.gz" -C "$RUNNER_TEMP"
+          src="$RUNNER_TEMP/$base/$SDK"
+          unformatted=$(gofmt -l "$src")
+          test -z "$unformatted" || { echo "$unformatted"; exit 1; }
+          go -C "$src" test -race ./...
+          go -C "$src" vet ./...
+          (cd dist && sha256sum "$base.tar.gz" > "$base.tar.gz.sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-sdk
+          path: dist/lithe-plugin-sdk-go-*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-sdk
+      - name: Publish against the verified existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          version=${TAG##*/v}
+          asset="lithe-plugin-sdk-go-$version.tar.gz"
+          sha256sum -c "$asset.sha256"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
+          gh release create "$TAG" "$asset" "$asset.sha256" --verify-tag --latest=false \
+            --title "Go plugin SDK $version" \
+            --notes "Install with \`go get $MODULE@v$version\`. The source archive includes the license and contract fixtures. After extracting, run \`go -C $SDK test -race ./...\` from the archive root."

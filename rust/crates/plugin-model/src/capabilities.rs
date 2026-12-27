@@ -62,8 +62,10 @@ pub const SETTINGS: &str = "settings";
 /// compiler pages and guarded native staging receipts.
 pub const SOURCE_SETTINGS: &str = "sourceSettings";
 /// `ui`: tool windows with text, web, or plugin view content, plugin views in
-/// settings regions, and commands.
+/// settings regions, commands and data-only theme contributions.
 pub const UI: &str = "ui";
+/// Native library bodies in tool windows, settings regions and terminal providers.
+pub const NATIVE_UI: &str = "nativeUI";
 /// Declarative build detection, models, and command plans.
 /// Version 1 adds command-based test discovery. Version 2 adds registry
 /// connection debugging for provider applications.
@@ -103,10 +105,8 @@ pub const PROJECT_GENERATORS: &str = "projectGenerators";
 pub const DEBUG_ADAPTERS: &str = "debugAdapters";
 
 /// `commandInstallers[]`: how the host installs, after the user confirms, a
-/// bare command that one of the plugin's `systemCommand` launches needs; see
-/// `lithe_plugin_manifest::command_installers`. Version 1 adds `download`
-/// installers: pinned per-platform archives the host downloads, checks and
-/// extracts into the plugin's managed directory.
+/// bare command needed by a system launch or an agent CLI. Version 1 adds
+/// pinned downloads and independent helpers for packaged build providers.
 pub const COMMAND_INSTALLERS: &str = "commandInstallers";
 
 /// `managedRuntimes`: pinned archives, isolated runtime storage, and the
@@ -115,6 +115,10 @@ pub const MANAGED_RUNTIMES: &str = "managedRuntimes";
 
 /// Independent providers that translate external shortcut settings.
 pub const KEYMAP_IMPORT_PROVIDERS: &str = "keymapImportProviders";
+/// `pluginExtensions`: extension points offered to other plugins, and the
+/// points of other plugins this one extends and therefore depends on; see
+/// `lithe_plugin_extensions`.
+pub const PLUGIN_EXTENSIONS: &str = "pluginExtensions";
 /// `pluginFunctions`: functions exported to, and called from, other plugins;
 /// see `lithe_plugin_functions`.
 pub const PLUGIN_FUNCTIONS: &str = "pluginFunctions";
@@ -151,8 +155,10 @@ pub const SUPPORTED_CAPABILITIES: &[(&str, &[u32])] = &[
     (LANGUAGE_SERVERS, &[0, 1]),
     (LANGUAGES, &[0]),
     (MANAGED_RUNTIMES, &[0, 1]),
+    (NATIVE_UI, &[0]),
     (OUTPUT_LINK_MATCHERS, &[0]),
     (PACKAGE_TRUST, &[0]),
+    (PLUGIN_EXTENSIONS, &[0]),
     (PLUGIN_FUNCTIONS, &[0]),
     (PROJECT_GENERATORS, &[0]),
     (RUN_CONFIGURATION_TYPES, &[0]),

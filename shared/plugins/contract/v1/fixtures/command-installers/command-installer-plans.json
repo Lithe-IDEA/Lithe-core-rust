@@ -3,6 +3,30 @@
   "plugin": "command-installer.plugin.json",
   "cases": [
     {
+      "name": "a packaged build provider needs both helpers independently",
+      "plugin": "command-installer-build.plugin.json",
+      "operation": "requirements",
+      "payload": {},
+      "expected": {
+        "status": "ok",
+        "requirements": {
+          "consumers": [
+            { "kind": "buildProvider", "id": "sample", "commands": [{ "command": "sample-compile", "installer": "helpers" }] },
+            { "kind": "buildProvider", "id": "sample", "commands": [{ "command": "sample-link", "installer": "helpers" }] }
+          ],
+          "installers": [{
+            "id": "helpers",
+            "commands": ["sample-compile", "sample-link"],
+            "tool": "builder",
+            "minimumVersion": null,
+            "download": null,
+            "mayUseNetwork": true,
+            "targets": ["managed"]
+          }]
+        }
+      }
+    },
+    {
       "name": "requirements list every systemCommand launch and its installer",
       "operation": "requirements",
       "payload": {},

@@ -10,7 +10,7 @@
 //! Core knows no agent: every agent-specific name, argument, protocol and file
 //! layout comes from a plugin manifest and its backend.
 //!
-//! The host drives the runtime with six command families. `agents.*`
+//! The host drives the runtime with seven command families. `agents.*`
 //! covers the catalog of declared agents and the live sessions;
 //! `agentSessions.*` covers the local session records; `agentUsage.*` covers
 //! the usage features plugins implement and the user's usage settings;
@@ -19,8 +19,10 @@
 //! `library` module); `agentProviders.*` reads and changes an agent's model,
 //! model providers and profiles through the same staged copy, and has the
 //! agent's plugin reach a provider over the network when the user asks for
-//! its models or a connection test; `agentPlans.*` keeps each agent's model
-//! and library switches as named plans and applies one in a single step.
+//! its models or a connection test; `aiProviders.*` keeps Lithe's own global
+//! list of model providers shared by every agent; `agentPlans.*` keeps each
+//! agent's model and library switches as named plans and applies one in a
+//! single step.
 //! `agents.cliVersions` compares each CLI the host found installed with the
 //! newest version its plugin reports (the `versions` module). Backends reach
 //! it with
@@ -49,6 +51,7 @@ mod catalog;
 mod composer;
 mod events;
 mod files;
+mod idle;
 mod interaction;
 mod library;
 mod live;
@@ -59,10 +62,15 @@ mod versions;
 #[cfg(test)]
 mod tests;
 
-use backend::{BackendLink, EngineLink};
+pub use backend::{BackendLink, ProcessTable, SystemProcesses};
+pub use lithe_lsp_engine::agent_host::{
+    AgentBackend, AgentCallFailure, AgentHost, AgentHostFailure,
+};
+
+use backend::EngineLink;
 use catalog::Catalog;
 use library::Library;
-use lithe_lsp_engine::agent_host::{install_agent_host, AgentBackend, AgentHost, AgentHostFailure};
+use lithe_lsp_engine::agent_host::install_agent_host;
 use lithe_plugin_rpc::{codes, AGENTS_REPORT, AGENTS_USAGE, AGENTS_WRITE};
 use lithe_protocol::{CoreError, ErrorCode};
 use live::Live;
@@ -138,6 +146,8 @@ impl Runtime {
             "agentSessions.configure" => self.records.configure(payload),
             "agentSessions.sync" => self.records.sync(self, payload),
             "agentSessions.forget" => self.records.forget(payload),
+            "agentSessions.archive" => self.records.archive(payload),
+            "agentSessions.files" => self.records.files(self, payload),
             "agentSessions.list" => self.records.list(self, payload),
             "agentSessions.search" => self.records.search(self, payload),
             "agentSessions.read" => self.records.read(self, payload),
@@ -151,6 +161,7 @@ impl Runtime {
             "agentUsage.setPrice" => self.records.usage_set_price(self, payload),
             "agentUsage.setAlert" => self.records.usage_set_alert(self, payload),
             "agentUsage.setCurrency" => self.records.usage_set_currency(payload),
+            "agentUsage.setGateway" => self.records.usage_set_gateway(payload),
             "agentUsage.refreshRateLimits" => self.records.usage_refresh_rate_limits(self, payload),
             "agentUsage.refreshExchangeRates" => {
                 self.records.usage_refresh_exchange_rates(self, payload)
@@ -173,6 +184,10 @@ impl Runtime {
             "agentLibrary.endServerProcess" => self.library.end_server_process(self, payload),
             "agentProviders.read" => self.library.read_providers(self, payload),
             "agentProviders.apply" => self.library.apply_providers(self, payload),
+            "agentProviders.useGlobalModel" => self.library.use_global_model(self, payload),
+            "agentProviders.activateGlobalModels" => {
+                self.library.activate_global_models(self, payload)
+            }
             "agentProviders.restore" => self.library.restore_backup(self, payload),
             "agentProviders.showModels" => self.library.show_models(self, payload),
             "agentProviders.readModelSettings" => self.library.read_model_settings(self, payload),
@@ -186,6 +201,11 @@ impl Runtime {
             "agentPlans.current" => self.library.current_plans(self, payload),
             "agentProviders.fetchModels" => self.library.fetch_models(self, payload),
             "agentProviders.testConnection" => self.library.test_connection(self, payload),
+            "aiProviders.list" => self.library.list_ai_providers(),
+            "aiProviders.save" => self.library.save_ai_provider(payload),
+            "aiProviders.remove" => self.library.remove_ai_provider(payload),
+            "aiProviders.reorder" => self.library.reorder_ai_providers(payload),
+            "aiProviders.setIcon" => self.library.set_ai_provider_icon(payload),
             _ => Err(CoreError::new(
                 ErrorCode::NotSupported,
                 format!("Unknown agent command {command}."),
@@ -231,8 +251,19 @@ fn runtime() -> &'static Arc<Runtime> {
     })
 }
 
+/// Makes the runtime of this process reach agent plugins through `link`
+/// instead of the engine's plugin backends, for a program that has its own way
+/// to them. The answer is what a backend's `lithe/host/agents/*` requests go
+/// to; the caller also tells it when a backend ended. `None`, and nothing
+/// changes, once a command ran or another link is installed.
+pub fn install_link(link: Arc<dyn BackendLink>) -> Option<Arc<dyn AgentHost>> {
+    let runtime = Runtime::new(link);
+    RUNTIME.set(runtime.clone()).ok()?;
+    Some(Arc::new(Host(runtime)))
+}
+
 /// Runs one `agents.*`, `agentSessions.*`, `agentUsage.*`, `agentLibrary.*`,
-/// `agentProviders.*` or `agentPlans.*` command.
+/// `agentProviders.*`, `aiProviders.*` or `agentPlans.*` command.
 pub fn execute(command: &str, payload: Value) -> Result<Value, CoreError> {
     runtime().execute(command, payload)
 }

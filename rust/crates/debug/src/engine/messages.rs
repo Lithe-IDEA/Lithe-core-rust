@@ -189,6 +189,8 @@ impl DebugSession {
                     operation_id,
                     result: DebugOperationResult::SetVariable {
                         variable: DebugVariable {
+                            lazy: false,
+                            edit_suggestion: None,
                             name,
                             value: required_str(&body, "value")?.to_string(),
                             r#type: string_field(&body, "type"),

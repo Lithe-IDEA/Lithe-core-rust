@@ -111,7 +111,7 @@ pub(crate) fn live_sessions(leaders: &[u32]) -> std::collections::HashSet<u32> {
         .filter(|leader| !live.contains(leader))
         .collect();
     if !remaining.is_empty() {
-        live.extend(super::host::sessions_with_members(&remaining));
+        live.extend(lithe_platform::processes::sessions_with_members(&remaining));
     }
     live
 }
@@ -122,7 +122,7 @@ pub(crate) fn live_sessions(leaders: &[u32]) -> std::collections::HashSet<u32> {
 /// server does it for them. Fails with `ESRCH` when nothing was signalled.
 pub(crate) fn signal_session(leader: u32, signal: libc::c_int) -> io::Result<()> {
     let mut signalled = signal_process_group(leader, signal).is_ok();
-    for pid in super::host::session_members(leader) {
+    for pid in lithe_platform::processes::session_members(leader) {
         // SAFETY: kill has no memory-safety preconditions.
         signalled |= unsafe { libc::kill(pid as libc::pid_t, signal) } == 0;
     }

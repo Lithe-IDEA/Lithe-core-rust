@@ -9,12 +9,14 @@
 // The initial projection/routing IR is deliberately not command- or host-facing
 // until hosts can consume one versioned contract.
 mod authentication_failure;
+mod auto_fetch;
 mod branch_names;
 pub mod catalog;
 mod change_targets;
 mod changed_file_groups;
 mod changelists;
 mod command_trace;
+mod commit_checks;
 mod commit_message_context;
 mod commit_selection;
 mod commit_state;
@@ -31,6 +33,7 @@ mod branches;
 mod checkout;
 mod commits;
 pub mod configuration;
+pub mod conflict_versions;
 pub mod console;
 mod diff;
 pub(crate) mod execution_events;
@@ -49,6 +52,7 @@ mod index_refresh;
 mod line_history;
 mod metadata_watch;
 mod mutations;
+mod operation_lease;
 mod parse;
 mod patch_exchange;
 mod preflight;
@@ -59,18 +63,25 @@ mod push_rejection;
 mod rebase_session;
 mod reference_tree;
 mod references;
+pub mod reflog;
 mod remote_history;
 mod remote_process;
+mod remote_urls;
+mod remotes;
 mod repository;
 mod repository_colors;
 mod requests;
+mod reviewed_pull;
 mod rewrite;
 mod rollback;
 mod rollback_targets;
 mod setup;
 mod shelf;
+mod staged_changes;
 mod stash;
 mod status;
+mod structure_watch;
+pub mod tracking;
 mod untracked_directories;
 mod update_plan;
 mod worktree_rules;
@@ -89,9 +100,11 @@ pub use setup::{
     GitSigningKeyCandidate,
 };
 
+pub use auto_fetch::auto_fetch_plan_command;
 pub use change_targets::command as normalize_change_targets_command;
 pub use changed_file_groups::command as changed_file_groups_command;
 pub use changelists::changelists_command;
+pub use commit_checks::{commit_checks_command, commit_message_sources_command};
 pub use commit_message_context::commit_message_context_command;
 pub use commit_selection::prepare_commit_selection_command;
 pub use deleted_selection::reconcile_deleted_selection_command;
@@ -102,7 +115,7 @@ pub use github_checkout::{
     checkout as checkout_pull_request, preview as checkout_pull_request_preview,
     PullRequestCheckoutPreviewRequest, PullRequestCheckoutRequest,
 };
-pub use graph::command as graph_projection_command;
+pub use graph::{command as graph_projection_command, typed_command as graph_projection};
 pub use history::{
     close_history_cursor, history, history_locate, history_page, references,
     GitHistoryCursorCloseRequest, GitHistoryLocateRequest, GitHistoryPageRequest,
@@ -127,10 +140,18 @@ pub use rebase_session::{
     GitRebaseSessionRequest, GitRebaseStartRequest,
 };
 pub use reference_tree::command as reference_tree_command;
+pub use remote_urls::test_remote as test_remote_command;
 pub use repository_colors::assign_command as repository_color_assignments_command;
 pub use rollback::{rollback_plan_command, rollback_prepare_command};
 pub use rollback_targets::command as rollback_targets_command;
 pub use shelf::shelf_command;
+pub use staged_changes::staged_changes_command;
+pub use structure_watch::{
+    classify_workspace_path, metadata_effects_command, metadata_path_effects,
+    workspace_paths_command, GitMetadataEffectsContext, MetadataBase, MetadataBaseMatch,
+    MetadataPathEffects, MetadataWatchEntry, WatchPathPlatform, WorkspacePathClassification,
+    WorkspacePathEffect, MAX_WATCH_PATHS, MAX_WATCH_REPOSITORIES,
+};
 pub use update_plan::command as update_plan_command;
 pub use workspace_repositories::{
     branch_plan_command as workspace_branch_plan_command,
@@ -178,12 +199,13 @@ use crate::contracts::{
     GitCommitFileResponse, GitCommitLookupResponse, GitCommitResponse, GitComparisonResponse,
     GitConflictMarkerResponse, GitDiffFileResponse, GitDiffHunkResponse, GitDiffResponse,
     GitDiffRowResponse, GitDiffUnifiedLineResponse, GitFileResponse, GitFilesResponse,
-    GitIntegrationPreflightResponse, GitLineHistoryCommit, GitLineHistoryRange,
-    GitLineHistoryResponse, GitLineHistoryUnmappedLine, GitOperationStateResponse,
-    GitPullPreflightResponse, GitPushPreviewResponse, GitPushTagResponse, GitPushTargetKind,
-    GitReferenceResponse, GitStashResponse, GitStashesResponse, GitStatusResponse,
-    GitWatchContextResponse, GitWorktreeResponse, GitWorktreesResponse,
-    WorkspaceRepositoriesResponse, WorkspaceRepositoryResponse, WorkspaceRepositoryRole,
+    GitIntegrationPreflightResponse, GitLineHistoryChanges, GitLineHistoryCommit,
+    GitLineHistoryRange, GitLineHistoryResponse, GitLineHistoryRewrittenLine,
+    GitLineHistoryUnmappedLine, GitOperationStateResponse, GitPullPreflightResponse,
+    GitPushPreviewResponse, GitPushTagResponse, GitPushTargetKind, GitReferenceResponse,
+    GitStashResponse, GitStashesResponse, GitStatusResponse, GitWatchContextResponse,
+    GitWorktreeResponse, GitWorktreesResponse, WorkspaceRepositoriesResponse,
+    WorkspaceRepositoryResponse, WorkspaceRepositoryRole,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_workspace::fs;

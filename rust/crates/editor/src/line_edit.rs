@@ -35,7 +35,7 @@ pub enum LineEditOperation {
 pub struct LineEditRequest {
     /// Line operation to perform.
     pub operation: LineEditOperation,
-    /// Full document text the selection refers to.
+    /// Whole document or complete line window containing the selection and neighbors.
     pub source: String,
     /// Start of the selection; defaults to the start of the document.
     #[serde(default)]
@@ -105,32 +105,115 @@ impl LineEditOutcome {
     }
 }
 
-/// Applies a line-level editing operation. Returns a no-op outcome instead of
-/// an error for legitimate boundary cases such as moving the first line up.
-pub fn line_edit(request: LineEditRequest) -> Result<LineEditOutcome, CoreError> {
-    let units: Vec<u16> = request.source.encode_utf16().collect();
+// Keep synchronous keyboard routing bounded even if a host omits its guard.
+const MAX_LINE_EDIT_WINDOW_BYTES: usize = 1 << 20;
+
+/// A line window may be passed as the borrowed document instead of in JSON.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Availability {
+    operation: LineEditOperation,
+    source: Option<String>,
+    #[serde(default)]
+    selection_start: usize,
+    #[serde(default)]
+    selection_length: usize,
+    comment_token: Option<String>,
+}
+
+/// `editor.canApplyLineEdit` lets a host route a key before scheduling an
+/// asynchronous edit. It computes neither the replacement nor a line list.
+pub fn can_apply_command(
+    payload: serde_json::Value,
+    document: Option<&str>,
+) -> Result<serde_json::Value, CoreError> {
+    let req: Availability = serde_json::from_value(payload).map_err(|_| {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid line edit availability request",
+        )
+    })?;
+    let source = match (req.source.as_deref(), document) {
+        (Some(text), None) | (None, Some(text)) => text,
+        _ => {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Provide one line edit source",
+            ))
+        }
+    };
+    if source.len() > MAX_LINE_EDIT_WINDOW_BYTES {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Line edit window exceeds 1 MiB",
+        ));
+    }
+    if req.operation == LineEditOperation::ToggleLineComment {
+        comment_token(req.comment_token.as_deref())?;
+    }
+    // Only movement and comments need the covered range. Use exactly the
+    // same CRLF and exclusive upper endpoint rules as the transformation.
+    let bounds = || {
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let (start, length) =
+            normalized_selection(&units, req.selection_start, req.selection_length);
+        let (first, end) = covered_bounds(&units, start, length);
+        (units, first.start, end)
+    };
+    let applicable = match req.operation {
+        LineEditOperation::DuplicateLine => true,
+        LineEditOperation::CopyLineDown
+        | LineEditOperation::CopyLineUp
+        | LineEditOperation::DeleteLine => !source.is_empty(),
+        LineEditOperation::MoveLineUp => bounds().1 != 0,
+        LineEditOperation::MoveLineDown => {
+            let (units, _, end) = bounds();
+            end < units.len()
+        }
+        LineEditOperation::ToggleLineComment => {
+            let (units, first, end) = bounds();
+            has_comment_content(&units[first..end])
+        }
+    };
+    Ok(serde_json::json!({"applicable": applicable}))
+}
+
+fn comment_token(token: Option<&str>) -> Result<&str, CoreError> {
+    token.ok_or_else(|| {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "toggleLineComment requires commentToken",
+        )
+    })
+}
+
+fn normalized_selection(units: &[u16], start: usize, length: usize) -> (usize, usize) {
     // A caret between the \r and \n of a CRLF pair is not a position text
     // engines can represent; normalize it to the end of the terminated line
     // so the mapped selection always lands on an acceptable offset. Each
     // endpoint is clamped and normalized independently from the raw
     // coordinates: normalizing the start first would shift the end and
     // silently shorten non-zero selections that cross a CRLF separator.
-    let raw_start = request.selection_start.min(units.len());
-    let raw_end = raw_start
-        .saturating_add(request.selection_length)
-        .min(units.len());
-    let selection_start = normalize_crlf_caret(&units, raw_start);
-    let selection_end = normalize_crlf_caret(&units, raw_end);
-    let selection_length = selection_end.saturating_sub(selection_start);
+    let raw_start = start.min(units.len());
+    let raw_end = raw_start.saturating_add(length).min(units.len());
+    let selection_start = normalize_crlf_caret(units, raw_start);
+    let selection_end = normalize_crlf_caret(units, raw_end);
+    (
+        selection_start,
+        selection_end.saturating_sub(selection_start),
+    )
+}
+
+/// Applies a line-level editing operation. Returns a no-op outcome instead of
+/// an error for legitimate boundary cases such as moving the first line up.
+pub fn line_edit(request: LineEditRequest) -> Result<LineEditOutcome, CoreError> {
+    let units: Vec<u16> = request.source.encode_utf16().collect();
+    let (selection_start, selection_length) =
+        normalized_selection(&units, request.selection_start, request.selection_length);
     let token = request.comment_token.as_deref();
     let outcome = match request.operation {
         LineEditOperation::ToggleLineComment => {
-            let Some(token) = token else {
-                return Err(CoreError::new(
-                    ErrorCode::InvalidRequest,
-                    "toggleLineComment requires commentToken",
-                ));
-            };
+            let token = comment_token(token)?;
             toggle_line_comment(&units, selection_start, selection_length, token)
         }
         LineEditOperation::DuplicateLine => {
@@ -299,6 +382,22 @@ struct LineBounds {
     end_with_separator: usize,
 }
 
+fn covered_bounds(units: &[u16], start: usize, length: usize) -> (LineBounds, usize) {
+    let first = line_bounds(units, start);
+    let end = if length > 0 {
+        line_bounds(units, start + length - 1).end_with_separator
+    } else {
+        first.end_with_separator
+    };
+    (first, end)
+}
+
+fn has_comment_content(units: &[u16]) -> bool {
+    units
+        .iter()
+        .any(|&unit| !matches!(unit, 0x20 | 0x09) && !is_separator(unit))
+}
+
 /// Content ranges of the complete lines covered by the selection. The first
 /// line is the one containing the selection start; the last line is the one
 /// containing the last selected character, so a selection ending exactly at
@@ -307,14 +406,9 @@ fn covered_lines(units: &[u16], selection_start: usize, selection_length: usize)
     if units.is_empty() {
         return Vec::new();
     }
-    let mut bounds = line_bounds(units, selection_start);
+    let (mut bounds, last_end_with_separator) =
+        covered_bounds(units, selection_start, selection_length);
     let mut spans = Vec::new();
-    let last_end_with_separator = if selection_length > 0 {
-        let last_index = (selection_start + selection_length - 1).min(units.len() - 1);
-        line_bounds(units, last_index).end_with_separator
-    } else {
-        bounds.end_with_separator
-    };
     loop {
         spans.push(Range {
             start: bounds.start,
@@ -372,11 +466,7 @@ fn toggle_line_comment(
         .collect();
     let non_blank: Vec<&LineInfo> = line_infos
         .iter()
-        .filter(|info| {
-            info.content
-                .iter()
-                .any(|char_value| *char_value != 0x20 && *char_value != 0x09)
-        })
+        .filter(|info| has_comment_content(&info.content))
         .collect();
     if non_blank.is_empty() {
         return None;

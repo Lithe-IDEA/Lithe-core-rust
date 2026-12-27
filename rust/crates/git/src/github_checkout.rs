@@ -221,7 +221,18 @@ fn verify_reviewed(
 /// Rechecks the reviewed checkout under the Git write lease, then fetches and creates a branch.
 pub fn checkout(request: PullRequestCheckoutRequest) -> Result<GitCommandResponse, CoreError> {
     let root = validate_root(&request.root)?;
-    let _lease = rewrite::RewriteLease::acquire(&root)?;
+    // The local branch name is chosen while checking out, so every branch is claimed.
+    let _lease = operation_lease::OperationLease::acquire(
+        &root,
+        "checkoutPullRequest",
+        &[
+            operation_lease::Claim::Checkout,
+            operation_lease::Claim::AllBranches,
+            operation_lease::Claim::Remote("origin".into()),
+            operation_lease::Claim::Config,
+            operation_lease::Claim::FetchHead,
+        ],
+    )?;
     let reviewed = inspect(
         &root,
         request.number,

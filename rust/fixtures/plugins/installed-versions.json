@@ -167,6 +167,230 @@
           "code": "plugin.installed.duplicateVersion"
         }
       ]
+    },
+    {
+      "name": "an-extension-runs-while-an-enabled-plugin-offers-its-point",
+      "entries": [
+        {
+          "pluginID": "dev.lithe.fixture.chartthemes",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "extensions": [
+              {
+                "point": "charts.themes",
+                "version": 1,
+                "provider": {
+                  "id": "dev.lithe.fixture.charts",
+                  "name": "Charts"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "pluginID": "dev.lithe.fixture.charts",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "points": [
+              {
+                "id": "charts.themes",
+                "version": 1
+              }
+            ]
+          }
+        }
+      ],
+      "selected": [
+        1,
+        0
+      ],
+      "rejected": []
+    },
+    {
+      "name": "an-extension-does-not-run-without-the-plugin-it-depends-on",
+      "entries": [
+        {
+          "pluginID": "dev.lithe.fixture.chartthemes",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "extensions": [
+              {
+                "point": "charts.themes",
+                "version": 1,
+                "provider": {
+                  "id": "dev.lithe.fixture.charts",
+                  "name": "Charts"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "selected": [],
+      "rejected": [],
+      "unmetDependencies": [
+        {
+          "index": 0,
+          "code": "plugin.dependency.missing",
+          "point": "charts.themes",
+          "version": 1,
+          "providerID": "dev.lithe.fixture.charts",
+          "providerName": "Charts",
+          "message": "Depends on Charts, which is not installed."
+        }
+      ]
+    },
+    {
+      "name": "a-disabled-plugin-meets-no-dependency",
+      "entries": [
+        {
+          "pluginID": "dev.lithe.fixture.chartthemes",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "extensions": [
+              {
+                "point": "charts.themes",
+                "version": 1,
+                "provider": {
+                  "id": "dev.lithe.fixture.charts",
+                  "name": "Charts"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "pluginID": "dev.lithe.fixture.charts",
+          "version": "1.0.0",
+          "enabled": false,
+          "pluginExtensions": {
+            "points": [
+              {
+                "id": "charts.themes",
+                "version": 1
+              }
+            ]
+          }
+        }
+      ],
+      "selected": [],
+      "rejected": [],
+      "unmetDependencies": [
+        {
+          "index": 0,
+          "code": "plugin.dependency.disabled",
+          "point": "charts.themes",
+          "version": 1,
+          "providerID": "dev.lithe.fixture.charts",
+          "providerName": "Charts",
+          "message": "Depends on Charts, which is switched off."
+        }
+      ]
+    },
+    {
+      "name": "only-the-version-in-use-offers-a-point",
+      "entries": [
+        {
+          "pluginID": "dev.lithe.fixture.chartthemes",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "extensions": [
+              {
+                "point": "charts.themes",
+                "version": 1,
+                "provider": {
+                  "id": "dev.lithe.fixture.charts",
+                  "name": "Charts"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "pluginID": "dev.lithe.fixture.charts",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "points": [
+              {
+                "id": "charts.themes",
+                "version": 1
+              }
+            ]
+          }
+        },
+        {
+          "pluginID": "dev.lithe.fixture.charts",
+          "version": "2.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "points": [
+              {
+                "id": "charts.themes",
+                "version": 2
+              }
+            ]
+          }
+        }
+      ],
+      "selected": [
+        2
+      ],
+      "rejected": [],
+      "unmetDependencies": [
+        {
+          "index": 0,
+          "code": "plugin.dependency.versionMismatch",
+          "point": "charts.themes",
+          "version": 1,
+          "providerID": "dev.lithe.fixture.charts",
+          "providerName": "Charts",
+          "message": "Depends on another version of Charts than the installed one."
+        }
+      ]
+    },
+    {
+      "name": "settings-list-a-plugin-without-its-dependency",
+      "includeDisabled": true,
+      "entries": [
+        {
+          "pluginID": "dev.lithe.fixture.chartthemes",
+          "version": "1.0.0",
+          "enabled": true,
+          "pluginExtensions": {
+            "extensions": [
+              {
+                "point": "charts.themes",
+                "version": 1,
+                "provider": {
+                  "id": "dev.lithe.fixture.charts",
+                  "name": "Charts"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "selected": [
+        0
+      ],
+      "rejected": [],
+      "unmetDependencies": [
+        {
+          "index": 0,
+          "code": "plugin.dependency.missing",
+          "point": "charts.themes",
+          "version": 1,
+          "providerID": "dev.lithe.fixture.charts",
+          "providerName": "Charts",
+          "message": "Depends on Charts, which is not installed."
+        }
+      ]
     }
   ]
 }

@@ -9,13 +9,17 @@ description = "Cross-platform application core for Lithe"
 crate-type = ["rlib", "staticlib"]
 
 [features]
+default = ["builtin-ai"]
+# With --no-default-features, AI and agent commands return not_supported.
+builtin-ai = ["dep:lithe-ai", "dep:lithe-agent-runtime"]
+
 # Builds the plugin SDK end-to-end tests in shared/plugins/sdk/e2e; run them
 # with `node shared/plugins/scripts/sdk-e2e.mjs`, which builds the samples.
 plugin-sdk-e2e = []
 
 [dependencies]
-lithe-agent-runtime = { path = "../agent-runtime" }
-lithe-ai = { path = "../ai" }
+lithe-agent-runtime = { path = "../agent-runtime", optional = true }
+lithe-ai = { path = "../ai", optional = true }
 lithe-build = { path = "../build" }
 lithe-core-rules = { path = "../core-rules" }
 lithe-debug = { path = "../debug" }

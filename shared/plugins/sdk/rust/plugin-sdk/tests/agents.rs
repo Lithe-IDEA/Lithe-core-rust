@@ -15,6 +15,31 @@ use std::path::Path;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 
+#[test]
+fn paged_conversion_uses_ordinary_functions() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../contract/v1/fixtures/agents/record-convert.json"
+    ))
+    .unwrap();
+    let function = fixture["functionID"].as_str().unwrap();
+    let pages = fixture["pages"].as_array().unwrap();
+    let replies = pages.clone();
+    let mut backend = Backend::new("agents-test");
+    backend
+        .function(function, move |params, _| {
+            let page = replies.iter().find(|p| p["params"] == params).unwrap();
+            Ok(page["result"].clone())
+        })
+        .unwrap();
+    let mut host = Host::start(backend);
+    host.initialize(json!([0]));
+    for (id, page) in (1..).zip(pages) {
+        host.invoke(id, function, page["params"].clone());
+        assert_eq!(host.answer(id).0["result"], page["result"]);
+    }
+    host.close();
+}
+
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../contract/v1/fixtures/agents/native-session.json");

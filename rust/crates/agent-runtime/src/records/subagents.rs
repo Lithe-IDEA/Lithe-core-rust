@@ -126,6 +126,7 @@ impl Records {
         let filter = CallFilter {
             agents: vec![agent.to_owned()],
             session_id: Some(session.session_id.clone()),
+            session_ids: Vec::new(),
             since_ms: None,
             until_ms: None,
         };
@@ -191,7 +192,7 @@ fn read_titles(
     for (source, items) in by_source {
         let (threads, items): (Vec<String>, Vec<Value>) = items.into_iter().unzip();
         let Ok(answers) = call_read(
-            &*runtime.link,
+            runtime,
             agent,
             &sources[source].source,
             "titles",

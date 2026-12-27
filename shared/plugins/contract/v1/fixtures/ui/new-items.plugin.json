@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.new-items",
+  "displayName": "Example Source",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": {
+    "backend": 0,
+    "ui": 0
+  },
+  "vendor": {
+    "id": "org.example",
+    "displayName": "Example",
+    "signatureRequirement": "publisherPackage"
+  },
+  "permissions": [
+    "backend.launch",
+    "project.generate",
+    "ui.contribute",
+    "workspace.metadata"
+  ],
+  "activationEvents": [],
+  "languages": [],
+  "ui": {
+    "newItems": [
+      {
+        "id": "dev.lithe.fixture.new-items.type",
+        "kind": "file",
+        "title": "Source File",
+        "function": "source.newItem",
+        "order": 10,
+        "variants": [
+          {
+            "id": "record",
+            "title": "Record"
+          },
+          {
+            "id": "protocol",
+            "title": "Protocol"
+          }
+        ]
+      },
+      {
+        "id": "dev.lithe.fixture.new-items.package",
+        "kind": "directory",
+        "title": "Namespace",
+        "function": "source.newItem",
+        "order": 20
+      }
+    ]
+  },
+  "backend": {
+    "launch": {
+      "kind": "packaged",
+      "path": "bin/backend"
+    }
+  }
+}

@@ -9,6 +9,7 @@ use crate::contracts::{
     GitCommitResponse, GitHistoryCursorCloseResponse, GitHistoryPageResponse, GitHistoryResponse,
     GitReferenceResponse, GitReferencesResponse,
 };
+pub(crate) use lithe_core_rules::workbench::{DEFAULT_MAX_HISTORY_COMMITS, MAX_LOG_COMMITS};
 use lithe_protocol::{cancellation, CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,11 +24,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HISTORY_LIMIT: usize = 300;
-/// Commits one history stream reads when its first page names no `maxCommits`.
-const DEFAULT_MAX_HISTORY_COMMITS: usize = 5_000;
-/// Largest Git Log a view may read: the most `maxCommits` one stream accepts, and the most
-/// commits `git.graphProjection` and `git.workspaceHistoryMerge` take in one request.
-pub(crate) const MAX_LOG_COMMITS: usize = 100_000;
 const RECENT_BRANCH_LIMIT: usize = 5;
 const RECENT_BRANCH_REFLOG_LIMIT: &str = "100";
 const DEFAULT_BRANCH_FALLBACKS: [&str; 2] = ["main", "master"];
@@ -301,13 +297,19 @@ pub fn references(request: GitReferencesRequest) -> Result<GitReferencesResponse
             );
         }
         let mut tracking_arguments = Vec::new();
-        for remote in remotes.output.lines().filter(|remote| !remote.is_empty()) {
+        for remote in remotes.output.lines() {
+            // `git remote` can list URL-shaped promisor config names. Check a
+            // concrete tracking ref before adding a mapping to the shared read.
+            let namespace = format!("refs/remotes/{remote}");
+            if super::references::is_invalid_ref_name(&format!("{namespace}/x")) {
+                continue;
+            }
             // A narrow fetch refspec can leave %(upstream) empty even when
             // branch.remote/merge and the tracking ref exist. Let Git resolve
             // that configuration with a conventional mapping for this read only.
             tracking_arguments.extend([
                 "-c".to_string(),
-                format!("remote.{remote}.fetch=+refs/heads/*:refs/remotes/{remote}/*"),
+                format!("remote.{remote}.fetch=+refs/heads/*:{namespace}/*"),
             ]);
         }
         if !tracking_arguments.is_empty() {
@@ -492,7 +494,7 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
                 session.last_access = Instant::now();
                 lease.store(session)?;
             } else {
-                session.stop();
+                drop(session);
             }
             Ok(GitHistoryPageResponse {
                 commits,
@@ -505,7 +507,7 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
             })
         }
         Err(error) => {
-            session.stop();
+            drop(session);
             Err(error)
         }
     }
@@ -839,9 +841,7 @@ pub fn close_history_cursor(
         registry.sessions.remove(&request.cursor)
     };
     let closed = session.is_some();
-    if let Some(session) = session {
-        session.stop();
-    }
+    drop(session);
     Ok(GitHistoryCursorCloseResponse { closed })
 }
 
@@ -860,6 +860,9 @@ struct HistorySession {
     /// Prevents a continuation from silently switching traversal policies.
     order: HistoryOrder,
     child: Option<Child>,
+    /// Simulates a failed wait without spawning or reaping an OS process.
+    #[cfg(test)]
+    wait_error: Option<std::io::Error>,
     receiver: Option<Receiver<HistoryStreamMessage>>,
     stdout_reader: Option<JoinHandle<()>>,
     stderr_reader: Option<JoinHandle<Vec<u8>>>,
@@ -1070,6 +1073,8 @@ impl HistorySession {
                 order,
                 remote: Some(remote),
                 child: None,
+                #[cfg(test)]
+                wait_error: None,
                 receiver: None,
                 stdout_reader: None,
                 stderr_reader: None,
@@ -1118,6 +1123,8 @@ impl HistorySession {
             reference,
             order,
             child: Some(child),
+            #[cfg(test)]
+            wait_error: None,
             receiver: Some(receiver),
             stdout_reader: Some(stdout_reader),
             stderr_reader: Some(stderr_reader),
@@ -1283,7 +1290,7 @@ impl HistorySession {
             }
             return Ok(());
         }
-        let status = if let Some(mut child) = self.child.take() {
+        let wait_result = self.child.take().map(|mut child| {
             if terminate {
                 if let Err(error) = child.kill() {
                     // An already reaped child is expected; other cleanup failures are distinct.
@@ -1297,22 +1304,24 @@ impl HistorySession {
                     }
                 }
             }
-            match child.wait() {
-                Ok(status) => status,
-                Err(error) => {
-                    let error = CoreError::new(
-                        ErrorCode::ProcessFailed,
-                        "Could not read Git history status",
-                    )
-                    .with_details(error.to_string());
-                    if let Some(trace) = trace {
-                        trace.finish(Some(&error));
-                    }
-                    return Err(error);
+            child.wait()
+        });
+        #[cfg(test)]
+        let wait_result = wait_result.or_else(|| self.wait_error.take().map(Err));
+        let status = match wait_result {
+            None => return Ok(()),
+            Some(Ok(status)) => status,
+            Some(Err(error)) => {
+                let error = CoreError::new(
+                    ErrorCode::ProcessFailed,
+                    "Could not read Git history status",
+                )
+                .with_details(error.to_string());
+                if let Some(trace) = trace {
+                    trace.finish(Some(&error));
                 }
+                return Err(error);
             }
-        } else {
-            return Ok(());
         };
         if let Some(reader) = self.stdout_reader.take() {
             if reader.join().is_err() {
@@ -1353,17 +1362,6 @@ impl HistorySession {
             trace.finish(error.as_ref());
         }
         validate_history_exit(status, &stderr, terminate)
-    }
-
-    fn stop(mut self) {
-        if let Err(error) = self.finish_process(true) {
-            // This owner stops the cursor without failing the completed page.
-            lithe_diagnostics::core_events::core_failed(
-                "vcs.history.cleanup_failed",
-                "wait",
-                &error,
-            );
-        }
     }
 }
 
@@ -1517,9 +1515,8 @@ fn cleanup_expired_history_sessions() {
     let expired = history_sessions().lock().ok().map(|mut registry| {
         take_expired_history_sessions(&mut registry, Instant::now(), HISTORY_CURSOR_IDLE_TTL)
     });
-    for session in expired.unwrap_or_default() {
-        session.stop();
-    }
+    // Release the registry lock before waiting for Git processes to exit.
+    drop(expired);
 }
 
 fn take_expired_history_sessions(
@@ -1556,9 +1553,7 @@ fn reserve_history_session_slot(reopening: Option<&str>) -> Result<HistorySessio
         evicted
     };
     let lease = HistorySessionLease::new(reopening.map(str::to_owned));
-    for session in evicted {
-        session.stop();
-    }
+    drop(evicted);
     Ok(lease)
 }
 
@@ -1930,6 +1925,69 @@ mod tests {
         }));
         assert_eq!(changed["data"]["historyChanged"], true, "{changed}");
         assert_eq!(changed["data"]["commits"], json!([]));
+    }
+
+    #[test]
+    fn references_skip_url_promisor_but_recover_narrow_tracking() {
+        struct Repository(std::path::PathBuf);
+        impl Drop for Repository {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("lithe-git-refs-{}", rand::random::<u64>()));
+        std::fs::create_dir(&path).expect("create repository fixture");
+        let repo = Repository(path);
+        let root = repo.0.to_string_lossy().into_owned();
+        let git = |args: &[&str]| {
+            let _deadline = super::cancellation::Scope::begin(None, Some(3_000));
+            let result = crate::execute_git_with_environment(
+                &root,
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                None,
+                true,
+                &[],
+            )
+            .expect("bounded Git fixture command");
+            assert_eq!(result.exit_code, 0, "{args:?}: {}", result.output);
+            result.output
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Lithe Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["commit", "--allow-empty", "--no-gpg-sign", "-qm", "first"]);
+        git(&["branch", "untracked"]);
+        git(&["remote", "add", "-t", "other", "team/origin", "."]);
+        git(&["update-ref", "refs/remotes/team/origin/main", "HEAD"]);
+        git(&["config", "branch.main.remote", "team/origin"]);
+        git(&["config", "branch.main.merge", "refs/heads/main"]);
+        git(&[
+            "config",
+            "remote.https://example.invalid/repo.git.promisor",
+            "true",
+        ]);
+        assert!(git(&["remote"])
+            .lines()
+            .any(|name| name == "https://example.invalid/repo.git"));
+        assert!(
+            git(&["for-each-ref", "--format=%(upstream)", "refs/heads/main"])
+                .trim()
+                .is_empty()
+        );
+
+        let _deadline = super::cancellation::Scope::begin(None, Some(3_000));
+        let response = super::references(super::GitReferencesRequest { root }).expect("read refs");
+        let upstream = |name: &str| {
+            response
+                .references
+                .iter()
+                .find(|reference| reference.full_name == name)
+                .expect("local branch")
+                .upstream_short_name
+                .as_deref()
+        };
+        assert_eq!(upstream("refs/heads/untracked"), None);
+        assert_eq!(upstream("refs/heads/main"), Some("team/origin/main"));
     }
 
     #[test]
@@ -2478,6 +2536,7 @@ mod tests {
             reference: None,
             order: super::HistoryOrder::default(),
             child: None,
+            wait_error: None,
             receiver: None,
             stdout_reader: None,
             stderr_reader: None,
@@ -2489,6 +2548,23 @@ mod tests {
             finished: true,
             trace: None,
         }
+    }
+
+    #[test]
+    fn dropping_a_history_session_logs_a_failed_wait_once() {
+        let mut session = finished_session("wait-error", Instant::now());
+        session.finished = false;
+        session.wait_error = Some(std::io::Error::other("simulated wait failure"));
+
+        let ((), events) = lithe_diagnostics::core_events::capture::run(false, || drop(session));
+        let mut failures = events
+            .iter()
+            .filter(|event| event.event == "vcs.history.cleanup_failed");
+        let failure = failures.next().expect("failed wait must be logged");
+        assert_eq!(failure.fields["stage"], "wait");
+        assert_eq!(failure.fields["error_code"], "process_failed");
+        assert_eq!(failure.fields["error_domain"], "core");
+        assert!(failures.next().is_none(), "cleanup failure logged twice");
     }
 
     #[test]

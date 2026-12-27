@@ -6,11 +6,14 @@ license = "Apache-2.0"
 description = "Declarative plugin manifests: validation, normalization and the run, test, debug, settings and language-server plans derived from them"
 
 [dependencies]
+lithe-terminal = { path = "../terminal" }
+lithe-theme = { path = "../theme" }
 lithe-build = { path = "../build" }
 lithe-debug = { path = "../debug" }
 lithe-platform = { path = "../platform" }
 lithe-plugin-agents = { path = "../plugin-agents" }
 lithe-plugin-backend = { path = "../plugin-backend" }
+lithe-plugin-extensions = { path = "../plugin-extensions" }
 lithe-plugin-functions = { path = "../plugin-functions" }
 lithe-plugin-grammar = { path = "../plugin-grammar" }
 lithe-plugin-keymap-import = { path = "../plugin-keymap-import" }

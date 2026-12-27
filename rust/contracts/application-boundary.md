@@ -18,6 +18,15 @@ verification scripts are the executable source of boundary checks.
 - Every asynchronous operation exposes `idle`, `loading`, `ready`, and `failed` outcomes.
 - Failures contain a stable `code` and user-facing `message`; platform details belong in `details`.
 
+## Commands for packaged build providers
+
+Core validates the manifest and lists each required helper separately in
+`plugins.commandInstallers.requirements`. The desktop host checks availability
+and appends only the matching plugin and build system's managed command
+directories to the packaged provider process's `PATH`, preserving existing
+entries and avoiding duplicates. The host owns installation and user consent.
+The parent environment and other processes remain unchanged.
+
 ## Source-backed plugin settings
 
 Source-backed plugin settings use `sourceSettings: 0` (version 1 adds module
@@ -66,16 +75,18 @@ this lifecycle protection; actual symbol computation remains upstream-owned.
 | Dev Containers | read-only local/WSL runtime discovery, explicit engine/context/distribution targets, basic-form validation and standard configuration, trusted official-CLI lifecycle, context-aware connection and trust | folder picker, draft UI, confirmed atomic configuration publication outside installed resources, upstream CLI availability and platform filesystem access |
 | Documents | relative-path validation, decoded text, selected encoding, dirty/save state, and conflict outcome | native byte conversion, atomic write, and external-change notifications |
 | Search | query matching, deterministic result ordering, symbols, and replacement preview | workspace lifecycle and optional index persistence |
-| Git | workspace commit plans with optional immutable ChangeList path scopes, dependency ordering, guarded steps and partial-success retry, changes, commits, branches, diffs, reviewed history actions and recovery, worktree listing and safe management, worktree-aware PR publication context, validation, and mutation results | Git executable discovery, credentials, process environment, opening checkout paths, local ChangeList selection and preference persistence |
+| Git | workspace commit plans with optional immutable ChangeList path scopes, dependency ordering, guarded steps and partial-success retry, changes, commits, staged TODO and message checks, commit message sources, remote configuration, branches, diffs, reviewed history actions and recovery, worktree listing and safe management, worktree-aware PR publication context, validation, and mutation results | Git executable discovery, credentials, process environment, opening checkout paths, local ChangeList selection and preference persistence |
 | GitHub | remote parsing, trusted request plans, normalized branch comparisons and pull requests/reviews/comments, deterministic ordering, and stable errors | OAuth configuration, HTTPS, browser opening, and operating-system credential storage |
 | [AI commit messages](ai-commit.md) | provider configuration parsing, commit rules, bounded diff evidence, request plans, and response text | local configuration discovery, credentials, HTTP, cancellation, and draft UI |
+| [AI generation requests](ai-generation-requests.md) | pull request descriptions, one-shot completions and inline edits: provider request plans, bounded prompts, and strict response text | credentials, HTTP, cancellation, and presentation |
 | Agent sessions | bounded FIFO, current-turn steering reservations, stop/pause transitions, structured-question validation and delivery confirmations, projected action availability | tool/environment discovery, event presentation, input and answer drafts; CLI protocol translation belongs to each plugin |
 | [IDE capability API / MCP](ide-api/v1.md) | canonical tool schemas, narrowing host selection, permission/argument validation, stable execution IDs, bounded output cursors and errors | implemented workflow inventory, explicit project authorization, live environment/Build/Run application actions, helper discovery and writable connection storage |
 | Runtime | tool requirements, normalized candidates, effective toolchain references, pinned managed-runtime plans and bounded resolver answers | tool probing, executable paths, approved HTTPS downloads, safe archive extraction, native integrity, interprocess cache locks and atomic set publication |
 | Language tooling | provider catalog, local fallback results, complete LSP process/session runtime, capabilities, diagnostics, UTF-16 edits, and normalized feature results | executable/environment discovery and UI provider routing |
 | Run/Debug | versioned configuration documents, three-layer resolution, diagnostics, platform-neutral launch plans, DAP framing/state, reverse terminal requests, breakpoint relocation, stepping filters, threads, stacks, variables, and events | project and preference persistence, native edit reporting, adapter discovery, PTY/ConPTY debuggee launch, child processes, sockets, native termination, and UI |
-| Terminal | input bytes, output bytes, lifecycle; [shell selection semantics](terminal-profiles.md) | PTY/ConPTY, shell discovery, native profile preferences, and environment |
+| Terminal | installed terminal provider discovery, whole-row selection and per-load grant checks, input bytes, output bytes, lifecycle; [shell selection semantics](terminal-profiles.md) | PTY/ConPTY, shell discovery, native profile preferences, and environment |
 | Workbench background | versioned source (`none`, bundled slot `01`–`10`, or `custom`) and opacity | UI, image rendering, bundled-resource packaging, local-image access permission and persistence |
+| Workbench preferences | Git Log and terminal history limits, cursor and Agent alert choices, effective values, defaults and bounds | persist user choices, display the resolved values, draw the cursor and present alerts |
 | Notification read state | window-owned unread identities, arrivals/repeats, eviction and mark-all-read transitions, unread count | notification text, history presentation, stable row identities, native toasts and entry-point visibility |
 | Workspace session | ordered project list normalization, platform-aware deduplication, bounds, active-tab fallback, and startup restore planning | atomic session persistence with OS file lock, off-UI directory probing, project tab lifecycle, and workspace trust enforcement |
 | Local History | revision metadata, text content, restore result | persistence location and file operations |
@@ -454,6 +465,9 @@ meaning; `lithe_protocol::ErrorCode` documents when it is reported:
 - `git_worktree_current`
 - `git_worktree_locked`
 - `git_worktree_has_changes`
+- `git_operation_conflict`: another Lithe Git writer still changed the same
+  repository state when the request's wait ended; nothing changed and the
+  request can be repeated
 - `git_commit_author_invalid`
 - `git_untrusted_workspace`: the workspace is not trusted, so Git did not start
 - `parse_failed`
@@ -599,6 +613,13 @@ is presentation only: no grammar or language server is required to open plain
 text. Register bundled contributions in `frontend/editor`, not in a separate
 platform-specific tokenizer. Text fixtures are shared under
 `rust/fixtures/editor/text-content-v1.json`.
+
+For a current-file run or debug action, Core orders detected build instances
+with `build.runEntrypointCandidates` and matches the first usable entrypoint
+to the loaded model in `build.decodeRunEntrypoints`. The host waits for models,
+plans and queries providers in order and continues after individual failures.
+Cancellation or revoked inputs invalidate the search. The host resolves returned
+indices only against the same snapshots. Candidate selection grants no trust.
 
 Build-provider application preparation and execution have separate owners. The
 workspace Build session validates a current target and prepares it; the native

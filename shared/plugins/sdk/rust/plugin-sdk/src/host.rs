@@ -10,11 +10,14 @@
 
 use crate::agents::Agents;
 use crate::backend::{lock, Cancellation, Phase, Shared, State};
+use crate::channels::Channels;
 use crate::error::{sdk_codes, SdkError};
+use crate::git::Git;
 use crate::protocol::{
     generation, is_credential_key, is_function_id, is_parent_operation_id, methods,
     MAX_CREDENTIAL_SECRET_BYTES, MAX_EARLY_EVENTS, MAX_HOST_PATH_ROOTS, MAX_PENDING_HOST_REQUESTS,
 };
+use crate::tools::Tools;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -46,6 +49,8 @@ pub(crate) struct Outgoing {
     slot: bool,
     /// Where the events of the subscription it creates go.
     route: Option<Route>,
+    /// Its caller was cancelled and reads no answer.
+    abandoned: bool,
 }
 
 /// The session's host-request state, guarded by the state lock.
@@ -135,7 +140,8 @@ impl Shared {
             })
             .collect();
         let live = route.as_ref().map(|route| Arc::clone(&route.live));
-        let outcome = self.send_and_wait(&id, method, params, slot, scope, route, sender, receiver);
+        let outcome =
+            self.send_and_wait(&id, method, params, slot, scope, route, sender, &receiver);
         for (token, watch) in watches {
             token.unwatch(watch);
         }
@@ -151,7 +157,10 @@ impl Shared {
                             .routes
                             .retain(|_, route| !Arc::ptr_eq(&route.live, live));
                     }
-                    state.outgoing.get_mut(&id).map(|entry| entry.route = None)
+                    state.outgoing.get_mut(&id).map(|entry| {
+                        entry.route = None;
+                        entry.abandoned = true;
+                    })
                 };
                 if pending.is_some() && self.functions_version().is_some() {
                     self.write(&json!({
@@ -159,6 +168,13 @@ impl Shared {
                         "method": methods::CANCEL_REQUEST,
                         "params": { "id": id },
                     }));
+                } else if pending.is_none() {
+                    // Answered just before the cancellation won.
+                    let late = receiver.iter().find_map(|settled| match settled {
+                        Settled::Answered(outcome) => Some(outcome),
+                        Settled::Cancelled => None,
+                    });
+                    self.abandon(method, late.as_ref());
                 }
                 // A cancelled mutation may already have taken effect; it is
                 // never sent again.
@@ -177,7 +193,7 @@ impl Shared {
         scope: &[Cancellation],
         route: Option<Route>,
         sender: mpsc::Sender<Settled>,
-        receiver: mpsc::Receiver<Settled>,
+        receiver: &mpsc::Receiver<Settled>,
     ) -> Settled {
         let mut state = lock(&self.state);
         if slot {
@@ -213,6 +229,7 @@ impl Shared {
                 sender,
                 slot,
                 route,
+                abandoned: false,
             },
         );
         drop(state);
@@ -270,6 +287,9 @@ impl Shared {
             }
         }
         drop(state);
+        if entry.abandoned {
+            self.abandon(&entry.method, Some(&outcome));
+        }
         let _ = entry.sender.send(Settled::Answered(outcome));
     }
 
@@ -353,7 +373,7 @@ impl Shared {
 /// session is ready. A handler's [`Context::host`](crate::Context::host)
 /// belongs to its call: requests still unanswered when the call is cancelled
 /// or ends fail with `sdk.call.cancelled` and are cancelled on the wire. At most 16 requests are on the wire at once; the rest wait
-/// their turn.
+/// their turn. Channel requests do not count.
 #[derive(Clone)]
 pub struct Host {
     shared: Arc<Shared>,
@@ -398,7 +418,13 @@ impl Host {
     /// adds; [`supports`](Self::supports) says whether the session may call
     /// it. `Value::Null` sends no params.
     pub fn request(&self, method: &str, params: Value) -> Result<Value, SdkError> {
-        self.send(method, params, None)
+        self.send(method, params, true, None)
+    }
+
+    /// A request Core answers itself, which takes none of the 16 slots: it can
+    /// stay unanswered for as long as another plugin is slow.
+    pub(crate) fn request_unslotted(&self, method: &str, params: Value) -> Outcome {
+        self.send(method, params, false, None)
     }
 
     /// Sends a request that answers `{ subscriptionID }` and routes the
@@ -412,7 +438,7 @@ impl Host {
             last: 0,
         };
         lock(&self.shared.state).channel.subscribing += 1;
-        let result = self.send(method, params, Some(route));
+        let result = self.send(method, params, true, Some(route));
         {
             let mut state = lock(&self.shared.state);
             let channel = &mut state.channel;
@@ -545,6 +571,12 @@ impl Host {
         Window { host: self.clone() }
     }
 
+    /// The `ai` service of one-shot text generation (plan API-34); the provider
+    /// and credential stay with the host.
+    pub fn ai(&self) -> Ai {
+        Ai { host: self.clone() }
+    }
+
     /// The `agents` service of native agent sessions and usage totals
     /// (plan API-45); Core answers it, and each method needs its own grant.
     pub fn agents(&self) -> Agents {
@@ -556,7 +588,33 @@ impl Host {
         Functions { host: self.clone() }
     }
 
-    fn send(&self, method: &str, params: Value, route: Option<Route>) -> Outcome {
+    /// Channels to the plugins an extension point connects this one with (plan
+    /// API-35).
+    pub fn channels(&self) -> Channels {
+        Channels::new(self.clone())
+    }
+
+    /// What the user's next commit contains (plan API-42).
+    pub fn git(&self) -> Git {
+        Git::new(self.clone())
+    }
+
+    /// Where the tools the manifest requires are installed (plan API-23).
+    pub fn tools(&self) -> Tools {
+        Tools::new(self.clone())
+    }
+
+    /// The same session's host without the cancellation of a call, for what
+    /// outlives it.
+    pub(crate) fn session(&self) -> Host {
+        Self::new(Arc::clone(&self.shared), Vec::new())
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    fn send(&self, method: &str, params: Value, slot: bool, route: Option<Route>) -> Outcome {
         if !method.starts_with(methods::HOST_PREFIX) {
             return Err(SdkError::new(
                 "sdk.host.method",
@@ -574,12 +632,17 @@ impl Host {
             return Err(cancelled());
         }
         self.shared
-            .exchange(method, params, true, &self.scope, route)
+            .exchange(method, params, slot, &self.scope, route)
     }
 
     /// A method whose params name a workspace context; answers an object or
     /// `Value::Null`.
-    fn scoped(&self, method: &str, context: &WorkspaceContext, params: Value) -> Outcome {
+    pub(crate) fn scoped(
+        &self,
+        method: &str,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Outcome {
         let params = with_context(context, params)?;
         match self.request(method, params)? {
             result @ (Value::Null | Value::Object(_)) => Ok(result),
@@ -848,6 +911,28 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Asks the host to confirm trust, answering `{trusted}`. No decision is sent.
+    pub fn request_trust(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_REQUEST_TRUST, context, json!({}))
+    }
+
+    /// Offers an absolute `path` for confirmation, or uses the picker with `{}`.
+    pub fn open_folder(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_OPEN_FOLDER, context, params)
+    }
+
+    /// Answers `{revision, values}`. Register `on_settings_changed` first.
+    pub fn watch_settings(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::SETTINGS_WATCH, context, json!({}))
+    }
+
     /// Reveal a saved resource in the file manager. Permission `workspace.reveal`.
     pub fn reveal(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::WORKSPACE_REVEAL, context, params)
@@ -1514,15 +1599,46 @@ impl Documents {
     }
 }
 
+/// The host's `ai` service: one-shot text generation with the AI provider the
+/// user configured (plan API-34). `generate` needs `ai.generate`; the provider,
+/// model, endpoint and credential stay with the host.
+pub struct Ai {
+    pub(crate) host: Host,
+}
+
+impl Ai {
+    /// `{ prompt, system? }` answers `{ text }`: the generated text, trimmed,
+    /// with one Markdown fence wrapping the whole answer removed. `prompt` is at
+    /// most 32000 UTF-8 bytes and must not be blank; `system` is optional and at
+    /// most 16000 UTF-8 bytes.
+    pub fn generate(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::AI_GENERATE, context, params)
+    }
+}
+
 /// The text editor.
 pub struct Editor {
     host: Host,
 }
 
 impl Editor {
+    /// Opens the host's workspace-wide changes UI without reading any diff.
+    pub fn show_workspace_changes(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::EDITOR_SHOW_WORKSPACE_CHANGES, context, json!({}))
+    }
+
     /// Compare two read-only inline texts. Permission `editor.open`.
     pub fn show_diff(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::EDITOR_SHOW_DIFF, context, params)
+    }
+
+    /// Opens one of this plugin's declared tool window views in an editor tab,
+    /// answering `{ opened: true }`. Permission `editor.open`; `viewID` must be
+    /// a `ui.toolWindows` entry of this plugin's manifest. A `processView` has
+    /// a tab for each `key`.
+    pub fn open_view(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::EDITOR_OPEN_VIEW, context, params)
     }
 
     /// The foreground text tab's document summary, or `Value::Null`.
@@ -1659,6 +1775,26 @@ pub struct Window {
 }
 
 impl Window {
+    /// Opens `target` (settings, plugin or marketplace), with optional `pluginID` for plugin.
+    pub fn open_settings(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_OPEN_SETTINGS, context, params)
+    }
+
+    /// Sets `visible` for this plugin's `viewID`, `target` and optional tab `key`.
+    pub fn set_view_badge(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_SET_VIEW_BADGE, context, params)
+    }
+
     /// Choose one or more stable item IDs. Permission `window.input`.
     pub fn show_quick_pick(
         &self,
@@ -1676,6 +1812,23 @@ impl Window {
     ) -> Result<Value, SdkError> {
         self.host
             .scoped(methods::WINDOW_SHOW_INPUT_BOX, context, params)
+    }
+
+    /// Opens or raises one of this plugin's own windows (plan API-13): a tool
+    /// window of its manifest in the workspace of `context`, or an application
+    /// window of `ui.windows` without a context. Permission `window.show`.
+    pub fn show_view(
+        &self,
+        view_id: &str,
+        context: Option<&WorkspaceContext>,
+    ) -> Result<(), SdkError> {
+        let mut params = json!({ "viewID": view_id });
+        if let Some(context) = context {
+            params["context"] = context.to_value();
+        }
+        self.host
+            .request(methods::WINDOW_SHOW_VIEW, params)
+            .map(drop)
     }
 
     pub fn show_information(
@@ -1879,6 +2032,26 @@ impl Views {
     /// Invalidate a visible owned view instance. Permission `views.refresh`.
     pub fn refresh(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::VIEWS_REFRESH, context, params)
+    }
+
+    /// Broadcast a bounded topic notification to this plugin's open native
+    /// views (plan API-13). Pass `None` for `payload` to omit it, and `None`
+    /// for `context` to notify across all workspaces and settings regions.
+    /// Permission `views.refresh`.
+    pub fn notify(
+        &self,
+        topic: &str,
+        payload: Option<Value>,
+        context: Option<&WorkspaceContext>,
+    ) -> Result<Value, SdkError> {
+        let mut params = json!({ "topic": topic });
+        if let Some(payload) = payload {
+            params["payload"] = payload;
+        }
+        if let Some(context) = context {
+            params["context"] = context.to_value();
+        }
+        self.host.request(methods::VIEWS_NOTIFY, params)
     }
 }
 

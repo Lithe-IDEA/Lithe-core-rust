@@ -262,6 +262,17 @@ mod tests {
     }
 
     #[test]
+    fn provider_editor_environment_stays_separate_from_arguments() {
+        let request = json!({"launchOptions":{"environment":{"APP_PROFILES":"dev,test"},"arguments":["a b",""]}});
+        let options = &request["launchOptions"];
+        let plan = json!({"executable":{"kind":"command","value":"app"},"arguments":options["arguments"],
+            "workingDirectory":".","environment":options["environment"]});
+        let prepared = result(methods::BUILD_PREPARE_RUN, plan).unwrap();
+        assert_eq!(prepared["environment"]["APP_PROFILES"], "dev,test");
+        assert_eq!(prepared["arguments"], json!(["a b", ""]));
+    }
+
+    #[test]
     fn launch_plans_and_debug_targets_need_their_portable_fields() {
         let plan = json!({ "executable": { "kind": "command", "value": "app" },
             "arguments": ["a"], "workingDirectory": "app", "environment": { "A": "1" } });

@@ -19,6 +19,9 @@ pub(crate) struct RunDeclaration {
     pub(crate) from_tasks: Option<FromTasks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<BuildExecution>,
+    /// Host rendering of existing provider choices. Never contributes to a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) editor: Option<ProviderRunEditor>,
     /// Entry name; the target or task name when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
@@ -117,6 +120,15 @@ impl BuildSystemDeclaration {
                     format!("{field}.id"),
                     "Run IDs are unique identifiers that start with a letter.",
                 ));
+            }
+            if let Some(editor) = &run.editor {
+                if run.source != TaskSource::Provider {
+                    return Err(invalid(
+                        format!("{field}.editor"),
+                        "Only a provider run has a launch editor.",
+                    ));
+                }
+                editor.validate(&format!("{field}.editor"), options)?;
             }
             if !run.values.is_empty() && run.configuration_type.is_none() {
                 return Err(invalid(

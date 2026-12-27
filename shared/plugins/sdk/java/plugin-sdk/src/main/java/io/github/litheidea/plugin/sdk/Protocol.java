@@ -95,9 +95,20 @@ public final class Protocol {
     public static final String HOST_TESTS_RESULTS = "lithe/host/tests/results";
     public static final String HOST_WINDOW_SHOW_QUICK_PICK = "lithe/host/window/showQuickPick";
     public static final String HOST_WINDOW_SHOW_INPUT_BOX = "lithe/host/window/showInputBox";
+    public static final String HOST_WORKSPACE_REQUEST_TRUST = "lithe/host/workspace/requestTrust";
+    public static final String HOST_WORKSPACE_OPEN_FOLDER = "lithe/host/workspace/openFolder";
+    public static final String HOST_WINDOW_OPEN_SETTINGS = "lithe/host/window/openSettings";
+    public static final String HOST_WINDOW_SET_VIEW_BADGE = "lithe/host/window/setViewBadge";
+    public static final String HOST_EDITOR_SHOW_WORKSPACE_CHANGES = "lithe/host/editor/showWorkspaceChanges";
+    public static final String HOST_SETTINGS_WATCH = "lithe/host/settings/watch";
+    public static final String HOST_SETTINGS_DID_CHANGE = "lithe/host/settings/didChange";
+    public static final String HOST_WINDOW_SHOW_VIEW = "lithe/host/window/showView";
     public static final String HOST_PREVIEW_OPEN_MARKDOWN = "lithe/host/preview/openMarkdown";
     public static final String HOST_EDITOR_SHOW_DIFF = "lithe/host/editor/showDiff";
+    public static final String HOST_EDITOR_OPEN_VIEW = "lithe/host/editor/openView";
+    public static final String HOST_AI_GENERATE = "lithe/host/ai/generate";
     public static final String HOST_VIEWS_REFRESH = "lithe/host/views/refresh";
+    public static final String HOST_VIEWS_NOTIFY = "lithe/host/views/notify";
     public static final String HOST_OUTPUT_CREATE = "lithe/host/output/create";
     public static final String HOST_OUTPUT_APPEND = "lithe/host/output/append";
     public static final String HOST_OUTPUT_CLEAR = "lithe/host/output/clear";
@@ -124,6 +135,19 @@ public final class Protocol {
     /** Cross-plugin calls Core relays. */
     public static final String HOST_FUNCTIONS_PROVIDERS = "lithe/host/functions/providers";
     public static final String HOST_FUNCTIONS_INVOKE = "lithe/host/functions/invoke";
+
+    /** Channels to other plugins (plan API-35), which Core answers. */
+    public static final String HOST_GIT_STAGED_CHANGES = "lithe/host/git/stagedChanges";
+    public static final String HOST_GIT_REPOSITORIES = "lithe/host/git/repositories";
+    public static final String HOST_TOOLS_RESOLVE = "lithe/host/tools/resolve";
+    public static final String HOST_CHANNELS_PEERS = "lithe/host/channels/peers";
+    public static final String HOST_CHANNELS_OPEN = "lithe/host/channels/open";
+    public static final String HOST_CHANNELS_SEND = "lithe/host/channels/send";
+    public static final String HOST_CHANNELS_CLOSE = "lithe/host/channels/close";
+    public static final String HOST_CHANNELS_DID_OPEN = "lithe/host/channels/didOpen";
+    public static final String HOST_CHANNELS_DID_RECEIVE = "lithe/host/channels/didReceive";
+    public static final String HOST_CHANNELS_DID_CLOSE = "lithe/host/channels/didClose";
+    public static final String HOST_CHANNELS_DID_CHANGE_PEERS = "lithe/host/channels/didChangePeers";
 
     /** Native agent sessions and agent usage totals (plan API-45), which Core answers. */
     public static final String HOST_AGENTS_WRITE = "lithe/host/agents/write";

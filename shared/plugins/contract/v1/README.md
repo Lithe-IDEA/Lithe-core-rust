@@ -3,9 +3,8 @@
 A declarative plugin describes language support, build and run integration, version control,
 debugging, project generation and host-rendered UI as data. The host reads
 `plugin.json`, validates it, checks the applicable signature or community approval, and launches the
-declared external processes itself. The host never loads plugin code into its
-own process, so a package does not depend on the host's binary layout and does
-not need to be rebuilt for each Lithe release.
+declared external processes itself. Only an explicitly admitted [native library view](#native-library-views)
+can run in the host process. Other contributions do not depend on the host ABI.
 
 This directory is the cross-platform source of truth:
 
@@ -25,7 +24,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/languages/` | Language support: packaged, system-command, and host-integration language servers, `node-runtime` for a runtime launch, and `language-grammar` with `grammars/`; `command-plans.json` holds golden run/test command expansions and language-server launch plans; `language-server-backend-launch.plugin.json` is a language server whose backend resolves the launch and a session policy, and `language-server-launch-resolution.json` holds its golden first-step plans and decoded answers |
 | `fixtures/backend/` | Plugin backends (`backend`, `backend-workspace`, `command-backend`, `terminal-backend`); cross-plugin calls (`plugin-functions-exporter`, `plugin-functions-caller`); `function-protocol.json` holds golden plugin-function negotiation, registration, invocation, outcome, progress, and refusal cases, `plugin-logging.json` the golden `litheLogging` negotiation and notifications |
 | `fixtures/editor/` | Editor actions served by a backend: `editor-actions.plugin.json`, icons, alternatives and click results in `editor-actions.json`; editor providers in `editor-providers.plugin.json` with registration and result cases in `editor-providers.json` |
-| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel |
+| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter; `commit-actions.plugin.json`: [commit actions](#staged-changes-and-commit-actions), with result cases in `commit-action-results.json` |
 | `fixtures/settings/` | Plugin settings; `l10n/zh-Hans.json` translates `settings.plugin.json`, and `localization-cases.json` holds golden translation choices and rejections |
 | `fixtures/build-systems/` | Build systems (`build-*`: static file, command output, instance options, model producer and consumer, tool path, toolchains); `build-plans.json` holds golden build-system plans and decoded outputs |
 | `fixtures/run-configuration-types/` | `run-configuration-types.plugin.json`: Go Build and Go Test kinds of run configuration with choice, text, file, directory, arguments and checkbox fields, and `l10n/zh-Hans.json` translating them |
@@ -34,7 +33,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/run/` | Run sessions and console links: `tool-reference-launch` names its runtimes by tool-definition ID and declares output link matchers; `run-start.json` holds what `run.decodeStart` returns for each case, including the rejections, and `output-link-matchers.json` the golden matches and resolutions |
 | `fixtures/vcs/` | A version control provider |
 | `fixtures/keymap-import/` | Two independent shortcut import providers sharing one packaged backend |
-| `fixtures/agents/` | `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
+| `fixtures/agents/` | `converted-sessions.plugin.json` and `record-convert.json`: a raw source and its conversion requests and results; `agents.plugin.json`: an agent with native, terminal and update forms and a session source, served by its backend; `terminal-agent.plugin.json`: a terminal-only agent without a backend. Their rejections are in `fixtures/manifest/invalid-manifests.json`; `native-session.json` holds golden native-session notifications with the calls each session's handler receives, the reports of failed starts and prompts, and the `agents` host method requests; `record-read.json` holds session-source `read` requests and answers without and with the opt-in message IDs, tool-call details and commands; `provider-models.json` gives separate catalog and Lithe-kept edit sequences; `model-catalog.json` holds the models a providers `read` answer lists, the picker view Core makes of them with the user's hidden models, and the changes `agentProviders.apply` refuses against them, with their codes; `cli-versions.json` holds how `agents.cliVersions` compares an installed version with the newest one, and the `latestVersion` answers it takes and refuses; `provider-probes.json` holds a providers `read` answer with presets and request headers and the view Core makes of it, `agentProviders.fetchModels` and `agentProviders.testConnection` requests with the fields the `probe` function receives, its answers and the host's answers, the requests Core refuses with their codes, and probe answers Core refuses |
 | `fixtures/project-generators/` | Project generators: template files (`templates/`), a scaffolding command, and an archive download; `project-generator-tool-field.plugin.json` with `templates/tool-field/` picks tool installations with `tool` fields; `project-plans.json` holds golden `project.*` form evaluations, generation plans, and name checks, and a case's optional `manifest` names the fixture it runs against (`project-generator.plugin.json` by default) |
 | `fixtures/toolchains/` | Production-shape fixtures for tool definitions and a packaged toolchain provider; they require `toolDefinitions` and `toolchainProviders`, which a host advertises only when it implements them |
 | `fixtures/package-trust/` | `publisher-bundled.plugin.json` and `signature-vectors.json`: public cross-platform vectors for the package publisher signature: the RFC 8032 test key, a fixed package with non-ASCII file names, its canonical payload, RFC 8032 deterministic signature, and content digest. Both platforms must build the same canonical payload and digest and accept the recorded signature; signers that add randomness, such as CryptoKit, check the signature by verification instead of byte comparison |
@@ -163,6 +162,8 @@ symbolic links. A host treats an installed package as read-only.
 
 ## Manifest
 
+The optional [theme contributions](#theme-contributions) field is also valid on a package without code.
+
 | Field | Meaning |
 | --- | --- |
 | `schemaVersion` | Always `0`. Any other value is refused with `plugin.schema.unsupported`. |
@@ -171,7 +172,7 @@ symbolic links. A host treats an installed package as read-only.
 | `version` | Plugin version, `major.minor.patch`. Independent of the Lithe version. |
 | `pluginAPIVersion` | Always `0`. Any other value is refused with `plugin.api.unsupported` and `field: "pluginAPIVersion"`. Lithe's own version is never used for compatibility. See [Versioning](#versioning). |
 | `requires` | Required: every capability the manifest uses, each with version `0`; see [Capabilities](#capabilities). |
-| `requiresTools` | Every tool-definition ID the manifest's launches and runtime dependencies name; see [Tool references](#tool-references). |
+| `requiresTools` | Every tool-definition ID the manifest's launches and runtime dependencies name, and those its backend [resolves](#resolving-a-tool); see [Tool references](#tool-references). |
 | `vendor` | `id`, `displayName`, and `signatureRequirement` (see Trust). |
 | `repository` | Optional `https://github.com/<owner>/<name>` source repository, at most one trailing `/`; owner and name use ASCII letters, digits, `.`, `_` and `-` and are neither `.` nor `..`. Any other value is refused with `field: "repository"`. Run configuration documents under `.lithe/run/plugin/` record it with the ID, and a plugin installed from another repository does not satisfy them. |
 | `permissions` | Capabilities the plugin may ask the host to perform. |
@@ -180,13 +181,15 @@ symbolic links. A host treats an installed package as read-only.
 | `languageServers` | At most one language server per declared language. |
 | `executionProviders` | At most one run/test provider per declared language. |
 | `settings` | User-adjustable plugin options. |
-| `ui` | Host-rendered tool windows and commands. |
+| `ui` | Host-rendered tool windows, commands and [native terminal providers](#native-terminal-providers). |
+| `contributes` | Optional [theme and color contributions](#theme-contributions) with UI 0. |
 | `buildSystems` | Project-level build tools. |
-| `commandInstallers` | How the host installs a bare command a `systemCommand` launch or an agent's CLI needs; requires `commandInstallers: 0` and `commands.install`; see [Command installers](#command-installers). |
+| `commandInstallers` | How the host installs a bare command a launch, agent CLI, required tool definition or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
 | `managedRuntimes` | Pinned dependencies qualified by a packaged backend and installed in host-owned storage independent of plugin version; requires `managedRuntimes: 0` and `runtimes.install`; see [Managed runtimes](#managed-runtimes). |
 | `toolDefinitions` | Plugin-owned tool policy ([Core foundation](toolchains/README.md)); requires `toolDefinitions: 0`, or `1` when a definition sets the settings-list `category` or `audience`; a host may offer read-only discovery and resolve Build and run tools. |
 | `toolchainProviders` | Backend fact-provider declarations ([Core foundation](toolchains/README.md)); requires `toolchainProviders: 0` or `1`, `backend: 0` and `toolchains.provide`. Version 1 uses distinct permission and authority error numbers. |
 | `keymapImportProviders` | Independent shortcut import providers; requires `keymapImportProviders: 0`, `backend: 0` and `keymaps.provide`. A host provides access to explicitly selected sources. |
+| `pluginExtensions` | [Extension points the plugin offers, and points of other plugins it extends](#extension-points) and therefore depends on; requires `pluginExtensions: 0` and grants no permission. |
 | `pluginFunctions` | [Functions the plugin exports to, and calls from, other plugins](#cross-plugin-calls); requires `pluginFunctions: 0` and `backend: 0`, and grants no permission. A host that advertises this capability relays the calls. |
 
 Unknown fields are refused (`plugin.manifest.invalid`) so a host rejects a
@@ -607,14 +610,16 @@ is one `lithe/build/model`, `lithe/build/dependencies`, or
 `lithe/build/discoverTests` operation, using the SDK request names. Each
 installation of a [command installer](#command-installers) the user confirmed is
 one `commandInstaller/install` operation, from planning the chosen target until
-every provided command is in its directory. A failure carries one `code`:
+every provided command is in its directory. A consented native library load is
+one `nativeView/open` (for terminals, `terminalProvider/open`) operation: file and digest validation (`resolve`), library
+loading (`launch`) and ABI binding/open (`initialize`). A failure carries one `code`:
 
 | Code | Meaning |
 | --- | --- |
 | `host.planFailed` | The declared command could not be planned |
 | `host.executableUnavailable` | The declared executable or launch input could not be resolved |
-| `host.launchFailed` | The resolved process could not be started |
-| `host.initializeFailed` | A started server or adapter failed its `initialize` handshake |
+| `host.launchFailed` | The resolved process could not be started or a native library could not be loaded |
+| `host.initializeFailed` | A server or adapter failed its `initialize` handshake, or native view initialization failed |
 | `host.timedOut` | The attempt exceeded its deadline |
 | `host.exitedEarly` | A server or adapter exited before `initialize` succeeded |
 | `host.commandFailed` | A build command or an installation exited unsuccessfully |
@@ -737,7 +742,7 @@ its `source` (`project`, `global`, or `default`).
 
 `settingRegions` (at most 16, unique `id`s, at most one per page) gives a
 plugin a part of a settings page that the host cannot describe with declared
-rows: search keywords, a [plugin view](#plugin-views), or both. A region sits
+rows: search keywords, a view (backend or native), or both. A region sits
 on its `page` (as for settings, plus `{ "compilerID": … }` for a compiler
 page), or on the plugin's own Settings tab when it names no page. Fixture:
 `fixtures/settings/settings.plugin.json`.
@@ -755,9 +760,10 @@ page), or on the plugin's own Settings tab when it names no page. Fixture:
 | `page` | The page the region appears on; the plugin's own Settings tab when absent |
 | `keywords` | 1–32 distinct words (ignoring case) of 1–64 characters without line breaks or surrounding spaces. Settings search finds the page by them in addition to the page title and the declared rows, and opens the page at this plugin's part. |
 | `view` | `{function}`: the plugin view drawn between the page header and the plugin's declared rows on that page |
+| `nativeView` | [Native library view](#native-library-views) instead of `view`; a backend is optional |
 
-A region declares `keywords`, `view`, or both. Keywords alone need no
-backend; a view needs what [plugin views](#plugin-views) need. Translations
+A region declares `keywords`, one of `view` and `nativeView`, or both keywords
+and one body. Keywords alone need no backend; `view` needs what [plugin views](#plugin-views) need. Translations
 may add keywords for other languages, and the page projection lists the
 declared keywords followed by the translated ones that differ, so the page is
 found in both languages. Declaring regions counts as using `settings`. A
@@ -892,6 +898,8 @@ in `fixtures/settings/localization-cases.json`.
 | `runConfigurationTypes.<buildSystemID>.<typeID>` | A [run configuration type](#run-configuration-types)'s `displayName` and `description`, and `fields.<id>` with a field's `title`, `description`, `placeholder`, and `options.<value>`; refused as `plugin.build.invalidLocalization` |
 | `beforeLaunchTasks.<buildSystemID>.<taskID>` | A [before-launch task](#before-launch-tasks)'s text, shaped like `runConfigurationTypes`; refused as `plugin.build.invalidLocalization` |
 | `buildOptions.<buildSystemID>.<optionID>` | A [build option](#build-systems)'s `displayName` and `description`, and `choices.<value>` with a declared choice's `title`; Core applies it to the manifest before detection (`build.localizeOptions`), so the option dialogs, toolbar toggles and tree nodes show it; refused as `plugin.build.invalidLocalization` |
+| `projectGenerators.<id>` | The generator's `displayName` and `description`, `fields.<id>` with `title`, `description` and a text `placeholder`, and `fields.<id>.options.<value>` with `title`, `description` and an existing `group` heading. Only declared choices can be translated. |
+| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>`, `ui.newItems.<id>`, `ui.newItems.<id>.<variantID>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands and commit actions show translated titles; refused as `plugin.ui.invalidLocalization` |
 
 Every member is optional, and text a file leaves out stays as `plugin.json`
 writes it. IDs, option values and their order, stored values, and the grouping
@@ -1066,7 +1074,8 @@ belongs to one capability:
 | `languageServers` | [`languageServers[]`](#language-servers) apart from their launch fields, including [`workspaceConfiguration`](#workspace-configuration) and the [session fields](#plugin-owned-sessions) | — | Starts the server as [Process start](#process-start) says, delivers its workspace configuration, and serves its plugin-owned sessions. |
 | `executionProviders` | [`executionProviders[]`](#execution-providers) | — | Runs and discovers tests through the declared commands. |
 | `settings` | [`settings[]` and `settingActions[]`](#plugin-settings) with [placement, scope, effect and page buttons](#placement-scope-effect-and-page-buttons) | — | Shows the declared settings pages and applies their effects. |
-| `ui` | [`ui`](#host-owned-workbench-ui): text, [web](#web-content) and [plugin view](#plugin-views) tool windows, views in [settings regions](#settings-regions), commands, and [backend-only commands](#backend-only-commands) | — | Renders every kind of window and command, serves the web bridge, and draws plugin views through `plugins.ui.applyResult`. |
+| `nativeUI` | [Native library views](#native-library-views) in tool windows, settings regions or terminal providers, in addition to `ui` | — | Checks package files, enforces per-load consent and supports the native ABI. |
+| `ui` | [`ui`](#host-owned-workbench-ui): text, [web](#web-content) and [plugin view](#plugin-views) tool windows, views in [settings regions](#settings-regions), commands, and [backend-only commands](#backend-only-commands) | — | Renders non-native-library windows and commands, serves the web bridge, and draws plugin views through `plugins.ui.applyResult`. |
 | `buildSystems` | [`buildSystems[]`](#build-systems) without `provider`: detection, options, project model, tasks, run entries, tests, diagnostics, dependencies, sync, and [declarative preparation](#declarative-project-preparation) | — | Detects projects, loads the model, and runs the declared commands. |
 | `buildProviders` | `buildSystems[].provider`, including own-process and shared language-server providers | `litheBuild` | Starts the provider and speaks `litheBuild` with workspace-owned sessions. |
 | `runConfigurationTypes` | [`buildSystems[].runConfigurationTypes`](#run-configuration-types) | — | Lists the types in the Run/Debug Configurations dialog, draws their editors, and runs their saved configurations through `build.runConfigurationPlan`. |
@@ -1076,11 +1085,12 @@ belongs to one capability:
 | `debugAdapters` | [`debugAdapters[]`](#debug-adapters) | — | Starts the adapter and applies its [declared features and defaults](#adapter-features-and-defaults). |
 | `outputLinkMatchers` | [`outputLinkMatchers[]`](#output-link-matchers) | — | Turns Run and Test console text into links through the declared patterns. |
 | `projectGenerators` | [`projectGenerators[]`](#project-generators), including [`tool` fields](#tool-fields) | — | Lists the entries in the New Project window and generates the project. |
-| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches and of agents' tools, and installs them after the user confirms the command line, the network use and the target. |
+| `commandInstallers` | [`commandInstallers[]`](#command-installers) | — | Reports missing commands of `systemCommand` launches, agents' tools, required tool definitions and packaged build providers, and installs them after the user confirms the command line, the network use and the target. |
 | `managedRuntimes` | [`managedRuntimes`](#managed-runtimes) | Existing backend functions | Qualifies external and cached dependencies before committing an approved install/update, downloads only missing pinned artifacts, and repairs missing state before a server starts. |
 | `backend` | [`backend`](#plugin-backend): the plugin's own long-lived process | `litheFunctions` | Starts the backend with or without a page, serves the host services its permissions grant, and speaks `litheFunctions`. |
 | `toolDefinitions` | `toolDefinitions[]`: [tool identities, layouts, discovery and four-layer candidates](toolchains/README.md) | — | Resolves the definitions through the four layers. |
 | `toolchainProviders` | `toolchainProviders[]`: [provider declarations and permission-bound answer validation](toolchains/README.md) | toolchain provider protocol (`litheToolchains`) | Starts the provider and validates its answers. |
+| `pluginExtensions` | [`pluginExtensions`](#extension-points): offered extension points and the points of other plugins a plugin extends | — (the [channel](#plugin-channels) methods are part of `litheFunctions`) | Runs a plugin only while an enabled plugin offers every point it extends, and otherwise names the plugin it depends on. |
 | `pluginFunctions` | [`pluginFunctions`](#cross-plugin-calls): exported functions and declared calls between plugins | — (the relay methods are part of `litheFunctions`) | Relays calls between plugins. |
 | `keymapImportProviders` | `keymapImportProviders[]`: [independent shortcut import providers](#shortcut-import-providers-core-foundation) | `litheKeymapImport` | Starts the provider and imports the shortcuts it reads. |
 | `agents` | [`agents[]`](#agents): agent command-line tools, their forms and session sources | Existing backend functions and the [`agents` host service](#native-sessions) | Runs the agents' tools in Core after the user starts a session, relays native sessions through the backend, and reads session records after the user consents. |
@@ -1206,6 +1216,47 @@ The host resolves each tool through the four layers of
 definition resolves, and expands the start with `toolchains.instantiateLaunch`.
 A tool that resolves to no executable is `plugin.host.toolUnresolved`
 (`details.reason` says why). See `fixtures/run/tool-reference-launch.plugin.json`.
+
+### Resolving a tool
+
+A [plugin backend](#plugin-backend) may start a required tool itself, for
+example a command-line program it talks to over standard input and output for as
+long as the user works with it. `lithe/host/tools/resolve` answers which
+installation to start:
+
+```json
+{ "tool": "interpreter", "context": { "contextID": "w-3f2a9c", "generation": 2 } }
+```
+
+```json
+{
+  "executable": "/opt/interpreter/bin/interpreter",
+  "home": "/opt/interpreter",
+  "version": "3.2.1",
+  "environment": { "PATH": "/opt/interpreter/bin:/usr/bin:/bin" }
+}
+```
+
+- The backend of a plugin whose manifest lists `requiresTools` has the host
+  service `tools`, without a permission. The host answers for the tools that
+  list names; any other tool is `plugin.host.permissionDenied`.
+- The host resolves the tool through the same four layers as a launch, with the
+  user's choice for the workspace of `context`. Without `context` only the
+  choices for this machine count. A command that one of the plugin's own
+  [command installers](#command-installers) installed is found too.
+- `executable` is an absolute path. `home` and `version` are absent when the
+  installation has none or the host does not know them. `environment` holds the
+  variables the tool needs on top of the backend's own environment; it may
+  replace `PATH`, and it is `{}` when the tool needs nothing.
+- A tool that is not installed, or whose chosen installation cannot be used, is
+  `plugin.host.toolUnresolved`. A `remote` context is
+  `plugin.host.authorityUnsupported`: the tools of this machine are not those of
+  the remote host.
+- The answer holds for one start. The user can choose, install, or remove an
+  installation at any time, so the backend asks again before each start.
+- A program the backend starts in a workspace, and that can run the project's
+  code, needs a trusted workspace: the backend checks `trusted` of the
+  [context](#workspace-contexts-and-capability-discovery) first.
 
 ### Launch templates
 
@@ -1459,7 +1510,7 @@ tells the host how to install it, so the user installs it from plugin
 management instead of a terminal. An installer either runs a tool the plugin
 already requires (a **tool installer**), or, with `commandInstallers: 1`,
 downloads a pinned archive (a **download installer**). The section requires
-`commandInstallers: 0`, or `1` when any installer declares `download`, and the
+`commandInstallers: 0`, or `1` when any installer declares `download` or sets `buildProvider: true`, and the
 `commands.install` permission.
 
 ```json
@@ -1488,7 +1539,8 @@ downloads a pinned archive (a **download installer**). The section requires
 | Field | Meaning |
 | --- | --- |
 | `id` | Lowercase letters, digits and `-`, at most 64 characters; unique within the plugin. |
-| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), or by the `commands` of the tool definition of one of its [agents](#agents), and by no other installer. |
+| `commands` | 1 to 8 bare command names the installation provides. Each one is named by a `systemCommand` launch of this manifest (a language server, build provider, VCS provider, debug adapter or the backend), by the tool definition of one of its [agents](#agents), by one of its own `toolDefinitions[]` listed in `requiresTools` (reported with consumer kind `"tool"` when not already covered by `agents[]`), or consumed through `buildProvider: true`. Each command belongs to one installer. |
+| `buildProvider` | Optional boolean, default `false`. With `true`, requires `commandInstallers: 1` and at least one `buildSystems[].provider.launch.kind: "packaged"` in this manifest. Every such provider requires all commands of this installer. |
 | `tool` | Tool installer: the tool-definition ID, listed in `requiresTools`, whose executable runs the installation and the directory probes. |
 | `minimumVersion` | Tool installer, optional: lowest version of `tool`, one to three dotted numbers. |
 | `arguments` | Tool installer: arguments after the tool's executable, used by a target that does not replace them. Literal: no template variables. |
@@ -1519,9 +1571,9 @@ The user chooses the target when installing:
 
 At most 16 installers, 64 arguments per list, 16 environment variables per
 target, and 4096 bytes per argument or value. An environment name is uppercase
-letters, digits and `_`, not starting with a digit. Only `systemCommand`
-launches and the CLIs of agents are served: a build system's or execution
-provider's executable resolved through `invocation.executables` is not. An
+letters, digits and `_`, not starting with a digit.
+
+An entry in `invocation.executables` alone does not qualify as a consumer. An
 agent is served when this manifest defines its `tool`; the installer then
 installs the `commands` of that tool definition.
 
@@ -1530,6 +1582,25 @@ it refuses an installer whose commands only an agent's tool names, with
 `plugin.manifest.invalid` on `commandInstallers[].commands[]`; a plugin that
 needs it also requires `agents: 0`, which no host offers without it. See
 [`command-installer-agent.plugin.json`](fixtures/command-installers/command-installer-agent.plugin.json).
+
+### Packaged build provider commands
+
+For either installer type, `buildProvider: true` lets a packaged provider use
+helpers without declaring a separate launch or agent. A shared language server,
+`runtime` launch or `systemCommand` provider cannot satisfy this requirement.
+Omission or `false` retains the existing consumer checks and review data.
+Core includes the opt-in in install review. Invalid declarations are rejected
+with `plugin.manifest.invalid` before installation. Earlier strict decoders
+reject the new field even on hosts supporting version 1 downloads. Omit it
+for those hosts. See the [build fixture](fixtures/command-installers/command-installer-build.plugin.json).
+
+After launches and agents, `requirements` lists one `kind: "buildProvider"`
+consumer per helper per packaged provider, ordered by installer ID, build system
+ID (the consumer's `id`) and command declaration order. Each `commands` array
+contains exactly one `{command, installer}`. The installer is `null` if the
+platform has no archive. Check each helper independently. Append the matching
+plugin's managed command directories once to that provider process's `PATH`,
+keeping existing entries first. Leave other processes and global `PATH` unchanged.
 
 ### Download installers
 
@@ -1596,7 +1667,7 @@ The host never installs on its own:
    and lists each `systemCommand` launch with its commands and their
    installer, `null` when none provides it, then each agent whose `tool` this
    manifest defines (`kind: "agent"`, `id` the agent ID) with the `commands`
-   of that definition, and the installers offered. Each
+   of that definition, then [packaged provider helpers](#packaged-build-provider-commands). It also lists the installers offered. Each
    installer entry has `id`, `commands`, `tool`, `minimumVersion`,
    `download` (`null` for a tool installer, `{version}` for a download
    installer), `mayUseNetwork` and `targets`. With `platform: {os, arch}` a
@@ -1801,6 +1872,39 @@ qualified home in that session only. Global toolchain catalogs, project pins and
 project runtime selection remain independent. There is no absolute executable
 answer kind and no runtime directory template variable.
 
+### Optional tool downloads
+
+`managedRuntimes.toolDownloads` (optional, default empty, at most 16) uses
+[the same pinned archive format](fixtures/toolchains/tool-downloads.plugin.json)
+for user-selected tool versions, e.g. compiler or runtime installations. It
+requires the existing backend, dependencies and `runtimes.install` approval.
+Each entry requires `tool` (defined and required here, never bound by this
+plugin's server dependencies), an executable per target, and a `version`
+matching the definition's captured probe value exactly. IDs are unique across
+both lists. Give each distribution a descriptive ID: different distributions
+can report the same tool version, but must have distinct archive digests for
+each overlapping target. Approvals and cache keys identify the specific offer,
+not just its version. Mirrors still require version 1.
+Optional `vendor` and `release` labels (nonempty, trimmed, at most 64 bytes,
+tool downloads only) name the distribution and the release line the host lists
+it under, e.g. `"Eclipse Temurin"` and `"21"`. Without them the host shows the ID
+and version. A label carries no control characters or surrounding whitespace,
+both download labels share one schema definition that counts 64 characters
+while Core limits the same label to 64 UTF-8 bytes, and a written `null` is a
+manifest error rather than an omitted label. Labels only present an offer:
+changing them changes approvals but not cache keys, so installed homes stay
+recognized.
+Older Core builds reject the unknown field. No capability version or SDK RPC changes.
+
+Package review includes one `managedRuntime` program per offer with
+`onDemand:true` and the normalized dependency instead of a resolver. Offers
+are never resolver inputs, server tools, or automatic install/update work.
+The host asks again for the single source, version and digest, verifies bytes,
+stages privately, checks the fixed home and executable against workspace
+boundaries and the normal tool probe, then publishes atomically. Listing,
+installing and repairing do not change saved defaults or project pins.
+The backend neither downloads nor gets a new network grant.
+
 ### Managed runtime Core commands
 
 `plugins.managedRuntimes.plan` accepts `{manifest, platform:{os,arch}}` and
@@ -1808,6 +1912,17 @@ returns `{status:"ok", plan:{resolve, dependencies:[...]}}`. Each selected
 dependency contains `id`, `version`, optional `tool`, `os`, `arch`, `url`,
 `sha256`, `archive`, `stripPrefix`, `home`, `executable` and `cacheKey`.
 Without a declaration it returns `plan:{dependencies:[]}` without `resolve`.
+When available, `plan.toolDownloads` lists matching targets only, ordered by tool
+then ID, with the same fields plus opaque `approval`, `vendor` and `release`
+(defaulting to the ID and version). `plan.toolDownloadReleases` groups them as
+`[{tool, release, downloads:[id]}]`: tools by ID, release lines newest first in
+natural order (digit runs by value), then downloads by vendor and ID. Pass the approved value
+as `confirmedDownload` with the current manifest and platform to get just
+`plan:{dependencies:[],download:...}`. Changed or unavailable offers return
+`plugin.managedRuntime.unavailable`. Before publication repeat with
+`observedVersion`; mismatch or missing confirmation returns
+`plugin.managedRuntime.invalidResolution`. Use normal operation tracing; do
+not log approval, addresses, digests or paths.
 
 `plugins.managedRuntimes.decodeResolution` accepts
 `{manifest, platform:{os,arch}, result}` and returns
@@ -1834,8 +1949,13 @@ Older hosts that do not advertise this capability reject
 | `project.generate` | `projectGenerators` is not empty |
 | `commands.install` | `commandInstallers` is not empty (and only then); permits running the declared installations after the user confirms each, nothing else |
 | `runtimes.install` | `managedRuntimes` is present (and only then); permits the host to download and install its pinned archives after normal plugin install/update review, and repair their managed storage |
-| `ui.contribute` | `ui` is declared |
+| `ui.contribute` | `ui` is declared or a settings region declares `view` or `nativeView` |
 | `ui.web` | a tool window shows [web content](#web-content) |
+| `window.show` | open the plugin's own windows with [`window/showView`](#showing-a-window) or mark its own tool-window buttons and editor tabs with `window/setViewBadge`; requires `backend` |
+| `window.openSettings` | navigate to settings, an installed plugin's settings or the marketplace; no settings access |
+| `workspace.requestTrust` | ask the host to confirm trust, never decide it |
+| `workspace.openFolder` | request user-confirmed folder navigation, never inherit trust |
+| `settings.watch` | receive the calling plugin's [effective settings](#workspace-actions-and-live-plugin-settings) in a live workspace |
 | `backend.launch` | `backend` is declared |
 | `keymaps.provide` | `keymapImportProviders` is nonempty; permits offering mappings, not reading files by itself |
 | `keymaps.readSelectedSources` | `keymapImportProviders` is nonempty; permits reading only declared files in an explicitly selected import source |
@@ -1843,6 +1963,7 @@ Older hosts that do not advertise this capability reject
 | `workspace.metadata` | the backend uses the [workspace host service](#workspace-contexts-and-capability-discovery); refused without `backend` |
 | `editor.actions` | the backend registers independent editor actions; requires `backend` and `documents.read`, grants only `editor/registerActions`, not document edits or domain execution |
 | `editor.providers` | the backend supplies [editor language features](#editor-language-feature-providers) for matching files; requires `backend` and `documents.read`, grants only `editor/registerProviders`, not document edits |
+| `terminal.provide` | exactly when `ui.terminalProviders` is present; [native providers](#native-terminal-providers) only, no backend method |
 | `terminal.create` | the backend creates and manages its own [native terminals](#plugin-owned-native-terminals), including bounded display history for reopen; requires `backend` |
 | `run.start` | the backend starts and stops host-owned [Run sessions](#run-and-debug-sessions); grants `lithe/host/run/start`, `lithe/host/run/stop` and the `lithe/host/run/didExit` notification; requires `backend` |
 | `debug.start` | the backend starts a [debug session](#run-and-debug-sessions) on one of its own adapters; grants only `lithe/host/debug/start`; requires `backend` and a declared `debugAdapters` entry |
@@ -1850,9 +1971,12 @@ Older hosts that do not advertise this capability reject
 | `documents.contentProvider` | the backend registers a [content provider](#content-providers); requires `backend`. Grants `documents/registerContentProvider` only, not reading or editing documents |
 | `agents.run` | `agents` is not empty (and only then); permits Core to run each agent's tool in its declared forms after the user starts a session or confirms an update. See [Agent permissions and activation](#agent-permissions-and-activation) |
 | `agents.native` | an agent declares `native` (and only then); grants `lithe/host/agents/write`, `lithe/host/agents/report` and the `lithe/host/agents/did*` notifications for the plugin's own sessions |
-| `agents.sessions.read` | an agent declares `sessionSources` (and only then); after the user consents, Core reads the declared session files and hands their lines to the backend |
+| `agents.sessions.read` | an agent declares `sessionSources` (and only then); after the user consents, Core hands the backend lines or, for `convert`, matched raw input paths |
 | `agents.usage.read` | the backend reads [usage totals](#native-sessions) with `lithe/host/agents/usage`; requires `backend`. Grants numbers and model names only, no conversation text, titles, session IDs or directories |
 | `agents.configuration` | an agent declares `configuration` (and only then); after the user consents, Core reads and changes the declared instruction file and skills directory, and the backend reads the declared configuration files and edits staged copies of them. See [Agent configuration](#agent-configuration) |
+| `ai.generate` | the backend generates text with the user's configured AI provider through `lithe/host/ai/generate`; requires `backend`. Grants one-shot text generation only: the plugin never learns the provider, model, endpoint or credential, and reads no other AI data |
+| `git.staged.read` | the backend reads what the next commit contains with [`git/stagedChanges`](#staged-changes-and-commit-actions); requires `backend`. Grants nothing else of the repository, and files that may hold credentials are listed without their contents |
+| `git.repositories.read` | the backend reads where the repository of the workspace and its worktrees are, and their branches, with [`git/repositories`](#repositories-and-worktrees); requires `backend`. Grants no commit, no change and no file contents |
 
 | Activation event | Meaning |
 | --- | --- |
@@ -1978,6 +2102,62 @@ grants no extra permission or right to change marketplace source.
 - Hosts cache fetched indexes in platform cache or application-support
   storage, never inside the installation.
 
+### Unreviewed plugins
+
+A source may publish a second list, `lithe-plugin-unreviewed.json`, beside its
+index and in the same format (`plugin-index.schema.json`, `schemaVersion: 0`).
+It holds plugins that were collected automatically and that nobody reviewed, so
+the index itself stays the list the source's maintainers accepted. Lithe Store
+collects repositories tagged with the `lithe-idea` GitHub topic.
+`resolveSource` returns its address as `unreviewedURL`, also in `pinned`; the
+address is empty for an index URL with a query. A source without the file
+simply has no unreviewed plugins.
+
+The host passes the parsed file as `unreviewed` to `validateIndex`, which adds
+its plugins after the index's own, each with `unreviewed: true`:
+
+- An ID the index names stays the index's, even when Core refuses that index
+  entry; the unreviewed one is refused with `plugin.index.duplicate`.
+- An ID must be `io.github.<owner>.<name>`, with the owner of the entry's
+  `repository` in lowercase; any other is refused with
+  `plugin.index.ownerNamespace`. The repository proves the owner, so an
+  unreviewed plugin cannot claim another author's ID.
+- `dev.lithe` IDs are refused whatever the source.
+- A malformed list is reported in `rejected` and never hides the index.
+
+A checksum in this list only proves that the archive is the one the collector
+saw. A host labels these plugins as unreviewed in its lists, in the listing and
+in the install confirmation, records `unreviewedURL` rather than `indexURL` as
+the source of an installed one, never updates one without the user, and never
+recommends one: `recommendForWorkspace` takes only the index.
+
+### Listed dependencies
+
+A source may publish `lithe-plugin-dependencies.json`
+(`plugin-dependency-index.schema.json`, `schemaVersion: 0`) beside its index. It
+names the plugins that the newest listed version of a plugin
+[depends on](#extension-points), so a host can tell the user before an
+installation:
+
+```json
+{ "schemaVersion": 0, "plugins": [
+  { "id": "io.example.themes", "version": "1.2.0", "dependencies": [{ "id": "io.example.charts", "name": "Charts" }] }
+] }
+```
+
+`dependencies` holds the `provider` of every entry of the package's
+`pluginExtensions.extensions`, each plugin once and at most 32, and `version`
+is the listed version whose package was read. The index has no field for it because released hosts refuse an index entry with unknown fields.
+`resolveSource` returns the address as `dependenciesURL`, also in `pinned`; it is
+empty for an index URL with a query.
+
+The host passes the parsed file as `dependencies` to `validateIndex`, and every
+listed plugin then carries `dependencies: [{ id, name }]`, empty when the source
+has no such file or the file does not name the plugin. A malformed list or entry
+is reported in `rejected`, with a `field` starting with `dependencies.`, and never
+hides a plugin. The list only informs: what an installed plugin depends on, and
+what it is missing, follows its package's manifest.
+
 ### Workspace recommendations
 
 A marketplace source may publish a companion recommendations file
@@ -2033,15 +2213,18 @@ below).
 ### Validation and availability
 
 `plugins.marketplace.validateIndex` accepts
-`{ "index": object, "sourceKind": "official" | "thirdParty", "platform": string, "hostCapabilities"?: object }`.
+`{ "index": object, "unreviewed"?: object, "sourceKind": "official" | "thirdParty", "platform": string, "hostCapabilities"?: object }`,
+where `unreviewed` is the source's [unreviewed list](#unreviewed-plugins).
 A malformed index root or a `schemaVersion` other than `0` rejects the whole
 index. Otherwise it returns `{ "status": "ok", "index": { "plugins", "rejected" } }`:
 
-- `rejected` lists refused entries in index order with their `error`.
+- `rejected` lists refused entries in index order with their `error`, then
+  those of `unreviewed`, whose `field` starts with `unreviewed.`.
   A third-party source listing an official-namespace ID is refused with
   `plugin.index.officialNamespace`; a repeated ID keeps the first listing and
   refuses later ones with `plugin.index.duplicate`.
-- `plugins` is sorted by ID. Each accepted entry is normalized, lists
+- `plugins` lists the index's plugins sorted by ID, then the unreviewed ones
+  sorted by ID; `unreviewed` tells them apart. Each accepted entry is normalized, lists
   `versions` newest first (each with its `requires`), reports
   `platforms`, `latestVersion`, and `latestReleaseDate` of the newest
   version, a `releaseTagPrefix`, and an `availability`.
@@ -2089,6 +2272,7 @@ the plugin, sorted by `kind`, language, and tool:
 
 | `kind` | Fields | Meaning |
 | --- | --- | --- |
+| `nativeView` | `library`, `sha256`, `dependencies`? | One entry per distinct native library and digest, including settings regions and terminal providers; a terminal provider declares no `dependencies`. `dependencies` lists the declared package libraries the entry library imports, each with its own `library` and `sha256`; omitting it leaves the entry as before. Changing any of them triggers fresh review; this is not load consent. |
 | `packagedLanguageServer` | `languageID`, `path`, `arguments`, `validationArguments` | Executable inside the package, with its launch arguments and validation probe |
 | `systemLanguageServer` | `languageID`, `commands`, `arguments`, `validationArguments` | Command resolved by host tool discovery |
 | `runtimeLanguageServer` | `languageID`, `tool`, `packagedRuntime`, `entry`, `runtimeArguments`, `arguments`, `validationArguments` | Package entry started by a runtime; `packagedRuntime` is `null` for a discovered runtime |
@@ -2361,7 +2545,9 @@ refuses with `plugin.launch.untrustedWorkspace`:
   configuration, which can name programs to run (hooks, filters, extensions).
 
 `plugins.languageServers.decodeLaunch` checks the same rule again, so an answer
-that arrives after the user revoked trust starts nothing. The host does not
+that arrives after the user revoked trust starts nothing. A plugin backend that
+starts programs itself reads the decision as `trusted` of the
+[workspace context](#workspace-contexts-and-capability-discovery). The host does not
 start these processes in safe mode, shows that the project is in safe mode
 where they would have appeared, and starts them once the user trusts the
 workspace.
@@ -2668,6 +2854,43 @@ an override the original instance containment rule still applies. Other
 launch result validation and cancellation/stale-result behavior are unchanged.
 Canonical fixtures: `fixtures/build-providers/build-provider-run-options.plugin.json` and
 `fixtures/build-providers/build-run-options.json`.
+
+#### Provider run editor
+
+An optional `buildSystems[].run[].editor` describes the native editor and the
+group of a `source: "provider"` run. It adds no command or executable
+capability. Without an editor the generic form and build system group apply.
+
+- `displayName` is required. An optional `icon` uses the same package icon
+  format as a run configuration type. The target keeps its own name and ID.
+- `entrypointTitle` and `runtimeArgumentsTitle` label the existing launch
+  options. A provider can leave `entrypointTitle` out to keep an opaque
+  entrypoint out of the text form. Saving other fields preserves that value.
+- `optionsTab` names a separate page for the build options and requires at
+  least one declared option. Values and their precedence do not change.
+  When this page is present, `configurationTab` can rename the first page.
+  `configurationOptions` lists unique option IDs to keep on that first page
+  in declaration order. The remaining options appear on `optionsTab` and
+  at least one option must remain there. Both fields require `optionsTab`.
+- Set `hideProgramArguments` to `true` for targets such as local servers
+  that do not use program arguments. Only hide an empty field. Preserve
+  existing arguments and let the user edit or clear them.
+- `environmentFields` contains up to eight `{variable, displayName}` objects.
+  Variable names follow the environment input rules and must be unique.
+  A host may present each as a dedicated text input. Its value stays in
+  `launchOptions.environment` under that exact key. Do not send two copies,
+  interpolate the input or use it as a command. Display the key with the
+  field so users know which value changes.
+- All labels use the build display name limits. To translate them use
+  `buildRunEditors.<systemID>.<runID>` in `l10n/<language>.json`. Supply
+  the title fields directly and key `environmentFields` by variable.
+  `build.localizeOptions` checks both sections together. A missing field,
+  unknown variable or invalid label rejects that file with the existing
+  `plugin.build.invalidLocalization` diagnostic. The installed contributions
+  catalog returns validated `editor` data on the run. The ordinary launch,
+  permission, logging and cancellation contracts apply unchanged.
+
+See `fixtures/build-providers/build-provider-editor.json`.
 
 #### Run entrypoints (`buildProviders` 1)
 
@@ -3037,6 +3260,54 @@ existing validated plan; they never mutate saved build defaults or claim that
 the persistent model reflects a different configuration.
 
 ### Run configuration types
+
+#### Workspace applications
+
+A plugin can offer an application in **Run/Debug Configurations → +** before
+a build system has been detected. The
+[workspace launch fixture](fixtures/run-configuration-types/workspace-launch.plugin.json)
+declares one. Use top-level `runConfigurationTypes`, `requires.runConfigurationTypes: 0`,
+a packaged backend, `backend.launch`, `run.start`, `workspace.metadata` and a `launcher.tool`
+listed in `requiresTools`. The optional `launcher.languageID` names the plugin's
+own language server. The host awaits readiness before calling either function.
+`launcher.debugConfigurationType` requires `debug.start` and a compatible
+connection debugger. The type's IDs and editor follow the field rules below.
+
+An optional `launcher.runtimeVersionField` names a separate, always visible
+text field without a default or `required`. The native host shows the project's
+toolchain and the versions of `launcher.tool` it can verify locally. An empty
+selection inherits the project choice. A saved override is an exact version
+(up to 128 bytes, with no path separators, colons or control characters).
+Core places it in `runtimeVersion` on the host plan and removes it from the
+backend's `values`. A target picker cannot supply this field. Hosts must
+resolve and verify the requested installation again at launch. If no match
+is available, fail visibly and let the user choose another version. The
+override applies only to this process and does not switch the language server,
+build system or project toolchain.
+No argument template is needed. Localize the names and fields under
+`runConfigurationTypes["@plugin"][typeID]`.
+
+* **Pick a target.** `launcher.targets` names an unconditional text `field`
+  and a separate `function`. With an active workspace context it receives
+  `{}` and returns `{"targets":[{"title":"Start","detail":"app","values":{"entry":"demo.Start","module":"app"}}]}`.
+  Return up to 4096 items. Each suggestion supplies the target field and may
+  fill other unconditional text fields. Use a nonempty title and target value.
+  Detail is optional. Each string is at most 2048 UTF-8 bytes without controls.
+  A choice fills editable fields and never starts a process.
+* **Run or debug.** `launcher.function` receives `{"values":{"entry":"demo.Start","options":["-Xms16m"]}}`
+  in the active workspace. Visible nonempty values are text, absolute file or
+  directory paths, enabled flags (`true`), or already split argument arrays.
+  Debug adds the host's positive `debugPort` for a local connection. Resolve the
+  target again and return `{"arguments":["-Xms16m","-cp","out","demo.Start"]}`.
+  The optional `temporaryFiles` follow the `run/start` rules, including
+  `${temporaryFile:name}` references. The host supplies the tool, appends the
+  user's program arguments, applies the working directory and environment and
+  supervises the process. Return no executable, command string, environment,
+  debugger, rerun or process handle. The saved document carries only the type
+  key (`buildSystemID: "@plugin"`) and editable data. Every launch requires a
+  trusted project and the currently enabled plugin.
+
+#### Build system types
 
 `runConfigurationTypes` adds kinds of run configuration to the Run/Debug
 Configurations dialog, as IntelliJ IDEA's Go plugin adds Go Build and Go
@@ -3659,6 +3930,11 @@ language, or workspace:
   and ends it when the plugin is disabled, updated, or uninstalled, and when the
   host quits.
   Its consent is the install review: it needs no per-workspace prompt.
+- The programs a backend starts end with it, whether the host ends the backend
+  or it exits or crashes on its own. A backend may give a program a process
+  group of its own, to stop it alone. On macOS and Linux a program that starts
+  a session of its own (`setsid`), and on Windows one that leaves the backend's
+  job, is not ended.
 - The backend speaks the [plugin-function protocol](#plugin-functions) and may
   ask the host for the [host services](#host-services) its permissions grant.
   It owns no domain contract: it never answers `lithe/build/*` or VCS
@@ -3672,13 +3948,18 @@ A backend may start without a page and learns about workspaces only through
 contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
 
 - It may start without a page. It needs at least one way to start: a web
-  tool window (first page call), a `ui.commands[]` entry
-  (its `onCommand:<id>` also starts the backend), the `onWorkspaceOpen`
+  tool window (first page call), a `view` or `nativeView` in a window or
+  settings region (first backend call), a [`processView`](#process-views) in a
+  tool window or an application window (opening it), a `ui.commands[]` entry
+  (its `onCommand:<id>` also starts the backend), a
+  [commit action](#staged-changes-and-commit-actions) (pressing its button), the `onWorkspaceOpen`
   event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
   asks the backend for its command line, or an [agent](#agents) whose native
   sessions, session records or configuration files the backend serves
-  (`onAgent:<id>`). A backend
+  (`onAgent:<id>`), or another plugin: one that calls an
+  [exported function](#cross-plugin-calls) or opens a
+  [channel](#plugin-channels) of a point in `pluginExtensions`. A backend
   with none of them is `plugin.manifest.invalid`. Pre-feature hosts that do not
   yet support `onBuildSystem:<id>` backend activation reject a manifest whose
   `backend` relies solely on `onBuildSystem:<id>` with `plugin.manifest.invalid`.
@@ -3787,7 +4068,8 @@ declares them; one `kind: "agentLatestVersion"` entry per agent that
 declares `latestVersion`, with `agentID`, `tool` and `function`, since the
 function reaches the network; and one
 `kind: "agentSessions"` entry per source with `agentID`, `tool`, `source`,
-`roots` and `include`; and one `kind: "agentConfiguration"` entry per agent
+`roots`, `include`, `convert` when declared and `paged` only when true; and one
+`kind: "agentConfiguration"` entry per agent
 that declares `configuration`, with `agentID`, `tool`, `instructions?`,
 `skills?` (their roots), `files` (`{id, roots}`) and `editable` (whether it
 declares `edit`). The user sees every directory and file the plugin asks to
@@ -3799,7 +4081,7 @@ read or change before installing it.
 | --- | --- | --- |
 | `agents.run` | `agents` is not empty | Core may run each agent's tool in the declared forms, after the user starts a session or confirms an update |
 | `agents.native` | an agent declares `native` | `lithe/host/agents/write`, `lithe/host/agents/report` and the `lithe/host/agents/did*` notifications, only for the plugin's own sessions |
-| `agents.sessions.read` | an agent declares `sessionSources` | after the user consents, Core reads the declared session files and the backend parses them |
+| `agents.sessions.read` | an agent declares `sessionSources` | after the user consents, the backend parses session lines and may receive raw paths for `convert` |
 | `agents.usage.read` | the backend sums agent usage; needs `backend` | `lithe/host/agents/usage`: numbers and model names of the agents the user enabled, no conversation text, titles, session IDs or directories |
 | `agents.configuration` | an agent declares `configuration` | after the user consents, Core reads and changes the declared instruction file and skills directory, the backend reads the declared files and edits staged copies; every change is one the user chose |
 
@@ -3854,7 +4136,7 @@ feature, without the function IDs.
 | `agents.respondQuestion` | `{session, request, answers?, cancelled?}` | `{turn}` |
 | `agents.respondPermission` | `{session, permission, option}` | `{turn}` |
 | `agents.setConfigOption` | `{session, option, value}` | `{}` |
-| `agents.close` | `{session}` | `{}` |
+| `agents.close` | `{session, idleMilliseconds?}` | `{}`, or with `idleMilliseconds` `{closed, reason?, retryAfterMilliseconds?}` |
 | `agents.sessions` | `{}` | `{sessions}`: the live sessions |
 | `agents.cliVersions` | `{agents: [{agent, installedVersion?, toolPath?}], check?}` | `{agents, updates}`; see [CLI versions and installation](#cli-versions-and-installation) |
 | `agents.waitEvents` | `{after?, timeoutMilliseconds?, limit?, acknowledge?: [sequence]}` | `{events: [{sequence, session, event}], next, missed, recoveries: [{sequence, session, event}]}` |
@@ -3956,7 +4238,17 @@ feature, without the function IDs.
   visible in `answering` until `questionAnswered`: success removes it;
   failure releases the reservation and permits retry with the same draft.
 - `agents.close` closes the CLI's standard input and ends the process after
-  three seconds.
+  three seconds. With `idleMilliseconds` it ends only a session that nobody
+  has used for that long and that the user can go on with later, and answers
+  whether it did. Otherwise `closed` is `false`, the session goes on, and
+  `reason` is `working` (a turn, a queued input or one on its way),
+  `waitingForUser` (a permission request or a question), `notResumable` (the
+  agent has recorded no session to resume), `recentlyActive` (with how long
+  to wait in `retryAfterMilliseconds`), `commandsRunning` (a process of the
+  CLI's process tree started after the agent first used a tool, so it may be
+  the agent's work) or `processesUnknown` (the machine's processes could not
+  be read). A session ended this way takes no more input at once and exits
+  with the reason `idle`.
 - `agents.waitEvents` waits at most `timeoutMilliseconds` (default 0, at
   most 30000) for events after `after` and returns at most `limit` (default
   256, at most 512). Ordinary replay retains at most 8192 events and 16 MiB
@@ -4341,7 +4633,7 @@ Besides the backend's events, `agents.waitEvents` carries Core's own:
 `permissionDecided {turn, permission, option}`, `outputLineDropped`, a
 `turnEnded` with reason `failed` when `didPrompt` cannot be delivered, and
 `exited {reason, exitCode?, stderrTail?}`, where `reason` is `exited`,
-`closed`, `failed` or `backendEnded` and `stderrTail` is the last 8 KiB the
+`closed`, `idle`, `failed` or `backendEnded` and `stderrTail` is the last 8 KiB the
 CLI wrote to standard error.
 
 Valid `questionRequested` events for the active stopping turn are checked for
@@ -4496,14 +4788,45 @@ Lithe list, search and sum them without the CLI running:
 | `parserVersion` | Optional integer from 1 to 4294967295. Increment it when the shape or meaning of scan results changes. Keep it for performance-only changes. Omission uses legacy revision 0. |
 | `roots` | 1–4 candidates. Each starts with `${userHome}` or `${env:NAME}` (`NAME` is 1–64 uppercase ASCII letters, digits and `_`, not starting with a digit) and continues with relative segments without `.`, `..`, `$`, `\` or NUL. The first candidate whose variable resolves to a nonempty value is the root. |
 | `include` | 1–16 root-relative glob patterns without `..`. Only matching regular files are read; symbolic links are not followed. |
-| `format` | `jsonLines`: one JSON value per line. |
+| `format` | `jsonLines`: one JSON value per line, after conversion if present. |
+| `convert` | Optional [plugin function](#plugin-functions) ID (dot-separated lowerCamelCase segments). Converts raw inputs to a full snapshot before `scan`. |
+| `paged` | Optional boolean, permitted only with `convert` (even `false` requires it). Omitted or `false` keeps the single-call protocol. `true` enables [paged conversion](#paged-conversion). |
 | `scan` | Backend function that turns new lines of one file into records. |
 | `read` | Backend function that turns recorded ranges into titles or messages. |
 
 - Nothing is read before the user consents. The host grants
   `agents.sessions.read` only after the user enables the plugin's records,
-  and syncs only the agents the user enabled. Core reads the files; the
-  backend sees only the lines Core hands it.
+  and syncs only the agents the user enabled. Without `convert`, Core reads
+  JSON Lines directly and passes the lines to the backend as before.
+- Without `convert`, a pattern that selects `a.jsonl` also selects its archives
+  `a.jsonl.zst` (Zstandard) and `a.jsonl.gz` (gzip). When several exist, Core
+  reads one: the plain file, else the Zstandard file. `path` is the archive's,
+  and offsets and ranges count decoded bytes. An archive is read from the start
+  whenever it changes. A Core that predates gzip support ignores `.jsonl.gz`.
+- With `convert`, `roots` and `include` select the **raw inputs**, not the
+  output files. On every authorized `agentSessions.sync`, even with unchanged
+  modification times, Core calls the function once per source by default with
+  `{agentID: string, sourceID: string, paths: string[]}`. These are absolute
+  paths of all matching regular files, not directories or symbolic links.
+  No matches means an empty snapshot without a call. Open databases read-only;
+  never change, move or delete the inputs, including during cleanup or trash
+  preflight. Do not log paths, database contents or converted text.
+- By default return `{files: [{name: string, content: string}]}` as a complete, bounded
+  replacement, not a delta. Give each file a unique, stable, safe single
+  filename ending in `.jsonl` (no directory components, `/`, `\` or traversal).
+  `content` is UTF-8 JSON Lines text ending in LF, not a path or base64.
+  `{files: []}` clears the snapshot. Respect Core's file-count and byte limits;
+  report conversion failures through the normal function error channel rather
+  than returning a partial or falsely empty snapshot. Use SDK cancellation
+  and diagnostics; suppress routine sync success logging.
+- Core manages a separate snapshot cache for each plugin, agent and source.
+  Unlike the record index it can contain message text. `scan` and `read` use
+  those cached files and byte ranges, never the raw databases. Missing outputs
+  are not carried forward. Only cached copies may be discarded.
+  See the [manifest](fixtures/agents/converted-sessions.plugin.json) and
+  [function examples](fixtures/agents/record-convert.json). This is an
+  extension within `agents` 0 and `backend` 0. Older Core versions reject
+  `convert` (`plugin.manifest.invalid`); ship a supporting host first.
 - The host opens the cache with `agentSessions.configure {cacheDirectory,
   userHome, environment?, pricesFile?, dataDirectory?}`. `cacheDirectory` is
   a writable platform cache directory, never in the package or the
@@ -4518,14 +4841,40 @@ Lithe list, search and sum them without the CLI running:
   A host that predates parser revisions re-scans a versioned file with its legacy parser.
   A subsequent version-aware host recognizes that legacy write and refreshes the file.
   Older hosts reject manifests containing `parserVersion`. Release a supporting host first.
-- `agentSessions.sync {pluginID, agentID}` reads files whose contents or parser revision
+- `agentSessions.sync {pluginID, agentID}` runs any conversion first, then reads JSON Lines files whose contents or parser revision
   changed since the last sync and answers the counts, `truncatedSources` and
   `unreadableEntries`. Lines reach `scan` in chunks of at most 4 MiB; a line
   longer than 16 MiB is skipped. `agentSessions.forget {pluginID, agentID}`
-  drops the agent's records and answers `{files}`.
+  drops the agent's records and its archive marks and answers `{files}`.
+- `agentSessions.archive {agent, sessionID, archived}` marks one recorded
+  session archived (`true`) or clears the mark (`false`) and answers `{}`;
+  setting a mark that is already set changes nothing. The mark is Lithe's own: Core keeps it in
+  `archived-sessions.json` in the `dataDirectory` (owner-only; a file it
+  cannot read is kept as `archived-sessions.unreadable.json`) and never
+  changes the agent's session files. Only a request the user started is
+  accepted (`agentSessions.userActionRequired`); it refuses without a
+  `dataDirectory` (`agentSessions.noDataDirectory`), for an `agent` that is
+  not `<pluginID>/<agentID>` (`agentSessions.unknownAgent`; the agent need not
+  be installed, so a removed agent's session can still be restored), for a session ID that is empty,
+  longer than 256 bytes or holds control characters
+  (`agentSessions.invalidSession`), beyond 50,000 marks
+  (`agentSessions.tooManyArchived`) and when the serialized file exceeds 16 MiB or cannot be written
+  (`agentSessions.archiveSaveFailed`). A mark stays when the session's file
+  goes away and applies again if the session comes back.
+- `agentSessions.files {agent, sessionID}` requires a user action
+  (`agentSessions.userActionRequired`). It returns `{trashable, files: [{path,
+  otherSessions, size, modifiedMs, generation}]}` in path order, at most 256.
+  Size is in bytes, modification time in Unix milliseconds. The count excludes
+  direct children. Any sharing (including children or another agent), links,
+  incomplete scans, truncation or changes prevent approval. The host checks
+  the complete list and file identities before and after confirmation and
+  requires `trashable: true` both times. Core never moves the files. It refuses like `agentSessions.subagents`
+  (`agentSessions.unknownAgent`, `agentSessions.unknownSession`).
 - `agentSessions.list {agents?, cwd?, cwdUnder?, sessionID?, activeSinceMs?,
-  order?, offset, limit, titles, counts?}` (at most 500), `agentSessions.search {text, agents?,
-  sessionID?, limit}` (at most 200), `agentSessions.read {agent, path,
+  order?, offset, limit, titles, counts?, archived?}` (at most 500; `archived`
+  is `include` (the default), `hide` or `only`, and filters the page and its
+  counts alike; an archived session carries `archived: true`), `agentSessions.search {text, agents?,
+  sessionID?, archived?, limit?}` (same archive filter before the hit limit, at most 200), `agentSessions.read {agent, path,
   range}` and `agentSessions.stats {agents?, sessionID?, sinceMs?, untilMs?,
   groupBy, splitBy?, utcOffsetSeconds, hourAnchorMs?, models?, providers?,
   accounts?, purposes?, cwds?, failed?, cancelled?, search?, detail?,
@@ -4860,6 +5209,42 @@ in `rate-limits.json` in the cache directory. A window with alert
 thresholds the user set also gives `alert: {thresholds, reached?}`,
 `reached` being the highest threshold its `usedPercent` reaches.
 
+#### Paged conversion
+
+With [`paged: true`](fixtures/agents/paged-sessions.plugin.json), use the same
+`convert` function for every [page](fixtures/agents/record-convert.json).
+Keep one consistent snapshot across calls, even if the raw inputs change.
+Every request has the same `agentID`, `sourceID` and `paths`, plus exactly one field:
+
+- First call: `known: { [name: string]: string }`. Each value is the 64-digit
+  lowercase hex SHA-256 of the original UTF-8 bytes of the complete `content`
+  (including LF, without JSON string encoding or normalization) last committed
+  for that plugin, agent and source. Core may send a subset or `{}`.
+- Subsequent calls: `cursor: string` copied verbatim from the previous
+  `nextCursor`. Never repeat `known`. Cursors are opaque, 1–128 ASCII characters.
+
+Return `{files: [...], nextCursor?: string}`. Omit `nextCursor` only on the
+final page. Each entry uses the same safe `.jsonl` naming rules as above and
+has exactly one of these forms:
+
+- `{name, content, more?: true}`: each fragment is LF-terminated UTF-8 JSON
+  Lines. `more: true` requires the next entry, even across pages, to continue
+  the same name. Concatenate without separators. Omit `more` on the last or
+  only fragment. Never interleave files or reopen a completed name.
+- `{name, unchanged: true}`: reuse a complete file only if the first request
+  listed its name in `known` and the current content matches that digest.
+  Otherwise send content. Never combine reuse with fragments.
+
+At most 256 pages, each at most 1 MiB of serialized UTF-8 JSON result.
+Count assembled and reused files alike: at most 4096 files, 8 MiB of UTF-8
+content per file and 16 MiB total. Together the pages enumerate **all** current
+files, not changes. Only after the final page and the entire snapshot validate
+does Core atomically replace the previous snapshot, deleting omitted files.
+Any failure, cancellation, inconsistent snapshot, unfinished file or limit
+violation discards the staged pages and preserves the previous commit. Report
+errors through the existing function channel; never log cursors or digests.
+Older hosts reject `paged` (`plugin.manifest.invalid`); ship host support first.
+
 #### Search snippets
 
 `agentSessions.search {…, snippets: true}` reads each hit's range through
@@ -5050,10 +5435,11 @@ business.
 
 | Command | Payload | Result |
 | --- | --- | --- |
-| `agentUsage.read` | `{}` | `{currency?, exchangeRates, agents}` |
+| `agentUsage.read` | `{}` | `{currency?, exchangeRates, gateways, agents}` |
 | `agentUsage.setPrice` | `{pluginID, agentID, model, price}` | `{}` |
 | `agentUsage.setAlert` | `{pluginID, agentID, window, thresholds}` | `{}` |
 | `agentUsage.setCurrency` | `{currency}` | `{}` |
+| `agentUsage.setGateway` | `{provider, gateway}` | `{}` |
 | `agentUsage.refreshRateLimits` | `{pluginID, agentID}` | `{rateLimits}` |
 | `agentUsage.refreshExchangeRates` | `{pluginID, agentID, currencies}` | `{exchangeRates}` |
 | `agentUsage.rateLimitHistory` | `{pluginID, agentID, window?, sinceMs?, untilMs?}` | `{windows}` |
@@ -5064,8 +5450,8 @@ business.
   `dataDirectory` of `agentSessions.configure`
   (`agentUsage.notConfigured`), except `refreshRateLimits`, whose snapshot
   goes where any other does.
-- `setPrice`, `setAlert`, `setCurrency`, `refreshRateLimits` and
-  `refreshExchangeRates` run only for a request whose origin is the user
+- `setPrice`, `setAlert`, `setCurrency`, `setGateway`, `refreshRateLimits`
+  and `refreshExchangeRates` run only for a request whose origin is the user
   (`agentUsage.userActionRequired`).
 - **Prices** (`customPrices`). `price` is `{input, output, cacheRead?,
   cacheWrite?, reasoning?}` in US dollars per million tokens, each 0 to
@@ -5097,6 +5483,20 @@ business.
   atMs, pluginID, agentID}`. `setCurrency {currency}` chooses the currency
   costs are shown in: a code with a kept rate (`agentUsage.noExchangeRate`
   without one), or `null` or `USD` for US dollars.
+- **Gateways.** Some agents send every request through a gateway, a
+  provider that forwards it to another and names that provider as the
+  prefix of the model ID (`upstream/model`). `setGateway {provider,
+  gateway}` marks or unmarks a provider, as calls record it, as a gateway:
+  1–256 bytes without `/`, at most 64 (`agentUsage.invalidGateway`). It
+  needs no `usage` declaration; plugins keep reporting the provider and
+  model as the session file records them. Every read of the records then
+  counts a call whose provider is a gateway and whose model ID has a
+  non-empty prefix before its first `/` under that prefix as its provider
+  and the rest as its model; the requested model loses the same prefix.
+  The gateway's own name is not kept; a call whose model has no prefix keeps
+  it as its provider. Statistics, the overview's cached days, call rows and
+  their filters follow at once. `read` gives the marked providers as
+  `gateways`, in order.
 - **Rate-limit history.** Every snapshot Core keeps, from a session event,
   a session file or `refreshRateLimits`, adds a point `{atMs, usedPercent,
   resetsAtMs?}` per window. Within one cycle points are at least five
@@ -5127,7 +5527,7 @@ business.
 `agentSessions.unknownAgent` (always `entry_not_found`, for an `agent` key
 that is malformed as for one no installed plugin declares),
 `agentSessions.outsideSources` (a read path not
-under the agent's roots), `agentSessions.discoveryFailed`,
+under the agent's direct sources or isolated converted snapshots), `agentSessions.discoveryFailed`,
 `agentSessions.backendUnavailable`, `agentSessions.scanFailed`,
 `agentSessions.invalidScan`, `agentSessions.readFailed`,
 `agentSessions.invalidRead`, `agentSessions.invalidGroup`, `agentSessions.invalidSplit`,
@@ -5178,7 +5578,7 @@ and keeps no name or icon of its own for any agent.
 | `mcpServers` | `{transports?, fields?}`: what the CLI's MCP servers can hold, as `read` reports them and `edit` writes them (see [MCP servers](#mcp-servers)). Needs `read`. `transports` lists the transports the CLI connects with, each of `stdio`, `http` and `sse` at most once and at least one; absent is all three. `fields` lists the server fields the CLI keeps beyond name, transport, command, arguments and URL, each at most once: `environment`, `headers`, `enabled`, `disabledTools`, `startupTimeout` and `callTimeout`; absent is none. Added within `agents` 0. |
 | `hooks` | `{events}`: what the CLI calls each portable hook event it runs and each matcher that narrows it (see [Hooks](#hooks)). Needs `read`. `events` maps at least one portable event to `{event, matchers?}`. `event` is the CLI's name for it, 1–64 ASCII letters, digits and `_`, a different one for each portable event. `matchers` maps matchers the portable event takes to the CLI's matcher for each, 1–256 characters without leading or trailing whitespace or control characters, a different one for each. A portable event or matcher left out is one the CLI does not run or cannot narrow to. Added within `agents` 0. |
 | `subagents`, `commands`, `rules` | `{roots, extension, fields?}`: the directory of the CLI's user subagents, slash commands or rules, one file per document in the CLI's own format (see [Subagents, commands and rules](#subagents-commands-and-rules)). Needs `read`. `extension` is what every document file's name ends with after a `.`, without that `.`: 1–32 bytes of lowercase ASCII letters and digits in parts joined by single dots, such as `md`, `toml` or `agent.md`. `fields` lists the fields of the category the CLI keeps, each at most once: for `subagents` `model`, `effort`, `tools`, `skills` and `mcpServers`; for `commands` `argumentHint` and `model`; for `rules` `paths`. Absent is none. Added within `agents` 0. |
-| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProvider` and `setProfile`. `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
+| `providers` | `{read, edit?, operations?, listKeptBy?, editsHeaders?, probe?, probes?}`: backend functions that report and change the CLI's model, model providers and profiles kept in `files`, and may list the models the agent offers and the providers it can add (see [Models and providers](#models-and-providers)). Needs `files`. `edit` and `operations` come together; `operations` lists each change `edit` makes at most once, from `addProvider`, `updateProvider`, `removeProvider`, `setProviderEnabled`, `setModel`, `setEffort`, `setSpeed`, `setModelMenu`, `setProviderModels`, `setProvider` and `setProfile`; `setProviderModels` needs `addProvider` with either `listKeptBy` value (added within `agents` 0). `listKeptBy` is `cli` (the default) when the CLI's configuration holds every custom provider, or `lithe` when it holds one active custom endpoint and Lithe keeps the list the user saved (see [Providers Lithe keeps](#providers-lithe-keeps)). `editsHeaders: true` says `edit` saves a provider's request headers (see [Request headers](#request-headers)); it needs `addProvider` or `updateProvider` and `listKeptBy: "cli"`. `probe` is the function that reaches a provider over the network for the user, and `probes` lists, each once, the requests it answers: `fetchModels` and `testConnection` (see [Probes](#probes)); the two come together. |
 
 - A configuration declares at least one of `instructions`, `skills`,
   `files`, `subagents`, `commands` and `rules`. A function ID is
@@ -6510,9 +6910,18 @@ without `providers`):
 | `{op: "setProvider", id}` | sets the provider the CLI uses | `provider` |
 | `{op: "setProfile", name}` | sets the profile the CLI uses (`agentProviders.unknownProfile`) | `profile` |
 
+A host can include `providerId` on `agentProviders.apply`'s `setModel`.
+Core checks both declared operations and sends the plugin separate
+`setProvider` and `setModel` edits on one staged file, without the host-only
+field. Different target files are refused (`agentProviders.unsupportedOperation`).
+Core commits only after a re-read confirms both values.
+
 `setModelMenu` is a change only Core makes, when the models Lithe shows
 change (see [Listed models](#listed-models)); `apply` refuses it as
-`agentProviders.invalidChange`.
+`agentProviders.invalidChange`. So is `setProviderModels`
+(`{op: "setProviderModels", id, models}`), which Core makes when the user
+activates global models or switches providers with a separate catalog (see
+[Global models](#global-models)).
 
 `provider` in a change is `{id, name, baseUrl?, protocol?, keyVariable?,
 enabled?, model?}`; the provider's query parameters, and its headers when
@@ -6641,11 +7050,15 @@ record is kept, and the model is hidden again when the plugin lists it
 again. An agent keeps at most 1024 records; a change that would keep more
 drops the oldest records of models the plugin no longer lists.
 
-`agentProviders.showModels {agent, show?, hide?}` runs only for a request
-whose origin is the user (`agentLibrary.userActionRequired`). `show` and
-`hide` are each at most 512 distinct model IDs, together at least one and
-no ID in both (`agentProviders.invalidChange`), each a model the plugin
-lists (`agentProviders.unknownModel`). Core checks them against the models
+`agentProviders.showModels {agent, show?, hide?, hideBuiltin?}` runs only
+for a request whose origin is the user (`agentLibrary.userActionRequired`).
+`show` and `hide` are each at most 512 distinct model IDs, no ID in both
+(`agentProviders.invalidChange`), each a model the plugin lists
+(`agentProviders.unknownModel`); with `hideBuiltin`, which hides (`true`)
+or shows (`false`) the agent's listed models as a whole and gives `read`
+`hideBuiltinModels: true` while they are hidden, they may both be empty,
+and otherwise at least one is given. The models activated from Lithe's
+global list (see [Global models](#global-models)) are not switched here. Core checks them against the models
 the plugin listed when Core last read the agent, and reads the agent when
 it has not yet. It answers `{changed}`, `false` when every model already
 was as asked.
@@ -6717,16 +7130,15 @@ ID.
   refuses another saved provider's `baseUrl`
   (`agentProviders.endpointExists`), and `removeProvider` refuses the
   provider in use (`agentProviders.activeProvider`); switch first.
-- Core saves the list first and then calls the plugin's `edit`: `addProvider`
+- Core stages the list and calls the plugin's `edit` for `addProvider`
   with a `key`, `updateProvider` with a `key`, `clearKey` or of the provider
-  in use, `removeProvider`, and `setProvider`. When the call or its check
-  fails, Core puts the list back as it was, so a list never names a key the
-  plugin did not store. A change with nothing for the plugin changes only
+  in use, `removeProvider`, and `setProvider`. Core commits the list only after
+  the command and its read-back checks succeed. A change with nothing for the plugin changes only
   the list, and `apply` answers `changed: true`.
 - `edit`'s `change` then carries more than the host gave: `updateProvider`
   has `active`, whether the provider is in use (the plugin then writes it
   into the configuration too); `setProvider` of a saved provider has
-  `provider: {id, name, baseUrl, protocol?, model?}`, which the plugin
+  `provider: {id, name, baseUrl, protocol?, model?, models?}`, which the plugin
   writes with the key it keeps, or without a key when it keeps none (then
   `read` says `keySet: false`; this is not an error). `setProvider` of a
   built-in provider has no `provider`: the plugin removes the endpoint and
@@ -6743,7 +7155,7 @@ provider. Core keeps no preset and no address of its own: without a list
 from the plugin, `presets` is empty and the host offers only a provider the
 user describes.
 
-A preset is `{id, name, description?, kind?, baseUrl?, protocol?, model?,
+A preset is `{id, name, description?, kind?, baseUrl?, protocol?, wire?, model?,
 keyVariable?, keyOptional?, headerNames?, keysUrl?}`; at most 128, IDs
 unique:
 
@@ -6756,8 +7168,11 @@ unique:
   machine); the host may group presets by it.
 - `baseUrl` follows the endpoint rule; a preset without one is a provider
   reached at the user's own address, which the host asks for.
-- `protocol` is the wire protocol as the CLI names it, and `model` the
-  model to use with the provider.
+- `protocol` is the wire protocol as the CLI names it, `wire` is the optional
+  Lithe base wire protocol (`chatCompletions`, `responses`,
+  `anthropicMessages`, or `geminiGenerateContent`) that maps the preset to
+  Lithe's global provider list (`aiProviders.*`), and `model` is the model to
+  use with the provider.
 - `keyVariable` is where the CLI reads the key from, by the environment
   variable name rule. With `listKeptBy: "lithe"` a provider names none, so
   a preset that names one is refused.
@@ -6771,6 +7186,29 @@ unique:
 
 A preset that breaks a rule makes the answer `agentProviders.invalidSnapshot`.
 
+##### Agent-specific settings
+
+A plugin may declare up to 32 agent-specific `settings` in its `read` answer
+so the host can render CLI-specific controls on the Agents page without
+branching on agent IDs. Each entry is
+`{id, label, description?, kind, value?, options?, source?, editable?}`:
+
+- `id` follows the provider ID rule and is unique within `settings`. `label`
+  follows the display name rule; `description` is at most 1024 characters
+  without NUL.
+- `kind` is `toggle` (`value` is `"true"` or `"false"`, no `options`),
+  `select` (1–64 `options` `{id, name?}` with unique token IDs; `value` is
+  empty or one of `options[].id`), or `text` (`value` is at most 256
+  characters without control characters, no `options`). Settings never carry
+  secrets.
+- `source` uses the same layer/file/profile/variable rules as `model`; an
+  `environment` source is read-only (`agentProviders.overridden` on edit).
+- `editable` defaults to `true`. When the manifest lists `"setSetting"` in
+  `operations`, `agentProviders.apply` accepts `{op: "setSetting", id, value}`,
+  validates it against the declared setting, and sends it to `edit` on
+  `targets.settings` (falling back to `targets.model`). Unknown IDs are
+  refused with `agentProviders.unknownSetting`.
+
 The host adds a provider from a preset with an ordinary `addProvider`: the
 preset's `id`, `name`, `baseUrl`, `protocol` and `keyVariable` (with
 `listKeptBy: "lithe"`, `model` too) as the user confirmed them, the `key`
@@ -6778,6 +7216,140 @@ the user typed and, for an agent that declares `editsHeaders`, the headers
 the user filled in. Core records no link between a provider and a preset;
 the change follows every rule of `apply`. Elsewhere the host may set the
 preset's `model` with `setModel` once the provider is in use.
+
+##### Global models
+
+Lithe keeps one list of custom providers for every agent
+(`aiProviders.*`). An agent offers none of their models until the user
+activates them for it; its model picker then lists the agent's own models
+and the global models activated for it. Added within `agents` 0.
+
+A global provider reaches an agent over a wire protocol the agent has a
+preset for: a preset whose `wire` is one the provider serves (see
+[Provider presets](#provider-presets)). A model pinned to one protocol is
+reached only over it; any other over the provider's primary protocol, then
+those of its other endpoints, in that order.
+
+Core keeps the activated models of each agent in its `models.json` in the
+library directory (owner-only, no secrets), as `"<providerId>/<modelId>"`
+in the order they were activated; `read` gives them as
+`activeGlobalModels`, always there and empty at first. An agent keeps at
+most 1024. A global provider or model the list no longer has stays
+activated until the user deactivates it; the host shows only those the
+list still has. An old `hiddenGlobal` exclusion list is ignored, not activated.
+A plan requires a live, enabled provider that still lists the model and
+that matches the captured provider or its retained entry.
+
+`agentProviders.activateGlobalModels {agent, providerId, activate?,
+deactivate?, key?}` runs only for a request whose origin is the user
+(`agentLibrary.userActionRequired`). `activate` and `deactivate` are each
+at most 512 distinct model IDs of the global provider `providerId`,
+together at least one and no ID in both (`agentProviders.invalidChange`).
+Activating needs a provider the list has, enabled
+(`agentProviders.invalidChange`), and models it lists
+(`agentProviders.unknownModel`); deactivating works also once the provider
+or model is gone. `key` is the global provider's key, write-only like any
+`key`, for the CLI's entry of the provider. It answers `{changed}`, `false`
+when every model already was as asked.
+
+Where the CLI keeps the list of providers and the plugin declares
+`setProviderModels`, the CLI's own entry of the global provider, under the
+global provider's `id`, follows the activated models, so the CLI's own
+model switch offers them too. Core reads the agent and:
+
+- picks the protocol: the entry's own when the provider still serves it
+  and the agent has a preset for it, else the first the provider serves
+  that the agent has a preset for (`agentProviders.incompatibleProtocol`
+  when there is none and a model is activated);
+- with at least one activated model the protocol reaches, adds the entry
+  with `addProvider`, or updates it with `updateProvider` when its name,
+  endpoint, protocol or key variable differ, it is turned off or a `key` is
+  given, from the preset's `protocol` and `keyVariable` and the provider's
+  endpoint for the protocol;
+- calls `edit` with `{op: "setProviderModels", id, models}`, the activated
+  models the protocol reaches in the order they were activated, each
+  `{id, name?, contextWindow?}` as the global list has it, and the model
+  the CLI uses with the entry when the entry lists it. The re-read copy
+  must report exactly those IDs as the entry's `models`
+  (`agentProviders.editNotApplied`).
+
+A model pinned to another protocol stays activated in Lithe only. Clearing
+activation keeps the entry and writes an empty list unless retaining the
+listed current model. Without `setProviderModels`, activation is local to Lithe.
+
+**Separate CLI catalog.** A CLI-kept list may use `targets.modelCatalog`
+for `setProviderModels` instead of `targets.providers`. When explicitly
+set and different from `targets.provider`, each edit still changes only its
+own staged file. After writing a nonempty list for the selected provider,
+Core repeats `setProvider` to bind the catalog. After switching to a custom
+entry with listed models (including a combined provider/model switch),
+Core calls `setProviderModels` to refresh the selected view. Preserve other
+entries' caches. A plain switch rebuilds stale lists from matching activations
+when possible; unmanaged lists keep their IDs. Follow-ups do not recurse.
+Both operations must be declared or Core refuses the required follow-up
+with `agentProviders.unsupportedOperation`.
+
+**Lithe-kept list.** With `listKeptBy: "lithe"`, declaring `setProviderModels`
+opts into a projection, not a separate edit operation. For a matching saved
+global entry Core derives `models` from activations for its wire on read
+(inactive entries) and switch. It ignores legacy lists in `saved-providers.json`
+and drops them on rewrite. Only plugin-bound changes may carry
+`provider.models` (up to 512 IDs, not model objects); omission leaves the
+list alone, `[]` clears it. Inactive activation does not edit the CLI.
+When the active list differs, Core sends `updateProvider` with `active: true`,
+preserving the live model rather than replaying a saved default. A listed
+current model still available on that wire can remain without reactivation.
+On switch or active update, report the exact ID set on the current provider
+in `read`, or Core refuses with `agentProviders.editNotApplied`.
+
+Core commits saved definitions and activation last. On failure it attempts
+to reverse this command's file writes and backup records in reverse order;
+it does not overwrite an intervening edit (`agentLibrary.fileChanged`).
+This does not undo external plugin side effects. Older Core versions may
+reject `targets.modelCatalog` as `agentProviders.invalidSnapshot` or refuse
+this Lithe declaration; omit these opt-ins when targeting those hosts.
+
+`agentProviders.useGlobalModel {agent, providerId, modelId, key?}`, only
+for a request whose origin is the user, has the agent use one model of an
+enabled global provider. Core reads the agent, picks the first protocol
+the model is reached over that the agent has a preset for
+(`agentProviders.incompatibleProtocol` with none), and through `edit`:
+
+- adds the provider with `addProvider`, or updates it with
+  `updateProvider` when it differs or a `key` is given; with
+  `listKeptBy: "lithe"`, `model` is the model;
+- where the CLI keeps the list of providers and the plugin declares
+  `setProviderModels`, writes the entry's models as above, with this one
+  among them;
+- sets the provider with `setProvider` when the plugin declares it and the
+  provider is not in use, and the model with `setModel` when the plugin
+  declares it, a model the plugin need not list.
+
+The agent's entry of the provider is the one under the global provider's
+ID unless `aiProviders.save` with `previousId` migrated its activations.
+`read` then gives `globalEntries`, mapping renamed global IDs to retained
+agent IDs. Equal endpoints do not establish identity: distinct IDs stay
+separate, or are refused before writing (`agentProviders.endpointExists`
+for a conflicting saved provider). The entry keeps the ID it has and the
+key the agent's plugin keeps for it; `providerId` in the answer is always
+the global provider's.
+
+Activation and selection serialize per agent. Both refuse overflow before
+writing (`agentProviders.invalidChange`): 1024 activations per agent and
+512 models per CLI entry, including the current model retained in it.
+
+Core checks every change the selection makes against the agent's read
+before it makes the first: the model or provider an environment variable
+sets (`agentProviders.overridden`), a change the plugin does not declare
+(`agentProviders.unsupportedOperation`) and every change the snapshot
+rules out refuse the request with the configuration as it was. It
+answers success only once the agent reports the entry in use with the
+model (`agentProviders.editNotApplied`), which a plugin may reach with
+one change or several.
+
+It activates the model for the agent and answers `{changed, replaced?,
+providerId, modelId, wire, baseUrl, protocol?}`: `wire` is the protocol
+picked, `baseUrl` the endpoint and `protocol` the CLI's name for it.
 
 ##### Request headers
 
@@ -6922,6 +7494,9 @@ configuration `read`, and answers within 10 seconds exactly:
   `headerNames` (see [Request headers](#request-headers)).
   `enabled` is left out when the CLI has no on/off switch; `builtIn` marks a
   provider built into the CLI, which is shown and never changed;
+  `models?` (added within `agents` 0) is at most 512 model IDs the
+  provider's entry lists, reported by a plugin that declares
+  `setProviderModels`;
 - `profiles`: at most 64 `{name, model?, provider?, source?}`, names unique;
 - `profile?`: `{name, source?}`, the profile in use;
 - `account?`: `{label}`, who is signed in as the plugin labels it;
@@ -6949,9 +7524,10 @@ configuration `read`, and answers within 10 seconds exactly:
   shows now, each once. A plugin that declares `setModelMenu` reports it,
   every listed model when the CLI's configuration keeps no menu of its
   own;
-- `targets`: `{providers?, model?, provider?, profile?, modelMenu?}`, the
+- `targets`: `{providers?, model?, provider?, profile?, modelMenu?, settings?, modelCatalog?}`, the
   declared file `id` each kind of change goes to: `setModel`, `setEffort`
-  and `setSpeed` go to `model`.
+  and `setSpeed` go to `model`; `setProviderModels` goes to `modelCatalog`
+  if present, otherwise `providers`.
 
 A `source` is `{layer, file?, path?, variable?, profile?}`: `layer` is
 `user`, `profile`, `default` or `environment`; `file` is a declared file's
@@ -7008,7 +7584,11 @@ a key in its answer, an error message or a log. `setModel` writes the
 `effort` and `speed` it carries with the model; `setModelMenu` makes the
 CLI's own model menu show exactly `models`, which the plugin may write as
 the CLI's allow list, as a list of hidden models, or by removing the CLI's
-restriction when `models` holds every listed model. With `editsHeaders`,
+restriction when `models` holds every listed model. With CLI-kept entries, `setProviderModels`
+makes the provider `id` list exactly `models`, in the CLI's own field for
+a provider's models, with the `name` and `contextWindow` each gives, and
+keeps everything else of the entry; `addProvider` and `updateProvider`
+keep the models an entry lists. With `editsHeaders`,
 `headers` in `change` is the provider's whole list of headers: the plugin
 writes each header with a `value`, keeps the value it has for a header
 without one (matching the name with ASCII case ignored), and removes the
@@ -7330,7 +7910,11 @@ them, one agent after another, one failure never stopping the others:
 1. `setProfile`, then `setProvider`, as `agentProviders.apply` makes them;
 2. `model`, `effort` and `speed` as one `applyModelSettings` group without
    `hidden`: every change is checked before the first is made, and a value
-   the plan gives is never replaced with the new model's default;
+   the plan gives is never replaced with the new model's default; a model
+   of an `aiProviders.*` provider the agent has activated, which the
+   plugin does not list, goes as `agentProviders.useGlobalModel` writes it,
+   the provider the plan keeps beside it naming the one when several have
+   the model;
 3. `hiddenModels` as an `applyModelSettings` group of `hidden` alone;
 4. MCP servers, hooks and skills as `agentLibrary.apply` `put`, `remove`,
    `link` and `unlink` make them: through the plugin's staged copy, backed
@@ -7518,9 +8102,59 @@ generator ID.
 | `multiSelect` | A list of options, kept in declaration order | `options` (1–128, each with an optional `group` heading), `default` |
 | `tool` | An installation of a [tool definition](toolchains/README.md), by home directory | `tool` (a tool definition ID), `minimumVersion`, `pinAs`, `optional`. See [Tool fields](#tool-fields). |
 
+Options may also have a `description` of up to 480 characters. The host
+shows this as a hint for the corresponding choice.
+
 A field type is `text`, `enum`, `boolean`, `multiSelect`, or `tool`; any other
 type is `plugin.manifest.invalid`. `minimumVersion` is allowed only on a `tool`
 field, and `optional` only on a `text` or `tool` field.
+
+**Service option lists (API-33).** A generator with one unconditional `archive`
+step may declare `optionSource` and a packaged backend. [Example manifest](fixtures/project-generators/project-generator-options.plugin.json).
+The source names an earlier required, always visible text field `urlField`
+whose value starts the archive URL template (`${field.server}/` for `server`).
+The last two fields, `selector` (text) and `items` (multiSelect without a
+default), are visible outside advanced settings. Their declarations supply
+the editable fallback. A host can offer the packaged options without loading
+the service. No network access is needed to list generators or edit a form.
+
+When the user enters the options page, the host can GET the `optionURL`
+returned by `project.generatorForm`, the server root with a trailing slash.
+It observes the archive URL rules, sends `accept` as the Accept header
+(one media type, up to 128 ASCII characters), and sends no credentials,
+project values or query. No redirects. The body must be a JSON object no
+larger than 512 KiB. The host calls the selected plugin version's `function`
+with `{metadata: object}` and no workspace. The result is data only, at most
+512 KiB, with the following shape.
+
+```json
+{
+  "default": "2",
+  "selectors": [{"value": "2", "title": "Current"}, {"value": "1", "title": "Previous"}],
+  "items": [
+    {"value": "base", "title": "Basic", "group": "General", "description": "For both releases"},
+    {"value": "extra", "title": "Extra", "group": "General"}
+  ],
+  "availableFor": {"extra": ["2"]}
+}
+```
+
+`selectors` contains 1–16 options matching the selector field, including
+`default`. `items` contains 1–512 options. Values are unique in each list
+and use the static option alphabet. Titles and optional groups are single-line
+labels. Descriptions cannot contain control characters. `availableFor` may
+restrict an item to a nonempty list of distinct selector values. Omitted
+items work with any selector. Unknown fields and references are rejected.
+
+The host supplies `form.choices = {url: optionURL, catalog: result}` to both
+form and plan commands. Core checks its URL and content each time. The
+selector is now an enum. `choiceLists` maps both field IDs to display
+options, filtering the item list by that selector. On changes, keep valid
+selections, show the user which selections disappeared and evaluate again.
+Stale choices prevent generation. Discard the response on a server change.
+If loading or validation fails, allow retry and keep the last valid list for
+this server or use the original form without `choices`. This fallback
+does not remove the archive step's network requirement.
 
 `maximumVersion` is a template over earlier fields naming the highest version
 the value may be, compared numerically by dotted components. It reads
@@ -7598,7 +8232,22 @@ in order: `path` turns dots into `/`, `package` makes a valid package name
 Template files use `{{ … }}` with the same variables, because POMs, Gradle
 scripts, and properties files already contain `${…}` that must reach the
 project unchanged. Only `{{` followed by `project.` or `field.` is a
-variable; any other `{{` is copied as text. A file name may also contain
+variable. In template file contents, a region enclosed by
+`{{#field.libraries=charts}}` and `{{/field.libraries}}` is included when the
+declared `multiSelect` field `libraries` contains the declared option `charts`.
+For an `enum` field, use the same syntax to match a single declared value,
+for example `{{#field.edition=current}}6.0{{/field.edition}}`.
+An unselected or hidden field omits its region. Regions cannot nest. Unknown
+options, mismatched delimiters and invalid variables even inside an omitted
+region reject the plan. Values inserted into files are never parsed again.
+For example, a build file can include optional dependencies in its native syntax.
+
+```text
+{{#field.libraries=charts}}dependency "example:charts:1.0"
+{{/field.libraries}}
+```
+
+Other `{{` sequences are copied as text. A file name may also contain
 `${…}` variables, although a step's `target` is the portable place for them.
 A path segment that starts with `dot-` becomes a dotfile (`dot-gitignore` →
 `.gitignore`), because packages keep no hidden files. Hidden files in a
@@ -7622,13 +8271,20 @@ file, and 8 MiB in total; archives to 20,000 entries and 512 MiB extracted.
 
 | Command | Payload | Result |
 | --- | --- | --- |
-| `project.generatorCatalog` | `{plugins: [{manifest, enabled}], hostCapabilities?}` | `catalog: {generators: [{pluginID, pluginName, pluginEnabled, generator, requirements: [{languageID or buildSystemID, providers: [{pluginID, pluginName, enabled}]}], tools: [{fieldID, tool, providers: [{pluginID, pluginName, enabled}]}], usesNetwork}], issues: [{pluginID, error}]}` |
-| `project.generatorForm` | `{manifest, generatorID, form}` | `form: {projectName: {problem}, fields: [{id, visible, value, problem?, installations?}], activeRequirements, valid}` |
+| `project.generatorCatalog` | `{plugins: [{manifest, enabled, localizations?}], hostCapabilities?, language?}` | `catalog: {generators: [{pluginID, pluginName, pluginEnabled, generator, requirements: [{languageID or buildSystemID, providers: [{pluginID, pluginName, enabled}]}], tools: [{fieldID, tool, providers: [{pluginID, pluginName, enabled}]}], usesNetwork}], issues: [{pluginID, error}], localizations?}` |
+| `project.generatorForm` | `{manifest, generatorID, form}` | `form: {projectName: {problem}, fields: [{id, visible, value, problem?, installations?}], activeRequirements, valid, optionURL?, choiceLists?}` |
 | `project.generationPlan` | `{manifest, generatorID, packagePath, form}` | `plan: {projectName, steps, openFiles, toolPins: [{field, tool, pinAs, home, executable}], usesNetwork}` |
 | `project.checkName` | `{projectName}` | `name: {problem}` |
 | `project.extractArchive` | `{archivePath, destination}` | `extracted: {files}` |
 
-`form` is `{projectName, values, edited, tools}`. `values` maps field
+For a localized generator catalog send `language`. The `localizations` reports
+name the plugin index, ID and packaged translation candidates using the
+same two-pass lookup as `plugins.installed.contributions`. Read candidates
+for the generators only, then pass each plugin its `localizations` map from
+package-relative path to JSON text. Core returns localized labels only in the
+catalog. Forms and plans always take the original manifest.
+
+`form` is `{projectName, values, edited, tools, choices?}`. `values` maps field
 IDs to values; a text value counts only when its ID is in `edited`, so derived
 defaults keep following the fields they read. `tools` maps tool field IDs
 to the installations the host found for the field's tool, in the order the
@@ -7871,6 +8527,7 @@ checks every request before the host sees it.
   `hostRequestID`, including one already answered, is `invalid_request`.
 - A session holds at most 16 unanswered host requests; a further one is
   refused with `plugin.host.failed`. Unanswered requests end with the session.
+  [Channel](#plugin-channels) requests other than `peers` do not count.
 - `hostServices` needs `pluginId` and names only services this Core defines
   (`credentials`, `workspace`, or registered method-grant names); otherwise `lsp.startServer` is
   `invalid_request`.
@@ -7923,6 +8580,7 @@ notifications.
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | `<context>` | `workspace.metadata` |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders: [<folder>] }` | `workspace.metadata` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs?: [<rootID>] }` | `{ folders: [{ rootID, hostPath }] }` | `workspace.metadata`, as a method grant of its own |
+| `lithe/host/tools/resolve` | `{ tool, context?: { contextID, generation } }` | `{ executable, home?, version?, environment }` | `requiresTools` in the manifest; see [Resolving a tool](#resolving-a-tool) |
 | `lithe/host/workspace/recentProjects.list` | none or `{}` | `{ capacity, defaultCapacity, entries: [<entry>] }` | `workspace.recentProjects.read`, as a method grant of its own |
 | `lithe/host/workspace/recentProjects.edit` | `{ operations: [<op>], dryRun? }` | `{ added: [<path>], removed: [<path>] }` | `workspace.recentProjects.write`, as a method grant of its own |
 | `lithe/host/workspace/recentProjects.setCapacity` | `{ capacity, dryRun? }` | `{ capacity, removed: [<path>] }` | `workspace.recentProjects.write`, as a method grant of its own |
@@ -7936,8 +8594,8 @@ notifications.
   fails for want of one. `backendAuthority` is `"local"`: the backend runs on
   the machine that runs Lithe. `limits` gives `pendingHostRequests`,
   `functionResultBytes`, `hostRequestBytes` (the bound of one request's serialized
-  params, except `lithe/host/agents/write`, which has
-  [its own](#native-sessions)), `hostResultBytes`, `errorMessageBytes` (the cut of a host failure's
+  params, except `lithe/host/agents/write` and `lithe/host/channels/send`, which
+  have [their](#native-sessions) [own](#plugin-channels)), `hostResultBytes`, `errorMessageBytes` (the cut of a host failure's
   message), `errorDetailsBytes`, and `notificationBytes`. A backend must
   check `services` before it calls a method.
 - A service entry may also carry `options`: what the host declared for that
@@ -7956,6 +8614,7 @@ notifications.
     "name": "orders",
     "authority": { "kind": "local" },
     "folders": [{ "rootID": "r0c1d2e3f4a5b6c7d", "name": "orders", "path": "/Users/me/orders" }],
+    "trusted": true,
     "stateDirectory": "/Users/me/Library/Application Support/Lithe/PluginState/<plugin>/backend/workspaces/<digest>"
   }
   ```
@@ -7968,6 +8627,11 @@ notifications.
   request naming an older generation, or a closed context, is
   `plugin.host.contextExpired`, and the backend asks again. `revision` of
   `listContexts` grows whenever a context opens, closes, or changes.
+- `trusted` says whether the user trusts the workspace (see
+  [Workspace trust](#workspace-trust)). Absent means `false`. When the user
+  changes the decision, `revision` grows and `didChangeContexts` follows, but
+  `generation` stays: the workspace is the same, and a request in flight for it
+  remains valid.
 - `rootID` identifies one root folder stably for the same location, across
   restarts, without revealing the path. It is keyed per plugin with a host
   secret, so two plugins see different IDs for the same folder and an ID
@@ -8141,6 +8805,7 @@ Core with `lsp.hostNotify { sessionId, method, params }`, which returns
 | Notification | Params | Granted by |
 | --- | --- | --- |
 | `lithe/host/workspace/didChangeContexts` | `{ revision }` | `workspace.metadata` |
+| `lithe/host/settings/didChange` | `{ context, revision, values }` | `settings.watch`; see [live plugin settings](#workspace-actions-and-live-plugin-settings) |
 | `lithe/host/subscriptions/notify` | `{ subscriptionID, sequence, event }` | every plugin-owned session |
 | `lithe/host/commands/didRun` | `{ commandID, context? }` | every plugin-owned session |
 | `lithe/host/run/didExit` | `{ runID, exitCode?, signal? }` | `run.start` |
@@ -8257,6 +8922,8 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | `workspace/findText` | `workspace.search` | root `resource,pattern,fileMask?,caseSensitive?,wholeWords?,regularExpression?,cursor?,limit?` | same envelope, matches `{resource,line,preview,range:null}`; the upstream search owner currently reports lines, not exact match spans |
 | `workspace/registerSearchProvider` | `workspace.searchProviders` | `id,title,function,icon?,includeInAll?` | `{subscriptionID}`; registers a custom Search Everywhere provider for the workspace context (local only; see below) |
 | `editor/open`, `editor/reveal` | `editor.open` | `resource,activation?` (`select` or `background`), `range?,tab?` (`regular` only) | document identity/version and state, `wasAlreadyOpen,windowIsForeground,appliedSelection` |
+| `editor/openView` | `editor.open` | `viewID` of a tool window this plugin declares, `title?`, `key?` | `{opened:true}`; see [Workflow host methods](#workflow-host-methods) |
+| `window/showView` | `window.show` | `viewID` of a tool window this plugin declares, or, without `context`, of a window in `ui.windows` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openHTML`, `preview/openMarkdown` | `preview.open` | `resource` or inline `id,title,text`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation`; see [Workflow host methods](#workflow-host-methods) |
 | `browser/openExternal` | `browser.open` | exactly one of HTTP(S) `url` or HTML `resource`; `unsaved?` (`openSavedFile` or `requireSaved`) for a resource | `{opened:true,source:"web"|"disk",hasUnsavedChanges?}` |
 | `window/showInformation`, `window/showWarning`, `window/showError` | `window.messages` | `text,actions?` | `{selectedIndex}`; zero-based, or `null` on dismissal |
@@ -8449,9 +9116,21 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | --- | --- | --- | --- |
 | `window/showQuickPick` | `window.input` | `items`, `title?`, `placeholder?`, `canPickMany?` | `{selectedIDs:[id]}` or `null` when dismissed |
 | `window/showInputBox` | `window.input` | `title?`, `prompt?`, `placeholder?`, `value?`, `password?` | `{value:string}` or `null` when dismissed |
+| `settings/watch` | `settings.watch` | none | `{revision,values}` and subsequent [`settings/didChange`](#workspace-actions-and-live-plugin-settings) notifications |
+| `workspace/requestTrust` | `workspace.requestTrust` | none | `{trusted:boolean}`; only the host can ask the user and change trust |
+| `workspace/openFolder` | `workspace.openFolder` | `path?` (absolute local folder; omit for the host picker) | `{opened:boolean}` |
+| `window/openSettings` | `window.openSettings` | `target` (`settings`, `plugin` or `marketplace`), `pluginID?` (only for `plugin`, defaults to caller) | `{opened:true}` |
+| `editor/showWorkspaceChanges` | `editor.open` | none | `{opened:true}`; show changes across the workspace, not a single diff |
+| `window/setViewBadge` | `window.show` | `viewID`, `target` (`toolWindow` or `editorTab`), `key?` (editor tab only), `visible:boolean` | `null` |
+| `window/showView` | `window.show` | `viewID`; may omit `context` | `{shown:true}`; see [Showing a window](#showing-a-window) |
 | `preview/openMarkdown`, `preview/openHTML` | `preview.open` | exactly one of `resource` or `text`; inline also requires `id,title`; `presentation?`, `range?` | open result plus `usesLiveBuffer:true,presentation` |
 | `editor/showDiff` | `editor.open` | `original,modified`, `title?`, `originalTitle?`, `modifiedTitle?` | `{opened:true}` |
+| `editor/openView` | `editor.open` | `viewID`, `title?`, `key?` | `{opened:true}`; see [Editor views of a plugin window](#editor-views-of-a-plugin-window) |
+| `ai/generate` | `ai.generate` | `prompt`, `system?` | `{text}`; see [One-shot text generation](#one-shot-text-generation) |
+| `git/stagedChanges` | `git.staged.read` | `maximumCharacters?` | `{repositories,token}`; see [Staged changes and commit actions](#staged-changes-and-commit-actions) |
+| `git/repositories` | `git.repositories.read` | none | `{repositories}`; see [Repositories and worktrees](#repositories-and-worktrees) |
 | `views/refresh` | `views.refresh` | `instance` of an open view | `{refreshed:true}` |
+| `views/notify` | `views.refresh` | `topic`, optional `payload` (non-null JSON ≤4 KiB); may omit `context` | `{notified:integer}` |
 | `output/create` | `output.write` | `name` | `{channelID}` |
 | `output/append` | `output.write` | `channelID,text` | `null` |
 | `output/clear`, `output/show`, `output/dispose` | `output.write` | `channelID` | `null` |
@@ -8545,7 +9224,32 @@ remains after the plugin stops.
 
 `views/refresh` only invalidates that plugin/session/context's visible instance;
 unknown or closed instances return `notFound`. Refreshes coalesce with in-flight
-calls and retain the old view until a valid result arrives. Tree items may set
+calls and retain the old view until a valid result arrives.
+
+`views/notify` (API-13) broadcasts a lightweight state-change or invalidation
+notification from a plugin's backend to that plugin's own open
+[native library views](#native-library-views). It requires the existing
+`views.refresh` permission and its own individual method grant
+(`lithe/host/views/notify`). `topic` is a credential-key string (1–128 ASCII
+letters, digits, `.`, `_`, `:`, `-`, such as `account`, `auth`, or
+`preferences`). `payload` is optional: when omitted, views receive an empty
+payload; when present, it must be a non-null JSON value whose compact UTF-8
+encoding is at most 4096 bytes (`plugin.host.invalidParams` otherwise). Unknown
+fields fail with `plugin.host.unsupportedOption`. When `context` is omitted, the
+host notifies every open native view of the calling plugin across workspaces and
+settings regions; when `context` is provided, the host verifies the workspace
+context and notifies only open native views of that plugin scoped to that
+workspace. The result `{notified}` is the count of open native views that
+accepted the notification (`0` when none are open or none export the optional
+notification hook; this is not an error). Hosts coalesce pending notifications
+per view by `topic` (keeping the latest payload for up to 32 distinct pending
+topics, dropping the oldest topic on overflow) and deliver them on the view's UI
+thread before its next draw without waking hidden pages. Notification payloads
+never enter host logs. Older hosts that do not register `lithe/host/views/notify`
+omit it from `lithe/host/getCapabilities` and return `plugin.host.unavailable`
+(`-32601`).
+
+Tree items may set
 `hasChildren:true` before their children are available. Expanding/collapsing
 sends `{event:"expand",node,item,value:boolean}`. A tree may set an opaque
 `cursor` (at most 256 bytes). Near its last eight visible rows, the host sends
@@ -8589,6 +9293,245 @@ no URL/query/header/body details. Cancellation and timeout use the existing
 Remote backend callers may request desktop HTTP; resource operations still
 refuse remote authority. Downloads to files and authentication sessions are
 not part of this method.
+
+#### Workspace actions and live plugin settings
+
+All actions target the supplied live context, never the focused window. The
+host rechecks its generation after user interaction and before acting. Use
+`getCapabilities` before calling; a missing method means no action. Older
+strict hosts may reject unknown permissions or manifest fields: omit them
+when targeting those hosts. No protocol or capability version changes.
+
+- `workspace/requestTrust` never accepts a decision, prompt, path or reason.
+  Only the host may identify the caller, present its normal trust UI to the
+  user and persist an explicit confirmation for that workspace. Already
+  trusted answers true without prompting; refusal or dismissal answers false.
+  Never infer trust from making this request. Existing `workspace/didChangeContexts`
+  and `workspace/getContext` remain authoritative for subsequent changes.
+- `workspace/openFolder` uses the host directory picker or offers the supplied
+  absolute host-native path (1–4096 UTF-8 bytes, no control characters) for
+  explicit user confirmation. The host validates the directory, applies its
+  usual unsaved-work and independent trust checks and chooses the window.
+  Cancellation answers false. Neither request may bypass policy or replay a
+  prompt; apply input queue, rate and cancellation rules as for quick pick.
+- `window/openSettings` opens the settings home, an installed plugin's own
+  settings page (a manifest plugin ID of at most 128 bytes), or the marketplace. It does not
+  install, enable, edit or return settings. `editor/showWorkspaceChanges`
+  opens the host's workspace-wide changes UI and returns no paths or diffs.
+- `window/setViewBadge` sets or clears a dot on the calling plugin's declared
+  tool-window button or existing editor tab; `key` follows `editor/openView`.
+  Never create a tab. Clear on surface, context or session disposal. The
+  optional `ui.toolWindows[].header` is `host` by default; `plugin` is allowed
+  only with `processView` and suppresses the duplicate docked title row, not
+  the host's close/dock controls, editor tab or application window chrome.
+- `settings/watch` (permission `settings.watch`, API-19) returns
+  `{revision,values}` and opts the running session into
+  `lithe/host/settings/didChange` with `{context,revision,values}`. Repeat to
+  resync, not to add another watch. The host sends complete effective values
+  by declared setting ID for the caller and that live context only, never
+  drafts, credentials or other plugins' data. Only send updates for
+  committed changes routed by `plugins.settings.delivery`. Set `backendWatching`
+  only for an active watch; `notifyBackend: true` requests a snapshot instead
+  of a settings-only restart of that backend. Other providers keep their effects.
+  Read `rows[].effective` from `plugins.declarative.settingsState` for that owner
+  and context, never the raw stored layers. Send only IDs and values; the
+  wire accepts up to 32 booleans, signed integers, strings or string lists
+  within the notification byte bound. Revisions are positive and increase per
+  session/context. Register before watching and ignore stale snapshots. A
+  successful watch applies setting-only updates without restarting that backend;
+  unrelated launch changes retain their normal lifecycle. Context/session end
+  drops the watch. Without a watch keep the existing restart behavior.
+
+Use normal host request diagnostics (method, phase, outcome, stable error and
+operation ID); never log paths, settings, prompt data or request bodies.
+
+#### Showing a window
+
+`window/showView` (API-13) brings one of the plugin's own windows to the user,
+for example from a button in another window of the plugin.
+
+- `viewID` with a `context` names a `ui.toolWindows[]` entry of the calling
+  plugin. The host opens the tool window in that workspace's window, or raises
+  it when it is open.
+- `viewID` without a `context` names a `ui.windows[]` entry, an
+  [application window](#application-windows), which belongs to no workspace.
+- Core checks both against the plugin's manifest before the host sees the
+  request. An undeclared ID, a window of another plugin, a tool window without a
+  `context` and an application window with one are `plugin.host.invalidParams`
+  (-32602).
+- `{shown:true}` says the window is there, not that its body has been drawn.
+- Call it in answer to what the user did. A host may refuse calls that come too
+  often with `plugin.host.rateLimited`.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### Editor views of a plugin window
+
+`editor/openView` (API-28) opens one of the plugin's own tool window views in an
+editor tab of the window that owns the context, so the same view function or
+`nativeView` a user reaches from the tool window can be shown beside the code it
+describes. A [`processView`](#process-views) opens the same way. No new manifest
+field is needed: the view is one of the `ui.toolWindows[]` entries the plugin
+already declares, and the permission is the `editor.open` grant of `editor/open`
+and `editor/showDiff`.
+
+- `viewID` is the `id` of a tool window the calling plugin's own manifest
+  declares. Core checks it before the host sees the request: an undeclared ID, a
+  window of another plugin, a manifest without `ui.toolWindows` and a request
+  without a manifest are `plugin.host.invalidParams` (-32602).
+- `title` is optional. A given title is single-line, at most 256 bytes and free
+  of control characters; without one the tab uses the tool window's title.
+- `key` is optional and only for a `processView`: the plugin's own name for what
+  the tab shows, 1 to 128 ASCII letters, digits, `.`, `_`, `:` and `-`. Every key
+  has a tab of its own, so tables, documents or conversations can stand side by
+  side. Opening a key that has a tab selects it, and renames it when the call
+  has a `title`. Without a key the view has one tab. For another kind of view a
+  key is `plugin.host.unsupportedOption`.
+- The tab draws the view like its tool window does, with the same events,
+  results, patches and budgets, and its own instance ID. Opening a tab is not
+  activation: the plugin needs no extra command, and the backend still answers
+  the view function.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### One-shot text generation
+
+`ai/generate` (API-34) generates text once with the AI provider the user
+configured for Lithe's own AI features, such as commit messages. The plugin
+sends a prompt and receives text; the provider, model, endpoint and credential
+stay with the host.
+
+- `prompt` is required: free text, not blank and at most 32000 UTF-8 bytes.
+- `system` is optional, at most 16000 UTF-8 bytes. A blank or omitted
+  instruction becomes the fixed default of Core's `ai.completion.plan`.
+- The result is `{text}`: the generated text, trimmed, with one Markdown fence
+  wrapping the whole answer removed.
+- The host plans and decodes through Core's `ai.completion.plan` and
+  `ai.completion.decode`, so the same provider protocols, output-token budget and
+  decoding apply. It resolves the credential and performs the HTTPS request with
+  its own AI request bounds. Partial text is never returned: a truncated
+  generation is `plugin.host.failed` (-32603) instead of a shorter answer.
+- No configured provider, a missing credential, a provider failure and an empty
+  answer are `plugin.host.failed` (-32603); a request that runs past the host's
+  AI deadline is `plugin.host.timeout` (-32015). Failures carry neither the
+  prompt, the answer nor a credential, and nothing beyond the plugin, session and
+  outcome is logged.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### Staged changes and commit actions
+
+A plugin can add buttons beside the commit message and read what is about to be
+committed: to start a message from a ticket or a template, to fill in a scope,
+to check a convention, or to write a summary (API-42).
+`fixtures/ui/commit-actions.plugin.json` is the example.
+
+```json
+"ui": { "commitActions": [{ "id": "…", "title": "Fill in the scope",
+  "function": "commit.scope", "needsStagedChanges": true }] }
+```
+
+- `ui.commitActions` has up to 8 entries with a stable `id` and `title` under
+  the rules of `ui.commands`, the [plugin function](#plugin-functions) to call,
+  and optionally `order` (default 0) and `icon`. The manifest also needs
+  `backend`, `requires.ui: 0` and `ui.contribute`, and no activation event:
+  pressing the button starts the backend.
+- `needsStagedChanges: true` keeps the button disabled, with the reason, while
+  nothing is staged.
+- The host shows the buttons where it lets the user write a commit message of
+  its built-in Git, in order of plugin ID, then `order`, then ID.
+
+**Pressing a button** calls `function` through `lithe/function/invoke` with the
+workspace as its context and the params `{actionID, message, language}`:
+`message` is what the field holds, `language` the interface language tag. While
+it runs, the button turns into one that cancels the call. One action runs at a
+time in a workspace. The function answers `{message?, token?}`, or nothing:
+
+- `message` is the new content of the field, up to 64 KiB of text. Without one
+  the field stays as it is, which suits a check that reports in a message of its
+  own (`window.messages`). A plugin never writes into the field otherwise.
+- `token` is the token of the staged changes the message was written for. The
+  host then uses the message only while those changes are still the staged ones,
+  and otherwise tells the user to try again.
+- The host puts the message into an empty field at once. It asks before it
+  replaces what the user wrote, including what they typed while the function
+  ran.
+- A failed function shows its message to the user. The host reads the answer
+  with the Core command `plugins.commitActions.decode`; a refused answer is
+  `plugin.ui.invalidCommitResult` and changes nothing. The cases are in
+  `fixtures/ui/commit-action-results.json`.
+
+**`git/stagedChanges`** answers what the next commit of the workspace contains:
+
+```json
+{
+  "repositories": [{ "root": "/work/orders", "branch": "main", "files": [
+    { "path": "src/cart.ts", "changeKind": "modified", "diff": "diff --git …",
+      "originalCharacters": 812, "truncated": false },
+    { "path": ".env", "changeKind": "added", "omitted": "sensitive" }] }],
+  "token": "9f2c…"
+}
+```
+
+- It covers what the commit button would commit, so a host with change lists
+  answers for the active one. `repositories` is empty when the workspace has no
+  repository, and `files` when nothing is staged.
+- `root` is the absolute path of the checkout and `branch` the checked-out
+  branch, absent when there is none. A file has its `path` relative to `root`,
+  its `changeKind` (`added`, `modified`, `deleted`, `renamed`, `copied`), and
+  `originalPath` for a rename or copy.
+- `diff` is Git's patch of the file. All diffs together hold at most
+  `maximumCharacters`, 1000 to 120000 and 32000 when absent, shared evenly:
+  what a short file leaves goes to the later ones. `truncated` says that `diff`
+  is only the start and `originalCharacters` how long the whole is.
+- `omitted` replaces the last three: `binary`, or `sensitive` for a name that
+  commonly holds credentials, such as `.env`, a private key or `auth.json`.
+  This guards against accidents and is no scan for secrets: a secret in any
+  other file is in its diff.
+- `token` stands for the repositories, their branch and HEAD, the whole index
+  and the untruncated changes. It has no meaning outside the host that made it.
+- More than 1000 files, patches of more than 32 MiB and a repository Git cannot
+  read are `plugin.host.failed`; the answer is never cut short without saying
+  so. A workspace whose repository the host cannot read this way, such as a
+  remote one, is `plugin.host.authorityUnsupported`.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
+
+#### Repositories and worktrees
+
+`git/repositories` answers which Git repository the workspace is in, which
+branch it has checked out, and which worktrees belong to it (API-42), so a
+plugin does not need Git itself to show a branch or to find what it keeps for
+the other checkouts of the same repository:
+
+```json
+{
+  "repositories": [{ "root": "/work/orders", "branch": "main", "worktrees": [
+    { "root": "/work/orders", "branch": "main" },
+    { "root": "/work/orders-review", "branch": "fix/cart" },
+    { "root": "/work/orders-bisect" }] }]
+}
+```
+
+- `repositories` is empty when the workspace is in no repository. The repository
+  that holds the workspace's first folder comes first.
+- `root` is the absolute path of a checkout in the form of the host's system. It
+  may lie above the workspace, when a folder inside a repository is open.
+- `branch` is the short name of the checked-out branch, also before its first
+  commit, and absent when `HEAD` is detached.
+- `worktrees` are all checkouts registered with the repository, the main one
+  first and this one among them. A registration stays until Git prunes it, so
+  the directory of a worktree may be gone. A bare repository is no checkout and
+  not listed.
+- The answer is what Git says at the time of the call. The host sends no
+  notification when it changes, so ask again where a current answer matters.
+- An untrusted workspace is `plugin.host.permissionDenied`, because reading a
+  repository applies its own Git configuration; `trusted` of the
+  [workspace context](#workspace-contexts-and-capability-discovery) tells this beforehand. A remote
+  workspace is `plugin.host.authorityUnsupported`, and a repository Git cannot
+  read `plugin.host.failed`.
+- A host that does not implement the method does not list it in
+  `getCapabilities` and answers `plugin.host.unavailable` (-32601).
 
 See [Plugin workflows](../../guides/plugin-workflows.md) for SDK usage.
 
@@ -8819,6 +9762,21 @@ Omitting the list offers whole-run rerun only. The host invokes the runner with
 reported project and exact suite/case names; the backend resolves these within its
 original data. The original selection remains available for whole-run reruns.
 
+A runner with `run.start` may start a host-owned child process by passing
+its invocation's `runID` as `testRunID` on `run/start`. This optional field
+contains 1–128 printable ASCII bytes excluding spaces. The host verifies that
+the runner is live in this backend session, workspace and generation. An
+expired or unrelated ID is refused before launch. The process gets its own
+ordinary `runID` and `run/didExit` notification. Its output is also delivered
+to Tests without moving focus to Run. The host stops any unfinished children
+when the runner returns, is cancelled or times out. Wait for process completion
+before returning the report. On rerun use that invocation's fresh ID. Omit
+`testRunID` for an independent process.
+
+The SDK helpers that bind a start request are `test_process` in Rust,
+`TestProcess` in Go, `TestProcess.of` in Java and `testProcess` in Node.
+Each accepts the current test run ID followed by the process start request.
+
 The runner reports bounded progress messages through function progress. Stop and the
 30-minute deadline cancel that invocation using the existing function protocol. On normal
 completion it returns `{exitCode,testResults}` with one inline `litheTestResults` version
@@ -8842,7 +9800,7 @@ context it started in has closed.
 
 | Method (prefix `lithe/host/`) | Permission | Params | Result |
 | --- | --- | --- | --- |
-| `run/start` | `run.start` | `context, label, process, temporaryFiles?, debug?, rerun?` | `{runID}` |
+| `run/start` | `run.start` | `context, label, process, temporaryFiles?, debug?, rerun?, testRunID?` | `{runID}` |
 | `run/stop` | `run.start` | `{runID}` or `{sessionID}` | `null` |
 | `debug/start` | `debug.start` | `context, label, adapter, request, configuration` | `{sessionID}` |
 
@@ -8881,11 +9839,22 @@ context it started in has closed.
   for it and attaches the adapter. Or `{kind: "launch"}`: the adapter starts the
   process itself, taking program, arguments, directory and environment from
   `process` through its `targetBindings`.
-- `rerun` is `{function, data}`: one of the plugin's registered functions and
+- `rerun` is `{function, data, alternateData?}`: one of the plugin's registered functions and
   its params, a JSON object of up to 64 KiB. When the user chooses Run again,
   the host invokes the function with `data` as the params and the current
   `context`, and the backend answers with a new `run/start`, so the backend
   prepares the restart. Without `rerun` the entry cannot be rerun.
+  Optionally, `alternateData` is a second JSON object (up to 64 KiB) for
+  the same target and function in the other mode. A normal start supplies
+  debug arguments there. A start with `debug` supplies normal arguments.
+  The console always repeats `data`. The desktop offers a paired start as a
+  temporary configuration with the given `label`. It keeps at most five per
+  project in memory and does not save function parameters to project files.
+  Both argument objects are opaque. The backend must revalidate the target
+  on each invocation and prepare the new process and debug connection.
+  Absence or null preserves single-mode rerun behavior. Unknown fields are
+  rejected. Older hosts reject `alternateData` as `plugin.run.invalidStart`
+  during validation. Omit it when targeting those hosts. API-23 stays at 0.
 - The reply carries an opaque `runID`. The host sends
   [`run/didExit`](#host-notifications) when the process ends.
 
@@ -9259,6 +10228,140 @@ per workspace context:
   `editor.providers` is refused by a host that does not recognize the
   permission.
 
+### Extension points
+
+A plugin can let other plugins build on it. It offers an extension point; a
+plugin that extends the point depends on it and runs only while an enabled
+plugin offers it. Core knows neither the points nor what they are for: their
+contract belongs to the plugin that offers them.
+`fixtures/extensions/extension-point.plugin.json` and
+`fixtures/extensions/extension.plugin.json` are the examples.
+
+```json
+"requires": { "pluginExtensions": 0 },
+"pluginExtensions": {
+  "points": [{ "id": "charts.themes", "version": 1 }],
+  "extensions": [{
+    "point": "database.drivers",
+    "version": 2,
+    "provider": { "id": "io.github.example.database", "name": "Database" },
+    "data": { "title": "PostgreSQL" }
+  }]
+}
+```
+
+- `points` are what this plugin offers and `extensions` what it extends. The
+  section holds at least one of them, each with 1 to 32 entries, and `requires`
+  lists `pluginExtensions` exactly when the section exists. It needs no
+  `backend` and grants no permission.
+- An extension point ID is formed like a [function ID](#references-and-ids).
+  `version` is an integer from 1 to 1000 and changes when an extension written
+  for the old contract would no longer work. A plugin that serves two versions
+  offers the point twice.
+- An extension names the exact version it was written for. A plugin extends a
+  point once and never one it offers itself.
+- `provider` is the plugin a user is told to install. It does not restrict who
+  may offer the point: any enabled plugin that offers it in that version meets
+  the dependency, so a plugin can be replaced by another that keeps its
+  contract. `name` is a single line of 1 to 64 characters.
+- `data` is optional: an object of at most 16 KiB of JSON that says what the
+  point's contract asks an extension to say about itself, such as a title. Core
+  does not interpret it. The plugin that offers the point reads it with
+  [`lithe/host/channels/peers`](#plugin-channels), so it can list its extensions
+  without starting them.
+- An enabled plugin with an unmet dependency contributes nothing and none of its
+  processes starts. There is no reduced mode. The host shows which plugin it
+  depends on, and the plugin works as soon as that plugin is installed and
+  enabled. It stays installed and enabled meanwhile.
+- A plugin that lacks a dependency offers nothing, so plugins that extend its
+  points are stopped as well. Two plugins may extend each other's points.
+- The codes are `plugin.dependency.missing`, `plugin.dependency.disabled`,
+  `plugin.dependency.versionMismatch` and `plugin.dependency.blocked`.
+- Declaring an extension opens no connection between the two plugins. Their
+  backends connect with [channels](#plugin-channels).
+
+### Plugin channels
+
+The backends of two plugins that an extension point connects can open channels
+to each other. A channel carries text in both directions, in order, for as long
+as both ends want it. What the text means belongs to the point's contract; Core
+carries it and never reads it. Use a channel for a conversation, a stream or a
+large message, and a [cross-plugin call](#cross-plugin-calls) for one question
+with one answer.
+
+One plugin offers the point and the other extends it in the same version, so
+both manifests have agreed. A channel therefore needs no permission: a plugin
+with `backend` and `pluginExtensions` is granted the `channels` host service,
+and `getCapabilities` lists its methods. Two extensions of the same point are
+not connected with each other. Either side may open a channel.
+
+| Request | Params | Result |
+| --- | --- | --- |
+| `lithe/host/channels/peers` | `{ point }` | `{ peers: [{ pluginID, version, data? }] }` |
+| `lithe/host/channels/open` | `{ pluginID, point }` | `{ channelID, version }` |
+| `lithe/host/channels/send` | `{ channelID, text }` | `null` |
+| `lithe/host/channels/close` | `{ channelID }` | `null` |
+
+| Notification | Params | Meaning |
+| --- | --- | --- |
+| `lithe/host/channels/didOpen` | `{ channelID, pluginID, point, version }` | The plugin `pluginID` opened a channel to this backend |
+| `lithe/host/channels/didReceive` | `{ channelID, text }` | Text from the other end |
+| `lithe/host/channels/didClose` | `{ channelID, code, message }` | The channel ended |
+| `lithe/host/channels/didChangePeers` | `{ point }` | The answer of `peers` for `point` changed |
+
+- `peers` lists the enabled plugins at the other side of a point this plugin
+  declares, sorted by plugin ID: its extensions for the plugin that offers the
+  point, and the plugins that offer it for an extension. Only peers in the same
+  version are listed. `data` is what an extension [declares](#extension-points).
+  A listed plugin's backend need not run.
+- `open` is answered once the other plugin's backend has the channel. A backend
+  that is not running is started, which needs no other
+  [way to start](#backend-lifecycle-and-workspace-contexts); a backend that is
+  not ready within 30 seconds is `plugin.channel.peerUnavailable`. The opener
+  can give up with `$/cancelRequest`. If the channel had connected by then, the
+  request is answered with it, and the opener closes it.
+- The opener has the answer of `open` before any text of the other end, and the
+  other end has `didOpen` before any text of the opener. Core writes `pluginID`
+  from the session that opened the channel; the opener cannot choose it.
+- Text arrives whole and in the order it was sent. `send` is answered once the
+  other backend's standard input took the text, so a sender that waits for the
+  answer is paced by its receiver. Text that was accepted arrives as long as the
+  receiving process lives.
+- Each end of an open channel receives exactly one `didClose`, the end that
+  asked for `close` included, and it is the last message about the channel. Text
+  on its way when an end closes the channel still arrives before it.
+- A channel belongs to the two backends, not to a workspace or a call, and ends
+  with either process. Core never opens one again on its own.
+- A host may stop a backend nobody uses. A backend with an open channel is in
+  use, so close a channel both ends are done with. Core tells the host with the
+  runtime event `pluginChannelsChanged` and `result: { "open": n }` on a
+  backend's session, whenever a channel of it opened or ended; `n` is the number
+  it has open.
+- One message is at most 16 MiB of text, and one serialized `send` request at
+  most 32 MiB. One end has at most 16 MiB or 1024 messages on their way to the
+  other; a message is always taken when none is. A backend holds at most 64
+  channels, those others opened included. Beyond a bound a request is
+  `plugin.host.limitExceeded`. `open`, `send` and `close` do not count towards
+  the 16 unanswered [host requests](#host-services).
+- A backend that stops reading its standard input delays only what is sent to
+  it. When a write stays blocked beyond the session's request timeout, Core ends
+  that backend's session.
+
+`open`, `send`, `close` and `peers` fail with these codes, and `didClose` gives
+one of them as the reason:
+
+| Code | JSON-RPC | When |
+| --- | --- | --- |
+| `plugin.channel.notDeclared` | `-32084` | This plugin does not declare the point, or the other plugin is not at its other side |
+| `plugin.channel.peerDisabled` | `-32085` | The other plugin is not installed or not enabled; as a reason, one of the two was disabled, removed, or stopped declaring the point |
+| `plugin.channel.versionMismatch` | `-32086` | The two plugins declare the point in different versions |
+| `plugin.channel.peerUnavailable` | `-32087` | The other backend did not start in time; as a reason, its process ended |
+| `plugin.channel.closed` | `-32088` | The channel is not open; as a reason, one of the ends closed it |
+
+`fixtures/backend/function-protocol.json` holds the cases: the requests
+(`hostRequests`), the numbers (`channelErrors`), and that only Core sends the
+notifications (`hostNotifications`).
+
 ### Cross-plugin calls
 
 A plugin function is private to its plugin unless the plugin exports it. An
@@ -9530,8 +10633,8 @@ restart of Lithe.
 - `fixtures/backend/function-protocol.json` holds the golden cases: host
   requests (`hostRequests`), call contexts (`invocationContexts`), the caller
   of a relayed call (`invocationCallers`), host failure codes
-  (`hostFailures`), relay failure codes (`relayErrors`), and host
-  notifications (`hostNotifications`). Rust Core tests run them, and a
+  (`hostFailures`), relay failure codes (`relayErrors`), channel failure codes
+  (`channelErrors`), and host notifications (`hostNotifications`). Rust Core tests run them, and a
   scripted backend covers routing, result, failure, cancellation, deadline,
   late reply, revocation, and a build-only backend.
 
@@ -9565,8 +10668,8 @@ started through a `java` runtime launch. It implements this protocol with
 its host services and `litheBuild`, but not VCS providers. It needs Java 8 or
 newer, has no runtime dependencies, and is released as a JAR with its SHA-256
 for plugins to shade into their backend. It enforces the same rules with the same error
-mapping, with one difference: on Java 8 it stops only a cancelled tool's
-direct child, and the host's process scope ends the rest.
+mapping, with one difference: on Java 8 without process groups it stops only a
+cancelled tool's direct child, and the rest ends with the backend.
 
 [`sdk/rust`](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/sdk/rust/README.md) is the SDK for
 [plugin backends](#plugin-backend) and own-process
@@ -9616,6 +10719,10 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.permission.unknown` | Core | Unknown permission |
 | `plugin.permission.undeclared` | Core | A provider or build system is declared without its permission |
 | `plugin.activation.invalid` | Core | Missing or orphan activation event |
+| `plugin.dependency.missing` | Core | No installed plugin offers an [extension point](#extension-points) the plugin extends |
+| `plugin.dependency.disabled` | Core | The plugin that offers the point is switched off |
+| `plugin.dependency.versionMismatch` | Core | The installed plugins offer the point only in other versions |
+| `plugin.dependency.blocked` | Core | The plugin that offers the point lacks a plugin it depends on itself |
 | `plugin.runtime.undeclared` | Core | A tool that a launch, a runtime dependency or a debug adapter names and `requiresTools` does not list; `field` names where it is used |
 | `plugin.run.invalidStart` | Core | The params of `lithe/host/run/start` are malformed, name a tool the manifest does not require, or leave the workspace or package; `field` names the part |
 | `plugin.debug.invalidStart` | Core | The params of `lithe/host/debug/start` are malformed, or `configuration` holds a key the host reserves; `field` names the part |
@@ -9650,12 +10757,14 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.grammar.invalid` | Core | A language's grammar file is not a TextMate grammar Core accepts; `field` names the failing part |
 | `plugin.grammar.unavailable` | Core | The plugin declares no grammar for the language |
 | `plugin.settings.invalidLocalization` | Core | A [translation file](#translations) does not fit its manifest or format; the host shows the next candidate or the manifest text |
+| `plugin.ui.invalidLocalization` | Core | The `ui` part of a [translation file](#translations) does not fit the manifest's `ui` declarations or title limits; the host shows the next candidate or the manifest text |
 | `plugin.vcs.reserved` | Core | A VCS provider claims the ID of the built-in Git support |
 | `plugin.vcs.invalidOutput` | Core | A VCS provider's reply does not fit the [VCS provider contract](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/vcs-provider-v1.md) |
 | `plugin.index.invalid` | Core | Malformed index root or entry, or an invalid URL, checksum, platform, version, or date |
 | `plugin.index.schemaUnsupported` | Core | The index `schemaVersion` is not `0` |
 | `plugin.index.officialNamespace` | Core | A third-party source lists a `dev.lithe` ID |
-| `plugin.index.duplicate` | Core | An index lists the same plugin ID more than once |
+| `plugin.index.duplicate` | Core | An index lists the same plugin ID more than once, or an unreviewed list names an ID of the index |
+| `plugin.index.ownerNamespace` | Core | An unreviewed list names an ID outside `io.github.<repository owner>` |
 | `plugin.index.platformUnsupported` | Core | No version has an archive for this platform (availability, not a rejection) |
 | `plugin.index.apiUnsupported` | Core | Only versions needing a plugin API or a capability version the host does not run list this platform (availability, not a rejection) |
 | `plugin.recommendations.invalid` | Core | Malformed companion recommendation catalog root or entry (`pluginID`, `markers`, `extensions`, or `coveredBy`) |
@@ -9690,7 +10799,9 @@ command payload is a Core `invalid_request` failure instead.
 | `plugin.function.notDeclared`, `plugin.function.notExported`, `plugin.function.providerDisabled`, `plugin.function.versionMismatch` | Core | A [relayed call](#cross-plugin-calls) is refused: the caller did not declare it, the provider does not export (or has not registered) the function, the provider is not enabled, or the declared and exported versions differ |
 | `plugin.function.callCycle`, `plugin.function.depthExceeded`, `plugin.function.tooManyCalls`, `plugin.function.payloadTooLarge` | Core | A relayed call is refused by a bound: the provider is already on the call chain, the chain is too long, the caller has too many relayed calls running, or the params or result are too large |
 | `plugin.function.providerUnavailable` | Core | The provider's backend did not start in time, exited, or withdrew the function while a relayed call waited for it |
+| `plugin.channel.notDeclared`, `plugin.channel.peerDisabled`, `plugin.channel.versionMismatch`, `plugin.channel.peerUnavailable`, `plugin.channel.closed` | Core | A [channel](#plugin-channels) between two plugins was refused or ended |
 | `plugin.project.unavailable` | Core | The plugin declares no such project generator |
+| `plugin.project.invalidLocalization` | Core | A project generator translation has invalid text, a duplicate key, an unknown field or an undeclared ID. The catalog keeps the original labels if no candidate is valid. |
 | `plugin.project.invalidInput` | Core | The project name or a field value is not accepted; `field` is `projectName` or `values.<id>`, or a step whose expanded path leaves the project |
 | `plugin.project.templateInvalid` | Core | A template directory is missing, too large, contains a symbolic link or non-UTF-8 file, or uses an unknown variable |
 | `plugin.project.invalidURL` | Core | An archive address does not expand to an HTTPS URL (HTTP only for loopback hosts) without credentials, query, or fragment |
@@ -9727,24 +10838,67 @@ command payload is a Core `invalid_request` failure instead.
 Host-facing plugin states are `notInstalled`, `installed` (enabled or
 disabled), `running`, `restartRequired`, `updateRequired`, and `failed`.
 
+## Theme contributions
+
+A package can supply **only** `contributes`. The [complete example](fixtures/manifest/themes.plugin.json)
+uses API-27 with `requires.ui: 0` and permission `ui.contribute`. No backend,
+activation event, file URL or host method is required. Hosts predating this
+addition reject the unknown field at installation. Omitting it changes nothing.
+
+* `contributes.themes` holds up to 16 inline v1 documents. Each has a distinct
+  local `id`, a display `name`, `version: 1` and `type` of `light` or `dark`.
+  Use lowercase portable IDs matching `[a-z][a-z0-9_-]{0,63}`, excluding device
+  names. Select the theme as `plugin:<plugin ID>:<id>`. Optional `extends`
+  names a built-in or plugin theme of the same appearance. User files
+  (`custom:`) cannot be parents. Missing parents, cycles and chains over 16
+  levels reject the selection. See the [theme contract](../../../../rust/contracts/themes.md)
+  for palette references, color IDs, overrides, scope rules and diagnostics.
+* `contributes.colors` holds up to 64 distinct local IDs matching
+  `[a-z][a-z0-9-]{0,39}`. Supply `description`, `light` and `dark` literal hex
+  defaults. Only the owning page receives `--lithe-plugin-<id>`; themes and
+  overrides address it as `plugin.<plugin ID>.<id>`. The ordinary
+  `--lithe-*` variables are unchanged. A theme switch delivers the existing
+  `ui.themeChanged` notification even within one appearance.
+* At least one section must be nonempty. Invalid structure, identity, bounds
+  or duplicate local IDs produce `plugin.manifest.invalid` and prevent
+  admission. Missing permission produces `plugin.permission.undeclared`.
+  Individual invalid theme colors produce selection-time warnings and fall
+  back. Disabling, uninstalling or replacing a plugin refreshes the available
+  choices and variables. A removed contribution cannot execute, mutate
+  settings or write to its package.
+* SDK manifest helpers are available in [Rust](../../sdk/rust/README.md),
+  [Go](../../sdk/go/README.md), [Node](../../sdk/node/README.md) and
+  [Java](../../sdk/java/README.md). They serialize data for packaging. The
+  host remains responsible for validation, errors, logging and lifecycle.
+
 ## Host-owned workbench UI
 
 `ui` contributions need `requires.ui: 0` and the `ui.contribute` permission.
 UI-only packages may omit `languages`. See `fixtures/manifest/hello-lithe.plugin.json`
 and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
-- `ui.toolWindows`: 1–64 entries with stable `id`, `title`, initial `placement`
-  (`left`, `bottom` or `right`), integer `order` (default 0), and plain `text`.
-- `ui.commands`: up to 128 entries with stable `id`, `title`, `toolWindowID`,
-  integer `order` (default 0), and nonempty `placements` (`commandPalette`,
-  `toolbar`, `menu`). A command opens one of the same plugin's tool windows.
+- `ui.terminalProviders`: [native terminal implementations](#native-terminal-providers).
+- `ui.toolWindows`: up to 64 entries with stable `id`, `title`, initial `placement`
+  (`left`, `bottom`, `right` or `project`), integer `order` (default 0), and one body.
+  Use [Project tree roots](#project-tree-roots) for a read-only library browser.
+- `ui.windows`: up to 16 [application windows](#application-windows), outside
+  every workspace window.
+- `ui.newItems` offers [templates in the project tree](#new-files-and-directories).
+- `ui.commitActions`: up to 8 buttons beside the commit message, see
+  [Staged changes and commit actions](#staged-changes-and-commit-actions).
+- `ui.commands`: up to 128 entries with stable `id`, `title`, integer `order`
+  (default 0), and nonempty `placements` (`commandPalette`, `toolbar`, `menu`).
+  A command opens one of the same plugin's windows, a tool window with
+  `toolWindowID` or an application window with `windowID`, never both. A
+  command with neither runs on the plugin's backend.
 - IDs use the plugin ID followed by a dot and a suffix. Duplicate or foreign
   identities, invalid references, unsupported placements and executable UI
   fields are rejected with `plugin.manifest.invalid`.
 - Titles are at most 256 UTF-8 bytes and window text at most 65536 UTF-8 bytes.
   Text is displayed literally; it is never evaluated as HTML or a script.
-  A window shows exactly one of `text`, [`web`](#web-content) and
-  [`view`](#plugin-views).
+  A window shows exactly one of `text`, [`web`](#web-content),
+  [`view`](#plugin-views), [`nativeView`](#native-library-views) and
+  [`processView`](#process-views).
 - Declare `onView:<window-id>` and `onCommand:<command-id>` for every window and
   command, plus `ui.contribute`. The existing permission and activation error
   codes apply. IDs and presentation order are normalized deterministically.
@@ -9760,6 +10914,314 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 A host may support mouse docking through the existing shared dock state;
 that presentation behavior does not grant additional plugin execution capabilities.
+
+### New files and directories
+
+A package can add entries to **New** on a local project folder (API-03,
+API-33). The user selects a folder, an entry and optionally a variant, then
+types a name. The host calls the selected package's backend in the current
+trusted workspace. No backend call is needed to open the menu.
+
+The optional `ui.newItems[]` array requires `ui` 0, `backend` 0, a backend,
+and `ui.contribute`, `project.generate`, `workspace.metadata` and
+`backend.launch`. No additional activation event is necessary. An older host
+with a strict manifest parser rejects this field. A package targeting such a
+host must omit it. Old manifests keep the existing New menu.
+
+- Declare up to 16 entries. Each requires `id` (plugin ID, dot, nonempty
+  suffix, 128 bytes total), `title`, `kind` (`file` or `directory`) and
+  `function` (one of this backend's function IDs). Entries sort by signed
+  32-bit `order` (default 0), then `id`. An optional [icon](#ui-icons) can
+  name a host icon or package asset.
+- Optional `variants` contains at most 16 `{ id, title }` choices in display
+  order. The first is the default. A variant ID starts with `a`–`z` and uses
+  lowercase ASCII, digits and hyphens, up to 64 bytes. Entry IDs and the
+  combined `entryID.variantID` keys are unique among UI declarations.
+  Every title is nonblank, contains no control characters and fits 256 UTF-8
+  bytes. In `l10n/<language>.json`, map each of those keys to `{ title }`
+  under `ui.newItems`.
+- The function receives `{ actionID, directory, sourceRoot?, variantID?,
+  name, language }` alongside the active workspace context. `directory` and
+  an explicit `sourceRoot` are slash-separated workspace-relative paths.
+  `""` denotes the workspace root. Omission of `sourceRoot` leaves inference
+  to the provider. Only entries with variants receive `variantID`. The name
+  is trimmed and may be qualified, but cannot contain path separators or NUL
+  or be empty, `.` or `..`. `language` is the interface language.
+- Return exactly `{ path, text }` for a file, `{ path }` for a directory, or
+  `{ error }` for a localized validation message. `text` is UTF-8 without NUL
+  and at most 128 KiB. `error` is nonblank, single-line, free of control
+  characters and at most 1024 UTF-8 bytes. The path is a portable relative
+  suffix under the selected directory, up to 1024 UTF-8 bytes and 32
+  components. It uses `/` without empty segments, traversal, control
+  characters or reserved filenames.
+- The provider only proposes content. The host checks the answer with
+  `plugins.newItems.decode`. Core rejects a malformed proposal with
+  `plugin.ui.invalidNewItem`. On success the host rechecks the workspace,
+  package and prompt before `workspace.createEntry`. Existing entries are
+  never overwritten. Only missing directories below the selected folder
+  may be created. The host refreshes the tree and opens a new file.
+
+See the [sample declaration](fixtures/ui/new-items.plugin.json) and
+[proposal cases](fixtures/ui/new-item-results.json).
+
+### Native terminal providers
+
+[Complete manifest](fixtures/ui/native-terminal.plugin.json) (API-13 / API-24).
+`ui.terminalProviders` is optional; omission registers nothing. When present it is
+an array of 1–16 `{id,title,nativeView,variants}` objects. No tool window or backend
+is needed. Use `requires.ui: 0`, `requires.nativeUI: 0`, `ui.contribute` and
+`terminal.provide`. Declare `onTerminalProvider:<id>` for each provider, not
+`onView`. Only an authorized open dispatches this event. An optional same-plugin
+backend follows the existing backend rules. Older strict Core versions reject
+unknown fields; `nativeUI` alone does not promise a terminal adapter.
+
+- `id` follows the shared UI namespace and uniqueness rules above, with a nonempty
+  suffix and at most 128 bytes. `title` is nonblank, at most 256 UTF-8 bytes.
+  `nativeView` is the required [library pin](#native-library-views), subject to
+  the same package restrictions, review and explicit per-load consent. A
+  terminal provider declares no `dependencies`; Core refuses the field there
+  with `plugin.manifest.invalid`.
+- `variants` has 1–16 complete `{id,session,surface,authority,features}` rows.
+  Variant IDs are unique per provider. `session` is `stream` (host transport) or
+  `managed` (provider owns session; no second host PTY). `surface` is `canvas`,
+  `bitmap`, `texture` or `child`. `authority` lists one or both of `local`, `remote`.
+  `features` lists 0–64 names (`[]` for none). Both lists reject duplicates.
+  IDs of variants and feature names are case-sensitive `[A-Za-z0-9._-]{1,128}`.
+  Unrecognized well-formed feature names are preserved, never implicit grants.
+  `interactive` denotes interactive I/O and `hiddenStart` startup before display.
+  All fields are required; no unknown keys or null values.
+- Missing permission: `plugin.permission.undeclared`; `terminal.provide` without a
+  provider, malformed rows, pins or IDs: `plugin.manifest.invalid`; mismatched
+  events: `plugin.activation.invalid`. The provider permission grants **no**
+  `lithe/host/terminal/*` methods, subscription or access to other terminals.
+  `terminal.create` neither registers a provider nor authorizes a load.
+- The [host flow](../../../../rust/contracts/rust-core-api.md#installed-providers-and-authorization)
+  lists enabled, supported candidates without activation, selects one whole row,
+  checks actual grants and consent, then verifies the package and ABI before binding.
+  Never combine rows or substitute a local session for remote. Effective features
+  are limited by the row, platform, runtime and grant. Fail closed without a match.
+  Bind only this session generation. Execution approval is separate. On disable,
+  withdraw entries and close bindings; a changed default affects only new sessions.
+  No native binary ABI, PTY byte stream or backend RPC is defined by this metadata.
+- Report one `terminalProvider/open` instead of `nativeView/open` per consented
+  attempt via `diagnostics.recordPluginOperation`, with installed `pluginId`,
+  `operationId`, `durationMs` and `outcome` (`finished` or `failed`, `stage` only
+  on failure). Use `resolve` for file/owner/digest checks, `launch` for loading,
+  `initialize` for ABI, binding or capability failure. Cancellation is not failure.
+  Never record commands, paths, pins, environment, input/output, history or clipboard;
+  do not emit a record per frame or wake.
+
+### Native library views
+
+A tool window or settings region can declare this body instead of a backend
+view. The object requires two strings and allows optional `maxPending` and
+optional `dependencies`; null and unknown fields are invalid. Omitting it
+preserves the existing body and keyword rules.
+
+```json
+{
+  "nativeView": {
+    "library": "lib/panel.dylib",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}
+```
+
+- `dependencies` lists package libraries the entry library imports, each one an
+  object with its own `library` and `sha256`:
+
+  ```json
+  {
+    "nativeView": {
+      "library": "lib/panel.dll",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "dependencies": [
+        {
+          "library": "lib/helper.dll",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      ]
+    }
+  }
+  ```
+
+  It holds 1 to 32 entries, each a JSON object with exactly `library` and
+  `sha256` and the same portable-path and digest rules as the entry library.
+  A dependency is never the view's own library, no two dependencies may name
+  the same file on any platform (file names are compared without case on
+  Windows), and the list is never empty or null: omit the field instead. A
+  dependency may share the entry library's file name from another directory,
+  because the host stages the entry under a unique loader name while each
+  dependency keeps the file name the entry imports. Only tool windows and
+  settings regions declare `dependencies`; a terminal provider refuses the
+  field.
+  Omitting it keeps the previous behavior, in which the host loads the entry
+  library alone. Both projections keep the declared entries in the declared
+  order, and install review pins them, so changing any digest is a new program
+  to approve. A host that does not know this field refuses the manifest with
+  `plugin.manifest.invalid`, exactly as it refuses any other unknown field.
+- Declare `requires.nativeUI: 0` **if and only if** any body is native. Also
+  declare `requires.ui: 0` and `ui.contribute`, plus `requires.settings: 0` for
+  regions. A window still needs `onView:<window-id>`; a region adds no event.
+  An optional backend can serve either surface under the existing `backend`
+  capability and `backend.launch` permission. No `ui.web` permission is implied.
+  A host lacking `nativeUI: [0]` must reject the package (`plugin.api.unsupported`,
+  `requires.nativeUI`), not substitute another body. Core validation without
+  host capabilities checks the contract only, not admission.
+- `maxPending` limits pending requests per view. It must be an integer from 1
+  through 256. Omission stays omitted in projections and means 64 at the host.
+  This does not change v1: only one request may be in flight at a time.
+  Changing this limit alone does not change the approved library or digest.
+- `library` is a literal package-relative path of at most 256 ASCII bytes.
+  Use only letters, digits, `.`, `_`, `-` and `/` separators. No empty, dot,
+  parent, trailing-dot or device components. A nonempty filename stem must
+  precede `.dylib`, `.so` or `.dll`. No templates, URLs or search paths.
+  `sha256` is exactly 64 lowercase hexadecimal digits over the library bytes.
+  Invalid declarations use `plugin.manifest.invalid`. Both projections keep
+  the object intact; it is never a `plugins.ui.applyResult` surface.
+- The installer must reject links and escapes and check that the resource is
+  a regular file inside the package. Before **each load**, the desktop host
+  must obtain explicit consent for in-process code, recheck the installed
+  owner and every path component without following links, and verify the
+  digest of the file it will load and of every declared dependency. Reject
+  missing, changed or incompatible files. When a host resolves declared
+  dependencies it stages the entry library under a unique loader name and
+  each verified dependency beside it under the file name the entry imports,
+  in one private directory, and itself resolves nothing further from the
+  package, the current directory or a search path; a dependency that is not
+  declared is never staged. The platform loader's own defaults still apply
+  to the staged libraries: on Linux, `ld.so` may resolve an unqualified
+  `DT_NEEDED` through `LD_LIBRARY_PATH` or its cache and reuse an already
+  loaded object of the same name. The host neither widens that search nor
+  treats it as approval. Neither the manifest, a digest match, a signature
+  nor install review grants load permission. Core only validates metadata
+  and never opens a library.
+- The desktop adapter uses Viva's `viva_plugin_open` and may adapt
+  `lithe_native_bind_v1`, `lithe_native_bind_v2`, and optional presentation or
+  notification hooks (`lithe_native_notify` for `lithe/host/views/notify`).
+  Backend functions still use the existing same-plugin protocol. No raw Core
+  handle is exposed.
+  Report load failures through the host's unified plugin diagnostics with
+  installed plugin ID, operation, stage and stable reason. Never log library
+  bytes, paths, digests or payloads; do not log each draw.
+
+### Process views
+
+A plugin can draw a window body itself, in its own backend process, and send
+the host the finished pictures. It has a whole interface toolkit at its disposal
+and never runs inside the host: when it crashes or hangs, the rest of Lithe goes
+on. `fixtures/ui/process-view.plugin.json` is the example (API-13).
+
+```json
+"ui": { "toolWindows": [{ "id": "…", "title": "…", "placement": "right",
+  "processView": { "function": "palette.open", "protocol": 1 } }] }
+```
+
+- `function` names a private [plugin function](#plugin-functions) of the
+  plugin's own [backend](#plugin-backend), under the rules of `view.function`.
+  `protocol` is the version of the picture protocol the backend speaks, an
+  integer from 1. Both are required. The manifest also needs `backend`,
+  `requires.ui: 0`, `ui.contribute`, and `onView:<window-id>`.
+- The picture protocol is that of
+  [Viva](https://github.com/Lithe-IDEA/Lithe-viva/blob/main/docs/remote-windows.md),
+  the toolkit the Lithe desktop draws with. `protocol` is its `remote.Protocol`.
+  This contract defines only how the two processes find each other. Core checks
+  the declaration and never opens the connection.
+- A host that does not speak the declared `protocol` still installs the plugin
+  and shows, in place of the body, that the plugin needs another version of
+  Lithe. The plugin's other contributions keep working.
+
+**Opening.** When the window first shows, the host creates a local stream
+socket and calls `function` through `lithe/function/invoke`, which starts the
+backend if it is not running. A tool window is called with its workspace as
+`params.context` of the invoke; an application window without one. The params:
+
+| Field | Meaning |
+| --- | --- |
+| `event` | `open`. A backend ignores any other event, which a later host may add. |
+| `instance` | Host-chosen string naming this showing of the window |
+| `surface` | `{toolWindowID}` or `{windowID}`: the declaration being shown. In an editor tab, `{toolWindowID, editorTab: {key?}}` with the `key` of [`editor/openView`](#editor-views-of-a-plugin-window) |
+| `language` | Interface language tag, such as `en` or `zh-Hans` |
+| `endpoint` | Absolute path of the socket: a Unix domain socket (`AF_UNIX`, `SOCK_STREAM`) on every platform, Windows included |
+
+The function connects to `endpoint`, hands the connection to its toolkit and
+returns; the result is ignored. The host accepts one connection for each
+`open` and then removes the path. A function that fails, or that returns
+without having connected, leaves the window with the reason and a way to try
+again.
+
+**Living.** The connection is the window: each window has its own, and one
+backend process may serve many, in several workspaces. Size, scale, theme,
+focus, input and the title travel on it, not through further calls. An open
+window keeps its backend running, however long it is idle.
+
+**Closing.** Either side closes the window by closing the connection. The
+host does so when the user closes the window, its workspace closes, or the plugin
+is disabled, updated or removed. It may also do so for a tool window that stays
+hidden, so a backend keeps what the user would miss, such as a draft, and shows
+it again on the next `open`. An editor tab keeps its connection as long as it is
+open, also behind another tab, and shows the title its window has, if any. When
+the plugin closes the connection, the tab closes. When the backend exits, every
+window it drew shows that it stopped, with a way to start it again; the host
+never restarts it in a loop.
+
+**Messages.** Beside the pictures the connection carries messages of the two
+applications, in Viva `View.Send` and `Window.OnMessage`. Each is a JSON object in
+UTF-8 with a `type`. Either side ignores a type and a field it does not know. The
+host sends:
+
+| `type` | Fields | Sent |
+| --- | --- | --- |
+| `theme` | `theme`, `editorFont` | Right after the opening, and again when one of them changed |
+| `visibility` | `visible` | When the window goes out of sight or comes back, such as behind another tab. A window starts out visible |
+
+- `theme` is what the host draws with: `{name, dark, colors, origins, tokens,
+  semantic}`, as a slot of [`theme.resolve`](../../../../rust/contracts/themes.md)
+  has them. `colors` has every color of the
+  [registry](../../../../rust/crates/theme/src/colors.json) by its ID, such as
+  `ui.text` and `syntax.keyword`, as `#RRGGBB` or `#RRGGBBAA`.
+- `editorFont` is the font of the code editor, `{family?, size}` with `size` in
+  points. Without `family` it is the system's fixed-pitch font.
+- A window that got no `theme`, from an older host, follows the light or dark
+  look the connection tells.
+
+**Trust.** Running outside the host protects the host from the plugin's
+mistakes. It is not a sandbox: a backend is a program with the user's rights, as
+the install review says. The host creates `endpoint` in a directory only the
+user can enter, and bounds everything it reads from the connection.
+
+### Application windows
+
+`ui.windows` declares windows of the application rather than of a workspace, for
+what every project shares: a manager, an inspector, a monitor.
+
+```json
+"ui": {
+  "windows": [{ "id": "…", "title": "…",
+    "processView": { "function": "manager.open", "protocol": 1 },
+    "size": { "width": 960, "height": 640 }, "minimumSize": { "width": 640, "height": 420 } }],
+  "commands": [{ "id": "…", "title": "…", "windowID": "…", "placements": ["menu"] }]
+}
+```
+
+- `id` and `title` follow the rules of tool windows; an ID is unique among all
+  windows and commands of the plugin. Declare `onView:<window-id>` for each.
+- The body is a [`processView`](#process-views), which is required.
+- `size` is the size of the body when the window first opens, `minimumSize` the
+  smallest the user can give it, both `{width, height}` in points, 200 to 4096
+  a side. Both are optional, and `minimumSize` is not larger than `size`. The
+  host keeps the size and place the user gave the window and fits it to the
+  screen.
+- The host creates the window and shows at most one of each: opening an open one
+  raises it. It opens from a command with `windowID` or by
+  [`window/showView`](#showing-a-window), never by itself.
+- It has no workspace. Its `open` call carries no context, and the backend
+  names one explicitly for a host method that needs it, as
+  [`workspace.listContexts`](#workspace-contexts-and-capability-discovery) lists
+  them.
+- The window closes with the plugin that owns it. It does not keep Lithe running
+  after the last workspace window closes, unless the platform keeps applications
+  running anyway.
 
 ### Web content
 
@@ -9834,7 +11296,7 @@ their output appears in the host's Build output window.
 | `build.instancesChanged` | `{ instances }`, as `build.instances` returns them |
 | `build.runChanged` | `{ run, instance, state, exitCode? }`, `state` one of `running`, `succeeded`, `failed`, `cancelled` |
 | `functions.progress` | `{ call, instance?, function, message?, percentage? }`, only for a call made with `call`; `instance` absent for a backend call |
-| `ui.themeChanged` | `{ theme }` |
+| `ui.themeChanged` | `{ theme }` with `light` or `dark`, also sent on a palette change within the same mode. CSS variables are updated first and removed contributions are cleared. |
 
 The file dialogs are the host's: they name the plugin that asks, a page
 has at most one open at a time, and the page learns only the path the user
@@ -9880,6 +11342,37 @@ To add a host-rendered view to a community package:
 namespace, not a ready-to-publish community package. Change its ID and all
 references to your own namespace before using it in Lithe Store.
 
+### Project tree roots
+
+Use `placement: "project"` on a `ui.toolWindows` entry with a `view` to place its
+title and icon below the workspace root in Project. The root moves with Project.
+A declared view opens when the user expands the root. Use the normal view events
+and return exactly one top-level `tree`. The view shares the existing tree item,
+depth and size limits. Give each item a stable ID. Set `hasChildren` for lazy
+branches and handle `expand` to load the visible range. Closing a root can end its
+view session. A new instance must work with no previous state.
+
+A Project root can set `languageID` to one of its own declared language servers.
+In a trusted workspace the host starts that server on expansion, even without
+an editor tab, and waits for startup before sending `open`. The view call retains
+its usual deadline. If the server still has to import a model, return a progress
+row and request `views/refresh` when the model is ready.
+
+A leaf can declare `contentURI` to open a read-only source on activation. Use a
+nonempty target with the plugin's own registered [content provider](#content-providers)
+scheme. The URI is at most 2048 bytes and contains no whitespace, control characters
+or backslashes. Core rejects reserved schemes. Hosts must bind activation to this
+plugin's provider in the current workspace, never pass the URI to the OS or treat
+it as a path. Use an opaque identifier and resolve it only against known library
+entries from that workspace. A tree item cannot be a workspace file operation target.
+
+```json
+{"type":"tree","id":"libraries","items":[
+  {"id":"runtime","icon":"library","label":"Runtime","hasChildren":true},
+  {"id":"sample","icon":"class","label":"Example","contentURI":"example-source://id/Example.java"}
+]}
+```
+
 ### UI icons
 
 Tool windows and commands accept an optional `icon`. Prefer a stable
@@ -9890,7 +11383,8 @@ host icon ID; it resolves through Lithe's existing icon library, not SF Symbols:
 ```
 
 Supported host IDs: `tool-window`, `plugin`, `database`, `services`, `terminal`,
-`search`, `refresh`, `run`, `debug`, `settings`, `add`, `remove`, `git`, `problems`.
+`search`, `refresh`, `reset`, `run`, `debug`, `settings`, `add`, `remove`, `git`, `problems`,
+`library`, `archive`, `folder`, `package`, `class` and `source`.
 These IDs are public; bundled SVG paths remain implementation details.
 
 Custom SVG and PNG icons are relative to the plugin package root. **Prefer SVG**:
@@ -10093,8 +11587,8 @@ details at most 240, body text and values at most 1024, and `info` at most
 480. `info` draws the host's ⓘ beside a label or heading.
 
 Some nodes belong to one surface. `setting`, `tool`, controls with `setting`,
-and buttons with `action` appear only in settings regions; `tree` appears
-only in tool windows. A control shows either its own `value` or a declared
+and buttons with `action` appear only in settings regions. A `tree` appears
+only in tool windows, including [Project roots](#project-tree-roots). A control shows either its own `value` or a declared
 `setting`, never both. A bound control edits the settings window's draft,
 which the host's Apply commits and Cancel discards, exactly as for the
 declared rows; a region never stores values of its own. Writing a tool's own

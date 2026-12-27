@@ -26,6 +26,7 @@ sha2 = "0.10"
 url = "2.5"
 
 [dev-dependencies]
+zstd = { version = "0.13", default-features = false }
 lithe-diagnostics = { path = "../diagnostics", features = ["test-support"] }
 lithe-lsp-transport = { path = "../lsp-transport", features = ["test-support"] }
 lithe-mcp-probe = { path = "../mcp-probe", features = ["test-support"] }

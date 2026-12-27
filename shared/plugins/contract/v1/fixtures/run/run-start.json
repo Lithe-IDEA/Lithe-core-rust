@@ -4,6 +4,77 @@
   "workspaceDirectories": ["app", "app/tools"],
   "cases": [
     {
+      "name": "a standalone test runner can own a host process",
+      "params": {
+        "context": {
+          "contextID": "w-run",
+          "generation": 1
+        },
+        "label": "Run main.script",
+        "process": {
+          "executable": {
+            "kind": "tool",
+            "tool": "interpreter"
+          },
+          "arguments": [
+            "main.script",
+            "a b"
+          ],
+          "workingDirectory": "app",
+          "environment": {
+            "MODE": "test"
+          }
+        },
+        "testRunID": "test-184"
+      },
+      "start": {
+        "label": "Run main.script",
+        "executable": {
+          "kind": "toolchain",
+          "value": "interpreter"
+        },
+        "arguments": [
+          "main.script",
+          "a b"
+        ],
+        "workingDirectory": "app",
+        "environment": {
+          "MODE": "test"
+        },
+        "temporaryFiles": [],
+        "testRunID": "test-184"
+      }
+    },
+    {
+      "name": "a process must refer to one printable test run ID",
+      "params": {
+        "context": {
+          "contextID": "w-run",
+          "generation": 1
+        },
+        "label": "Run main.script",
+        "process": {
+          "executable": {
+            "kind": "tool",
+            "tool": "interpreter"
+          },
+          "arguments": [
+            "main.script",
+            "a b"
+          ],
+          "workingDirectory": "app",
+          "environment": {
+            "MODE": "test"
+          }
+        },
+        "testRunID": "test-\n184"
+      },
+      "error": {
+        "code": "plugin.run.invalidStart",
+        "field": "testRunID"
+      }
+    },
+    {
       "name": "a required tool runs in a workspace directory",
       "params": {
         "context": { "contextID": "w-run", "generation": 1 },
@@ -253,6 +324,150 @@
         }
       },
       "error": { "code": "plugin.run.invalidStart", "field": "debug.target.port" }
+    },
+    {
+      "name": "a paired run retains the other launch mode",
+      "params": {
+        "label": "Debug main.script",
+        "process": {
+          "executable": {
+            "kind": "tool",
+            "tool": "interpreter"
+          },
+          "arguments": [
+            "--listen",
+            "5678",
+            "main.script"
+          ],
+          "workingDirectory": "app/tools",
+          "environment": {}
+        },
+        "debug": {
+          "configurationType": "script",
+          "target": {
+            "kind": "connection",
+            "port": 5678
+          }
+        },
+        "rerun": {
+          "function": "script.rerun",
+          "data": {
+            "file": "main.script"
+          },
+          "alternateData": {
+            "file": "main.script",
+            "mode": "run"
+          }
+        }
+      },
+      "start": {
+        "label": "Debug main.script",
+        "executable": {
+          "kind": "toolchain",
+          "value": "interpreter"
+        },
+        "arguments": [
+          "--listen",
+          "5678",
+          "main.script"
+        ],
+        "workingDirectory": "app/tools",
+        "environment": {},
+        "temporaryFiles": [],
+        "debug": {
+          "configurationType": "script",
+          "target": {
+            "kind": "connection",
+            "port": 5678
+          }
+        },
+        "rerun": {
+          "function": "script.rerun",
+          "data": {
+            "file": "main.script"
+          },
+          "alternateData": {
+            "file": "main.script",
+            "mode": "run"
+          }
+        }
+      }
+    },
+    {
+      "name": "alternate rerun data must be an object",
+      "params": {
+        "label": "Debug main.script",
+        "process": {
+          "executable": {
+            "kind": "tool",
+            "tool": "interpreter"
+          },
+          "arguments": [
+            "--listen",
+            "5678",
+            "main.script"
+          ],
+          "workingDirectory": "app/tools",
+          "environment": {}
+        },
+        "debug": {
+          "configurationType": "script",
+          "target": {
+            "kind": "connection",
+            "port": 5678
+          }
+        },
+        "rerun": {
+          "function": "script.rerun",
+          "data": {
+            "file": "main.script"
+          },
+          "alternateData": [
+            "main.script"
+          ]
+        }
+      },
+      "error": {
+        "code": "plugin.run.invalidStart",
+        "field": "rerun.alternateData"
+      }
+    },
+    {
+      "name": "unknown rerun fields remain invalid",
+      "params": {
+        "label": "Debug main.script",
+        "process": {
+          "executable": {
+            "kind": "tool",
+            "tool": "interpreter"
+          },
+          "arguments": [
+            "--listen",
+            "5678",
+            "main.script"
+          ],
+          "workingDirectory": "app/tools",
+          "environment": {}
+        },
+        "debug": {
+          "configurationType": "script",
+          "target": {
+            "kind": "connection",
+            "port": 5678
+          }
+        },
+        "rerun": {
+          "function": "script.rerun",
+          "data": {
+            "file": "main.script"
+          },
+          "unexpected": {}
+        }
+      },
+      "error": {
+        "code": "plugin.run.invalidStart",
+        "field": "params"
+      }
     },
     {
       "name": "a rerun function that is not a function ID",

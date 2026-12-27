@@ -19,7 +19,7 @@ struct Request {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Platform {
+pub(super) enum Platform {
     Macos,
     Windows,
     Linux,

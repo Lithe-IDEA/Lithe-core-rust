@@ -156,6 +156,7 @@ impl Drop for RefreshLease {
 
 struct GitDirectories {
     git_common_dir: PathBuf,
+    git_dir: PathBuf,
     index_path: PathBuf,
     index_lock: PathBuf,
 }
@@ -246,7 +247,9 @@ fn resolve_git_directories(repository_root: &Path) -> Result<Option<GitDirectori
                 return Ok(None);
             }
         };
-        let Some(raw_git_dir) = super::repository::resolve_gitfile_gitdir(&dot_git, &contents)
+        let platform = super::repository::git_path_platform();
+        let Some(raw_git_dir) =
+            super::repository::resolve_gitfile_gitdir(&dot_git, &contents, platform)
         else {
             return Ok(None);
         };
@@ -260,12 +263,8 @@ fn resolve_git_directories(repository_root: &Path) -> Result<Option<GitDirectori
                 if trimmed.is_empty() {
                     git_dir.clone()
                 } else {
-                    let target = Path::new(trimmed);
-                    let resolved = if target.is_absolute() {
-                        target.to_path_buf()
-                    } else {
-                        git_dir.join(target)
-                    };
+                    let resolved =
+                        super::repository::resolve_git_dir_target(&git_dir, trimmed, platform);
                     let Some(common) = canonicalize_git_dir(&resolved, "commondir")? else {
                         return Ok(None);
                     };
@@ -292,6 +291,7 @@ fn resolve_git_directories(repository_root: &Path) -> Result<Option<GitDirectori
     Ok(Some(GitDirectories {
         index_path: git_dir.join("index"),
         index_lock: git_dir.join("index.lock"),
+        git_dir,
         git_common_dir,
     }))
 }
@@ -319,7 +319,7 @@ fn index_lock_exists(index_lock: &Path) -> Result<bool, CoreError> {
 }
 
 /// Refreshes stale stat metadata in `.git/index` at most once per cooldown when
-/// no Lithe write lease or `.git/index.lock` is active.
+/// no Lithe writer holds this checkout and no `.git/index.lock` is active.
 ///
 /// Read-only `git status` keeps `GIT_OPTIONAL_LOCKS=0` so it never contends on
 /// user Git commands. That also prevents `git status` from updating `.git/index`
@@ -347,7 +347,9 @@ pub(crate) fn maybe_refresh_index(
     if !index_exists(&dirs.index_path)? {
         return Ok(());
     }
-    if super::rewrite::is_active(&dirs.git_common_dir)? || index_lock_exists(&dirs.index_lock)? {
+    if super::operation_lease::checkout_busy(&dirs.git_common_dir, &dirs.git_dir)
+        || index_lock_exists(&dirs.index_lock)?
+    {
         return Ok(());
     }
 
@@ -368,7 +370,9 @@ pub(crate) fn maybe_refresh_index(
     };
 
     lithe_protocol::cancellation::check()?;
-    if super::rewrite::is_active(&dirs.git_common_dir)? || index_lock_exists(&dirs.index_lock)? {
+    if super::operation_lease::checkout_busy(&dirs.git_common_dir, &dirs.git_dir)
+        || index_lock_exists(&dirs.index_lock)?
+    {
         return Ok(());
     }
 
@@ -418,6 +422,7 @@ fn run_update_index_refresh(repository_root: &Path) -> Result<(), CoreError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::operation_lease::{Claim, OperationLease};
     use super::*;
     use std::time::UNIX_EPOCH;
 
@@ -605,6 +610,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(first.changes.is_empty(), "{first:?}");
@@ -623,6 +629,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(second.changes.is_empty(), "{second:?}");
@@ -658,6 +665,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(locked_status.changes.is_empty(), "{locked_status:?}");
@@ -684,6 +692,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(unlocked_status.changes.is_empty(), "{unlocked_status:?}");
@@ -703,12 +712,13 @@ mod tests {
         let original_index = std::fs::read(repo.0.join(".git/index")).unwrap();
 
         let root_str = repo.0.to_string_lossy().into_owned();
-        let lease = super::super::rewrite::RewriteLease::acquire(&root_str).unwrap();
+        let lease = OperationLease::acquire(&root_str, "commit", &[Claim::Checkout]).unwrap();
         let during_write = super::super::status(GitStatusRequest {
             root: root_str.clone(),
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(during_write.changes.is_empty(), "{during_write:?}");
@@ -724,9 +734,46 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(after_write.changes.is_empty(), "{after_write:?}");
+        assert_eq!(index_entry_mtime(&repo.0, "a.txt"), "1700000000:0");
+    }
+
+    #[test]
+    fn status_refreshes_while_writers_of_other_state_run() {
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+        let repo = temp_repo("other-state-lease");
+        let a = repo.0.join("a.txt");
+        std::fs::write(&a, "alpha\n").unwrap();
+        git_ok(&repo.0, &["add", "a.txt"]);
+        git_ok(&repo.0, &["commit", "-qm", "initial"]);
+        let worktree = temp_repo("other-state-lease-linked");
+        std::fs::remove_dir_all(&worktree.0).unwrap();
+        let linked = worktree.0.to_string_lossy().into_owned();
+        git_ok(&repo.0, &["worktree", "add", "-q", "-b", "wt", &linked]);
+        touch_with_epoch_seconds(&a, 1_700_000_000);
+
+        // A fetch and a commit in another worktree leave this index alone.
+        let root = repo.0.to_string_lossy().into_owned();
+        let _fetch = OperationLease::acquire(
+            &root,
+            "fetch",
+            &[Claim::AllRemotes, Claim::Tags, Claim::FetchHead],
+        )
+        .unwrap();
+        let _linked_commit =
+            OperationLease::acquire(&linked, "commit", &[Claim::Checkout]).unwrap();
+        let status = super::super::status(GitStatusRequest {
+            root,
+            include_index_only_changes: true,
+            repository_roots: Vec::new(),
+            summarize_untracked_directories: false,
+            include_ignored: false,
+        })
+        .unwrap();
+        assert!(status.changes.is_empty(), "{status:?}");
         assert_eq!(index_entry_mtime(&repo.0, "a.txt"), "1700000000:0");
     }
 
@@ -749,6 +796,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert_eq!(status.changes.len(), 1, "{status:?}");
@@ -776,14 +824,15 @@ mod tests {
         let wt_tracked = worktree.0.join("tracked.txt");
         touch_with_epoch_seconds(&wt_tracked, 1_700_000_000);
 
-        // A write lease on the main checkout shares the same git common dir and must pause refresh.
+        // A raw command on the main checkout may change any worktree and must pause refresh.
         let main_root = repo.0.to_string_lossy().into_owned();
-        let lease = super::super::rewrite::RewriteLease::acquire(&main_root).unwrap();
+        let lease = OperationLease::acquire(&main_root, "command", &[Claim::Repository]).unwrap();
         let paused = super::super::status(GitStatusRequest {
             root: wt_str.clone(),
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(paused.changes.is_empty(), "{paused:?}");
@@ -798,6 +847,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(refreshed.changes.is_empty(), "{refreshed:?}");
@@ -843,6 +893,7 @@ mod tests {
             include_index_only_changes: true,
             repository_roots: Vec::new(),
             summarize_untracked_directories: false,
+            include_ignored: false,
         })
         .unwrap();
         assert!(status.changes.is_empty(), "{status:?}");

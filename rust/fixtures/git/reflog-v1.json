@@ -1,0 +1,63 @@
+{
+  "description": "git.reflog after commits base and lost, a hard reset to base, a commit kept and an amend of it. Entries are compared without oid, shortOid and time, which vary per run; response is one full answer for hosts to decode.",
+  "request": {
+    "limit": 4
+  },
+  "entries": [
+    {
+      "selector": "HEAD@{0}",
+      "action": "commit (amend)",
+      "description": "kept again",
+      "subject": "kept again",
+      "referenced": true
+    },
+    {
+      "selector": "HEAD@{1}",
+      "action": "commit",
+      "description": "kept",
+      "subject": "kept",
+      "referenced": false
+    },
+    {
+      "selector": "HEAD@{2}",
+      "action": "reset",
+      "description": "moving to HEAD~1",
+      "subject": "base",
+      "referenced": true
+    },
+    {
+      "selector": "HEAD@{3}",
+      "action": "commit",
+      "description": "lost",
+      "subject": "lost",
+      "referenced": false
+    }
+  ],
+  "truncated": true,
+  "response": {
+    "reference": "HEAD",
+    "entries": [
+      {
+        "selector": "HEAD@{0}",
+        "oid": "a0fdde947ebbf76b3122705df3fd216f8039ad45",
+        "shortOid": "a0fdde9",
+        "action": "reset",
+        "description": "moving to HEAD~1",
+        "subject": "base",
+        "time": 1797218256,
+        "referenced": true
+      },
+      {
+        "selector": "HEAD@{1}",
+        "oid": "da830a4b70a8a2149373865fe713270eaa94fac7",
+        "shortOid": "da830a4",
+        "action": "commit",
+        "description": "lost",
+        "subject": "lost",
+        "time": 1797218250,
+        "referenced": false
+      }
+    ],
+    "truncated": false
+  }
+}

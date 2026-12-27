@@ -214,6 +214,54 @@
       }
     },
     {
+      "name": "run a workspace application without an adapter",
+      "request": {
+        "action": "run",
+        "trigger": "press",
+        "currentFileChosen": false,
+        "settled": true,
+        "configuration": {
+          "kind": "application",
+          "debuggable": false
+        }
+      },
+      "expected": {
+        "kind": "run"
+      }
+    },
+    {
+      "name": "debug a workspace application with an adapter",
+      "request": {
+        "action": "debug",
+        "trigger": "press",
+        "currentFileChosen": false,
+        "settled": true,
+        "configuration": {
+          "kind": "application",
+          "debuggable": true
+        }
+      },
+      "expected": {
+        "kind": "debug"
+      }
+    },
+    {
+      "name": "debug a workspace application without an adapter",
+      "request": {
+        "action": "debug",
+        "trigger": "press",
+        "currentFileChosen": false,
+        "settled": true,
+        "configuration": {
+          "kind": "application",
+          "debuggable": false
+        }
+      },
+      "expected": {
+        "kind": "notDebuggable"
+      }
+    },
+    {
       "name": "run a built-in process run, which needs no model",
       "request": {
         "action": "run",

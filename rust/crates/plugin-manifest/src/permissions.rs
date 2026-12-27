@@ -9,7 +9,9 @@ const PERMISSION_RUN: &str = "process.run";
 
 const PERMISSION_TEST: &str = "process.test";
 
-const PERMISSION_UI: &str = "ui.contribute";
+pub(crate) const PERMISSION_TERMINAL_PROVIDE: &str = "terminal.provide";
+
+pub(crate) const PERMISSION_UI: &str = "ui.contribute";
 
 /// Running the plugin's own scripts in a host-managed web view.
 const PERMISSION_UI_WEB: &str = "ui.web";
@@ -81,6 +83,7 @@ const KNOWN_PERMISSIONS: &[&str] = &[
     PERMISSION_RUNTIME_INSTALL,
     PERMISSION_TEST,
     PERMISSION_TOOLCHAINS,
+    PERMISSION_TERMINAL_PROVIDE,
     PERMISSION_UI,
     PERMISSION_UI_WEB,
     PERMISSION_VCS,
@@ -108,12 +111,24 @@ impl DeclarativePluginManifest {
                 required.insert(PERMISSION_UI_WEB);
             }
         }
-        // A settings region that draws a view contributes UI like a window.
         if self
-            .setting_regions
-            .iter()
-            .any(|region| region.view.is_some())
+            .ui
+            .as_ref()
+            .is_some_and(|ui| !ui.terminal_providers.is_empty())
         {
+            required.insert(PERMISSION_TERMINAL_PROVIDE);
+        } else if self
+            .permissions
+            .iter()
+            .any(|p| p == PERMISSION_TERMINAL_PROVIDE)
+        {
+            return Err(invalid(
+                "permissions",
+                "terminal.provide requires a terminal provider.",
+            ));
+        }
+        // A settings region that draws a view contributes UI like a window.
+        if self.contributes.is_some() || self.setting_regions.iter().any(SettingRegion::has_view) {
             required.insert(PERMISSION_UI);
         }
         // A provider process of its own is a server process like a language
@@ -178,6 +193,21 @@ impl DeclarativePluginManifest {
                 "permissions",
                 "debug.attach is used by an adapter that serves attach; declare one or remove the permission.",
             ));
+        }
+        if !self.run_configuration_types.is_empty() {
+            required.insert("run.start");
+            required.insert(PERMISSION_WORKSPACE_METADATA);
+            if self
+                .run_configuration_types
+                .iter()
+                .any(|kind| kind.supports_debug())
+            {
+                required.insert(PERMISSION_DEBUG_START);
+            }
+        }
+        if self.ui.as_ref().is_some_and(|ui| !ui.new_items.is_empty()) {
+            required.insert(PERMISSION_PROJECT_GENERATE);
+            required.insert(PERMISSION_WORKSPACE_METADATA);
         }
         if !self.project_generators.is_empty() {
             required.insert(PERMISSION_PROJECT_GENERATE);

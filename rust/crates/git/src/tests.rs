@@ -12,6 +12,8 @@ use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::Value;
 use std::path::PathBuf;
 
+mod reviewed_pull;
+
 #[test]
 fn local_branch_names_reject_colon_refspecs_on_every_platform() {
     assert_eq!(
@@ -279,7 +281,12 @@ fn repository_root_discovery_does_not_acquire_a_write_lease() {
     .unwrap();
     assert_eq!(initialized.exit_code, 0);
 
-    let lease = super::rewrite::RewriteLease::acquire(&root).unwrap();
+    let lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "command",
+        &[super::operation_lease::Claim::Repository],
+    )
+    .unwrap();
     let response = crate::test_envelope(
         crate::test_request(serde_json::json!({ "root": root.clone() }))
             .and_then(super::discover_repository_root),
@@ -299,7 +306,7 @@ fn repository_root_discovery_does_not_acquire_a_write_lease() {
 }
 
 #[test]
-fn argument_and_typed_writes_reject_an_active_repository_lease() {
+fn argument_and_typed_writes_report_a_conflict_when_their_wait_ends() {
     struct Repository(std::path::PathBuf);
     impl Drop for Repository {
         fn drop(&mut self) {
@@ -323,12 +330,17 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
     .unwrap();
     assert_eq!(initialized.exit_code, 0);
 
-    let lease = super::rewrite::RewriteLease::acquire(&root).unwrap();
+    let lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "command",
+        &[super::operation_lease::Claim::Repository],
+    )
+    .unwrap();
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let run =
             |payload: Value, operation: fn(Value) -> Result<GitCommandResponse, CoreError>| {
-                let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(2_000));
+                let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(300));
                 let mut payload = payload;
                 payload["root"] = serde_json::json!(root);
                 crate::test_envelope(operation(payload))
@@ -345,9 +357,9 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
         let _ = completed.send(results);
     });
 
-    // The competing commands must finish while the writer still owns its
-    // lease. Always release it before asserting, so a blocking regression
-    // can terminate and be joined even when the first deadline is missed.
+    // The competing commands wait at most until their deadline while the
+    // writer still owns its lease. Always release it before asserting, so a
+    // regression can terminate and be joined even when a deadline is missed.
     let results = completion.recv_timeout(std::time::Duration::from_secs(5));
     drop(lease);
     if results.is_err() {
@@ -356,12 +368,15 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
             .expect("competing writer should terminate after lease cleanup");
     }
     worker.join().expect("competing writer should not panic");
-    for result in results.expect("competing writers must fail without waiting for the lease") {
+    for result in results.expect("competing writers must stop waiting at their deadline") {
         assert_eq!(result["ok"], false, "{result}");
-        assert_eq!(result["error"]["code"], "invalid_request", "{result}");
         assert_eq!(
-            result["error"]["message"],
-            "Another Git write operation is running in this repository"
+            result["error"]["code"], "git_operation_conflict",
+            "{result}"
+        );
+        assert_eq!(
+            result["error"]["details"], "command is using the repository",
+            "{result}"
         );
     }
 }
@@ -1215,4 +1230,73 @@ fn status_fixture_flags_every_unmerged_record_as_conflicted() {
         changes.iter().filter(|change| change.conflicted).count(),
         unmerged.len()
     );
+}
+
+/// Ignored files outside ignored directories and ignored directories themselves are reported
+/// separately when requested, leaving the ordinary change list untouched.
+#[test]
+fn status_reports_ignored_paths_only_when_requested() {
+    struct Repository(std::path::PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = Repository(std::env::temp_dir().join(format!(
+        "lithe-status-ignored-{}-{}",
+        std::process::id(),
+        super::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    std::fs::create_dir_all(&repository.0).unwrap();
+    let root = repository.0.to_string_lossy().into_owned();
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+    let run = |args: &[&str]| {
+        let out = super::command(super::GitCommandRequest {
+            root: root.clone(),
+            arguments: args.iter().map(|arg| (*arg).to_string()).collect(),
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "git {args:?} failed: {}", out.output);
+    };
+
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(repository.0.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+    std::fs::write(repository.0.join("keep.txt"), "keep\n").unwrap();
+    run(&["add", ".gitignore", "keep.txt"]);
+    run(&["commit", "-q", "-m", "initial"]);
+    std::fs::write(repository.0.join("single.log"), "ignored file\n").unwrap();
+    std::fs::create_dir_all(repository.0.join("build")).unwrap();
+    std::fs::write(repository.0.join("build/out.txt"), "ignored dir\n").unwrap();
+
+    let plain = crate::status(crate::GitStatusRequest {
+        root: root.clone(),
+        include_index_only_changes: true,
+        repository_roots: Vec::new(),
+        summarize_untracked_directories: true,
+        include_ignored: false,
+    })
+    .unwrap();
+    assert!(plain.ignored_paths.is_empty(), "{plain:?}");
+    assert!(plain.changes.iter().all(|change| change.status != "!!"));
+
+    let with_ignored = crate::status(crate::GitStatusRequest {
+        root,
+        include_index_only_changes: true,
+        repository_roots: Vec::new(),
+        summarize_untracked_directories: true,
+        include_ignored: true,
+    })
+    .unwrap();
+    assert_eq!(
+        with_ignored.ignored_paths,
+        vec!["build/".to_string(), "single.log".to_string()]
+    );
+    assert!(with_ignored
+        .changes
+        .iter()
+        .all(|change| change.status != "!!"));
 }

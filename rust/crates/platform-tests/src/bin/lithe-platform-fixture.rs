@@ -37,6 +37,7 @@ fn main() -> ExitCode {
             stream();
             Ok(())
         }
+        Mode::Regroup => regroup(),
         Mode::EchoArguments => echo(arguments),
         Mode::AskPass => askpass(arguments),
         Mode::McpServer => mcp_server(arguments),
@@ -45,6 +46,8 @@ fn main() -> ExitCode {
         Mode::Burst => burst(arguments),
         Mode::EchoEnv => echo_env(),
         Mode::EchoInput => echo_input(),
+        Mode::Abandon => abandon(),
+        Mode::HandOff => hand_off(arguments),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,6 +78,20 @@ fn parent() -> io::Result<()> {
     } else {
         Err(io::Error::other(format!("the child ended with {status}")))
     }
+}
+
+fn regroup() -> io::Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg(Mode::Linger.name());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP,
+    );
+    command.status()?;
+    Ok(())
 }
 
 fn fail() -> ! {
@@ -181,6 +198,74 @@ fn echo_input() -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     io::copy(&mut stdin, &mut stdout)?;
     stdout.flush()
+}
+
+fn abandon() -> io::Result<()> {
+    // Never waited for: the child keeps this process's output pipes open.
+    Command::new(std::env::current_exe()?)
+        .arg(Mode::Linger.name())
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn hand_off(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, FALSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE,
+    };
+
+    let mut number = |name: &str| -> io::Result<u64> {
+        arguments
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("expected {name}")))
+    };
+    let holder = u32::try_from(number("a process ID")?).map_err(io::Error::other)?;
+    let extra = usize::try_from(number("a byte count")?).map_err(io::Error::other)?;
+    let mut output = io::stdout().lock();
+    output.write_all(QUICK_OUTPUT.as_bytes())?;
+    output.write_all(&vec![b'O'; extra])?;
+    output.flush()?;
+    drop(output);
+    // SAFETY: plain call; the returned handle is checked and closed below.
+    let target = unsafe { OpenProcess(PROCESS_DUP_HANDLE, FALSE, holder) };
+    if target.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut result = Ok(());
+    for handle in [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+        let mut copy = std::ptr::null_mut();
+        // SAFETY: both process handles and `handle` are open for the call. The
+        // copy belongs to the holder, which closes it when it exits.
+        let copied = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                handle,
+                target,
+                &mut copy,
+                0,
+                FALSE,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if copied == 0 {
+            result = Err(io::Error::last_os_error());
+            break;
+        }
+    }
+    // SAFETY: `target` is the open handle `OpenProcess` returned.
+    unsafe { CloseHandle(target) };
+    result
+}
+
+#[cfg(not(windows))]
+fn hand_off(_arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    Err(io::Error::other("hand-off only runs on Windows"))
 }
 
 /// The [`process_mark`] of the running process `process_id`, read from the

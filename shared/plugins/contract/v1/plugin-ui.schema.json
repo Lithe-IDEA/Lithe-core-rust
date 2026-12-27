@@ -420,6 +420,7 @@
         "detail": { "$ref": "#/$defs/longLabel" },
         "expanded": { "type": "boolean" },
         "hasChildren": { "description": "Shows a branch before children are loaded. Opening emits expand with value true; closing emits false.", "type": "boolean" },
+        "contentURI": { "type": "string", "maxLength": 2048, "description": "Only a Project leaf can open read-only content from this plugin's own registered scheme." },
         "children": { "type": "array", "items": { "$ref": "#/$defs/treeItem" } }
       }
     },

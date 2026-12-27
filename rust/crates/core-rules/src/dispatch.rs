@@ -11,6 +11,10 @@ pub const COMMANDS: &[&str] = &[
     action_search::SEARCH_ACTIONS,
     file_associations::CATALOG,
     file_associations::PLAN,
+    lithe_theme::PLAN_READ,
+    lithe_theme::RESOLVE,
+    lithe_theme::PLAN_EDIT,
+    lithe_theme::SCHEMA,
     cli::PLAN_LAUNCH,
     cli::OPEN_TARGET,
     cli::EDIT_REGISTRATION,
@@ -23,6 +27,7 @@ pub const COMMANDS: &[&str] = &[
     editor::REDUCE_WORKBENCH_STATE,
     visibility::CLASSIFY_VISIBILITY,
     visibility::VISIBILITY_DEFAULTS,
+    workbench::RESOLVE_PREFERENCES,
     workbench::REDUCE_CHROME_LAYOUT,
     workbench::REDUCE_NOTIFICATION_READ_STATE,
     workbench::NORMALIZE_WORKSPACE_SESSION,
@@ -32,6 +37,11 @@ pub const COMMANDS: &[&str] = &[
 /// Runs one rule on an already decoded payload.
 pub fn execute(command: &str, payload: Value) -> Result<Value, RuleError> {
     match command {
+        lithe_theme::PLAN_READ
+        | lithe_theme::RESOLVE
+        | lithe_theme::PLAN_EDIT
+        | lithe_theme::SCHEMA => lithe_theme::execute(command, payload)
+            .map_err(|message| RuleError::new(RuleErrorCode::InvalidRequest, message)),
         file_associations::CATALOG => file_associations::catalog_json(payload),
         file_associations::PLAN => file_associations::plan_json(payload),
         cli::PLAN_LAUNCH => cli::plan_launch_json(payload),
@@ -47,6 +57,7 @@ pub fn execute(command: &str, payload: Value) -> Result<Value, RuleError> {
         editor::REDUCE_WORKBENCH_STATE => editor::reduce_json(payload),
         visibility::CLASSIFY_VISIBILITY => visibility::classify_visibility_json(payload),
         visibility::VISIBILITY_DEFAULTS => visibility::visibility_defaults_json(payload),
+        workbench::RESOLVE_PREFERENCES => workbench::resolve_preferences_json(payload),
         workbench::REDUCE_CHROME_LAYOUT => workbench::reduce_chrome_layout_json(payload),
         workbench::REDUCE_NOTIFICATION_READ_STATE => workbench::reduce_read_state_json(payload),
         workbench::NORMALIZE_WORKSPACE_SESSION => {

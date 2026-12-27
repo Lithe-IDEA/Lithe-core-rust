@@ -140,6 +140,30 @@ impl Directory {
         }
     }
 
+    /// Opens an absolute directory without accepting aliases in the root itself.
+    pub fn open_strict(path: &Path) -> io::Result<Self> {
+        use std::path::Component;
+        if !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut components = path.components();
+        let mut anchor = std::path::PathBuf::new();
+        for part in components.by_ref() {
+            anchor.push(part);
+            if part == Component::RootDir {
+                break;
+            }
+        }
+        let mut directory = Self::open_root(&anchor)?;
+        for part in components {
+            let Component::Normal(name) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            directory = directory.directory(name)?;
+        }
+        Ok(directory)
+    }
+
     /// Opens a single directory component without following it.
     pub fn directory(&self, name: &OsStr) -> io::Result<Self> {
         validate_component(name)?;
@@ -165,6 +189,123 @@ impl Directory {
                 path,
                 ancestors: self.retained_handles()?,
             })
+        }
+    }
+
+    /// Creates one private child of a held directory, or opens the existing
+    /// directory without following a link. Existing permissions are not changed.
+    pub fn private_child(&self, name: &OsStr) -> io::Result<Self> {
+        validate_component(name)?;
+        #[cfg(unix)]
+        let created = {
+            use std::os::fd::AsRawFd;
+            let name = child_name(name)?;
+            // SAFETY: the directory remains open, and name is one terminated component.
+            let rc = unsafe { libc::mkdirat(self.handle.as_raw_fd(), name.as_ptr(), 0o700) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        };
+        #[cfg(windows)]
+        let created = std::fs::create_dir(self.path.join(name));
+        if let Err(error) = created {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        let child = self.directory(name)?;
+        if crate::fs::unix_mode(&child.handle.metadata()?).is_some_and(|mode| mode & 0o077 != 0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(child)
+    }
+
+    /// Opens a private file beneath this directory. Data files are always
+    /// created exclusively; only an advisory lock may already exist.
+    pub fn private_file(&self, name: &OsStr, lock: bool) -> io::Result<File> {
+        validate_component(name)?;
+        #[cfg(unix)]
+        let handle = {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name = child_name(name)?;
+            let flags = libc::O_RDWR
+                | libc::O_CREAT
+                | libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | libc::O_NONBLOCK
+                | if lock { 0 } else { libc::O_EXCL };
+            // SAFETY: the held directory and single-component C string remain live;
+            // O_CREAT takes the mode promoted to int on platforms with a short mode_t.
+            let fd = unsafe {
+                libc::openat(
+                    self.handle.as_raw_fd(),
+                    name.as_ptr(),
+                    flags,
+                    0o600 as libc::c_int,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: openat returned a fresh descriptor owned by this File.
+            unsafe { File::from_raw_fd(fd) }
+        };
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            File::options()
+                .read(true)
+                .write(true)
+                .create(lock)
+                .create_new(!lock)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?
+        };
+        let meta = handle.metadata()?;
+        if !meta.is_file()
+            || is_link(&meta)
+            || crate::fs::unix_mode(&meta).is_some_and(|mode| mode & 0o077 != 0)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(handle)
+    }
+
+    /// Unlinks a single cache entry, never following a replacement link or
+    /// recursively deleting an unexpected subtree.
+    pub fn remove_child(&self, name: &OsStr, kind: Kind) -> io::Result<()> {
+        validate_component(name)?;
+        if !matches!(kind, Kind::Directory | Kind::File) || self.child_metadata(name)?.kind != kind
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let name = child_name(name)?;
+            let flags = if kind == Kind::Directory {
+                libc::AT_REMOVEDIR
+            } else {
+                0
+            };
+            // SAFETY: parent and component are live and unlinkat never follows the leaf.
+            let rc = unsafe { libc::unlinkat(self.handle.as_raw_fd(), name.as_ptr(), flags) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+        #[cfg(windows)]
+        {
+            if kind == Kind::Directory {
+                std::fs::remove_dir(self.path.join(name))
+            } else {
+                std::fs::remove_file(self.path.join(name))
+            }
         }
     }
 
@@ -295,9 +436,15 @@ impl Directory {
     }
 }
 
+#[cfg(unix)]
+fn child_name(name: &OsStr) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
 fn validate_component(name: &OsStr) -> io::Result<()> {
     let mut components = Path::new(name).components();
-    if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+    if !matches!(components.next(), Some(std::path::Component::Normal(part)) if part == name)
         || components.next().is_some()
     {
         return Err(io::ErrorKind::InvalidInput.into());

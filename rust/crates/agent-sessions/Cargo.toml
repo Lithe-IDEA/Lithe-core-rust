@@ -7,16 +7,20 @@ description = "Cache of the model calls, token counts and search index Lithe der
 publish = false
 
 [dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 globset = "0.4"
 lithe-platform = { path = "../platform" }
 lithe-protocol = { path = "../protocol" }
 # SQLite is bundled because Windows has no system library, and the cache needs
 # FTS5 with contentless deletes (SQLite 3.43 or later).
-rusqlite = { version = "0.32", features = ["bundled", "blob"] }
+rusqlite = { version = "0.44", features = ["bundled", "blob", "fallible_uint"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10"
-walkdir = "2"
+zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 
 [[bench]]
 name = "daily_overview"

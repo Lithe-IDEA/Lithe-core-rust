@@ -1062,6 +1062,12 @@ pub struct DebugScope {
 #[serde(rename_all = "camelCase")]
 /// A debugger variable or evaluated expression result.
 pub struct DebugVariable {
+    /// True for a DAP variable whose first expansion resolves the value itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lazy: bool,
+    /// Optional prefix and suffix for an indexed write preview, never an automatic retry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) edit_suggestion: Option<[String; 2]>,
     pub(crate) name: String,
     pub(crate) value: String,
     pub r#type: Option<String>,

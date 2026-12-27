@@ -81,6 +81,12 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             "Submodule publication checks require a push operation",
         ));
     }
+    if request.expected_update.is_some() && request.operation != "pullReviewed" {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Reviewed targets require a pullReviewed operation",
+        ));
+    }
     if request.expected_branch.is_some() && request.operation != "pull" {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -112,14 +118,25 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         BTreeSet::new()
     };
     let root = validate_root(&request.root)?;
-    // Every typed writer shares the same repository lease, including linked
-    // worktrees. Clone has no existing repository whose state it could race.
-    let _lease = if request.operation == "clone" {
-        None
-    } else {
-        Some(rewrite::RewriteLease::acquire(&root)?)
-    };
+    // Each writer waits only for writers of the same repository state. Clone
+    // has no existing repository whose state it could race.
+    let _lease = operation_lease::OperationLease::acquire(
+        &root,
+        &request.operation,
+        &operation_lease::write_claims(&request),
+    )?;
+    if let Some(arguments) = remotes::remote_arguments(&request)? {
+        return remotes::execute_remote(&root, &arguments);
+    }
+    if let Some(response) = remotes::execute_push_remote(&root, &request)? {
+        return Ok(response);
+    }
+    if let Some(response) = remote_urls::execute_set_remote_urls(&root, &request)? {
+        return Ok(response);
+    }
     let mut arguments: Vec<String>;
+    // Claims Core can only name after resolving the request, held until Git ran.
+    let _resolved_lease: operation_lease::OperationLease;
 
     match request.operation.as_str() {
         "stage" => return stage_paths(&root, &request.paths),
@@ -308,19 +325,17 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "repairWorktrees" => arguments = vec!["worktree".into(), "repair".into()],
         "updateBranch" => return update_local_branch(&root, &request),
+        "pullReviewed" => return reviewed_pull::integrate(&root, &request),
         "fetch" => {
             if execution_policy::current().detailed_fetch {
                 return fetch_execution::execute(&root, request.fetch_options);
             }
             let options = configuration::fetch_options(&root, request.fetch_options)?;
             arguments = fetch::arguments(&options)?;
-            if let Some(remote) = &options.remote {
-                if read_git_config_value(&root, &format!("remote.{remote}.url"))?.is_none() {
-                    return Err(CoreError::new(
-                        ErrorCode::InvalidRequest,
-                        "Fetch remote is not configured",
-                    ));
-                }
+            if options.remote.is_some() {
+                // Validate named remotes in the same scope as the preview
+                // and the per-remote execution path.
+                fetch_execution::remote_names(&root, &options)?;
             }
         }
         // Strategy comes from the caller because only the user can decide whether a
@@ -457,6 +472,11 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             }
             let (remote, branch) =
                 mutations::remote_branch_components(&root, &reference.full_name)?;
+            _resolved_lease = operation_lease::OperationLease::acquire(
+                &root,
+                &request.operation,
+                &[operation_lease::Claim::Remote(remote.clone())],
+            )?;
             arguments = vec![
                 "push".into(),
                 "--delete".into(),
@@ -574,7 +594,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "stashApply" | "stashDrop" => {
             let requested = validated_stash_reference(request.reference.as_deref())?;
-            // Resolve immutable selections under the repository write lease. Older
+            // Resolve immutable selections under the write lease. Older
             // callers may still supply a positional stash reference.
             let reference = if matches!(requested.len(), 40 | 64)
                 && requested.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -595,7 +615,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
         }
         "stashPop" => {
             let requested = validated_stash_reference(request.reference.as_deref())?;
-            // Resolve immutable selections under the repository write lease. Older
+            // Resolve immutable selections under the write lease. Older
             // callers may still supply a positional stash reference.
             let reference = if matches!(requested.len(), 40 | 64)
                 && requested.bytes().all(|byte| byte.is_ascii_hexdigit())

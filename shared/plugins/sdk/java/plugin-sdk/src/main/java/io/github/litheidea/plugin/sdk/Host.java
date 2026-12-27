@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * Host services ({@code lithe/host/*}): credentials; workspace contexts,
@@ -22,7 +23,7 @@ import java.util.function.BooleanSupplier;
  * {@link CallContext#host()} belongs to its call: requests still unanswered
  * when the call is cancelled or ends fail with {@link CancelledException} and
  * are cancelled on the wire. At most 16 requests are on the wire at once; the
- * rest wait their turn.
+ * rest wait their turn. Channel requests do not count.
  *
  * <p>Contract: {@code contract/v1/README.md}, "Host services".
  */
@@ -567,6 +568,21 @@ public final class Host {
      * {@link #listContexts}.
      */
     public final class Workspace {
+        /** Asks the host to confirm trust, answering {@code {trusted}}. No decision is sent. */
+        public CompletableFuture<Map<String, Object>> requestTrust(Map<String, ?> context) {
+            return scoped(Protocol.HOST_WORKSPACE_REQUEST_TRUST, context, null);
+        }
+
+        /** Offers an absolute path for confirmation or, without a path, opens the picker. */
+        public CompletableFuture<Map<String, Object>> openFolder(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_WORKSPACE_OPEN_FOLDER, context, params);
+        }
+
+        /** Answers {@code {revision, values}}. Register onSettingsChanged first. */
+        public CompletableFuture<Map<String, Object>> watchSettings(Map<String, ?> context) {
+            return scoped(Protocol.HOST_SETTINGS_WATCH, context, null);
+        }
+
         /** Reveal a saved resource in the file manager. Permission workspace.reveal. */
         public CompletableFuture<Map<String,Object>> reveal(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WORKSPACE_REVEAL,context,params);}
         public CompletableFuture<Map<String,Object>> setDirectoryTypes(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WORKSPACE_SET_DIRECTORY_TYPES,context,params);}
@@ -824,10 +840,45 @@ public final class Host {
         }
     }
 
+    /**
+     * One-shot text generation with the AI provider the user configured (plan
+     * API-34). {@code generate} needs {@code ai.generate}; the provider, model,
+     * endpoint and credential stay with the host.
+     */
+    public Ai ai() {
+        return new Ai();
+    }
+
+    public final class Ai {
+        /**
+         * {@code { prompt, system? }} answers {@code { text }}: the generated
+         * text, trimmed, with one Markdown fence wrapping the whole answer
+         * removed. {@code prompt} is at most 32000 UTF-8 bytes and must not be
+         * blank; {@code system} is optional and at most 16000 UTF-8 bytes.
+         */
+        public CompletableFuture<Map<String,Object>> generate(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_AI_GENERATE,context,params);}
+
+        private Ai() {}
+    }
+
     /** The text editor. */
     public final class Editor {
+        /** Opens the host's workspace-wide changes UI without reading any diff. */
+        public CompletableFuture<Map<String, Object>> showWorkspaceChanges(Map<String, ?> context) {
+            return scoped(Protocol.HOST_EDITOR_SHOW_WORKSPACE_CHANGES, context, null);
+        }
+
         /** Compare two read-only inline texts. Permission editor.open. */
         public CompletableFuture<Map<String,Object>> showDiff(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_EDITOR_SHOW_DIFF,context,params);}
+
+        /**
+         * Opens one of this plugin's declared tool window views in an editor
+         * tab, answering {@code { opened: true }}. Permission editor.open;
+         * {@code viewID} must be a {@code ui.toolWindows} entry of this
+         * plugin's manifest. A {@code processView} has a tab for each
+         * {@code key}.
+         */
+        public CompletableFuture<Map<String,Object>> openView(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_EDITOR_OPEN_VIEW,context,params);}
 
         private Editor() {}
 
@@ -952,10 +1003,43 @@ public final class Host {
      * actions?}; answers {@code { selectedIndex }}, null on dismissal.
      */
     public final class Window {
+        /** Opens target (settings, plugin or marketplace), with optional pluginID for plugin. */
+        public CompletableFuture<Map<String, Object>> openSettings(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_WINDOW_OPEN_SETTINGS, context, params);
+        }
+
+        /** Sets visible for this plugin's viewID, target and optional tab key. */
+        public CompletableFuture<Map<String, Object>> setViewBadge(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_WINDOW_SET_VIEW_BADGE, context, params);
+        }
+
         /** Choose one or more stable item IDs. Permission window.input. */
         public CompletableFuture<Map<String,Object>> showQuickPick(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WINDOW_SHOW_QUICK_PICK,context,params);}
         /** Request text or a masked password. Permission window.input. */
         public CompletableFuture<Map<String,Object>> showInputBox(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_WINDOW_SHOW_INPUT_BOX,context,params);}
+
+        /** Opens or raises an application window of this plugin's {@code ui.windows}; see {@link #showView(String, Map)}. */
+        public CompletableFuture<Void> showView(String viewID) {
+            return showView(viewID, null);
+        }
+
+        /**
+         * Opens or raises one of this plugin's own windows (plan API-13): a
+         * tool window of its manifest in the workspace of {@code context}, or
+         * an application window of {@code ui.windows} when it is null.
+         * Permission window.show.
+         */
+        public CompletableFuture<Void> showView(String viewID, Map<String, ?> context) {
+            Map<String, Object> message = params("viewID", viewID);
+            if (context != null) {
+                try {
+                    message.put("context", contextReference(context));
+                } catch (PluginSdkError error) {
+                    return failed(error);
+                }
+            }
+            return channel.request(Protocol.HOST_WINDOW_SHOW_VIEW, message, scope).thenApply(result -> null);
+        }
 
         private Window() {}
 
@@ -1264,6 +1348,37 @@ public final class Host {
     public final class Views {
         /** Invalidate a visible owned view instance. Permission views.refresh. */
         public CompletableFuture<Map<String,Object>> refresh(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_VIEWS_REFRESH,context,params);}
+
+        /** Broadcast a bounded topic notification to every open native view of this plugin; see {@link #notify(String, Object, Map)}. */
+        public CompletableFuture<Map<String, Object>> notify(String topic) {
+            return notify(topic, null, null);
+        }
+
+        /** Broadcast a bounded topic notification with an optional payload to every open native view of this plugin; see {@link #notify(String, Object, Map)}. */
+        public CompletableFuture<Map<String, Object>> notify(String topic, Object payload) {
+            return notify(topic, payload, null);
+        }
+
+        /**
+         * Broadcast a bounded topic notification to this plugin's open native
+         * views (plan API-13). Pass null {@code payload} to omit it, and null
+         * {@code context} to notify across all workspaces and settings regions.
+         * Permission views.refresh.
+         */
+        public CompletableFuture<Map<String, Object>> notify(String topic, Object payload, Map<String, ?> context) {
+            Map<String, Object> message = params("topic", topic);
+            if (payload != null) {
+                message.put("payload", payload);
+            }
+            if (context != null) {
+                try {
+                    message.put("context", contextReference(context));
+                } catch (PluginSdkError error) {
+                    return failed(error);
+                }
+            }
+            return object(Protocol.HOST_VIEWS_NOTIFY, channel.request(Protocol.HOST_VIEWS_NOTIFY, message, scope));
+        }
     }
     /** Native output services. */
     public Output output() {return new Output();}
@@ -1311,6 +1426,221 @@ public final class Host {
         /** Write system clipboard text. Permission clipboard.write. */
         public CompletableFuture<Map<String,Object>> writeText(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_CLIPBOARD_WRITE_TEXT,context,params);}
     }
+    /** The installation of a tool the host would run. */
+    public static final class ResolvedTool {
+        private final String executable;
+        private final String home;
+        private final String version;
+        private final Map<String, String> environment;
+
+        ResolvedTool(String executable, String home, String version, Map<String, String> environment) {
+            this.executable = executable;
+            this.home = home;
+            this.version = version;
+            this.environment = environment;
+        }
+
+        /** Absolute path of the program to start. */
+        public String executable() {
+            return executable;
+        }
+
+        /** The installation's root directory, or null when it has none. */
+        public String home() {
+            return home;
+        }
+
+        /** The version, or null when the host does not know it. */
+        public String version() {
+            return version;
+        }
+
+        /**
+         * What the tool needs on top of this backend's own environment. It may
+         * replace {@code PATH}.
+         */
+        public Map<String, String> environment() {
+            return environment;
+        }
+    }
+
+    /** The host's built-in Git, read-only (plan API-42). */
+    public Git git() {
+        return new Git();
+    }
+
+    public final class Git {
+        private Git() {}
+
+        /**
+         * What the next commit in the workspace of {@code context} contains:
+         * {@code { repositories: [{ root, branch?, files }], token }}. A file
+         * is {@code { path, originalPath?, changeKind, diff, originalCharacters,
+         * truncated }}, or has {@code omitted} ({@code binary} or
+         * {@code sensitive}) in place of the last three. Return the token with
+         * a commit message, so the host does not put it on other changes.
+         * {@code params} may hold {@code maximumCharacters}, 1000 to 120000 for
+         * the diffs together. Permission git.staged.read.
+         */
+        public CompletableFuture<Map<String, Object>> stagedChanges(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_GIT_STAGED_CHANGES, context, params);
+        }
+
+        /**
+         * The repositories the workspace of {@code context} is in, as Git has
+         * them now: {@code { repositories: [{ root, branch?, worktrees: [{ root,
+         * branch? }] }] }}, empty outside a repository. {@code branch} is absent
+         * while HEAD is detached, and the directory of a worktree may be gone.
+         * Permission git.repositories.read.
+         */
+        public CompletableFuture<Map<String, Object>> repositories(Map<String, ?> context) {
+            return scoped(Protocol.HOST_GIT_REPOSITORIES, context, null);
+        }
+    }
+
+    /** The tools the manifest lists in {@code requiresTools} (plan API-23). */
+    public Tools tools() {
+        return new Tools();
+    }
+
+    public final class Tools {
+        private Tools() {}
+
+        /** The installation the user chose for this machine; see {@link #resolve(String, Map)}. */
+        public CompletableFuture<ResolvedTool> resolve(String tool) {
+            return resolve(tool, null);
+        }
+
+        /**
+         * The installation of a required tool: the one the user chose for the
+         * workspace of {@code context}, or for this machine when it is null.
+         * Fails with {@code plugin.host.toolUnresolved} when the tool is not
+         * installed. The answer holds for one start; resolve again before the
+         * next.
+         */
+        public CompletableFuture<ResolvedTool> resolve(String tool, Map<String, ?> context) {
+            Map<String, Object> message = params("tool", tool);
+            if (context != null) {
+                try {
+                    message.put("context", contextReference(context));
+                } catch (PluginSdkError error) {
+                    return failed(error);
+                }
+            }
+            return channel.request(Protocol.HOST_TOOLS_RESOLVE, message, scope).thenApply(result -> {
+                Map<String, Object> answer = result instanceof Map ? Json.object(result) : Collections.<String, Object>emptyMap();
+                String executable = Json.string(answer, "executable");
+                if (executable == null || executable.isEmpty()) {
+                    throw new PluginSdkError("sdk.host.invalidResult",
+                            Protocol.HOST_TOOLS_RESOLVE + " answered without an executable.");
+                }
+                Map<String, String> environment = new LinkedHashMap<>();
+                if (answer.get("environment") instanceof Map) {
+                    for (Map.Entry<String, Object> entry : Json.object(answer.get("environment")).entrySet()) {
+                        if (entry.getValue() instanceof String) {
+                            environment.put(entry.getKey(), (String) entry.getValue());
+                        }
+                    }
+                }
+                return new ResolvedTool(executable, Json.string(answer, "home"), Json.string(answer, "version"),
+                        Collections.unmodifiableMap(environment));
+            });
+        }
+    }
+
+    /** A plugin at the other side of an extension point. */
+    public static final class ChannelPeer {
+        private final String pluginId;
+        private final long version;
+        private final Map<String, Object> data;
+
+        ChannelPeer(String pluginId, long version, Map<String, Object> data) {
+            this.pluginId = pluginId;
+            this.version = version;
+            this.data = data;
+        }
+
+        public String pluginId() {
+            return pluginId;
+        }
+
+        /** Version of the point's contract the two plugins share. */
+        public long version() {
+            return version;
+        }
+
+        /**
+         * The {@code data} the peer declares for its extension of the point,
+         * or null. A plugin that offers the point has none.
+         */
+        public Map<String, Object> data() {
+            return data;
+        }
+    }
+
+    /**
+     * Channels to the plugins that an extension point connects this one with
+     * (plan API-35). Needs {@code pluginExtensions} in the manifest.
+     */
+    public Channels channels() {
+        return new Channels();
+    }
+
+    public final class Channels {
+        private Channels() {}
+
+        /**
+         * The enabled plugins at the other side of {@code point}, sorted by
+         * plugin ID: its extensions for the plugin that offers it, and the
+         * plugins that offer it for an extension. Their backends need not run.
+         */
+        public CompletableFuture<List<ChannelPeer>> peers(String point) {
+            return channel.request(Protocol.HOST_CHANNELS_PEERS, params("point", point), scope).thenApply(result -> {
+                Object listed = result instanceof Map ? ((Map<?, ?>) result).get("peers") : null;
+                if (!(listed instanceof List)) {
+                    throw new PluginSdkError("sdk.host.invalidResult",
+                            Protocol.HOST_CHANNELS_PEERS + " answered without its peers.");
+                }
+                List<ChannelPeer> peers = new ArrayList<>();
+                for (Object value : (List<?>) listed) {
+                    Map<String, Object> peer = Json.object(value);
+                    Object data = peer.get("data");
+                    peers.add(new ChannelPeer(Json.string(peer, "pluginID"), contractVersion(peer),
+                            data instanceof Map ? Collections.unmodifiableMap(Json.object(data)) : null));
+                }
+                return Collections.unmodifiableList(peers);
+            });
+        }
+
+        /**
+         * Opens a channel to the backend of {@code pluginId}, which Lithe
+         * starts if it does not run. Fails with a {@code plugin.channel.*}
+         * code when the point does not connect the two plugins or the backend
+         * does not start. The caller closes the channel, which outlives the
+         * call it was opened in.
+         */
+        public CompletableFuture<PluginChannel> open(String pluginId, String point) {
+            Function<Object, PluginChannel> claim = result -> {
+                Map<String, Object> opened = result instanceof Map ? Json.object(result) : Collections.<String, Object>emptyMap();
+                String channelId = Json.string(opened, "channelID");
+                if (channelId == null) {
+                    throw new PluginSdkError("sdk.host.invalidResult",
+                            Protocol.HOST_CHANNELS_OPEN + " answered without a channelID.");
+                }
+                return channel.channels.claim(channelId, pluginId, point, contractVersion(opened));
+            };
+            Map<String, Object> message = params("pluginID", pluginId);
+            message.put("point", point);
+            return channel.requestUnslotted(Protocol.HOST_CHANNELS_OPEN, message, scope,
+                    late -> claim.apply(late).close()).thenApply(claim);
+        }
+    }
+
+    static long contractVersion(Map<String, Object> value) {
+        Object version = value.get("version");
+        return version instanceof Number ? ((Number) version).longValue() : 0;
+    }
+
     /**
      * Native agent sessions and agent usage totals (plan API-45). Core answers
      * them; {@code write} and {@code report} need {@code agents.native},

@@ -93,7 +93,7 @@ mod servers;
 mod skills;
 
 #[cfg(test)]
-pub(crate) use providers::is_endpoint_for_test;
+pub(crate) use providers::{icon_file_name_for_test, is_endpoint_for_test};
 
 use crate::backend::BackendLink;
 use crate::catalog::CatalogAgent;
@@ -116,7 +116,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 const LIBRARY_FILE: &str = "library.json";
@@ -171,6 +171,11 @@ pub(crate) struct Library {
     /// Held while a change checks and replaces a file, so two changes never
     /// interleave. Never held across a backend call.
     writing: Mutex<()>,
+    /// Serializes an agent's activation, plugin edits and possible rollback.
+    /// The registry itself is never locked across a backend call.
+    activations: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
+    /// A rename migrates every agent's keys and must not split an activation.
+    renaming: RwLock<()>,
     /// The models each agent's plugin last listed.
     catalogs: providers::Catalogs,
     /// The server checks running now.
@@ -819,6 +824,9 @@ enum Leftover {
     /// The version of a skill a reinstall replaced, not put back after the
     /// new version could not go into the library.
     SkillReplaced,
+    /// An image file for a provider of `aiProviders.*` that could not be
+    /// removed or moved.
+    ProviderIcon,
 }
 
 impl Leftover {
@@ -832,6 +840,7 @@ impl Leftover {
             Leftover::SkillBackup => "skillBackup",
             Leftover::SkillSource => "skillSource",
             Leftover::SkillReplaced => "skillReplaced",
+            Leftover::ProviderIcon => "providerIcon",
         }
     }
 
@@ -1854,6 +1863,22 @@ impl Library {
             .ok_or_else(not_configured)
     }
 
+    /// Shared by activation and selection; tests observe when the second
+    /// caller has reached the same gate without depending on scheduling.
+    pub(crate) fn activation_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .activations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(key.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
     fn lock_writing(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2848,6 +2873,19 @@ impl Library {
         edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
         shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
     ) -> Result<Option<String>, CoreError> {
+        self.edit_staged_tracked(config, target, backup, edit, shows_change)
+            .map(|written| written.map(|file| file.digest))
+    }
+
+    /// Keep the preimage and backup receipt until a multi-file edit finishes.
+    fn edit_staged_tracked(
+        &self,
+        config: &Config,
+        target: &Path,
+        backup: StagedBackup<'_>,
+        edit: impl FnOnce(&Path, bool) -> Result<bool, CoreError>,
+        shows_change: impl FnOnce(&Path) -> Result<(), CoreError>,
+    ) -> Result<Option<StagedWrite>, CoreError> {
         let real = real_file(target)?;
         let original = read_bounded(&real, MAX_CONFIGURATION_FILE_BYTES).map_err(read_failure)?;
         let staging = self.stage(config, &real, original.as_deref())?;
@@ -2889,7 +2927,13 @@ impl Library {
                 backups::undo(taken);
                 return Err(error);
             }
-            Ok(Some(digest(&edited)))
+            Ok(Some(StagedWrite {
+                path: real,
+                original,
+                digest: digest(&edited),
+                backup: taken,
+                id: backup.file.to_owned(),
+            }))
         })();
         remove_leftover(&staging, Leftover::Staging);
         outcome
@@ -3045,6 +3089,15 @@ fn library_hook<'a>(
         .iter()
         .find(|hook| hook.id == id)
         .ok_or_else(unknown_item)
+}
+
+/// A checked write that a later step in the same command may need to reverse.
+struct StagedWrite {
+    id: String,
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+    digest: String,
+    backup: backups::Taken,
 }
 
 /// What [`Library::edit_staged`] backs a file up as before replacing it.

@@ -10,7 +10,9 @@ use crate::backend::{BackendLink, ProcessTable};
 use crate::{Host, Runtime};
 use lithe_diagnostics::core_events::capture;
 use lithe_lsp_engine::agent_host::{AgentBackend, AgentCallFailure, AgentHost, AgentHostFailure};
-use lithe_lsp_transport::process::{LspProcessLauncher, LspProcessSpec, LspProcessStreams};
+use lithe_lsp_transport::process::{
+    LspProcessHandle, LspProcessLauncher, LspProcessSpec, LspProcessStreams,
+};
 use lithe_lsp_transport::scripted::ScriptedServer;
 use lithe_plugin_rpc::{
     codes, AGENTS_DID_ANSWER_QUESTION, AGENTS_DID_CANCEL, AGENTS_DID_DECIDE_PERMISSION,
@@ -20,7 +22,7 @@ use lithe_plugin_rpc::{
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_request_context::{trace, Source};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -62,10 +64,10 @@ const ALL_GRANTS: &[&str] = &[
 ];
 
 /// A directory under the system temporary directory, removed on drop.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(prefix: &str) -> Self {
+    pub(crate) fn new(prefix: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "lithe-agent-runtime {prefix} {} {}",
@@ -80,7 +82,7 @@ impl TempDir {
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -196,7 +198,11 @@ fn scan(params: &Value) -> Value {
                 "sessionID": record["session"],
                 "startedAtMs": record["at"],
                 "model": record["model"],
-                "tokens": { "input": record["input"], "output": record["output"] },
+                "tokens": {
+                    "input": record["input"],
+                    "output": record["output"],
+                    "cacheRead": record["cacheRead"],
+                },
                 "firstTokenMs": record["first"],
                 "durationMs": record["duration"],
                 "range": range,
@@ -258,9 +264,89 @@ struct Launch {
     server: Arc<ScriptedServer>,
 }
 
+/// A final diagnostic is readable as soon as the CLI is killed. The
+/// inherited pipe stays open until the runtime interrupts its readers.
+struct TrailingError {
+    started: Option<std::sync::mpsc::SyncSender<()>>,
+    events: std::sync::mpsc::Receiver<()>,
+    closed: Arc<AtomicBool>,
+}
+
+impl std::io::Read for TrailingError {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(started) = self.started.take() {
+            started.send(()).unwrap();
+        }
+        self.events.recv_timeout(WAIT).unwrap();
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let message = b"final diagnostic";
+        buf[..message.len()].copy_from_slice(message);
+        Ok(message.len())
+    }
+}
+
+/// Makes a potentially slow native process-tree kill observable.
+struct HeldTermination {
+    // Some roots exit after EOF without closing an inherited pipe.
+    exited_on_eof: Option<Arc<ScriptedServer>>,
+    diagnostic: Option<(std::sync::mpsc::Sender<()>, Arc<AtomicBool>)>,
+    handle: Arc<dyn LspProcessHandle>,
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl LspProcessHandle for HeldTermination {
+    fn write_input(&self, frame: &[u8]) -> Result<(), CoreError> {
+        self.handle.write_input(frame)
+    }
+    fn close_input(&self) {
+        self.handle.close_input();
+    }
+    fn exit_status(&self) -> Option<Option<i32>> {
+        if self
+            .exited_on_eof
+            .as_ref()
+            .is_some_and(|server| server.input_was_closed())
+        {
+            return Some(Some(0));
+        }
+        self.handle.exit_status()
+    }
+    fn terminate(&self) {
+        self.entered.try_send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(WAIT * 3).unwrap();
+        if let Some((ready, _)) = &self.diagnostic {
+            ready.send(()).unwrap();
+        }
+        // Model an inherited output writer: killing the root alone
+        // cannot wake the reader that finishes the CLI session.
+    }
+    fn close_output(&self) -> Result<(), CoreError> {
+        if let Some((ready, closed)) = &self.diagnostic {
+            closed.store(true, Ordering::Release);
+            ready.send(()).unwrap();
+        }
+        self.handle.terminate();
+        Ok(())
+    }
+    fn dispose(&self, timeout: Duration) -> Result<(), CoreError> {
+        self.handle.dispose(timeout)
+    }
+}
+
+type TestGate = (
+    std::sync::mpsc::SyncSender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
 /// Starts a new scripted CLI for every launch and keeps what it was given.
 #[derive(Default)]
 struct RecordingLauncher {
+    exited_on_eof: AtomicBool,
+    diagnostic: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    terminate_gate: Mutex<Option<TestGate>>,
     launches: Mutex<Vec<Launch>>,
     /// Whether the CLIs it starts refuse to be cleaned up, as a CLI that
     /// does not exit when stopped.
@@ -278,7 +364,26 @@ impl LspProcessLauncher for RecordingLauncher {
             environment: spec.environment.clone(),
             server: server.clone(),
         };
-        let streams = server.launcher().launch(spec)?;
+        let mut streams = server.launcher().launch(spec)?;
+        if let Some((entered, release)) = self.terminate_gate.lock().unwrap().take() {
+            let diagnostic = self.diagnostic.lock().unwrap().take().map(|started| {
+                let (ready, events) = std::sync::mpsc::channel();
+                let closed = Arc::new(AtomicBool::new(false));
+                streams.errors = Box::new(TrailingError {
+                    started: Some(started),
+                    events,
+                    closed: closed.clone(),
+                });
+                (ready, closed)
+            });
+            streams.handle = Arc::new(HeldTermination {
+                exited_on_eof: self.exited_on_eof.load(Ordering::Acquire).then_some(server),
+                diagnostic,
+                handle: streams.handle,
+                entered,
+                release: Mutex::new(release),
+            });
+        }
         self.launches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -298,7 +403,9 @@ struct Notice {
 
 /// The engine as the runtime sees it, with one backend of [`PLUGIN`].
 struct FakeLink {
+    notify_gate: Mutex<Option<TestGate>>,
     backend: Mutex<Option<String>>,
+    unavailable_functions: Mutex<BTreeSet<String>>,
     answer: Mutex<Answer>,
     calls: Mutex<Vec<(String, Value)>>,
     notices: Mutex<Vec<Notice>>,
@@ -364,11 +471,13 @@ impl FakeLink {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             backend: Mutex::new(Some(BACKEND.to_string())),
+            unavailable_functions: Mutex::new(BTreeSet::new()),
             answer: Mutex::new(Box::new(sample_backend)),
             calls: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
             notices_changed: Condvar::new(),
             refused: Mutex::new(None),
+            notify_gate: Mutex::new(None),
             stopping: AtomicBool::new(false),
             launcher: Arc::new(RecordingLauncher::default()),
             check_launcher: Mutex::new(Arc::new(lithe_mcp_probe::scripted::ScriptedLauncher::new(
@@ -486,10 +595,18 @@ impl BackendLink for FakeLink {
     fn session_for(
         &self,
         plugin_id: &str,
-        _function_id: &str,
+        function_id: &str,
         _root_uri: Option<&str>,
     ) -> Option<String> {
         if plugin_id != PLUGIN {
+            return None;
+        }
+        if self
+            .unavailable_functions
+            .lock()
+            .unwrap()
+            .contains(function_id)
+        {
             return None;
         }
         self.backend.lock().unwrap().clone()
@@ -514,6 +631,10 @@ impl BackendLink for FakeLink {
     }
 
     fn notify(&self, session_id: &str, method: &str, params: Value) -> Result<(), CoreError> {
+        if let Some((entered, release)) = self.notify_gate.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            release.recv_timeout(WAIT * 3).unwrap();
+        }
         if self
             .refused
             .lock()
@@ -1598,6 +1719,198 @@ fn an_agent_runs_at_most_four_sessions() {
 }
 
 #[test]
+fn ending_a_backend_never_waits_for_its_agent_process() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("backend-stop-receipt", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    let host = Host(harness.runtime.clone());
+    let (returned, done) = sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        host.backend_ended(BACKEND);
+        returned.send(()).unwrap();
+    });
+    killing.recv_timeout(WAIT).unwrap();
+    let completed = done.recv_timeout(WAIT);
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    let event = harness.next_event(&session, "exited");
+    assert_eq!(event["reason"], "backendEnded");
+    completed.expect("the engine lock cannot wait for a CLI to terminate");
+}
+
+#[test]
+fn backend_cleanup_is_independent_of_a_blocked_interaction() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("backend-held-interaction", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    let (writing, blocked) = sync_channel(1);
+    let (resume, wait) = sync_channel(1);
+    *harness.link.notify_gate.lock().unwrap() = Some((writing, wait));
+    let owner = harness.runtime.live.session(&session).unwrap();
+    let (ack, delivered) = sync_channel(1);
+    crate::interaction::send(
+        &owner,
+        crate::interaction::Delivery::Notify {
+            method: AGENTS_DID_CANCEL,
+            params: json!({"session":session}),
+            input: None,
+            question: None,
+            ack: Some(ack),
+        },
+    )
+    .unwrap();
+    blocked
+        .recv_timeout(WAIT)
+        .expect("the interaction worker entered a write");
+    // Shutdown may occur when no new thread can be created.
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
+    harness.host.backend_ended(BACKEND);
+    harness.host.backend_ended(BACKEND);
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
+    let terminated = killing.recv_timeout(WAIT);
+    release.send(()).unwrap();
+    resume.send(()).unwrap();
+    assert!(delivered.recv_timeout(WAIT).unwrap());
+    assert_eq!(
+        harness.next_event(&session, "exited")["reason"],
+        "backendEnded"
+    );
+    terminated.expect("the interaction did not delay the CLI kill");
+}
+
+#[test]
+fn backend_cleanup_still_runs_when_shutdown_cannot_start_threads() {
+    let mut harness = Harness::new("backend-worker-refused", ALL_GRANTS);
+    let session = harness.start();
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
+    harness.host.backend_ended(BACKEND);
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
+    assert_eq!(
+        harness.next_event(&session, "exited")["reason"],
+        "backendEnded"
+    );
+}
+
+#[test]
+fn backend_cleanup_is_reserved_before_the_cli_can_start() {
+    let harness = Harness::new("backend-reservation", ALL_GRANTS);
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().push("agent-backend-end"));
+    let result = crate::live::start(&harness.runtime, harness.start_payload());
+    crate::live::REFUSED_THREADS.with(|refused| refused.borrow_mut().clear());
+    assert_eq!(
+        result.unwrap_err().details.as_deref(),
+        Some("agents.processStartFailed")
+    );
+    assert_eq!(harness.link.launch_count(), 0);
+    assert!(harness.sessions().is_empty());
+    assert_eq!(harness.start(), "agent-1");
+}
+
+#[test]
+fn backend_cleanup_drains_the_last_diagnostic_despite_an_inherited_writer() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("backend-diagnostic", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let (started, reading) = sync_channel(1);
+    *harness.link.launcher.diagnostic.lock().unwrap() = Some(started);
+    let session = harness.start();
+    reading.recv_timeout(WAIT).unwrap();
+    harness.host.backend_ended(BACKEND);
+    killing.recv_timeout(WAIT).unwrap();
+    release.send(()).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "backendEnded");
+    assert_eq!(exited["stderrTail"], "final diagnostic");
+}
+
+#[test]
+fn graceful_close_delivers_queued_output_before_notifying_exit() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("close-queued", ALL_GRANTS);
+    let session = harness.start();
+    let server = harness.link.server(0);
+    let (writing, blocked) = sync_channel(1);
+    let (resume, wait) = sync_channel(1);
+    *harness.link.notify_gate.lock().unwrap() = Some((writing, wait));
+    server.send_raw(b"first\n");
+    blocked.recv_timeout(WAIT).unwrap();
+    harness.run("agents.close", json!({"session":session}));
+    assert!(server.input_was_closed());
+    server.send_raw(b"final\n");
+    server.exit(Some(0));
+    resume.send(()).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["exitCode"], 0);
+    assert_eq!(harness.link.await_output(&session, 2), ["first", "final"]);
+    let notices = harness.link.notices.lock().unwrap();
+    assert_eq!(notices.last().unwrap().method, AGENTS_DID_EXIT);
+}
+
+#[test]
+fn inherited_output_is_interrupted_after_a_graceful_close() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("inherited-close", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (_release, gate) = sync_channel(1);
+    harness
+        .link
+        .launcher
+        .exited_on_eof
+        .store(true, Ordering::Release);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    harness.run("agents.close", json!({ "session": session }));
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "closed");
+    assert_eq!(exited["exitCode"], 0);
+    assert!(killing.try_recv().is_err(), "the root already exited");
+    assert!(harness.sessions().is_empty());
+}
+
+#[test]
+fn inherited_output_is_interrupted_when_the_grant_is_withdrawn() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("inherited-revoke", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    release.send(()).unwrap();
+    harness.grant(&["agents.sessions.read", "backend.launch"]);
+    killing.recv_timeout(WAIT).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "closed");
+    assert!(harness.sessions().is_empty());
+}
+
+#[test]
+fn inherited_output_close_and_backend_shutdown_share_one_kill() {
+    use std::sync::mpsc::sync_channel;
+    let mut harness = Harness::new("inherited-double", ALL_GRANTS);
+    let (entered, killing) = sync_channel(1);
+    let (release, gate) = sync_channel(1);
+    *harness.link.launcher.terminate_gate.lock().unwrap() = Some((entered, gate));
+    let session = harness.start();
+    harness.run("agents.close", json!({ "session": session }));
+    harness.host.backend_ended(BACKEND);
+    killing.recv_timeout(WAIT).unwrap();
+    harness.host.backend_ended(BACKEND);
+    release.send(()).unwrap();
+    let exited = harness.next_event(&session, "exited");
+    assert_eq!(exited["reason"], "closed");
+    assert!(killing.try_recv().is_err());
+    assert!(harness.sessions().is_empty());
+}
+
+#[test]
 fn a_backend_that_ends_takes_its_sessions_with_it() {
     let mut harness = Harness::new("backend-ended", ALL_GRANTS);
     let session = harness.start();
@@ -2628,6 +2941,7 @@ fn chunk_lines_keep_byte_offsets_and_text_lines_drop_line_breaks() {
 
 mod composer;
 mod files;
+mod idle;
 mod library;
 mod providers;
 mod sessions;
@@ -3731,4 +4045,156 @@ fn overview_matches_the_shared_calendar_and_legacy_totals() {
     for key in ["summaries", "groups", "series"] {
         assert_eq!(result[key], json!([]));
     }
+}
+
+#[test]
+fn records_list_and_stats_support_batch_session_ids_title_cache_and_paging() {
+    let harness = Harness::new("paged-stats", ALL_GRANTS);
+    let now = crate::now_ms();
+    let dir = harness
+        .dir
+        .path()
+        .join("home")
+        .join(".sample")
+        .join("sessions")
+        .join("project");
+    fs::create_dir_all(&dir).unwrap();
+    // Write three sessions with distinct token totals, timestamps and cwds so
+    // ordering, paging and batch sessionIDs filtering are all distinguishable.
+    for (name, id, cwd, input, cache_read, at_ms, title) in [
+        (
+            "s1.jsonl",
+            "s1",
+            "/work/a",
+            100,
+            900,
+            now - 30_000,
+            "first session",
+        ),
+        (
+            "s2.jsonl",
+            "s2",
+            "/work/b",
+            500,
+            0,
+            now - 10_000,
+            "second session",
+        ),
+        (
+            "s3.jsonl",
+            "s3",
+            "/work/c",
+            200,
+            100,
+            now - 20_000,
+            "third session",
+        ),
+    ] {
+        let lines = format!(
+            "{}\n{}\n{}\n",
+            json!({"type":"session","id":id,"cwd":cwd,"at":at_ms}),
+            json!({"type":"user","session":id,"text":title,"at":at_ms}),
+            json!({"type":"call","session":id,"key":format!("c-{id}"),"at":at_ms,"model":"sample-model","input":input,"output":50,"cacheRead":cache_read}),
+        );
+        fs::write(dir.join(name), lines).unwrap();
+    }
+    harness.run(
+        "agentSessions.sync",
+        json!({ "pluginID": PLUGIN, "agentID": AGENT }),
+    );
+
+    // Batch sessionIDs on agentSessions.list returns only the requested IDs
+    // and caches resolved titles across repeated reads.
+    let subset = harness.run(
+        "agentSessions.list",
+        json!({ "sessionIDs": ["s1", "s3"], "titles": true }),
+    );
+    let ids: Vec<&str> = subset["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["s3", "s1"], "{subset}");
+    let title_reads_first = harness.link.calls_of("sessions.read").len();
+    assert_eq!(title_reads_first, 1);
+
+    let cached = harness.run(
+        "agentSessions.list",
+        json!({ "sessionIDs": ["s1", "s3"], "titles": true }),
+    );
+    assert_eq!(cached["sessions"][0]["title"], "third session");
+    assert_eq!(cached["sessions"][1]["title"], "first session");
+    assert_eq!(
+        harness.link.calls_of("sessions.read").len(),
+        title_reads_first,
+        "second titles read should hit the in-memory title cache without calling the plugin"
+    );
+
+    // Order by total tokens (s1: 1050, s2: 550, s3: 350) with top-2 limit.
+    let by_tokens = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "orderBy": "tokens", "limit": 2 }),
+    );
+    assert_eq!(by_tokens["totalSummaries"], 3, "{by_tokens}");
+    let top_tokens: Vec<&str> = by_tokens["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"]["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(top_tokens, vec!["s1", "s2"]);
+
+    // Order by uncached tokens (s2: 550, s3: 250, s1: 150) with offset 1, limit 2.
+    let by_uncached = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "orderBy": "uncachedTokens", "offset": 1, "limit": 2 }),
+    );
+    assert_eq!(by_uncached["totalSummaries"], 3, "{by_uncached}");
+    let uncached_ids: Vec<&str> = by_uncached["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"]["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(uncached_ids, vec!["s3", "s1"]);
+
+    // Order by lastStartedAt (s2, s3, s1) and batch sessionIDs filter.
+    let by_recent = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "orderBy": "lastStartedAt", "limit": 2 }),
+    );
+    let recent_ids: Vec<&str> = by_recent["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"]["sessionID"].as_str().unwrap())
+        .collect();
+    assert_eq!(recent_ids, vec!["s2", "s3"]);
+
+    let filtered = harness.run(
+        "agentSessions.stats",
+        json!({ "groupBy": "session", "sessionIDs": ["s2", "s3"] }),
+    );
+    assert_eq!(filtered["summaries"].as_array().map(Vec::len), Some(2));
+
+    // Invalid paging and sessionIDs are refused cleanly.
+    assert_eq!(
+        harness.refused(
+            "agentSessions.stats",
+            json!({ "groupBy": "session", "limit": 0 }),
+        ),
+        "agentSessions.invalidPage"
+    );
+    assert_eq!(
+        harness.refused(
+            "agentSessions.stats",
+            json!({ "groupBy": "session", "limit": 501 }),
+        ),
+        "agentSessions.invalidPage"
+    );
+    assert_eq!(
+        harness.refused("agentSessions.list", json!({ "sessionIDs": [""] }),),
+        "agents.invalidPayload"
+    );
 }

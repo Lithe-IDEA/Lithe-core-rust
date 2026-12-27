@@ -1,7 +1,10 @@
 //! Turning a filled-in form into the steps a host runs.
 
 use super::form::{self, FormInput, FormState};
-use super::manifest::{variable_is_known, GeneratorStep, ProjectGeneratorDeclaration, FIELD_TOOL};
+use super::manifest::{
+    variable_is_known, GeneratorStep, ProjectGeneratorDeclaration, FIELD_ENUM, FIELD_MULTI_SELECT,
+    FIELD_TOOL,
+};
 use super::template::{self, FieldValue, Values, Variable};
 use lithe_plugin_model::{is_safe_relative_path, PluginRejection, Validation};
 use serde_json::{json, Value};
@@ -35,11 +38,6 @@ pub(crate) fn plan(
         project_name: &input.project_name,
         fields: &state.values,
     };
-    let known = |variable: &Variable| {
-        variable_is_known(variable, |id| {
-            generator.fields.iter().find(|field| field.id == id)
-        })
-    };
 
     let mut steps = Vec::new();
     let mut file_budget = FileBudget::default();
@@ -59,7 +57,7 @@ pub(crate) fn plan(
                     source,
                     target.as_deref(),
                     &values,
-                    &known,
+                    generator,
                     &mut file_budget,
                     &field,
                 )?;
@@ -222,7 +220,7 @@ fn expand_path(value: &str, values: &Values<'_>, field: &str) -> Validation<Stri
     Ok(expanded)
 }
 
-fn archive_url(text: &str, field: &str) -> Validation<url::Url> {
+pub(crate) fn archive_url(text: &str, field: &str) -> Validation<url::Url> {
     let rejected = || {
         PluginRejection::at(
             INVALID_URL,
@@ -259,10 +257,17 @@ fn template_files(
     source: &str,
     target: Option<&str>,
     values: &Values<'_>,
-    known: &dyn Fn(&Variable) -> bool,
+    generator: &ProjectGeneratorDeclaration,
     budget: &mut FileBudget,
     field: &str,
 ) -> Validation<Vec<Value>> {
+    let lookup = |id: &str| generator.fields.iter().find(|item| item.id == id);
+    let known = |variable: &Variable| variable_is_known(variable, lookup);
+    let known_choice = |id: &str, choice: &str| {
+        lookup(id).is_some_and(|item| {
+            (item.is(FIELD_ENUM) || item.is(FIELD_MULTI_SELECT)) && item.offers(choice)
+        })
+    };
     let template_error = |message: String| PluginRejection::at(TEMPLATE_INVALID, field, message);
     let root = package_path.join(source);
     let metadata = fs::symlink_metadata(&root)
@@ -331,11 +336,13 @@ fn template_files(
             fs::read(&full).map_err(|error| template_error(format!("{relative_text}: {error}")))?;
         let text = String::from_utf8(bytes)
             .map_err(|_| template_error(format!("{relative_text} is not UTF-8 text.")))?;
-        let contents = values.expand_file(&text, known).map_err(|variable| {
-            template_error(format!(
-                "{relative_text} uses an unknown variable {variable}."
-            ))
-        })?;
+        let contents = values
+            .expand_file(&text, known, known_choice)
+            .map_err(|variable| {
+                template_error(format!(
+                    "{relative_text} uses an invalid template expression {variable}."
+                ))
+            })?;
         files.push(json!({
             "path": path,
             "contents": contents,

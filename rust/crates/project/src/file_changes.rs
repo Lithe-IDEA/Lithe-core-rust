@@ -53,6 +53,10 @@ struct CreateEntryRequest {
     root: String,
     path: String,
     kind: EntryKind,
+    /// An existing workspace-relative directory (empty for the root) below
+    /// which a requested entry may create missing, real parent directories.
+    #[serde(default)]
+    create_parents_from: Option<String>,
     /// The new file's UTF-8 text; files only, empty when absent.
     #[serde(default)]
     text: Option<String>,
@@ -241,7 +245,7 @@ fn existing(entry: &Entry) -> Result<Metadata, CoreError> {
 
 /// Creates one file, directory or symbolic link (`workspace.createEntry`).
 ///
-/// `{ root, path, kind, text?, linkTarget? }`: a file takes optional UTF-8
+/// `{ root, path, kind, text?, linkTarget?, createParentsFrom? }`: a file takes optional UTF-8
 /// `text`; a symbolic link takes the `linkTarget` it stores verbatim, which
 /// may be absolute, relative to the link's directory, outside the root, or
 /// missing (see [`create_symlink`] for Windows). Returns
@@ -266,7 +270,104 @@ pub fn create_entry_command(payload: Value) -> Result<Value, CoreError> {
         ));
     }
     let root = root(&request.root)?;
-    let entry = entry(&root, &request.path)?;
+    let Some(anchor) = request.create_parents_from.as_deref() else {
+        return create_one(&root, &request);
+    };
+    create_in_subtree(&root, anchor, &request)
+}
+
+/// The existing directory is the boundary of the user's choice. Never create it
+/// again if it vanished, follow a link below it or remove an existing parent on
+/// a failed write. Only the folder components of the proposed suffix may be
+/// created, with the same depth limit as a new-item proposal.
+fn create_in_subtree(
+    root: &Root,
+    anchor: &str,
+    request: &CreateEntryRequest,
+) -> Result<Value, CoreError> {
+    const MAX_DEPTH: usize = 32;
+    let suffix = if anchor.is_empty() {
+        Some(request.path.as_str())
+    } else {
+        request
+            .path
+            .strip_prefix(anchor)
+            .and_then(|rest| rest.strip_prefix('/'))
+    };
+    if matches!(request.kind, EntryKind::Symlink)
+        || invalid_entry_path(&request.path, Platform::HOST)
+        || !suffix.is_some_and(|relative| relative.split('/').count() <= MAX_DEPTH)
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Expected a file or directory under the selected folder",
+        ));
+    }
+    let parent_count = if anchor.is_empty() {
+        0
+    } else {
+        anchor.split('/').count()
+    };
+    let mut made = Vec::new();
+    let mut create = || {
+        let mut dir = root.canonical.clone();
+        let mut parts = request.path.split('/').peekable();
+        let mut depth = 0;
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                break;
+            }
+            dir.push(part);
+            depth += 1;
+            match fs::symlink_metadata(&dir) {
+                Ok(info) if info.is_dir() && !info.file_type().is_symlink() => {
+                    let resolved = fs::canonicalize(&dir)
+                        .map_err(entry_failure("Could not check the new entry's directory"))?;
+                    if !resolved.starts_with(&root.canonical) {
+                        return Err(CoreError::new(
+                            ErrorCode::PermissionDenied,
+                            "Directory is outside the workspace",
+                        ));
+                    }
+                }
+                Ok(_) => {
+                    return Err(CoreError::new(
+                        ErrorCode::PermissionDenied,
+                        "An intermediate entry is not a real directory",
+                    ))
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound && depth > parent_count => {
+                    fs::create_dir(&dir)
+                        .map_err(entry_failure("Could not create an intermediate directory"))?;
+                    made.push(dir.clone());
+                }
+                Err(err) => {
+                    return Err(entry_failure("Could not read an intermediate directory")(
+                        err,
+                    ))
+                }
+            }
+        }
+        create_one(root, request)
+    };
+    let result = create();
+    if result.is_err() {
+        for folder in made.iter().rev() {
+            if let Err(err) = fs::remove_dir(folder) {
+                if err.kind() != io::ErrorKind::NotFound {
+                    return Err(failure(
+                        "Could not roll back an intermediate directory",
+                        &err,
+                    ));
+                }
+            }
+        }
+    }
+    result
+}
+
+fn create_one(root: &Root, request: &CreateEntryRequest) -> Result<Value, CoreError> {
+    let entry = entry(root, &request.path)?;
     let created = match request.kind {
         EntryKind::File => create_file(
             &entry.resolved,

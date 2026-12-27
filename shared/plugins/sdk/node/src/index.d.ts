@@ -151,8 +151,85 @@ export interface WorkspaceContext extends ContextReference {
   /** `platform` is present only for a remote authority. */
   authority: { kind: 'local' | 'remote'; id?: string; platform?: RemotePlatform };
   folders: WorkspaceFolder[];
+  /**
+   * Whether the user trusts the workspace, so its code may run. Absent means
+   * no. Read it again after `didChangeContexts`.
+   */
+  trusted?: boolean;
   /** Private to the plugin and the workspace; only `getContext` returns, and creates, it. */
   stateDirectory?: string;
+  [key: string]: unknown;
+}
+
+/** The Git repositories a workspace is in; none outside a repository. */
+export interface GitRepositories {
+  repositories: GitRepository[];
+}
+
+/** One repository of a workspace. */
+export interface GitRepository {
+  /** Absolute path of the checkout the workspace is in, which may lie above the workspace. */
+  root: string;
+  /** The checked-out branch; absent while `HEAD` is detached. */
+  branch?: string;
+  /** All checkouts of the repository, the main one first and this one among them. */
+  worktrees: GitWorktree[];
+}
+
+/** One checkout registered with a repository. Its directory may be gone. */
+export interface GitWorktree {
+  /** Absolute path of the checkout. */
+  root: string;
+  /** The checked-out branch; absent while `HEAD` is detached. */
+  branch?: string;
+}
+
+/** What the commit panel would commit now. */
+export interface StagedChanges {
+  repositories: StagedRepository[];
+  /**
+   * Stands for this state. Return it with a commit message, so the host does
+   * not put the message on other changes.
+   */
+  token: string;
+}
+
+/** One repository of the commit. */
+export interface StagedRepository {
+  /** Absolute path of the checkout. */
+  root: string;
+  /** The checked-out branch, when there is one. */
+  branch?: string;
+  files: StagedFile[];
+}
+
+/** One file of the commit. */
+export interface StagedFile {
+  /** Path relative to the repository. */
+  path: string;
+  /** Source of a rename or copy. */
+  originalPath?: string;
+  changeKind: 'added' | 'modified' | 'deleted' | 'renamed' | 'copied';
+  /** Git's patch of the file, cut to its share of the characters; absent when `omitted` says why. */
+  diff?: string;
+  /** Characters of the whole patch. */
+  originalCharacters?: number;
+  /** Whether `diff` is only the start of the patch. */
+  truncated?: boolean;
+  /** `sensitive` is a file that may hold credentials. */
+  omitted?: 'binary' | 'sensitive';
+}
+
+/** The installation of a tool the host would run. */
+export interface ResolvedTool {
+  /** Absolute path of the program to start. */
+  executable: string;
+  /** The installation's root directory, when it has one. */
+  home?: string;
+  /** The version, when the host knows it. */
+  version?: string;
+  /** What the tool needs on top of this backend's own environment. It may replace `PATH`. */
+  environment: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -245,6 +322,11 @@ export interface OpenParams {
   tab?: 'regular';
 }
 
+export interface SettingsSnapshot {
+  revision: number;
+  values: Record<string, string | number | boolean | string[]>;
+}
+
 export interface FindPage<T> {
   matches: T[];
   nextCursor: string | null;
@@ -318,6 +400,9 @@ export interface Host {
     dispose(subscriptionID: string): Promise<void>;
   };
   readonly workspace: {
+    requestTrust(context: ContextReference, options?: HostRequestOptions): Promise<{trusted: boolean}>;
+    openFolder: ScopedOptional<{path?: string}, {opened: boolean}>;
+    watchSettings(context: ContextReference, options?: HostRequestOptions): Promise<SettingsSnapshot>;
     reveal: Scoped<{resource:WorkspaceResource},null>;
     setDirectoryTypes: Scoped<{types:JsonObject[]},{count:number}>;
     setDirectoryMarks: Scoped<{marks:JsonObject[]},{count:number}>;
@@ -459,7 +544,15 @@ export interface Host {
     close: Scoped<{ documentID: string }, null>;
   };
   readonly editor: {
+    showWorkspaceChanges(context: ContextReference, options?: HostRequestOptions): Promise<{opened: true}>;
     showDiff: Scoped<{original:string;modified:string;title?:string;originalTitle?:string;modifiedTitle?:string},{opened:true}>;
+    /**
+     * Permission `editor.open`. Opens one of this plugin's declared
+     * `ui.toolWindows` views in an editor tab of the window that owns the
+     * context; an undeclared or foreign `viewID` is refused before the host
+     * sees it. A `processView` has a tab for each `key`.
+     */
+    openView: Scoped<{viewID:string;title?:string;key?:string},{opened:true}>;
 
     getActive: ScopedOptional<JsonObject, DocumentSummary | null>;
     getSelections: Scoped<{ documentID: string }, { documentID: string; version: number; selections: TextSelection[]; primaryIndex: number }>;
@@ -480,6 +573,13 @@ export interface Host {
   /** Permission `views.refresh`. */
   readonly views: {
     refresh: Scoped<{instance:string},{refreshed:true}>;
+    /** Broadcast a bounded topic notification to this plugin's open native views (plan API-13). Omit `context` to notify across all workspaces and settings regions. */
+    notify(
+      topic: string,
+      payload?: Exclude<JsonValue, null>,
+      context?: ContextReference | null,
+      options?: HostRequestOptions,
+    ): Promise<{ notified: number }>;
   };
   readonly output: {
     create: Scoped<{name:string},{channelID:string}>;
@@ -524,6 +624,15 @@ export interface Host {
    * context, before anything is sent.
    */
   /**
+   * One-shot text generation with the AI provider the user configured (plan
+   * API-34). `generate` needs `ai.generate`: the prompt is at most 32000 UTF-8
+   * bytes and `system` 16000, and the host keeps the provider and credential.
+   */
+  readonly ai: {
+    /** `{ text }` for `{ prompt, system? }`: the answer, trimmed, one wrapping fence removed. */
+    generate: Scoped<{prompt:string;system?:string},{text:string}>;
+  };
+  /**
    * Native agent sessions and usage totals (plan API-45). Core answers it;
    * `write` and `report` need `agents.native`, `usage` `agents.usage.read`.
    */
@@ -540,6 +649,50 @@ export interface Host {
     providers(functionID: string, options?: HostRequestOptions): Promise<FunctionProvidersResult>;
     /** Calls one provider's function in a workspace context. A provider's own failure is `plugin.function.failed`. */
     invoke(context: ContextReference, call: FunctionCall, options?: HostRequestOptions): Promise<FunctionInvokeResult>;
+  };
+  /** The host's built-in Git, read-only (plan API-42). */
+  readonly git: {
+    /**
+     * What the next commit in the workspace of the context contains.
+     * `maximumCharacters` bounds the diffs together, 1000 to 120000. Permission
+     * `git.staged.read`.
+     */
+    stagedChanges: Scoped<{maximumCharacters?:number},StagedChanges>;
+    /**
+     * The repositories the workspace of the context is in, with their branch and
+     * worktrees as Git has them now; none outside a repository. Permission
+     * `git.repositories.read`.
+     */
+    repositories(context: ContextReference, options?: HostRequestOptions): Promise<GitRepositories>;
+  };
+  /** The tools the manifest lists in `requiresTools` (plan API-23). */
+  readonly tools: {
+    /**
+     * The installation of a required tool: the one the user chose for the
+     * workspace of `context`, or for this machine without one. Fails with
+     * `plugin.host.toolUnresolved` when the tool is not installed. The answer
+     * holds for one start; resolve again before the next.
+     */
+    resolve(tool: string, context?: ContextReference | null, options?: HostRequestOptions): Promise<ResolvedTool>;
+  };
+  /**
+   * Channels to the plugins that an extension point connects this one with
+   * (plan API-35). Needs `pluginExtensions` in the manifest.
+   */
+  readonly channels: {
+    /**
+     * The enabled plugins at the other side of `point`, sorted by plugin ID:
+     * its extensions for the plugin that offers it, and the plugins that offer
+     * it for an extension. Their backends need not run.
+     */
+    peers(point: string, options?: HostRequestOptions): Promise<ChannelPeer[]>;
+    /**
+     * Opens a channel to the backend of `pluginID`, which Lithe starts if it
+     * does not run. Fails with a `plugin.channel.*` code when the point does
+     * not connect the two plugins or the backend does not start. The caller
+     * closes the channel, which outlives the call it was opened in.
+     */
+    open(pluginID: string, point: string, options?: HostRequestOptions): Promise<PluginChannel>;
   };
   /** Permission `terminal.create`; only terminals owned by this backend session and context. */
   readonly terminal: {
@@ -560,8 +713,16 @@ export interface Host {
   };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
   readonly window: {
+    openSettings: Scoped<{target: 'settings' | 'marketplace'; pluginID?: never} | {target: 'plugin'; pluginID?: string}, {opened: true}>;
+    setViewBadge: Scoped<{viewID: string; visible: boolean} & ({target: 'toolWindow'; key?: never} | {target: 'editorTab'; key?: string}), null>;
     showQuickPick: Scoped<{title?:string;placeholder?:string;items:QuickPickItem[];canPickMany?:boolean},{selectedIDs:string[]}|null>;
     showInputBox: Scoped<{title?:string;prompt?:string;placeholder?:string;value?:string;password?:boolean},{value:string}|null>;
+    /**
+     * Opens or raises one of this plugin's own windows (plan API-13): a tool
+     * window of its manifest in the workspace of `context`, or an application
+     * window of `ui.windows` without a context. Permission `window.show`.
+     */
+    showView(viewID: string, context?: ContextReference | null, options?: HostRequestOptions): Promise<{ shown: true }>;
 
     showInformation: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
     showWarning: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
@@ -675,7 +836,19 @@ export interface BuildTestParams extends BuildRequestParams {
   operationID: string;
 }
 
+/** Resolved provider options. The editor changes labels only. */
+export interface BuildLaunchOptions {
+  execution: 'application' | 'service' | 'task';
+  runtimeArguments: string[];
+  arguments: string[];
+  /** Includes fields promoted by run[].editor.environmentFields. */
+  environment: Record<string, string>;
+  workingDirectory?: string;
+  entrypoint?: string;
+  debug?: { adapterID: string; configurationType: string; target: { kind: 'connection'; host: string; port: number } };
+}
 export interface BuildRunParams extends BuildRequestParams {
+  launchOptions?: BuildLaunchOptions;
   run: string;
   project: BuildSelection;
   target: BuildSelection;
@@ -886,6 +1059,8 @@ export interface ViewTreeItem {
   detail?: string;
   expanded?: boolean;
   hasChildren?: boolean;
+  /** Project leaf only. Opens read-only content from this plugin. */
+  contentURI?: string;
   children?: ViewTreeItem[];
 }
 
@@ -953,6 +1128,43 @@ export type ViewPatch = ViewPatchTarget & (
   | { op: 'insert'; parent?: string; index?: number; node: ViewNode | CanvasNode | ViewTreeItem }
 );
 
+/** A plugin at the other side of an extension point. */
+export interface ChannelPeer {
+  pluginID: string;
+  /** Version of the point's contract the two plugins share. */
+  version: number;
+  /** The `data` the peer declares for its extension of the point, if any. */
+  data?: JsonObject;
+}
+
+/** One open channel to another plugin's backend: ordered text in both directions. */
+export interface PluginChannel extends AsyncIterable<string> {
+  /** The other plugin. */
+  readonly pluginID: string;
+  /** The extension point that connects the two plugins. */
+  readonly point: string;
+  /** Version of the point's contract the two plugins share. */
+  readonly version: number;
+  /**
+   * Why the channel ended, or null while it is open: a `plugin.channel.*`
+   * code, or `sdk.session.closed` when this backend's own session ended.
+   */
+  readonly closed: { readonly code: string; readonly message: string } | null;
+  /**
+   * Sends one message of at most 16 MiB of text. It resolves once the other
+   * backend's input took it, so awaiting it paces a sender to its receiver.
+   * Messages arrive whole and in order.
+   */
+  send(text: string): Promise<void>;
+  /** The next message, or null once the channel ended and everything sent before that was read. */
+  receive(options?: { signal?: AbortSignal }): Promise<string | null>;
+  /**
+   * Ends the channel in both directions, without waiting. Messages already
+   * sent still arrive, here and at the other end.
+   */
+  close(): void;
+}
+
 export interface Negotiated {
   functions: boolean;
   build: boolean;
@@ -1015,6 +1227,7 @@ export interface Backend {
   onNotification(method: string, handler: (params: unknown) => unknown): Backend;
   /** Handles `lithe/host/commands/didRun` for one of the plugin's commands. */
   onCommand(commandID: string, handler: (event: CommandEvent) => unknown): Backend;
+  onSettingsChanged(handler: (event: SettingsSnapshot & {context: ContextReference}) => unknown): Backend;
   /** Handles `lithe/host/workspace/didChangeContexts`. */
   onContextsChanged(handler: (event: { revision: number }) => unknown): Backend;
   /**
@@ -1022,6 +1235,14 @@ export interface Backend {
    * handler per session, called one notification at a time in Core's order.
    */
   onAgentSessions(start: (start: AgentSessionStart, session: AgentSessionHandle) => AgentSession | Promise<AgentSession>): Backend;
+  /**
+   * Serves the channels other plugins open to this one (plan API-35). Each
+   * closes when the handler's promise settles. Without a handler the SDK closes
+   * every channel at once.
+   */
+  onChannel(handler: (channel: PluginChannel) => unknown): Backend;
+  /** Runs when the plugins at the other side of one of this plugin's extension points changed. */
+  onChannelPeersChanged(handler: (point: string) => unknown): Backend;
   /** Handles a `lithe/host/*` notification a later host adds. */
   onHostNotification(method: string, handler: (params: JsonObject) => unknown): Backend;
   /** Runs once after the initialize answer and early logs. May await host requests. */
@@ -1224,7 +1445,8 @@ export function isFunctionId(value: unknown): boolean;
 
 /**
  * Host failure codes and the JSON-RPC number each has. The
- * `plugin.function.*` codes belong to the relay.
+ * `plugin.function.*` codes belong to the relay, the `plugin.channel.*` codes
+ * to channels.
  */
 export const HOST_ERRORS: Readonly<{
   'plugin.host.unavailable': -32601;
@@ -1263,6 +1485,11 @@ export const HOST_ERRORS: Readonly<{
   'plugin.host.platformUnavailable': -32079;
   'plugin.host.alreadyExists': -32080;
   'plugin.host.diskChanged': -32081;
+  'plugin.channel.notDeclared': -32084;
+  'plugin.channel.peerDisabled': -32085;
+  'plugin.channel.versionMismatch': -32086;
+  'plugin.channel.peerUnavailable': -32087;
+  'plugin.channel.closed': -32088;
 }>;
 
 /** Host request method names. */
@@ -1277,10 +1504,13 @@ export const HOST_METHODS: Readonly<Record<
   | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'
   | 'editorOpen' | 'editorReveal' | 'previewOpenHTML' | 'browserOpenExternal'
-  | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
+  | 'workspaceRequestTrust' | 'workspaceOpenFolder' | 'windowOpenSettings' | 'windowSetViewBadge' | 'editorShowWorkspaceChanges' | 'settingsWatch'
+  | 'windowShowView' | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
+  | 'viewsRefresh' | 'viewsNotify'
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
   | 'functionsProviders' | 'functionsInvoke'
-  | 'agentsWrite' | 'agentsReport' | 'agentsUsage',
+  | 'agentsWrite' | 'agentsReport' | 'agentsUsage'
+  | 'gitStagedChanges' | 'gitRepositories' | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
   string
 >>;
 
@@ -1322,3 +1552,116 @@ export const LIMITS: Readonly<{
 export interface QuickPickItem {id:string;label:string;description?:string;detail?:string;picked?:boolean}
 /** Exactly one saved resource or an inline read-only document. */
 export type PreviewParams = ({resource:WorkspaceResource}|{id:string;title:string;text:string}) & {presentation?:'editorAndPreview'|'previewOnly';range?:TextRange};
+
+/** Data-only API-27 manifest authoring helpers. Requires ui 0 and ui.contribute. */
+export interface ThemeTokenStyle {
+  foreground?: string;
+  fontStyle?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+}
+export interface ThemeStyles {
+  extends?: string;
+  palette?: Record<string, string>;
+  colors?: Record<string, string>;
+  syntax?: Record<string, string>;
+  textMateRules?: { scope: string | string[]; settings: ThemeTokenStyle }[];
+  semanticTokenColors?: Record<string, string | ThemeTokenStyle>;
+}
+export interface ThemeDefinition extends ThemeStyles {
+  version: 1;
+  id: string;
+  name: string;
+  type: 'light' | 'dark';
+}
+export interface ThemeColor { id: string; description: string; light: string; dark: string }
+/** Manifest only; no host terminal methods or native load rights. */
+export const TERMINAL_PROVIDER_PERMISSION: 'terminal.provide';
+export interface TerminalVariant {
+  id: string;
+  session: 'stream' | 'managed';
+  surface: 'canvas' | 'bitmap' | 'texture' | 'child';
+  authority: ('local' | 'remote')[];
+  features: string[];
+}
+export interface TerminalProvider {
+  id: string;
+  title: string;
+  nativeView: { library: string; sha256: string; maxPending?: number };
+  variants: TerminalVariant[];
+}
+export function terminalProvider(id: string, title: string, nativeView: TerminalProvider['nativeView'], variants: TerminalVariant[]): TerminalProvider;
+export function terminalProviderEvent(provider: TerminalProvider): string;
+
+export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }
+export function themeDefinition(id: string, name: string, type: 'light' | 'dark', styles?: ThemeStyles): ThemeDefinition;
+export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[]): ThemeContributions;
+
+/** An API-29 picker suggestion for an application. */
+export interface ApplicationTarget {
+  title: string;
+  detail?: string;
+  values: Record<string, string>;
+}
+export type ApplicationFile = { name: string } & ({ contents: string } | { base64: string });
+export function applicationTargets(targets: readonly ApplicationTarget[]): { targets: ApplicationTarget[] };
+export function applicationLaunch(args: readonly string[], temporaryFiles?: readonly ApplicationFile[]):
+  { arguments: string[]; temporaryFiles?: ApplicationFile[] };
+
+/** Copy a run/start request and bind it to the current standalone test runner invocation. */
+export function testProcess<T extends Record<string, unknown>>(runID: string, start: T): Omit<T, 'testRunID'> & { testRunID: string };
+
+/** The rerun member of an API-23 run/start request. alternateData, if
+ * supplied, invokes the same target in the other mode (Run or Debug). */
+export interface RunRerun {
+  function: string;
+  data: Record<string, unknown>;
+  alternateData?: Record<string, unknown>;
+}
+export function rerun(functionID: string, data: Record<string, unknown>, alternateData?: Record<string, unknown>): RunRerun;
+
+/** API-33. Decode public service metadata without a workspace. */
+export interface GeneratorOptionRequest {
+  metadata: Record<string, unknown>;
+}
+
+export interface GeneratorOption {
+  value: string;
+  title: string;
+  group?: string;
+  description?: string;
+}
+
+export interface GeneratorOptions {
+  default: string;
+  selectors: GeneratorOption[];
+  items: GeneratorOption[];
+  /** Item ID to allowed selector IDs. Omit entries for unrestricted items. */
+  availableFor?: Record<string, string[]>;
+}
+
+export function generatorOptionRequest(params: unknown): GeneratorOptionRequest;
+export function generatorOptions(defaultValue: string, selectors: GeneratorOption[], items: GeneratorOption[],
+  availableFor?: Record<string, string[]>): GeneratorOptions;
+
+/** Parameters of a ui.newItems function. Paths are workspace-relative.
+ * An absent sourceRoot permits inference, an empty one marks the workspace. */
+export interface NewItemRequest {
+  actionID: string;
+  directory: string;
+  sourceRoot?: string;
+  variantID?: string;
+  name: string;
+  language: string;
+}
+/** The host creates one entry under the chosen folder or displays the localized error. */
+export type NewItemProposal =
+  | { path: string; text: string; error?: never }
+  | { path: string; text?: never; error?: never }
+  | { error: string; path?: never; text?: never };
+export function newItemRequest(value: unknown): NewItemRequest;
+export function newItemFile(path: string, text: string): { path: string; text: string };
+export function newItemDirectory(path: string): { path: string };
+export function newItemError(error: string): { error: string };

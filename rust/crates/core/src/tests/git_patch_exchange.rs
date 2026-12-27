@@ -1,3 +1,4 @@
+use super::git_commit_files;
 use super::support::temporary_root;
 use crate::execute_json;
 use serde_json::{json, Value};
@@ -35,7 +36,7 @@ impl PatchRepository {
         payload["root"] = json!(self.0);
         let request = json!({
             "id": format!("{}-{command}", self.1.file_name().unwrap().to_string_lossy()),
-            "timeoutMilliseconds": if command == "git.commitMessageContext" { 30000 } else if command.starts_with("git.patch") { 15000 } else { 5000 }, "command": command, "payload": payload,
+            "timeoutMilliseconds": if matches!(command, "git.commitMessageContext" | "git.stagedChanges") { 30000 } else if command.starts_with("git.patch") { 15000 } else { 5000 }, "command": command, "payload": payload,
         });
         serde_json::from_str(&execute_json(&request.to_string())).unwrap()
     }
@@ -1080,6 +1081,114 @@ fn shelf_restore_conflict_preserves_worktree_and_allows_retry_after_resolution()
     );
 }
 
+/// A reader sees what the next commit contains, never the contents of a file
+/// that may hold a secret, and learns when that is no longer so.
+#[test]
+fn staged_changes_describe_the_next_commit_and_recheck_it() {
+    let repository = PatchRepository::new("staged-changes");
+    repository.write("old.txt", b"one\ntwo\nthree\nfour\n");
+    repository.git(&["add", "old.txt"]);
+    repository.git(&["commit", "-qm", "second"]);
+    repository.write("text.txt", b"first\nstaged\n");
+    repository.write(".env", b"TOKEN=not-for-anyone\n");
+    repository.write("logo.bin", b"\0\x01\x02");
+    repository.git(&["mv", "old.txt", "new.txt"]);
+    repository.git(&["add", "--all"]);
+    repository.write("text.txt", b"first\nstaged\nworking only\n");
+    repository.write("untracked.txt", b"not staged\n");
+
+    let repositories = json!([{"root": repository.0}]);
+    let captured = repository.data(
+        "git.stagedChanges",
+        json!({"action": "capture", "repositories": repositories}),
+    );
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/staged-changes-v1.json"
+    ))
+    .unwrap();
+    let mut snapshot = captured.clone();
+    snapshot["token"] = expected["captureResponse"]["token"].clone();
+    expected["captureResponse"]["repositories"][0]["root"] = json!(repository.0);
+    assert_eq!(snapshot, expected["captureResponse"]);
+    assert!(!captured.to_string().contains("not-for-anyone"));
+
+    let check = || {
+        repository.data(
+            "git.stagedChanges",
+            json!({"action": "check", "repositories": repositories, "token": captured["token"]}),
+        )["isCurrent"]
+            .clone()
+    };
+    repository.write("text.txt", b"first\nstaged\nworking again\n");
+    assert_eq!(check(), true, "unstaged edits are not part of the commit");
+    repository.git(&["add", "text.txt"]);
+    assert_eq!(check(), false);
+}
+
+#[test]
+fn staged_changes_follow_the_chosen_paths_and_the_character_budget() {
+    let repository = PatchRepository::new("staged-changes-paths");
+    repository.write("text.txt", "界".repeat(4000).as_bytes());
+    repository.write("other.txt", b"other\n");
+    repository.git(&["add", "--all"]);
+    let capture = |paths: Value, characters: usize| {
+        repository.data(
+            "git.stagedChanges",
+            json!({"action": "capture", "maximumCharacters": characters,
+                "repositories": [{"root": repository.0, "paths": paths}]}),
+        )
+    };
+    let chosen = capture(json!(["text.txt"]), 1000);
+    let files = chosen["repositories"][0]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{chosen}");
+    assert_eq!(files[0]["truncated"], true);
+    assert_eq!(files[0]["diff"].as_str().unwrap().chars().count(), 1000);
+    assert!(files[0]["originalCharacters"].as_u64().unwrap() > 4000);
+
+    // No path chosen means nothing to commit, not everything.
+    let nothing = capture(json!([]), 1000);
+    assert_eq!(nothing["repositories"][0]["files"], json!([]));
+
+    for (request, reason) in [
+        (
+            json!({"action": "capture", "repositories": []}),
+            "no repository",
+        ),
+        (
+            json!({"action": "capture", "maximumCharacters": 999, "repositories": [{"root": repository.0}]}),
+            "budget",
+        ),
+        (
+            json!({"action": "capture", "repositories": [{"root": repository.0, "paths": ["../outside"]}]}),
+            "path outside the repository",
+        ),
+        (
+            json!({"action": "check", "repositories": [{"root": repository.0}], "token": "short"}),
+            "token",
+        ),
+    ] {
+        let rejected = repository.call("git.stagedChanges", request);
+        assert_eq!(rejected["ok"], false, "{reason}: {rejected}");
+    }
+}
+
+/// A type change is one file to Git's statistics but two sections of a patch.
+#[cfg(unix)]
+#[test]
+fn staged_changes_list_a_file_replaced_by_a_link() {
+    let repository = PatchRepository::new("staged-changes-link");
+    fs::remove_file(repository.0.join("text.txt")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", repository.0.join("text.txt")).unwrap();
+    repository.git(&["add", "--all"]);
+    let captured = repository.data(
+        "git.stagedChanges",
+        json!({"action": "capture", "repositories": [{"root": repository.0}]}),
+    );
+    let files = captured["repositories"][0]["files"].as_array().unwrap();
+    assert!(!files.is_empty(), "{captured}");
+    assert!(files.iter().all(|file| file["path"] == "text.txt"));
+}
+
 #[test]
 fn commit_message_context_rejects_new_index_content_at_the_same_path() {
     let repository = PatchRepository::new("commit-message-stale-index");
@@ -1385,5 +1494,304 @@ fn commit_message_context_staged_mode_ignores_unstaged_only_edits() {
     assert_eq!(
         checked["isCurrent"], true,
         "unstaged bytes do not change a staged commit"
+    );
+}
+
+#[test]
+fn commit_checks_report_message_rules_and_staged_todos_within_the_scope() {
+    let repository = PatchRepository::new("commit-checks");
+    repository.write("text.txt", b"first\n// TODO staged\nbase\n");
+    repository.write("other.txt", b"FIXME elsewhere\n");
+    repository.git(&["add", "--all"]);
+    repository.write(
+        "text.txt",
+        b"first\n// TODO staged\nbase\n// todo unstaged\n",
+    );
+
+    let all = repository.data(
+        "git.commitChecks",
+        json!({"message": "subject\nbody", "todo": true}),
+    );
+    assert_eq!(all["truncated"], false);
+    assert_eq!(
+        all["findings"],
+        json!([
+            {"kind": "missingBlankLine", "line": 2},
+            {"kind": "todo", "path": "other.txt", "line": 1, "text": "FIXME elsewhere"},
+            {"kind": "todo", "path": "text.txt", "line": 2, "text": "// TODO staged"},
+        ])
+    );
+
+    let scoped = repository.data(
+        "git.commitChecks",
+        json!({"todo": true, "paths": ["text.txt"]}),
+    );
+    assert_eq!(
+        scoped["findings"],
+        json!([{"kind": "todo", "path": "text.txt", "line": 2, "text": "// TODO staged"}])
+    );
+
+    let rejected = repository.call("git.commitChecks", json!({"paths": ["a\nb"]}));
+    assert_eq!(rejected["ok"], false, "{rejected}");
+}
+
+#[test]
+fn commit_message_sources_read_the_template_and_the_users_recent_messages() {
+    let repository = PatchRepository::new("commit-message-sources");
+    let empty = repository.data("git.commitMessageSources", json!({}));
+    assert_eq!(empty, json!({"template": null, "recent": ["base"]}));
+
+    repository.write("text.txt", b"second\n");
+    repository.git(&["commit", "-qam", "feat: second\n\nWith a body."]);
+    repository.write("text.txt", b"third\n");
+    repository.git(&["commit", "-qam", "base"]);
+    repository.write("text.txt", b"other\n");
+    repository.git(&[
+        "-c",
+        "user.email=someone@example.invalid",
+        "commit",
+        "-qam",
+        "not mine",
+    ]);
+    repository.write("template.txt", b"# Describe the change\nfix: \n\n# Why\n");
+    repository.git(&["config", "commit.template", "template.txt"]);
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/commit-message-sources-v1.json"
+    ))
+    .unwrap();
+    let sources = repository.data("git.commitMessageSources", fixture["request"].clone());
+    assert_eq!(sources, fixture["response"]);
+}
+
+#[test]
+fn commit_checks_filter_rename_destinations_after_matching_the_index() {
+    let repo = PatchRepository::new("commit-check-rename");
+    repo.git(&["config", "diff.renames", "false"]);
+    repo.git(&["config", "diff.interHunkContext", "5"]);
+    repo.write("old.md", b"// TODO preexisting task in the original file\nkeep this first line of context\nkeep this second line of context\n");
+    repo.git(&["add", "old.md"]);
+    repo.git(&["commit", "-qm", "original"]);
+    repo.git(&["mv", "old.md", "release notes.md"]);
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/commit-checks-v1.json"
+    ))
+    .unwrap();
+    let check = |request| repo.data("git.commitChecks", request);
+    let empty = json!({"findings": [], "truncated": false});
+    assert_eq!(check(json!({"todo":true})), empty);
+    assert_eq!(check(fixture["request"].clone()), empty);
+    repo.write("release notes.md", b"// TODO preexisting task in the original file\n++ counter; // TODO overflow\nkeep this first line of context\nkeep this second line of context\n// FIXME later\n");
+    repo.write("another.txt", &b"TODO elsewhere\n".repeat(101));
+    repo.write("binary.bin", b"\0TODO binary");
+    repo.git(&["add", "--all"]);
+    assert_eq!(check(fixture["request"].clone()), fixture["response"]);
+    assert_eq!(
+        check(json!({"todo":true,"paths":["old.md","binary.bin","*.md"]})),
+        empty
+    );
+}
+
+/// Stages index entries directly, so the test needs neither symbolic link
+/// support nor a file system that accepts non-UTF-8 names.
+fn stage_index_entries(repo: &PatchRepository, entries: &[(&str, &[u8], &[u8])]) {
+    let mut info = Vec::new();
+    for (mode, path, content) in entries {
+        let blob = git_commit_files::git(&repo.0, &["hash-object", "-w", "--stdin"], Some(content));
+        let blob = String::from_utf8(blob).unwrap();
+        info.extend_from_slice(format!("{mode} {}\t", blob.trim()).as_bytes());
+        info.extend_from_slice(path);
+        info.push(0);
+    }
+    git_commit_files::git(
+        &repo.0,
+        &["update-index", "-z", "--index-info"],
+        Some(&info),
+    );
+}
+
+#[test]
+fn commit_checks_pair_type_changes_and_skip_only_non_utf8_paths() {
+    let repo = PatchRepository::new("commit-check-type-change");
+    stage_index_entries(&repo, &[("120000", b"link", b"text.txt")]);
+    repo.git(&["commit", "-qm", "link"]);
+    stage_index_entries(
+        &repo,
+        &[
+            ("100644", b"link", b"line one\n// TODO type change\n"),
+            ("100644", b"b\xff.txt", b"// TODO unreadable name\n"),
+            ("100644", b"ok.txt", b"// FIXME after both\n"),
+        ],
+    );
+    assert_eq!(
+        repo.data("git.commitChecks", json!({"todo": true})),
+        json!({
+            "findings": [
+                {"kind": "todo", "path": "link", "line": 2, "text": "// TODO type change"},
+                {"kind": "todo", "path": "ok.txt", "line": 1, "text": "// FIXME after both"},
+            ],
+            "truncated": false,
+        })
+    );
+}
+
+#[test]
+fn staged_diff_sections_keep_a_type_change_as_one_modified_file() {
+    let repo = PatchRepository::new("diff-type-change");
+    stage_index_entries(&repo, &[("120000", b"link", b"text.txt")]);
+    repo.git(&["commit", "-qm", "link"]);
+    stage_index_entries(
+        &repo,
+        &[
+            ("100644", b"link", b"regular\n"),
+            ("100644", b"ok.txt", b"after\n"),
+        ],
+    );
+    let diff = repo.data(
+        "git.diff",
+        json!({"pathspecs": ["."], "staged": true, "includeFileSections": true}),
+    );
+    let files: Vec<_> = diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (file["path"].clone(), file["status"].clone()))
+        .collect();
+    assert_eq!(
+        files,
+        vec![(json!("link"), json!("M")), (json!("ok.txt"), json!("A"))]
+    );
+    let link = &diff["files"][0];
+    assert!(
+        link["patch"].as_str().unwrap().contains("+regular"),
+        "{link}"
+    );
+    assert!(
+        link["patch"].as_str().unwrap().contains("-text.txt"),
+        "{link}"
+    );
+}
+
+#[test]
+fn remote_removal_uses_the_exact_listed_name() {
+    let repo = PatchRepository::new("remote-exact");
+    let special = "origin\u{a0}";
+    for remote in ["origin", special] {
+        repo.git(&[
+            "remote",
+            "add",
+            remote,
+            &format!("https://example.invalid/{remote}"),
+        ]);
+        repo.git(&["update-ref", &format!("refs/remotes/{remote}/main"), "HEAD"]);
+    }
+    let listed = repo.data("git.remotes", json!({}));
+    let selected = &listed["remotes"][1]["name"];
+    assert_eq!(selected, special);
+    let removed = repo.data(
+        "git.write",
+        json!({"operation":"removeRemote", "remote":selected}),
+    );
+    assert_eq!(removed["exitCode"], 0, "{removed}");
+    assert_eq!(
+        repo.data("git.remotes", json!({}))["remotes"],
+        json!([listed["remotes"][0]])
+    );
+    assert_eq!(
+        repo.git(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
+            .trim(),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/remotes/origin/main"]),
+        repo.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn remote_rename_preserves_nested_tracking_refs_and_config_on_refusal() {
+    let repo = PatchRepository::new("remote-overlap");
+    // Recreate a legacy configuration even on Git versions that disallow
+    // adding overlapping namespaces through `git remote add`.
+    for remote in ["team", "team/origin"] {
+        repo.git(&[
+            "config",
+            &format!("remote.{remote}.url"),
+            &format!("https://example.invalid/{remote}"),
+        ]);
+        repo.git(&[
+            "config",
+            &format!("remote.{remote}.fetch"),
+            &format!("+refs/heads/*:refs/remotes/{remote}/*"),
+        ]);
+        repo.git(&["update-ref", &format!("refs/remotes/{remote}/main"), "HEAD"]);
+    }
+    let snapshot = || {
+        (
+            fs::read(repo.0.join(".git/config")).unwrap(),
+            repo.git(&["for-each-ref", "refs/remotes"]),
+        )
+    };
+    let before = snapshot();
+    let result = repo.call(
+        "git.write",
+        json!({"operation":"renameRemote", "remote":"team", "name":"mirror"}),
+    );
+    assert_eq!(result["error"]["code"], "invalid_request", "{result}");
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn remote_url_replaces_only_the_first_raw_fetch_address() {
+    let repo = PatchRepository::new("remote-multiple-urls");
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/remote-write-v1.json"
+    ))
+    .unwrap();
+    repo.git(&["config", "url.https://example.invalid/.insteadOf", "short:"]);
+    for (key, field) in [
+        ("remote.mirror.url", "urls"),
+        ("remote.mirror.pushurl", "pushUrls"),
+    ] {
+        for value in fixture[field].as_array().unwrap() {
+            repo.git(&["config", "--add", key, value.as_str().unwrap()]);
+        }
+    }
+    let result = repo.data("git.write", fixture["request"].clone());
+    assert_eq!(result["exitCode"], 0, "{result}");
+    let values = |key: &str| {
+        json!(repo
+            .git(&["config", "--get-all", key])
+            .lines()
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(values("remote.mirror.url"), fixture["expectedUrls"]);
+    assert_eq!(values("remote.mirror.pushurl"), fixture["pushUrls"]);
+    assert_eq!(
+        repo.data("git.remoteUrl", json!({"remote":"mirror"}))["url"],
+        fixture["request"]["url"]
+    );
+    assert_eq!(
+        repo.git(&["remote", "get-url", "mirror"]).trim(),
+        fixture["request"]["url"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn remote_url_refuses_to_shadow_an_included_first_address() {
+    let repo = PatchRepository::new("remote-included-url");
+    repo.write("included", b"[remote \"mirror\"]\nurl = first\n");
+    repo.git(&["config", "include.path", "../included"]);
+    repo.git(&["config", "remote.mirror.url", "second"]);
+    let result = repo.call(
+        "git.write",
+        json!({"operation":"setRemoteUrl", "remote":"mirror", "url":"replacement"}),
+    );
+    assert_eq!(result["error"]["code"], "invalid_request", "{result}");
+    assert_eq!(
+        repo.git(&["config", "--get-all", "remote.mirror.url"])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["first", "second"]
     );
 }

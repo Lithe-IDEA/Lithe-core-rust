@@ -192,12 +192,17 @@ fn resumed_view_keeps_loaded_rows_with_fresh_live_turn_numbers() {
     assert_eq!(revoked.rows.len(), 1);
     assert_eq!(revoked.rows[0].text, "previous");
     next.resume_rows(&source, true);
+    let previous = next.rows[1].serial;
+    assert_eq!(next.read(0, 0, None)["opening"], previous);
+    assert!(next.can_retry(previous, "previous", &[]));
+    assert!(!next.can_retry(next.rows[0].serial, "recorded", &[]));
     next.event(&json!({"kind":"promptDispatched","turn":1,"content":{"text":"continued"}}));
+    assert!(!next.can_retry(previous, "previous", &[]));
     assert_eq!(next.rows.len(), 3);
     assert_eq!(next.rows[0].serial, source.rows[0].serial);
     assert_eq!(next.rows[1].serial, source.rows[1].serial);
     assert_ne!(next.rows[1].turn, next.rows[0].turn);
-    assert!(next.rows[1].turn >= RECORD_FLOOR && !next.rows[1].retryable);
+    assert!(next.rows[1].turn >= RECORD_FLOOR && !next.rows[0].retryable);
     assert_eq!(next.rows[2].turn, 1);
     assert!(next.rows[2].serial > source.serial);
 }

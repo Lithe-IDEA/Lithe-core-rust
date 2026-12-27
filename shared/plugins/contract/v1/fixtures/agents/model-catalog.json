@@ -90,7 +90,8 @@
     { "change": { "op": "setSpeed", "speed": "turbo" }, "code": "agentProviders.unknownSpeed" },
     { "change": { "op": "setModel", "model": "model-b", "effort": "high" }, "code": "agentProviders.unsupportedCombination" },
     { "change": { "op": "setModel", "model": "model-b", "effort": "low", "speed": "fast" }, "code": "agentProviders.unsupportedCombination" },
-    { "change": { "op": "setModelMenu", "models": ["model-a"] }, "code": "agentProviders.invalidChange" }
+    { "change": { "op": "setModelMenu", "models": ["model-a"] }, "code": "agentProviders.invalidChange" },
+    { "change": { "op": "setProviderModels", "id": "work", "models": [{ "id": "model-a" }] }, "code": "agentProviders.invalidChange" }
   ],
   "replacements": [
     {

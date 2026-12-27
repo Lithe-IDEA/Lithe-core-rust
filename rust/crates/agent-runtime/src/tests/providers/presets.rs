@@ -9,12 +9,12 @@ fn presets() -> Value {
         {
             "id": "vendor", "name": "Vendor", "description": "The models' own maker.",
             "kind": "vendor", "baseUrl": "https://api.vendor.example.test/v1",
-            "protocol": "responses", "model": "vendor-large", "keyVariable": "VENDOR_API_KEY",
+            "protocol": "responses", "wire": "responses", "model": "vendor-large", "keyVariable": "VENDOR_API_KEY",
             "headerNames": ["X-Vendor-Project"], "keysUrl": "https://vendor.example.test/keys"
         },
         {
             "id": "on-device", "name": "On-device server", "kind": "local",
-            "baseUrl": "http://127.0.0.1:11434/v1", "protocol": "chat", "keyOptional": true
+            "baseUrl": "http://127.0.0.1:11434/v1", "protocol": "chat", "wire": "chatCompletions", "keyOptional": true
         },
         { "id": "own", "name": "Your own endpoint", "protocol": "chat" }
     ])
@@ -130,6 +130,10 @@ fn presets_follow_the_limits() {
             ),
         ),
         ("another kind", preset(json!({ "kind": "gateway" }))),
+        (
+            "an unsupported wire protocol",
+            preset(json!({ "wire": "systemOne" })),
+        ),
         ("a key value", preset(json!({ "apiKey": "vendor-secret" }))),
     ] {
         assert_eq!(test.read_error(answer), invalid, "{case}");

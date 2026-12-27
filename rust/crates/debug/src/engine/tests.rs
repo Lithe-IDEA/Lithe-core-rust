@@ -4109,3 +4109,73 @@ fn muting_empties_every_breakpoint_kind_and_children_inherit_it() {
     assert_eq!(unmuted[3].1["breakpoints"], json!([{"line": 4}]));
     assert_eq!(unmuted.len(), 4);
 }
+
+#[test]
+fn deferred_variable_hint_survives_inspection_without_changing_plain_rows() {
+    let result = normalize_inspection(
+        DebugInspectKind::Variables,
+        &json!({"variables":[
+            {"name":"item","value":"Box","variablesReference":17,"presentationHint":{"lazy":true}},
+            {"name":"size","value":"1","variablesReference":0},
+            {"name":"other","value":"2","presentationHint":{"lazy":false}}
+        ]}),
+        &DebugSteppingFilters::default(),
+        "/workspace",
+    )
+    .unwrap();
+    let rows = serde_json::to_value(result).unwrap();
+    let rows = &rows["variables"];
+    assert_eq!(rows[0]["lazy"], true);
+    assert_eq!(rows[0]["variablesReference"], 17);
+    assert!(rows[1].get("lazy").is_none());
+    assert!(rows[2].get("lazy").is_none());
+}
+
+#[test]
+fn deferred_evaluation_preserves_lazy_hint_without_suggesting_an_edit() {
+    let result = normalize_inspection(
+        DebugInspectKind::Evaluate,
+        &json!({
+            "result": "Box",
+            "evaluateName": "xs.get(0)",
+            "variablesReference": 17,
+            "presentationHint": {"lazy": true}
+        }),
+        &DebugSteppingFilters::default(),
+        "/workspace",
+    )
+    .unwrap();
+    let evaluation = serde_json::to_value(result).unwrap();
+    let variable = &evaluation["variable"];
+    assert_eq!(variable["lazy"], true);
+    assert_eq!(variable["variablesReference"], 17);
+    assert!(variable.get("editSuggestion").is_none());
+}
+
+#[test]
+fn indexed_edit_suggestions_require_matching_simple_accessors() {
+    let rows = [
+        "a[0]",
+        "xs.get(0)",
+        "a[1]",
+        "run().get(0)",
+        "a[0]; run()",
+        "a.get(foo)",
+        "this.xs.get(0)",
+    ]
+    .map(|expr| json!({"name":"0","value":"1","evaluateName":expr}));
+    let result = normalize_inspection(
+        DebugInspectKind::Variables,
+        &json!({"variables":rows}),
+        &DebugSteppingFilters::default(),
+        "/workspace",
+    )
+    .unwrap();
+    let result = serde_json::to_value(result).unwrap();
+    let rows = result["variables"].as_array().unwrap();
+    assert_eq!(rows[0]["editSuggestion"], json!(["a[0] = ", ""]));
+    assert_eq!(rows[1]["editSuggestion"], json!(["xs.set(0, ", ")"]));
+    assert!(rows[2..]
+        .iter()
+        .all(|row| row.get("editSuggestion").is_none()));
+}

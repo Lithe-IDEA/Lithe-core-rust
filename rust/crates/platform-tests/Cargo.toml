@@ -24,6 +24,10 @@ lithe-lsp-transport = { path = "../lsp-transport" }
 lithe-mcp-probe = { path = "../mcp-probe" }
 lithe-protocol = { path = "../protocol" }
 
+# The hand-off fixture copies its output handles into another process.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 

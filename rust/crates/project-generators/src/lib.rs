@@ -25,8 +25,12 @@
 //! Note: the decision is recorded in .agents/notes/implemented/feature/2026-10-23-plugin-project-generators.md
 
 mod archive;
+#[cfg(test)]
+mod choice_tests;
+mod choices;
 mod commands;
 mod form;
+mod localization;
 mod manifest;
 mod plan;
 mod template;

@@ -500,6 +500,45 @@ fn visibility_fixture_crosses_the_core_json_boundary() {
 }
 
 #[test]
+fn theme_plans_and_fixture_cross_the_host_json_boundary() {
+    let call = |command: &str, payload: Value| -> Value {
+        let reply: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({"id":"theme","command":command,"payload":payload}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(reply["ok"], true, "{command}: {reply}");
+        reply["data"].clone()
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/application/theme-v1.json"
+    ))
+    .unwrap();
+    let plan = call(
+        "theme.planRead",
+        serde_json::json!({"entries":["night.json","night.json.tmp","../secret.json"]}),
+    );
+    assert_eq!(
+        plan["files"],
+        serde_json::json!([{"id":"night","name":"themes/night.json"}])
+    );
+    let resolved = call("theme.resolve", fixture["request"].clone());
+    for (id, value) in fixture["expected"].as_object().unwrap() {
+        assert_eq!(&resolved["dark"]["colors"][id], value, "{id}");
+    }
+    let launch = call(
+        "application.cli.planLaunch",
+        serde_json::json!({"args":["theme","set","custom:night","--dark"]}),
+    );
+    let edit = call(
+        "theme.planEdit",
+        serde_json::json!({"input":fixture["request"],"command":launch["theme"]}),
+    );
+    assert_eq!(edit["config"]["darkTheme"], "custom:night");
+    let schema = call("theme.schema", serde_json::json!({}));
+    assert!(schema["overrides"]["properties"]["ui.primary"].is_object());
+}
+
+#[test]
 fn every_rules_crate_command_is_routed_by_core() {
     for command in lithe_core_rules::COMMANDS {
         assert!(
@@ -509,6 +548,7 @@ fn every_rules_crate_command_is_routed_by_core() {
     }
 }
 
+#[cfg(feature = "builtin-ai")]
 #[test]
 fn every_ai_crate_command_is_routed_by_core() {
     for command in lithe_ai::COMMANDS {
@@ -540,12 +580,164 @@ fn every_ai_crate_command_is_routed_by_core() {
     assert_eq!(budgets["data"]["files"][0]["characters"], 20);
 }
 
+#[cfg(not(feature = "builtin-ai"))]
+#[test]
+fn disabled_builtin_ai_rejects_known_commands_without_running_them() {
+    for command in [
+        "ai.commitInputBudget",
+        "agents.catalog",
+        "agentSessions.list",
+        "agentUsage.read",
+        "agentLibrary.read",
+        "agentProviders.read",
+        "aiProviders.list",
+        "agentPlans.list",
+    ] {
+        assert!(crate::CoreCommand::parse(command).is_some(), "{command}");
+        let request = serde_json::json!({"id": "disabled", "command": command, "payload": {}});
+        let response: Value = serde_json::from_str(&execute_json(&request.to_string())).unwrap();
+        assert_eq!(response["id"], "disabled");
+        assert_eq!(response["ok"], false, "{command}: {response}");
+        assert_eq!(response["error"]["code"], "not_supported", "{response}");
+        assert_eq!(response["error"]["details"], command);
+    }
+}
+
 #[test]
 fn unparseable_requests_fail_without_an_id() {
     let response: Value = serde_json::from_str(&execute_json("{")).unwrap();
     assert_eq!(response["ok"], false);
     assert_eq!(response["error"]["code"], "invalid_request");
     assert!(response["id"].is_null());
+}
+
+#[test]
+fn terminal_provider_install_discovery_selection_and_consent() {
+    use serde_json::json;
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../../shared/plugins/contract/v1/fixtures/ui/native-terminal.plugin.json"
+    ))
+    .unwrap();
+    let call = |name, payload| {
+        let result = call_fixture_command(name, payload);
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result["data"].clone()
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/terminal/installed-provider-v1.json"
+    ))
+    .unwrap();
+    let mut auth = fixture["authorization"].clone();
+    let host = &auth["hostCapabilities"];
+    let request = json!({"manifest":manifest,"hostCapabilities":host});
+    let validated = call("plugins.declarative.validate", request.clone());
+    assert_eq!(validated["status"], "ok", "{validated}");
+    let review = call("plugins.marketplace.installReview", request);
+    let pin = &manifest["ui"]["terminalProviders"][0]["nativeView"];
+    assert_eq!(
+        review["review"]["newPrograms"],
+        json!([{"kind":"nativeView","library":pin["library"],"sha256":pin["sha256"]}]),
+        "{review}"
+    );
+    let owner = &manifest["id"];
+    let mut ungranted = manifest.clone();
+    ungranted["permissions"] = json!(["ui.contribute"]);
+    let catalog = call(
+        "plugins.installed.contributions",
+        json!({"plugins":[
+            {"pluginID":owner,"manifest":manifest},
+            {"pluginID":"dev.lithe.test.other","manifest":manifest},
+            {"pluginID":owner,"manifest":ungranted}
+        ]}),
+    );
+    assert_eq!(catalog["rejected"].as_array().unwrap().len(), 2);
+    assert_eq!(catalog["toolWindows"], json!([]));
+    for index in [1, 2] {
+        assert!(catalog["plugins"][index].get("terminalProviders").is_none());
+    }
+    let provider = &catalog["plugins"][0]["terminalProviders"][0];
+    assert_eq!(provider["nativeView"], *pin);
+    let rows = &provider["candidates"];
+    let selected = call(
+        "terminal.resolveProvider",
+        json!({"authority":"remote", "candidates":rows}),
+    );
+    assert_eq!(selected["selected"], fixture["selected"]);
+    let incompatible = call(
+        "terminal.resolveProvider",
+        json!({"authority":"local", "session":"stream", "surface":"child", "candidates":rows}),
+    );
+    assert_eq!(incompatible["reason"], "noMatch");
+    let lifecycle = call(
+        "plugins.installed.lifecycle",
+        json!({
+            "installed":[{"pluginID":owner,"version":manifest["version"]}], "choices":[{"pluginID":owner,"enabled":true}]
+        }),
+    );
+    assert_eq!(auth["grantedPermissions"], review["review"]["permissions"]);
+    auth["enabled"] = lifecycle["plugins"][0]["enabled"].clone();
+    auth["manifest"] = manifest.clone();
+    auth["selected"] = selected["selected"].clone();
+    auth["nativeView"] = provider["nativeView"].clone();
+    let result = call("terminal.authorizeProvider", auth.clone());
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(
+        result["plan"]["activationEvent"],
+        manifest["activationEvents"][0]
+    );
+    assert_eq!(result["plan"]["selected"], rows[1]);
+    let mut log = fixture["observation"].clone();
+    assert_eq!(
+        call("diagnostics.recordPluginOperation", log.clone())["result"],
+        json!({})
+    );
+    log["history"] = json!("not a diagnostic field");
+    assert_eq!(
+        call("diagnostics.recordPluginOperation", log)["error"]["code"],
+        -32064
+    );
+    let mut malformed = auth.clone();
+    malformed["loadConsent"] = Value::Null;
+    assert_eq!(
+        call_fixture_command("terminal.authorizeProvider", malformed)["error"]["code"],
+        "invalid_request"
+    );
+    for (path, value) in [
+        ("/enabled", json!(false)),
+        ("/loadConsent", json!(false)),
+        (
+            "/grantedPermissions",
+            json!(["ui.contribute", "terminal.create"]),
+        ),
+        ("/grantedPermissions", json!(["terminal.provide"])),
+        ("/pluginID", json!("dev.lithe.test.other")),
+        ("/version", json!("1.0.1")),
+        ("/nativeView/sha256", json!("a".repeat(64))),
+        ("/selected/features", json!(["interactive", "foreign"])),
+        ("/selected", rows[0].clone()),
+    ] {
+        let mut attempt = auth.clone();
+        *attempt.pointer_mut(path).unwrap() = value;
+        let denied = call("terminal.authorizeProvider", attempt);
+        assert_eq!(
+            denied["error"]["code"], "plugin.host.permissionDenied",
+            "{path}: {denied}"
+        );
+        assert!(denied.get("plan").is_none());
+    }
+}
+
+#[test]
+fn terminal_provider_fixtures_cross_the_json_boundary() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/terminal/provider-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let result = call_fixture_command("terminal.resolveProvider", case["request"].clone());
+        assert_eq!(result["ok"], true, "{case}");
+        assert_eq!(result["data"], case["expected"], "{}", case["name"]);
+    }
 }
 
 #[test]

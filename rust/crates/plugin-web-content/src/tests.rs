@@ -374,6 +374,30 @@ fn theme_changes_reach_later_bridge_scripts() {
 }
 
 #[test]
+fn a_same_mode_theme_update_replaces_the_owning_pages_variables() {
+    let page = open(false);
+    let key = "--lithe-plugin-badge";
+    for variables in [json!({(key):"#AABBCC"}), json!({})] {
+        let payload = json!({"theme":"dark","variables":variables});
+        let changed = event_command(json!({
+            "page":page, "event":"ui.themeChanged", "payload":payload
+        }))
+        .unwrap();
+        let message: Value = serde_json::from_str(changed["message"].as_str().unwrap()).unwrap();
+        assert_eq!(message["payload"], payload);
+        let bridge = resource_command(json!({
+            "page":page,"path":".lithe-host/bridge.js"
+        }))
+        .unwrap();
+        assert_eq!(
+            bridge["body"].as_str().unwrap().contains(key),
+            variables.get(key).is_some()
+        );
+    }
+    close_command(json!({"page":page})).unwrap();
+}
+
+#[test]
 fn build_methods_pass_to_a_host_that_serves_them() {
     let page = open(true);
     let instances = request(page, 1, "build.instances", json!({}));

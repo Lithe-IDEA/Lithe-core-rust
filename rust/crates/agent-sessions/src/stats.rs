@@ -215,6 +215,73 @@ pub struct FirstTokenSummary {
     pub average_ms: f64,
 }
 
+/// Order in which [`sort_summaries`] ranks grouped summaries before slicing a
+/// page or top-N list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryOrder {
+    /// Highest total tokens (including prompt cache reads and writes) first.
+    Tokens,
+    /// Highest uncached tokens (`input + output`) first.
+    UncachedTokens,
+    /// Priced groups by highest USD cost first, then unpriced groups by total
+    /// tokens.
+    Cost,
+    /// Priced groups by highest USD cost first, then unpriced groups by
+    /// uncached tokens.
+    CostUncached,
+    /// Most recently active group (`last_started_at_ms`) first.
+    LastStartedAt,
+}
+
+/// Orders `summaries` deterministically by `order`, breaking ties by group key
+/// and split key.
+pub fn sort_summaries(summaries: &mut [Summary], order: SummaryOrder) {
+    let total_tokens = |s: &Summary| -> u64 {
+        s.tokens
+            .input
+            .saturating_add(s.tokens.output)
+            .saturating_add(s.tokens.cache_read)
+            .saturating_add(s.tokens.cache_write_5m)
+            .saturating_add(s.tokens.cache_write_1h)
+    };
+    let uncached_tokens = |s: &Summary| -> u64 { s.tokens.input.saturating_add(s.tokens.output) };
+    let has_price = |s: &Summary| -> bool { s.cost.is_some_and(|c| c.priced_calls > 0) };
+    summaries.sort_by(|a, b| {
+        let primary = match order {
+            SummaryOrder::Tokens => total_tokens(b).cmp(&total_tokens(a)),
+            SummaryOrder::UncachedTokens => uncached_tokens(b).cmp(&uncached_tokens(a)),
+            SummaryOrder::Cost => has_price(b)
+                .cmp(&has_price(a))
+                .then_with(|| {
+                    if has_price(a) && has_price(b) {
+                        b.cost
+                            .map_or(0.0, |c| c.usd)
+                            .total_cmp(&a.cost.map_or(0.0, |c| c.usd))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| total_tokens(b).cmp(&total_tokens(a))),
+            SummaryOrder::CostUncached => has_price(b)
+                .cmp(&has_price(a))
+                .then_with(|| {
+                    if has_price(a) && has_price(b) {
+                        b.cost
+                            .map_or(0.0, |c| c.usd)
+                            .total_cmp(&a.cost.map_or(0.0, |c| c.usd))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| uncached_tokens(b).cmp(&uncached_tokens(a))),
+            SummaryOrder::LastStartedAt => b.last_started_at_ms.cmp(&a.last_started_at_ms),
+        };
+        primary
+            .then_with(|| a.key.cmp(&b.key))
+            .then_with(|| a.split.cmp(&b.split))
+    });
+}
+
 /// Statistics of one group of calls. Its serialized form is also used by the daily cache;
 /// incompatible field changes require bumping [`crate::SCHEMA_VERSION`].
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -566,7 +633,8 @@ pub struct SpeedRank {
 
 /// Ranks models by median speed, fastest first, over calls with at least
 /// [`MIN_RANKED_OUTPUT_TOKENS`] output tokens and a speed.
-pub fn rank_speed<'c>(calls: impl IntoIterator<Item = &'c CallRecord>) -> Vec<SpeedRank> {
+#[cfg(test)]
+pub(super) fn rank_speed<'c>(calls: impl IntoIterator<Item = &'c CallRecord>) -> Vec<SpeedRank> {
     let mut ranker = SpeedRanker::default();
     for call in calls {
         ranker.add(call);
@@ -574,7 +642,7 @@ pub fn rank_speed<'c>(calls: impl IntoIterator<Item = &'c CallRecord>) -> Vec<Sp
     ranker.finish()
 }
 
-/// Adds calls into a [`rank_speed`] ranking one at a time, keeping only each
+/// Collects one call at a time for the median speed ranking, keeping only each
 /// model's speeds, so a large history never has to be in memory at once.
 #[derive(Debug, Default)]
 pub struct SpeedRanker {

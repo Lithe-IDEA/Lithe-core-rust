@@ -456,3 +456,42 @@ fn clipboard_copy_fixture_preserves_the_source_and_target_boundary() {
         "external\n"
     );
 }
+
+#[test]
+fn new_items_build_only_the_requested_subtree() {
+    let (root, _cleanup) = workspace("new-items");
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/workspace/new-entry-subtree.json"
+    ))
+    .unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let make = |mut args: Value| {
+        args["root"] = json!(root_text(&root));
+        execute("workspace.createEntry", args)
+    };
+    let result = make(fixture["valid"].clone());
+    assert_eq!(result["ok"], true, "{result}");
+    for invalid in fixture["invalid"].as_array().unwrap() {
+        assert_eq!(make(invalid.clone())["ok"], false, "{invalid}");
+    }
+    assert!(!root.join("other").exists());
+    assert!(!root.join("src/missing").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("src/library/items/Sample.txt")).unwrap(),
+        "initial text\n"
+    );
+    assert_eq!(
+        make(json!({"path":"a/b","kind":"directory","createParentsFrom":""}))["ok"],
+        true
+    );
+    assert!(root.join("a/b").is_dir());
+    if links_allowed(&root) {
+        lithe_platform::entries::create_symlink(&root.join("a"), &root.join("src/alias")).unwrap();
+        assert_eq!(
+            make(json!({"path":"src/alias/foo/bar","kind":"directory","createParentsFrom":"src"}))
+                ["ok"],
+            false
+        );
+        assert!(!root.join("a/foo").exists());
+    }
+}

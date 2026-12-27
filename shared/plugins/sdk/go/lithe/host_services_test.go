@@ -665,6 +665,42 @@ func TestSubscriptionEventsArriveInOrderAlsoWhenSentBeforeTheAnswer(t *testing.T
 	s.close()
 }
 
+func TestWorkspaceActionsPreserveContextAndCancellation(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	defer s.close()
+	ctx := testContext()
+	folder := map[string]any{"path": "/projects/notes"}
+	settings := map[string]any{"target": "plugin", "pluginID": "dev.lithe.test.notes"}
+	badge := map[string]any{"viewID": "notes", "target": "editorTab", "key": "one", "visible": false}
+	for _, c := range []struct {
+		method string
+		params map[string]any
+		call   func() (json.RawMessage, error)
+		result string
+	}{
+		{"workspace/requestTrust", nil, func() (json.RawMessage, error) { return host.Workspace().RequestTrust(ctx) }, `{"trusted":false}`},
+		{"workspace/openFolder", folder, func() (json.RawMessage, error) { return host.Workspace().OpenFolder(ctx, folder) }, `{"opened":false}`},
+		{"window/openSettings", settings, func() (json.RawMessage, error) { return host.Window().OpenSettings(ctx, settings) }, `{"opened":true}`},
+		{"editor/showWorkspaceChanges", nil, func() (json.RawMessage, error) { return host.Editor().ShowWorkspaceChanges(ctx) }, `{"opened":true}`},
+		{"window/setViewBadge", badge, func() (json.RawMessage, error) { return host.Window().SetViewBadge(ctx, badge) }, `null`},
+		{"settings/watch", nil, func() (json.RawMessage, error) { return host.Workspace().WatchSettings(ctx) }, `{"revision":1,"values":{}}`},
+	} {
+		pending := background(c.call)
+		request := s.take("lithe/host/" + c.method)
+		want := map[string]any{"context": ctx}
+		for key, value := range c.params {
+			want[key] = value
+		}
+		eq(t, request["params"], encode(t, want))
+		s.reply(request, j(t, c.result))
+		result := done(t, pending)
+		must(t, result.err)
+		eq(t, result.value, c.result)
+	}
+}
+
 func TestCommandsContextChangesAndLaterHostNotificationsReachTheirHandlers(t *testing.T) {
 	var delivered []map[string]any
 	for _, c := range cases(t, fixture(t), "hostNotifications") {
@@ -718,6 +754,14 @@ func TestCommandsContextChangesAndLaterHostNotificationsReachTheirHandlers(t *te
 			generic[method] = true
 		}
 	}
+	if !generic["lithe/host/settings/didChange"] {
+		t.Fatal("missing settings notification fixture")
+	}
+	delete(generic, "lithe/host/settings/didChange")
+	must(t, backend.OnSettingsChanged(func(params json.RawMessage) error {
+		seen <- []any{"notification", "lithe/host/settings/didChange", params}
+		return nil
+	}))
 	if len(generic) != 3 {
 		t.Fatalf("%d generic methods, want 3", len(generic))
 	}
@@ -840,6 +884,39 @@ func TestSaveAndFileChangeMethodsCarryTheirParamsWithTheContext(t *testing.T) {
 		result := done(t, operation)
 		must(t, result.err)
 		eq(t, result.value, `null`)
+	}
+	s.close()
+}
+
+func TestOpenViewAndAIGenerateCarryTheirParamsWithTheContext(t *testing.T) {
+	backend := lithe.NewBackend("editor-view-ai-test")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	for _, call := range []struct {
+		method string
+		params map[string]any
+		answer map[string]any
+		run    func(map[string]any) (json.RawMessage, error)
+	}{
+		{"editor/openView", map[string]any{"viewID": "dev.example.notes.panel", "title": "Notes", "key": "today"},
+			map[string]any{"opened": true},
+			func(p map[string]any) (json.RawMessage, error) { return host.Editor().OpenView(testContext(), p) }},
+		{"ai/generate", map[string]any{"prompt": "Summarize the selection.", "system": "Be brief."},
+			map[string]any{"text": "The selection sorts the list."},
+			func(p map[string]any) (json.RawMessage, error) { return host.AI().Generate(testContext(), p) }},
+	} {
+		operation := background(func() (json.RawMessage, error) { return call.run(call.params) })
+		request := s.take("lithe/host/" + call.method)
+		eq(t, at(request, "params", "context"), `{"contextID": "w1", "generation": 2}`)
+		for key, value := range call.params {
+			want, _ := json.Marshal(value)
+			eq(t, at(request, "params", key), string(want))
+		}
+		s.reply(request, call.answer)
+		result := done(t, operation)
+		must(t, result.err)
+		want, _ := json.Marshal(call.answer)
+		eq(t, result.value, string(want))
 	}
 	s.close()
 }
@@ -1081,10 +1158,11 @@ func TestRelayRequestsCarryTheFixtureParamsAndOnlyTheFieldsTheMethodsDefine(t *t
 	s := startSession(t, backend, []any{0})
 	forwarded := 0
 	for _, c := range cases(t, fixture(t), "hostRequests") {
-		if at(c, "expected", "relay") != true {
+		method := c["method"].(string)
+		// Channels have tests of their own.
+		if at(c, "expected", "relay") != true || !strings.HasPrefix(method, "lithe/host/functions/") {
 			continue
 		}
-		method := c["method"].(string)
 		params := c["params"].(map[string]any)
 		providers := strings.HasSuffix(method, "/providers")
 		answer := j(t, `{"value": {"settings": []}}`)

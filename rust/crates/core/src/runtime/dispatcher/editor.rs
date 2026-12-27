@@ -117,6 +117,15 @@ pub(super) fn dispatch(
             payload,
             lithe_editor::navigation_history::reduce_command,
         ),
+        EditorCommand::CanApplyLineEdit => {
+            match lithe_editor::line_edit::can_apply_command(
+                payload,
+                document.and_then(super::Document::text),
+            ) {
+                Ok(data) => CoreResponse::success(id, data),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         EditorCommand::LineEdit => {
             match serde_json::from_value::<lithe_editor::LineEditRequest>(payload)
                 .map_err(|error| {

@@ -1,6 +1,6 @@
 //! Plans byte-faithful writable diff blocks, Git-default stageable hunks and
 //! editor line-range staging, then performs those writes after re-validating
-//! the planned snapshot under the repository write lease.
+//! the planned snapshot under the write lease.
 //!
 //! Hosts never build patch text. Core reads complete-file patches, keeps every
 //! original byte (CR, missing final newline), and derives the index or worktree
@@ -9,7 +9,8 @@
 //! write when the repository moved, instead of applying lines that shifted.
 
 use super::{
-    command, diff_impl, execute_git_readonly, is_safe_pathspec, rewrite::RewriteLease,
+    diff_impl, execute_git_readonly, is_safe_pathspec,
+    operation_lease::{Claim, OperationLease},
     validate_root, GitCommandRequest, GitDiffRequest, FULL_FILE_CONTEXT_LINES,
 };
 use crate::contracts::{GitDiffFileResponse, GitDiffHunkResponse};
@@ -826,7 +827,7 @@ pub fn apply_diff_block_command(payload: Value) -> Result<Value, CoreError> {
     let request: ApplyBlockRequest =
         serde_json::from_value(payload).map_err(|_| invalid("Invalid Git diff block request"))?;
     let root = validate_root(&request.target.root)?;
-    let _lease = RewriteLease::acquire(&root)?;
+    let _lease = OperationLease::acquire(&root, "applyDiffBlock", &[Claim::Checkout])?;
     let snapshot = BlockSnapshot::read(&request.target, &root)?;
     if snapshot.token != request.token {
         return Err(invalid(DIFF_BLOCK_STALE));
@@ -878,7 +879,7 @@ fn run_apply(root: &str, arguments: Vec<&str>, patch: String) -> Result<Value, C
         .map(str::to_string)
         .collect::<Vec<_>>();
     arguments.push("--whitespace=nowarn".to_string());
-    let response = command(GitCommandRequest {
+    let response = super::process::command_under_lease(GitCommandRequest {
         root: root.to_string(),
         arguments,
         input: Some(patch),
@@ -925,7 +926,7 @@ pub fn stage_gutter_change_command(payload: Value) -> Result<Value, CoreError> {
         return Err(invalid("Git diff contains an invalid path"));
     }
     let root = validate_root(&request.root)?;
-    let _lease = RewriteLease::acquire(&root)?;
+    let _lease = OperationLease::acquire(&root, "applyDiffBlock", &[Claim::Checkout])?;
     let (file, decoding_loss) = read_section(
         complete_file_request(&root, vec![request.path.clone()]),
         &request.path,

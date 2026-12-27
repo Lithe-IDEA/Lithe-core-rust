@@ -19,6 +19,7 @@ mod history;
 mod html_preview;
 pub mod indexing;
 mod markdown;
+mod markdown_edit;
 mod markdown_outline;
 mod markdown_reference;
 mod name_matching;
@@ -39,6 +40,7 @@ pub use files::*;
 pub use history::*;
 pub use html_preview::*;
 pub use markdown::*;
+pub use markdown_edit::*;
 pub use markdown_outline::*;
 pub use markdown_reference::*;
 #[cfg(feature = "test-support")]

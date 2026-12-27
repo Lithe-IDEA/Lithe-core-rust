@@ -52,6 +52,10 @@ struct Worktree {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 /// `git.pullPreflight` for the checkout being updated, read after Fetch.
 struct Preflight {
+    /// Older hosts only compared names and counts. Never mix those snapshots
+    /// with a confirmation that identifies exact tips.
+    #[serde(default)]
+    update_target: Option<crate::contracts::GitUpdateTarget>,
     #[serde(default)]
     upstream: Option<String>,
     ahead: usize,
@@ -66,7 +70,8 @@ struct Preflight {
 impl Preflight {
     /// The history the user reviewed; a dirty flag alone never changes it.
     fn same_history(&self, other: &Self) -> bool {
-        self.upstream == other.upstream
+        self.update_target == other.update_target
+            && self.upstream == other.upstream
             && self.ahead == other.ahead
             && self.behind == other.behind
             && self.diverged == other.diverged
@@ -187,7 +192,8 @@ enum Plan {
     },
     /// Ask merge or rebase, then plan `inspect` again with a fresh preflight.
     ChooseStrategy,
-    /// Run `pull` with this mode; Update passes its `expectedBranch` as well.
+    /// Run `pullReviewed` with the interactive Update target, or `pull`
+    /// with the source or background worktree guard for other callers.
     Pull {
         strategy: Strategy,
     },
