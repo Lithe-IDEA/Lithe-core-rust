@@ -29,12 +29,9 @@ pub const DIRECTORY_MARKS_LIMIT: usize = 500;
 const OPEN_FOLDER_PATH_BYTES: usize = 4096;
 /// Maximum UTF-8 bytes of one directory mark path.
 pub const DIRECTORY_MARK_PATH_BYTES: usize = 1024;
-/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` prompt. It matches the
-/// bound the `ai.completion.plan` Core command enforces, so a prompt Core
-/// accepts is never refused here.
+/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` prompt.
 pub const AI_GENERATE_PROMPT_BYTES: usize = 32_000;
-/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` system instruction,
-/// matching `ai.completion.plan`.
+/// Maximum UTF-8 bytes of one `lithe/host/ai/generate` system instruction.
 pub const AI_GENERATE_SYSTEM_BYTES: usize = 16_000;
 /// Diff characters one `git/stagedChanges` answer may carry, the bounds of the
 /// `git.stagedChanges` Core command that answers it.

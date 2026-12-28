@@ -14,6 +14,8 @@
 
 ## 待合入
 
+- API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。
+
 - [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-30、API-40）：工作区进程可声明 `placement: "workspace" | "ui"`，默认在工作区所在主机运行。启动模板的 `${os}`、`${arch}` 和 `${pluginDir}` 随进程执行位置解析。四个 SDK 提供运行位置的值或类型。远端调试复用工作区会话传输 stdio 或转发 TCP，保留既有 attach 的 `connection` 绑定。沿用现有宿主方法和协议版本。
 
 - [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-19、API-40）：**`sourceSettings` 2** 为工具原生设置新增 `settingActions[].sourceEditor.remoteHelper`，运行事先审核的远端包程序。原配置和实际替换内容保留在远端，支持工作区、用户目录和只读主机路径。宿主显示写入目标并请求确认，保存后验证回读。沿用版本 0 的快照和收据格式，没有新增插件后端宿主方法或通知。

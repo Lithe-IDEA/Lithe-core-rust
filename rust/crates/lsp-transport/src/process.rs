@@ -131,9 +131,7 @@ impl LspProcessLauncher for SystemProcessLauncher {
 }
 
 /// Starts a child process with piped stdio on this machine, whatever
-/// workspace host the current request names: for a process that belongs to
-/// the user's machine rather than to a workspace, such as an MCP server of
-/// the agent library that a check starts. The child and everything it
+/// workspace host the current request names. The child and everything it
 /// starts form one [`ProcessTree`], and the console window stays hidden on
 /// Windows.
 pub struct LocalProcessLauncher;

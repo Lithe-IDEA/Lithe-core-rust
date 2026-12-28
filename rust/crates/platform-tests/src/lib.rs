@@ -40,9 +40,6 @@ pub enum Mode {
     /// Runs the Git AskPass helper for the prompt in its next argument, as
     /// Git or SSH would, and exits with the helper's exit code.
     AskPass,
-    /// Speaks MCP on its standard streams, one JSON text per line, as the
-    /// [`McpBehavior`] its next argument names says.
-    McpServer,
     /// Writes [`READY_PREFIX`] and its process ID as one line, then runs
     /// until [`LIFETIME_LIMIT`] whatever happens to its streams: a process
     /// that only ends when it is ended.
@@ -68,67 +65,9 @@ pub enum Mode {
     HandOff,
 }
 
-/// How a [`Mode::McpServer`] fixture behaves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum McpBehavior {
-    /// Answers `initialize` and lists [`MCP_TOOL`], after writing the value
-    /// of [`MCP_SECRET_ENV`] to its standard error.
-    Serve,
-    /// Starts a [`Mode::Linger`] child first, then serves; its `serverInfo`
-    /// names itself and the child as [`process_mark`]s.
-    Tree,
-    /// As [`McpBehavior::Tree`], but never answers `tools/list`.
-    TreeSilent,
-    /// Exits with [`MCP_EXIT_CODE`] when asked to `initialize`.
-    Exit,
-}
-
-impl McpBehavior {
-    /// Every behavior, in declaration order.
-    pub const ALL: [Self; 4] = [Self::Serve, Self::Tree, Self::TreeSilent, Self::Exit];
-
-    /// The argument that selects this behavior.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Serve => "serve",
-            Self::Tree => "tree",
-            Self::TreeSilent => "tree-silent",
-            Self::Exit => "exit",
-        }
-    }
-
-    /// The behavior that `name` selects.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|behavior| behavior.name() == name)
-    }
-}
-
-/// The tool a [`Mode::McpServer`] fixture lists.
-pub const MCP_TOOL: &str = "echo";
-
-/// Environment variable whose value a [`McpBehavior::Serve`] fixture writes
-/// to its standard error.
-pub const MCP_SECRET_ENV: &str = "LITHE_PLATFORM_FIXTURE_MCP_SECRET";
-
-/// Exit code of a [`McpBehavior::Exit`] fixture.
-pub const MCP_EXIT_CODE: i32 = 5;
-
-/// A process ID and the key of its start, as `<id>:<key>`.
-pub fn process_mark(process_id: u32, start_key: u64) -> String {
-    format!("{process_id}:{start_key}")
-}
-
-/// The process ID and start key of a [`process_mark`].
-pub fn parse_process_mark(mark: &str) -> Option<(u32, u64)> {
-    let (process_id, start_key) = mark.split_once(':')?;
-    Some((process_id.parse().ok()?, start_key.parse().ok()?))
-}
-
 impl Mode {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::Hold,
         Self::Parent,
         Self::Failure,
@@ -136,7 +75,6 @@ impl Mode {
         Self::Regroup,
         Self::EchoArguments,
         Self::AskPass,
-        Self::McpServer,
         Self::Linger,
         Self::QuickExit,
         Self::Burst,
@@ -156,7 +94,6 @@ impl Mode {
             Self::Regroup => "regroup",
             Self::EchoArguments => "echo-arguments",
             Self::AskPass => "askpass",
-            Self::McpServer => "mcp-server",
             Self::Linger => "linger",
             Self::QuickExit => "quick-exit",
             Self::Burst => "burst",
@@ -212,9 +149,7 @@ pub fn ready_process_id(line: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        parse_process_mark, process_mark, ready_process_id, McpBehavior, Mode, READY_PREFIX,
-    };
+    use super::{ready_process_id, Mode, READY_PREFIX};
 
     #[test]
     fn every_mode_is_selected_by_its_own_name() {
@@ -222,17 +157,6 @@ mod tests {
             assert_eq!(Mode::from_name(mode.name()), Some(mode));
         }
         assert_eq!(Mode::from_name("unknown"), None);
-        for behavior in McpBehavior::ALL {
-            assert_eq!(McpBehavior::from_name(behavior.name()), Some(behavior));
-        }
-        assert_eq!(McpBehavior::from_name("unknown"), None);
-    }
-
-    #[test]
-    fn process_marks_carry_the_id_and_the_start() {
-        assert_eq!(parse_process_mark(&process_mark(42, 7)), Some((42, 7)));
-        assert_eq!(parse_process_mark("42"), None);
-        assert_eq!(parse_process_mark("a:7"), None);
     }
 
     #[test]

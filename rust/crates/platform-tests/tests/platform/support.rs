@@ -118,3 +118,56 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Whether a process with this ID runs. One that exited but that its parent
+/// has not collected yet (a zombie) does not.
+#[cfg(target_os = "linux")]
+pub fn is_running(process_id: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{process_id}/stat")).is_ok_and(|line| {
+        let state = line
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.trim_start().chars().next());
+        !matches!(state, None | Some('Z' | 'X' | 'x'))
+    })
+}
+
+/// Whether a process with this ID runs. One that exited but that its parent
+/// has not collected yet (a zombie) does not.
+#[cfg(target_os = "macos")]
+pub fn is_running(process_id: u32) -> bool {
+    // SAFETY: an all-zero proc_bsdinfo is a valid value of the plain C struct.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is a live local of exactly `size` bytes.
+    let filled = unsafe {
+        libc::proc_pidinfo(
+            process_id as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    filled == size && info.pbi_status != libc::SZOMB
+}
+
+/// Whether a process with this ID runs. One that exited while a handle to it
+/// is still open does not.
+#[cfg(windows)]
+pub fn is_running(process_id: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: OpenProcess has no memory-safety preconditions.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, process_id) };
+    if process.is_null() {
+        return false;
+    }
+    // SAFETY: the handle was opened above and is closed once.
+    unsafe {
+        let exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        !exited
+    }
+}

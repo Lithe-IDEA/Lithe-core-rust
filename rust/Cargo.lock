@@ -1290,57 +1290,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "lithe-agent-runtime"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "lithe-agent-sessions",
- "lithe-diagnostics",
- "lithe-lsp-engine",
- "lithe-lsp-transport",
- "lithe-mcp-probe",
- "lithe-platform",
- "lithe-plugin-agents",
- "lithe-plugin-manifest",
- "lithe-plugin-rpc",
- "lithe-protocol",
- "lithe-request-context",
- "lithe-workspace",
- "serde",
- "serde_json",
- "sha2",
- "url",
- "zstd",
-]
-
-[[package]]
-name = "lithe-agent-sessions"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "globset",
- "lithe-platform",
- "lithe-protocol",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "winapi-util",
- "zstd",
-]
-
-[[package]]
-name = "lithe-ai"
-version = "0.1.0"
-dependencies = [
- "lithe-core-rules",
- "serde",
- "serde_json",
- "toml",
- "url",
-]
-
-[[package]]
 name = "lithe-build"
 version = "0.1.0"
 dependencies = [
@@ -1367,8 +1316,6 @@ name = "lithe-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "lithe-agent-runtime",
- "lithe-ai",
  "lithe-build",
  "lithe-core-rules",
  "lithe-debug",
@@ -1665,17 +1612,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lithe-mcp-probe"
-version = "0.1.0"
-dependencies = [
- "lithe-lsp-transport",
- "lithe-platform",
- "lithe-protocol",
- "serde_json",
- "url",
-]
-
-[[package]]
 name = "lithe-network"
 version = "0.1.0"
 dependencies = [
@@ -1699,7 +1635,6 @@ dependencies = [
  "lithe-git",
  "lithe-git-host",
  "lithe-lsp-transport",
- "lithe-mcp-probe",
  "lithe-platform",
  "lithe-protocol",
  "serde_json",

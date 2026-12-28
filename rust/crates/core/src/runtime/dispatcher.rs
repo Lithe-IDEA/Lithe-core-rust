@@ -17,10 +17,6 @@ use lithe_github::{NormalizeResponseRequest, ParseRemoteRequest, RequestPlanRequ
 use lithe_plugin_manifest::DeclarativePluginManifest as Manifest;
 use serde_json::json;
 
-#[cfg(feature = "builtin-ai")]
-mod agents;
-#[cfg(feature = "builtin-ai")]
-mod ai;
 mod build;
 mod debug;
 mod diagnostics;
@@ -305,16 +301,6 @@ fn dispatch(
                 "protocolVersion": 1,
                 "coreVersion": env!("CARGO_PKG_VERSION")
             }),
-        ),
-        #[cfg(feature = "builtin-ai")]
-        CoreCommand::Ai(command) => ai::dispatch(command, id, parsed.payload),
-        #[cfg(feature = "builtin-ai")]
-        CoreCommand::Agents(command) => agents::dispatch(command, id, parsed.payload),
-        #[cfg(not(feature = "builtin-ai"))]
-        CoreCommand::Ai(_) | CoreCommand::Agents(_) => CoreResponse::failure(
-            id,
-            CoreError::new(ErrorCode::NotSupported, "Built-in AI is disabled")
-                .with_details(parsed.command),
         ),
         CoreCommand::Plugins(command) => plugins::dispatch(command, id, parsed.payload),
         CoreCommand::Debug(command) => debug::dispatch(command, id, parsed.payload),

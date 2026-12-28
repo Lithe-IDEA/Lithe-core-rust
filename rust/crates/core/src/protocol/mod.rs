@@ -9,16 +9,6 @@ pub use command::*;
 pub(crate) use lithe_protocol::cancellation;
 pub use lithe_protocol::{CoreError, CoreResponse, ErrorCode, ResponseData};
 
-/// Maps an `ai.*` failure onto the Core error of the same category name.
-#[cfg(feature = "builtin-ai")]
-pub(crate) fn ai_error(error: lithe_ai::AiError) -> CoreError {
-    let code = match error.code {
-        lithe_ai::AiErrorCode::InvalidRequest => ErrorCode::InvalidRequest,
-        lithe_ai::AiErrorCode::NotSupported => ErrorCode::NotSupported,
-    };
-    CoreError::new(code, error.message)
-}
-
 /// Maps a `lithe-core-rules` failure onto the Core error of the same category name.
 pub(crate) fn rule_error(error: lithe_core_rules::RuleError) -> CoreError {
     let code = match error.code {
