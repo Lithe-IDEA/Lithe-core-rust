@@ -1433,6 +1433,44 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_continues_only_the_version_it_began() {
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let snapshot = |fields: Value| {
+            let mut params = json!({ "context": context, "documentID": "d1" });
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            file_change_refusal("lithe/host/documents/getSnapshot", params)
+        };
+        for fields in [
+            json!({}),
+            json!({ "expectedVersion": 4 }),
+            json!({ "offset": 0 }),
+            json!({ "offset": 131072, "expectedVersion": 4 }),
+        ] {
+            assert_eq!(snapshot(fields.clone()), None, "{fields}");
+        }
+        for fields in [
+            json!({ "documentID": "" }),
+            json!({ "offset": -1, "expectedVersion": 4 }),
+            json!({ "offset": "0" }),
+            json!({ "offset": 1.5, "expectedVersion": 4 }),
+            json!({ "offset": 131072 }),
+        ] {
+            assert_eq!(
+                snapshot(fields.clone()),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{fields}"
+            );
+        }
+        assert_eq!(
+            snapshot(json!({ "maximumBytes": 10 })),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+    }
+
+    #[test]
     fn saves_and_file_changes_are_method_grants_of_their_own() {
         assert_eq!(
             methods_for_permission(PERMISSION_DOCUMENTS_SAVE),

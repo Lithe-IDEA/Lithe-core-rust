@@ -1568,7 +1568,12 @@ impl Documents {
             .scoped(methods::DOCUMENTS_LIST, context, Value::Null)
     }
 
-    /// `params`: `documentID`; answers `{ document, text }`.
+    /// `params`: `documentID, offset?, expectedVersion?`; answers
+    /// `{ document, text }`. A text over 128 KiB is read in parts: with
+    /// `offset`, in UTF-8 bytes from 0, the answer adds `byteCount` and
+    /// `nextOffset`, null after the last part. Later parts also take
+    /// `expectedVersion`, the version of the first; a changed text is
+    /// `plugin.host.versionConflict`.
     pub fn get_snapshot(
         &self,
         context: &WorkspaceContext,
