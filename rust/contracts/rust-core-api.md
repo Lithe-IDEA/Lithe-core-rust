@@ -2943,6 +2943,12 @@ unfinished stream, and discard and close a late page when its repository,
 selected reference, or owning `operationId` is stale. Core also expires idle
 cursors and caps the number of live streams.
 
+The local 30-second page deadline covers replay, reading, waiting for Git
+to exit and draining output after stdout closes. A page or request deadline
+returns `timed_out`; explicit cancellation returns `cancelled`. The first
+observed error survives bounded cleanup. Releasing an idle cursor leaves
+the result of the previously returned page unchanged.
+
 Set `trackResume: true` on the first cursor request to allow recovery after a
 cursor expires or leaves the registry. A tracked page with `nextCursor` also
 returns an opaque `resumeToken`. Save the pair from the same page and send it as

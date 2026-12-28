@@ -14,6 +14,82 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 #[test]
+fn history_close_and_deadline_release_the_owned_processes() {
+    use lithe_diagnostics::core_events::capture;
+    use lithe_git::execution_policy::{GitExecutionOptions, Scope};
+    use lithe_protocol::{cancellation, ErrorCode};
+    use serde_json::json;
+
+    let _policy = Scope::begin(Some(GitExecutionOptions {
+        executable: Some(crate::support::FIXTURE.into()),
+        ..Default::default()
+    }))
+    .unwrap();
+    for reference in ["open", "held-stderr"] {
+        let root = TempDir::new("history");
+        let mut request = json!({"root":root.path(), "reference":reference, "limit":1});
+        let _guard = cancellation::Scope::begin(None, Some(10_000));
+        let page =
+            lithe_git::history_page(serde_json::from_value(request.clone()).unwrap()).unwrap();
+        let cursor = page.next_cursor.unwrap();
+        let pid = std::fs::read_to_string(root.path().join("history.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(is_running(pid));
+        let began = Instant::now();
+        let ((), events) = capture::run(true, || {
+            if reference == "open" {
+                let close = json!({"root":root.path(), "cursor":cursor});
+                lithe_git::close_history_cursor(serde_json::from_value(close).unwrap()).unwrap();
+            } else {
+                request["cursor"] = json!(cursor);
+                let _deadline = cancellation::Scope::begin(None, Some(250));
+                let error =
+                    lithe_git::history_page(serde_json::from_value(request).unwrap()).unwrap_err();
+                assert!(matches!(error.code, ErrorCode::TimedOut), "{error:?}");
+            }
+        });
+        assert!(began.elapsed() < DEADLINE);
+        assert!(!is_running(pid), "surviving process {pid}");
+        assert!(!events
+            .iter()
+            .any(|e| e.event == "vcs.history.cleanup_failed"));
+        let mut commands = events
+            .iter()
+            .filter(|e| e.event.starts_with("vcs.git.command."));
+        let event = commands.next().unwrap();
+        assert!(commands.next().is_none());
+        assert_eq!(event.event, "vcs.git.command.traced");
+        if reference == "open" {
+            assert_eq!(event.fields["cancelled"], true);
+            assert_eq!(event.fields["close_reason"], "explicit_close");
+        } else {
+            assert_eq!(event.fields["exit_code"], 0);
+            assert!(!event.fields.contains_key("cancelled"));
+            assert_eq!(event.fields["close_reason"], "request_timeout");
+        }
+    }
+    // Exit 1 is also a real failure when the owner did not stop the process.
+    let root = TempDir::new("failed-history");
+    let request = json!({"root": root.path(), "reference":"failed"});
+    let _guard = cancellation::Scope::begin(None, Some(10_000));
+    let (result, events) = capture::run(true, || {
+        lithe_git::history_page(serde_json::from_value(request).unwrap())
+    });
+    assert!(matches!(result.unwrap_err().code, ErrorCode::ProcessFailed));
+    let failed = events
+        .iter()
+        .find(|e| e.event == "vcs.git.command.failed")
+        .unwrap();
+    assert_eq!(failed.fields["exit_code"], 1);
+    assert!(failed.fields["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("history fixture failed"));
+}
+
+#[test]
 fn incremental_output_can_cancel_before_the_child_exits() {
     let began = Instant::now();
     let started = AtomicBool::new(false);

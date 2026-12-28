@@ -45,6 +45,7 @@ fn main() -> ExitCode {
         Mode::EchoInput => echo_input(),
         Mode::Abandon => abandon(),
         Mode::HandOff => hand_off(arguments),
+        Mode::History => history(arguments.next()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -52,6 +53,34 @@ fn main() -> ExitCode {
             eprintln!("lithe-platform-fixture {}: {error}", mode.name());
             ExitCode::FAILURE
         }
+    }
+}
+
+fn history(reference: Option<OsString>) -> io::Result<()> {
+    if reference.as_deref() == Some(std::ffi::OsStr::new("failed")) {
+        return Err(io::Error::other("history fixture failed"));
+    }
+    let held = reference.as_deref() == Some(std::ffi::OsStr::new("held-stderr"));
+    // The first page and its lookahead prove the process has started before
+    // the test starts the shorter deadline on the continuation.
+    let pid = if held {
+        Command::new(std::env::current_exe()?)
+            .arg(Mode::Linger.name())
+            .stdout(std::process::Stdio::null())
+            .spawn()?
+            .id()
+    } else {
+        std::process::id()
+    };
+    std::fs::write("history.pid", pid.to_string())?;
+    for id in 1..=2 {
+        println!("{id}\x1f{id}\x1f\x1fa\x1fb\x1fdate\x1fsubject\x1f");
+    }
+    io::stdout().flush()?;
+    if held {
+        Ok(())
+    } else {
+        linger()
     }
 }
 
