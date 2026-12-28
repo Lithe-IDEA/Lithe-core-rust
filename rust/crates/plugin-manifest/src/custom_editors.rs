@@ -96,11 +96,11 @@ pub(crate) fn validate(
 }
 
 /// Every pattern is written the way it is matched, and once.
-fn validate_files(files: &[String], field: &str) -> Validation<()> {
+pub(crate) fn validate_files(files: &[String], field: &str) -> Validation<()> {
     if files.is_empty() || files.len() > MAX_FILES {
         return Err(invalid(
             format!("{field}.files"),
-            "A custom editor names 1 to 32 file patterns.",
+            "A contribution for files names 1 to 32 file patterns.",
         ));
     }
     let mut seen = BTreeSet::new();

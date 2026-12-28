@@ -2,7 +2,8 @@
 //!
 //! A package may carry `l10n/<language>.json` with a `ui` section translating
 //! the titles of its `ui.toolWindows`, `ui.windows`, `ui.commands`,
-//! `ui.newItems`, `ui.commitActions` and `ui.customEditors` entries by ID.
+//! `ui.newItems`, `ui.commitActions` and `ui.customEditors` entries, and of the
+//! items of its `ui.fileMenus`, by ID.
 //! Core validates every file against the plugin's validated manifest and
 //! applies the most specific valid file in `plugins.installed.contributions`;
 //! an invalid file is refused whole with `plugin.ui.invalidLocalization` and
@@ -47,6 +48,8 @@ struct UiLocalizationFile {
     new_items: UniqueMap<UiTitleText>,
     #[serde(default)]
     custom_editors: UniqueMap<UiTitleText>,
+    #[serde(default)]
+    file_menus: UniqueMap<UiTitleText>,
 }
 
 /// Translated text of one UI contribution entry.
@@ -66,6 +69,7 @@ pub(crate) struct UiLocalization {
     commit_actions: BTreeMap<String, String>,
     new_items: BTreeMap<String, String>,
     custom_editors: BTreeMap<String, String>,
+    file_menus: BTreeMap<String, String>,
 }
 
 impl UiLocalization {
@@ -98,6 +102,11 @@ impl UiLocalization {
     pub(crate) fn custom_editor_title(&self, id: &str) -> Option<&str> {
         self.custom_editors.get(id).map(String::as_str)
     }
+
+    /// Translated title for the file-menu item `id`, when the file supplied one.
+    pub(crate) fn file_menu_item_title(&self, id: &str) -> Option<&str> {
+        self.file_menus.get(id).map(String::as_str)
+    }
 }
 
 /// Reports whether `ui` declares at least one contribution whose title can be
@@ -109,6 +118,7 @@ pub(crate) fn has_localizable_ui(ui: &UIContributions) -> bool {
         || !ui.commit_actions.is_empty()
         || !ui.new_items.is_empty()
         || !ui.custom_editors.is_empty()
+        || !ui.file_menus.is_empty()
 }
 
 /// Parses one translation file and validates its `ui` section against `ui`.
@@ -152,6 +162,17 @@ pub(crate) fn decode_ui_localization(
         "ui.customEditors",
         |id| ui.custom_editors.iter().any(|entry| entry.id == id),
         &mut localized.custom_editors,
+    )?;
+    collect_titles(
+        section.file_menus,
+        "ui.fileMenus",
+        |id| {
+            ui.file_menus
+                .iter()
+                .flat_map(|menu| menu.all_items())
+                .any(|item| item.id == id)
+        },
+        &mut localized.file_menus,
     )?;
     collect_titles(
         section.new_items,
@@ -256,6 +277,16 @@ mod tests {
                     "title": "Sample Editor",
                     "files": ["*.sample"],
                     "processView": { "function": "editor.open", "protocol": 1 }
+                }],
+                "fileMenus": [{
+                    "id": "dev.lithe.test.uil10n.menu",
+                    "files": ["*.sample"],
+                    "places": ["editor"],
+                    "items": [{
+                        "id": "dev.lithe.test.uil10n.insert",
+                        "title": "Insert",
+                        "items": [{ "id": "dev.lithe.test.uil10n.table", "title": "Table", "function": "insert.table" }]
+                    }]
                 }]
             },
             "backend": { "launch": { "kind": "packaged", "path": "bin/backend" } }
@@ -274,7 +305,11 @@ mod tests {
                 "windows": { "dev.lithe.test.uil10n.window": { "title": "示例窗口" } },
                 "commands": { "dev.lithe.test.uil10n.open": { "title": "打开示例窗口" } },
                 "commitActions": { "dev.lithe.test.uil10n.commit": { "title": "生成提交" } },
-                "customEditors": { "dev.lithe.test.uil10n.editor": { "title": "示例编辑器" } }
+                "customEditors": { "dev.lithe.test.uil10n.editor": { "title": "示例编辑器" } },
+                "fileMenus": {
+                    "dev.lithe.test.uil10n.insert": { "title": "插入" },
+                    "dev.lithe.test.uil10n.table": { "title": "表格" }
+                }
             }
         })
         .to_string();
@@ -298,6 +333,14 @@ mod tests {
         assert_eq!(
             localized.custom_editor_title("dev.lithe.test.uil10n.editor"),
             Some("示例编辑器")
+        );
+        assert_eq!(
+            localized.file_menu_item_title("dev.lithe.test.uil10n.insert"),
+            Some("插入")
+        );
+        assert_eq!(
+            localized.file_menu_item_title("dev.lithe.test.uil10n.table"),
+            Some("表格")
         );
     }
 

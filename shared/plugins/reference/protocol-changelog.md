@@ -36,6 +36,8 @@
 
 - API-04、API-28：新增可选清单字段 [`ui.customEditors[]`](../contract/v1/README.md#custom-editors)（最多 16 个）：插件用 `files` 为文件名或工作区相对路径声明编辑器，主体是 `processView` 或 `nativeView`，需要 `backend`、`documents.read` 和 `onView:<编辑器 ID>`。安装插件不改变打开方式，由用户选用；缓冲区、撤销、未保存状态和保存归宿主。新增宿主方法 `documents/watch`（权限 `documents.read`），事件经 `subscriptions/notify` 送达；`processView` 的 `surface` 新增 `{customEditorID, document}`，原生库新增可选导出 `lithe_native_editor_document`；包内翻译支持 `ui.customEditors.<id>.title`。四语 SDK 同步，`ui`、`nativeUI`、`litheFunctions` 仍为 0，没有新增权限或错误码。旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。
 
+- API-03：新增可选清单字段 [`ui.fileMenus[]`](../contract/v1/README.md#file-menus)（最多 16 个）：插件为 `files` 匹配的文件，在编辑器正文、标签页或项目树的右键菜单里增加菜单项，每项调用一个插件函数，支持一层子菜单。`mode` 默认 `append`，追加在宿主菜单后面；`replace` 用插件的菜单代替，宿主把自己的菜单项收进最后一个子菜单。需要 `backend`，不需要激活事件；包内翻译支持 `ui.fileMenus.<菜单项 ID>.title`。没有新增宿主方法、权限或错误码，`ui` 仍为 0。旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。
+
 ## 按协议查首次出现
 
 所有版本都从 `0` 开始。以后一个 PR 给某个能力加版本 `1` 时，在对应的表里为它加一行。

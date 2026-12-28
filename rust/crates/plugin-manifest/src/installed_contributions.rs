@@ -7,13 +7,13 @@
 //! and returns what each workbench surface lists: languages, search language
 //! selectors, build systems, debug adapters, VCS providers, output link
 //! matchers, cross-plugin function declarations, tool windows, application
-//! windows, commands, commit actions, custom editors, agent plugins and the
-//! Installed tab summaries. One manifest that fails validation is reported by
+//! windows, commands, commit actions, custom editors, file menus, agent plugins
+//! and the Installed tab summaries. One manifest that fails validation is reported by
 //! its index and contributes nothing; the others are unaffected.
 //!
 //! Lists whose order spans plugins (`toolWindows`, `windows`, `toolCommands`,
-//! `commitActions`, `customEditors`, `agentPlugins`, `summaries`) are sorted
-//! here and name their plugin by `pluginIndex`. Per-plugin sections keep the
+//! `commitActions`, `customEditors`, `fileMenus`, `agentPlugins`, `summaries`) are
+//! sorted here and name their plugin by `pluginIndex`. Per-plugin sections keep the
 //! order of the request, which is the host's installed-version selection order.
 
 use super::ui_localization::{decode_ui_localization, has_localizable_ui, UiLocalization};
@@ -157,6 +157,7 @@ struct Catalog {
     commit_actions: Vec<Ranked>,
     new_items: Vec<Ranked>,
     custom_editors: Vec<Ranked>,
+    file_menus: Vec<Ranked>,
     agent_plugins: Vec<(String, Value)>,
     summaries: Vec<(String, String, Value)>,
     localizations: Vec<Value>,
@@ -404,6 +405,22 @@ impl Catalog {
                 entry,
             });
         }
+        for menu in &ui.file_menus {
+            let mut translated = menu.clone();
+            if let Some(strings) = ui_localization {
+                translated.translate(|id| strings.file_menu_item_title(id));
+            }
+            let mut entry = json!(translated);
+            entry["pluginIndex"] = json!(index);
+            entry["pluginID"] = json!(plugin_id);
+            entry["pluginName"] = json!(manifest.display_name);
+            self.file_menus.push(Ranked {
+                plugin_id: plugin_id.to_string(),
+                order: menu.order,
+                id: menu.id.clone(),
+                entry,
+            });
+        }
     }
 
     fn finish(mut self) -> Value {
@@ -416,6 +433,7 @@ impl Catalog {
             &mut self.commit_actions,
             &mut self.new_items,
             &mut self.custom_editors,
+            &mut self.file_menus,
         ] {
             list.sort_by(|left, right| {
                 (&left.plugin_id, left.order, &left.id).cmp(&(
@@ -467,6 +485,14 @@ impl Catalog {
             &mut catalog,
             "customEditors",
             self.custom_editors
+                .into_iter()
+                .map(|ranked| ranked.entry)
+                .collect(),
+        );
+        put(
+            &mut catalog,
+            "fileMenus",
+            self.file_menus
                 .into_iter()
                 .map(|ranked| ranked.entry)
                 .collect(),
@@ -761,6 +787,9 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         }
         for editor in &ui.custom_editors {
             capabilities.push(capability("customEditor", &editor.id, &editor.title));
+        }
+        for item in ui.file_menus.iter().flat_map(|menu| &menu.items) {
+            capabilities.push(capability("fileMenuItem", &item.id, &item.title));
         }
     }
     for provider in &manifest.vcs_providers {

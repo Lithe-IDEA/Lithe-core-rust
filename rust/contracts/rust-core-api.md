@@ -572,6 +572,7 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.commitActions.decode` | Read the commit message a plugin's commit action returned |
 | `plugins.customEditors.resolve` | List the custom editors a file can open in and the one the user chose |
 | `plugins.customEditors.choose` | Remember the editor the user picked for files like one file |
+| `plugins.fileMenus.resolve` | List the plugin menus a file has where its context menu opens |
 | `plugins.hostApi.describe` | Describe backend host methods and their required grants from Core's method table |
 | `plugins.hostApi.authorize` | Check a method, service and current session grants using Core's capability rules; the host still checks session and resource ownership |
 | `plugins.workflow` | Validate workflow requests and project native preview, input, output, progress, status and network plans |
@@ -6592,7 +6593,10 @@ declares one, is ordered by plugin ID, then order, then ID, as `{ pluginIndex,
 pluginID, pluginName, id, title, function, order, icon?, needsStagedChanges? }`.
 `customEditors[]`, absent when no plugin declares one, has the same order and is
 `{ pluginIndex, pluginID, pluginName, id, title, files, order, icon?, nativeView?,
-processView? }` with one of the two bodies.
+processView? }` with one of the two bodies. `fileMenus[]`, absent when no plugin
+declares one, has the same order and is `{ pluginIndex, pluginID, pluginName, id,
+files, places, mode?, order, items }`. `mode` is present for `replace` only, and
+an item is `{ id, title, function?, items?, icon?, separatorBefore? }`.
 `agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
 `{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
@@ -6615,7 +6619,7 @@ with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
 each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
 count, followed by its `run` when it declares runs and its `test` when it
 declares one; each `debugger`; each `projectTemplate` with its `description`;
-each `terminalProvider`; each `toolWindow`; each `command`; each `commitAction`; each `customEditor`; each `versionControl` provider; each `agent`.
+each `terminalProvider`; each `toolWindow`; each `command`; each `commitAction`; each `customEditor`; each `fileMenuItem`, the top-level entries of the file menus; each `versionControl` provider; each `agent`.
 Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
 
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
@@ -6693,6 +6697,15 @@ as one global setting. The pick replaces every choice that matched the file;
 other choices stay, at most 256 with the oldest dropped first. An editor that
 does not offer to open the file is `invalid_request`. Both commands do no I/O.
 Shared cases are in `rust/fixtures/plugins/custom-editors.json`.
+
+`plugins.fileMenus.resolve` tells a host which
+[file menus](../../shared/plugins/contract/v1/README.md#file-menus) to show. It
+takes `{ path, place, menus }`: `path` as above, `place` (`editor`, `editorTab` or
+`projectTree`) and `menus` as `{ id, files, places, mode? }` of the enabled
+plugins in the order of `fileMenus[]`. It answers `{ menuIDs, replaces }`. With
+`replaces` the first menu takes the place of the host's entries, which the host
+moves into a submenu at the end, and the remaining menus are added to it.
+Shared cases are in `rust/fixtures/plugins/file-menus.json`.
 
 `plugins.editorActions.decode` accepts `{version,kind:"registration",value}` or
 `{version,kind:"actions",value,text}` and returns `{registration}` or `{actions}`.

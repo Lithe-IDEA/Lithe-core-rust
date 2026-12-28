@@ -1,0 +1,19 @@
+{
+  "description": "plugins.fileMenus.resolve: the file menus a file has where its context menu opens. `menus` is what every case passes, in catalog order.",
+  "menus": [
+    { "id": "dev.lithe.test.a.any", "files": ["*"], "places": ["projectTree"] },
+    { "id": "dev.lithe.test.b.markdown", "files": ["*.md"], "places": ["editor", "editorTab"], "mode": "replace" },
+    { "id": "dev.lithe.test.c.docs", "files": ["docs/**/*.md"], "places": ["editor"], "mode": "replace" },
+    { "id": "dev.lithe.test.d.markdown", "files": ["README.md", "*.md"], "places": ["editor", "projectTree"], "mode": "append" }
+  ],
+  "cases": [
+    { "name": "menus of other places stay out", "path": "src/main.rs", "place": "projectTree", "result": { "menuIDs": ["dev.lithe.test.a.any"], "replaces": false } },
+    { "name": "appended menus keep the catalog order", "path": "notes.md", "place": "projectTree", "result": { "menuIDs": ["dev.lithe.test.a.any", "dev.lithe.test.d.markdown"], "replaces": false } },
+    { "name": "a replacing menu says so", "path": "notes.md", "place": "editorTab", "result": { "menuIDs": ["dev.lithe.test.b.markdown"], "replaces": true } },
+    { "name": "an appended menu follows the replacing one", "path": "Notes.MD", "place": "editor", "result": { "menuIDs": ["dev.lithe.test.b.markdown", "dev.lithe.test.d.markdown"], "replaces": true } },
+    { "name": "the closest replacing menu comes first and the others are added", "path": "docs/guide/intro.md", "place": "editor", "result": { "menuIDs": ["dev.lithe.test.c.docs", "dev.lithe.test.b.markdown", "dev.lithe.test.d.markdown"], "replaces": true } },
+    { "name": "a closer appended menu does not replace", "path": "README.md", "place": "editor", "result": { "menuIDs": ["dev.lithe.test.b.markdown", "dev.lithe.test.d.markdown"], "replaces": true } },
+    { "name": "a file no menu names", "path": "src/main.rs", "place": "editor", "result": { "menuIDs": [], "replaces": false } },
+    { "name": "a path that names no file", "path": "", "place": "editor", "result": { "menuIDs": [], "replaces": false } }
+  ]
+}

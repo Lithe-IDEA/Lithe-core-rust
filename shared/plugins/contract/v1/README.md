@@ -24,7 +24,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/languages/` | Language support: packaged, system-command, and host-integration language servers, `node-runtime` for a runtime launch, and `language-grammar` with `grammars/`; `command-plans.json` holds golden run/test command expansions and language-server launch plans; `language-server-backend-launch.plugin.json` is a language server whose backend resolves the launch and a session policy, and `language-server-launch-resolution.json` holds its golden first-step plans and decoded answers |
 | `fixtures/backend/` | Plugin backends (`backend`, `backend-workspace`, `command-backend`, `terminal-backend`); cross-plugin calls (`plugin-functions-exporter`, `plugin-functions-caller`); `function-protocol.json` holds golden plugin-function negotiation, registration, invocation, outcome, progress, and refusal cases, `plugin-logging.json` the golden `litheLogging` negotiation and notifications |
 | `fixtures/editor/` | Editor actions served by a backend: `editor-actions.plugin.json`, icons, alternatives and click results in `editor-actions.json`; editor providers in `editor-providers.plugin.json` with registration and result cases in `editor-providers.json` |
-| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter; `commit-actions.plugin.json`: [commit actions](#staged-changes-and-commit-actions), with result cases in `commit-action-results.json`; `custom-editor.plugin.json`: a [custom editor](#custom-editors) for files |
+| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter; `commit-actions.plugin.json`: [commit actions](#staged-changes-and-commit-actions), with result cases in `commit-action-results.json`; `custom-editor.plugin.json`: a [custom editor](#custom-editors) for files; `file-menu.plugin.json`: [context menu entries](#file-menus) for files |
 | `fixtures/settings/` | Plugin settings; `l10n/zh-Hans.json` translates `settings.plugin.json`, and `localization-cases.json` holds golden translation choices and rejections |
 | `fixtures/build-systems/` | Build systems (`build-*`: static file, command output, instance options, model producer and consumer, tool path, toolchains); `build-plans.json` holds golden build-system plans and decoded outputs |
 | `fixtures/run-configuration-types/` | `run-configuration-types.plugin.json`: Go Build and Go Test kinds of run configuration with choice, text, file, directory, arguments and checkbox fields, and `l10n/zh-Hans.json` translating them |
@@ -899,7 +899,7 @@ in `fixtures/settings/localization-cases.json`.
 | `beforeLaunchTasks.<buildSystemID>.<taskID>` | A [before-launch task](#before-launch-tasks)'s text, shaped like `runConfigurationTypes`; refused as `plugin.build.invalidLocalization` |
 | `buildOptions.<buildSystemID>.<optionID>` | A [build option](#build-systems)'s `displayName` and `description`, and `choices.<value>` with a declared choice's `title`; Core applies it to the manifest before detection (`build.localizeOptions`), so the option dialogs, toolbar toggles and tree nodes show it; refused as `plugin.build.invalidLocalization` |
 | `projectGenerators.<id>` | The generator's `displayName` and `description`, `fields.<id>` with `title`, `description` and a text `placeholder`, and `fields.<id>.options.<value>` with `title`, `description` and an existing `group` heading. Only declared choices can be translated. |
-| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>`, `ui.customEditors.<id>`, `ui.newItems.<id>`, `ui.newItems.<id>.<variantID>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands, commit actions and custom editors show translated titles; refused as `plugin.ui.invalidLocalization` |
+| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>`, `ui.customEditors.<id>`, `ui.fileMenus.<itemID>`, `ui.newItems.<id>`, `ui.newItems.<id>.<variantID>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands, commit actions, custom editors and file menus show translated titles; refused as `plugin.ui.invalidLocalization` |
 
 Every member is optional, and text a file leaves out stays as `plugin.json`
 writes it. IDs, option values and their order, stored values, and the grouping
@@ -3953,7 +3953,8 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
   tool window or an application window (opening it), a
   [custom editor](#custom-editors) (opening a file in it), a `ui.commands[]` entry
   (its `onCommand:<id>` also starts the backend), a
-  [commit action](#staged-changes-and-commit-actions) (pressing its button), the `onWorkspaceOpen`
+  [commit action](#staged-changes-and-commit-actions) (pressing its button), a
+  [file menu](#file-menus) (picking an entry), the `onWorkspaceOpen`
   event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
   asks the backend for its command line, or an [agent](#agents) whose native
@@ -10896,6 +10897,7 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
   [Staged changes and commit actions](#staged-changes-and-commit-actions).
 - `ui.customEditors`: up to 16 [editors for files](#custom-editors), shown in the
   tab of the file.
+- `ui.fileMenus`: up to 16 sets of [context menu entries for files](#file-menus).
 - `ui.commands`: up to 128 entries with stable `id`, `title`, integer `order`
   (default 0), and nonempty `placements` (`commandPalette`, `toolbar`, `menu`).
   A command opens one of the same plugin's windows, a tool window with
@@ -11012,6 +11014,58 @@ with or without a custom editor.
 A host that shows no custom editors ignores the entries. Core matches files and
 keeps the user's choice with `plugins.customEditors.resolve` and
 `plugins.customEditors.choose`, so every host decides alike.
+
+### File menus
+
+A plugin can add entries of its own to the context menu of the files its
+patterns name (API-03). `fixtures/ui/file-menu.plugin.json` is the example.
+
+```json
+"ui": { "fileMenus": [{ "id": "…", "files": ["*.outline"], "places": ["editor"],
+  "mode": "replace", "items": [
+    { "id": "…", "title": "Promote", "function": "outline.promote" },
+    { "id": "…", "title": "Insert", "separatorBefore": true, "items": [
+      { "id": "…", "title": "Chapter", "function": "outline.insert" }] }] }] }
+```
+
+- `ui.fileMenus` has up to 16 menus with an `id` under the rules of
+  `ui.toolWindows`, `files` with the patterns of
+  [custom editors](#custom-editors), and optionally `order` (default 0). The
+  manifest also needs `backend`, `requires.ui: 0` and `ui.contribute`, and no
+  activation event: picking an entry starts the backend.
+- `places` says where the menu is opened: `editor` in the text of the file,
+  `editorTab` on its tab, `projectTree` on the file in the project tree.
+- `items` has 1 to 32 entries in the order they are shown, those of submenus
+  included. An entry has an `id` like that of a menu, a `title`, optionally an
+  [`icon`](#ui-icons) and `separatorBefore`, and exactly one of `function`, a
+  [plugin function](#plugin-functions), and `items`, a submenu. A submenu holds no
+  further submenu. In `l10n/<language>.json` titles are translated by entry ID
+  under `ui.fileMenus`.
+
+**Adding or replacing.** With `mode: "append"`, the default, the entries follow
+those of the host. With `mode: "replace"` they take their place, and the host
+moves its own entries into one submenu at the end, so that the user never loses
+renaming, deleting or copying to a plugin. When several menus would replace, the
+one with the closest pattern does; the entries of the others are added. Core
+decides with `plugins.fileMenus.resolve`. A directory, and a selection of
+several files, keep the menu of the host.
+
+**Picking an entry** calls `function` through `lithe/function/invoke` with the
+workspace as its context and these params; the result is ignored, and a failure
+shows its message to the user:
+
+| Field | Meaning |
+| --- | --- |
+| `itemID` | ID of the entry, so one function can serve several |
+| `place` | The place the menu was opened at |
+| `resource` | `{rootID, path}` of the file, or null for a file outside the workspace |
+| `document` | `{documentID, path}` when the file is open in this window. `editor/getSelections` reads its selection and `editor/applyEdits` changes it, each with its own permission |
+| `language` | Interface language tag |
+
+The menu inside the body of a custom editor, a tool window or another view the
+plugin draws is the plugin's own; `editor` is the text editor of the host. A
+workspace the user does not trust has no plugin entries, and neither has a remote
+one.
 
 ### New files and directories
 
