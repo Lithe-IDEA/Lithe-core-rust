@@ -1286,6 +1286,20 @@ func (d *Documents) GetSnapshot(context WorkspaceContext, params any) (json.RawM
 	return d.host.scoped(methodDocumentsSnap, context, params)
 }
 
+// Watch takes documentID and follows the open document, whoever changes it.
+// Every event has { document }, its summary; the last one { closed: true }.
+// Read the text of a new version with GetSnapshot.
+func (d *Documents) Watch(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return d.host.subscribe(methodDocumentsWatch, value)
+}
+
 // Save takes documentID, expectedVersion? and answers { document } after the
 // write. A file changed on disk is plugin.host.diskChanged, and nothing is
 // written.

@@ -534,6 +534,27 @@ class HostTest {
     }
 
     @Test
+    void watchingADocumentDeliversItsChanges() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        List<Host.Event> events = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch received = new CountDownLatch(1);
+        CompletableFuture<Host.Subscription> watching =
+                backend.host().documents().watch(CONTEXT, map("documentID", "d1"), event -> {
+                    events.add(event);
+                    received.countDown();
+                });
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_DOCUMENTS_WATCH);
+        assertEquals(map("documentID", "d1", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("subscriptionID", "s1")));
+        value(watching);
+        Map<String, Object> change = map("document", map("documentID", "d1", "version", 4L, "isDirty", true));
+        host.notify(Protocol.HOST_SUBSCRIPTION_NOTIFY, map("subscriptionID", "s1", "sequence", 1L, "event", change));
+        Fixtures.await(received, "a change");
+        assertEquals(change, events.get(0).event());
+    }
+
+    @Test
     void subscriptionEventsReachTheirListenerInOrderAlsoWhenSentBeforeTheAnswer() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

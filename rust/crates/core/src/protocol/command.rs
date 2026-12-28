@@ -306,6 +306,14 @@ pub enum PluginsCommand {
     EditorActionsDecode,
     /// Reads what a plugin's commit panel button returned (`plugins.commitActions.decode`).
     CommitActionsDecode,
+    /// Lists the custom editors a file can open in and the one the user chose
+    /// (`plugins.customEditors.resolve`).
+    CustomEditorsResolve,
+    /// Remembers the editor for files like one (`plugins.customEditors.choose`).
+    CustomEditorsChoose,
+    /// Lists the plugin entries in the context menu of a file
+    /// (`plugins.fileMenus.resolve`).
+    FileMenusResolve,
     /// Reads a new file or directory proposal from a plugin.
     NewItemsDecode,
     /// Validates editor provider registrations and provider results.
@@ -1368,6 +1376,13 @@ impl CoreCommand {
             "plugins.commitActions.decode" => {
                 Some(Self::Plugins(PluginsCommand::CommitActionsDecode))
             }
+            "plugins.customEditors.resolve" => {
+                Some(Self::Plugins(PluginsCommand::CustomEditorsResolve))
+            }
+            "plugins.customEditors.choose" => {
+                Some(Self::Plugins(PluginsCommand::CustomEditorsChoose))
+            }
+            "plugins.fileMenus.resolve" => Some(Self::Plugins(PluginsCommand::FileMenusResolve)),
             "plugins.hostApi.describe" => Some(Self::Plugins(PluginsCommand::HostApiDescribe)),
             "plugins.hostApi.authorize" => Some(Self::Plugins(PluginsCommand::HostApiAuthorize)),
             "plugins.editorProviders.decode" => {

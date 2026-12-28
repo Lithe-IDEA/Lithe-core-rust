@@ -80,6 +80,7 @@ public final class Protocol {
     public static final String HOST_WORKSPACE_TRASH = "lithe/host/workspace/trash";
     public static final String HOST_DOCUMENTS_LIST = "lithe/host/documents/list";
     public static final String HOST_DOCUMENTS_GET_SNAPSHOT = "lithe/host/documents/getSnapshot";
+    public static final String HOST_DOCUMENTS_WATCH = "lithe/host/documents/watch";
     public static final String HOST_DOCUMENTS_SAVE = "lithe/host/documents/save";
     public static final String HOST_DOCUMENTS_SAVE_AS = "lithe/host/documents/saveAs";
     public static final String HOST_DOCUMENTS_CLOSE = "lithe/host/documents/close";

@@ -110,6 +110,10 @@ impl DeclarativePluginManifest {
             if ui.tool_windows.iter().any(|window| window.web.is_some()) {
                 required.insert(PERMISSION_UI_WEB);
             }
+            // The host tells a custom editor which document it shows.
+            if !ui.custom_editors.is_empty() {
+                required.insert("documents.read");
+            }
         }
         if self
             .ui

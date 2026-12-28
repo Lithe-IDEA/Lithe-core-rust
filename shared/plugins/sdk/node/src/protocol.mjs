@@ -98,6 +98,7 @@ export const HOST_METHODS = Object.freeze({
   workspaceTrash: 'lithe/host/workspace/trash',
   documentsList: 'lithe/host/documents/list',
   documentsGetSnapshot: 'lithe/host/documents/getSnapshot',
+  documentsWatch: 'lithe/host/documents/watch',
   documentsSave: 'lithe/host/documents/save',
   documentsSaveAs: 'lithe/host/documents/saveAs',
   documentsClose: 'lithe/host/documents/close',

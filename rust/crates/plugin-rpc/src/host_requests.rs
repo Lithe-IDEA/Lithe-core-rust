@@ -91,6 +91,8 @@ pub(crate) enum HostParams {
     DocumentSaveAs,
     /// `{ context, documentID }` (plan API-11).
     DocumentClose,
+    /// `{ context, documentID }`: every change of an open document (plan API-28).
+    DocumentWatch,
     /// `{ context, resource, kind, text?, linkTarget? }`: a new file,
     /// directory or symbolic link below a root (plan API-11).
     WorkspaceCreate,
@@ -633,6 +635,14 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: "documents",
         permission: Some("documents.read"),
         params: HostParams::Object,
+    },
+    // Plan API-28: a custom editor shows a document it does not own, so it
+    // hears of the changes that others make to it, an undo among them.
+    HostMethod {
+        method: "lithe/host/documents/watch",
+        service: "documents",
+        permission: Some("documents.read"),
+        params: HostParams::DocumentWatch,
     },
     // Plan API-11: saving and closing an open document through its owner,
     // which keeps the document's version, dirty state and undo history.

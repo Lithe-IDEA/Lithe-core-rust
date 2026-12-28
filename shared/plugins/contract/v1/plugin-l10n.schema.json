@@ -128,6 +128,18 @@
           "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 193 },
           "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
         },
+        "fileMenus": {
+          "description": "Text of the items of ui.fileMenus[], submenus and their entries included, by item ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
+        "customEditors": {
+          "description": "Text of ui.customEditors[] entries, by custom editor ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
         "commitActions": {
           "description": "Text of ui.commitActions[] entries, by commit action ID.",
           "type": "object",

@@ -1380,6 +1380,7 @@ mod tests {
         let save = "lithe/host/documents/save";
         let save_as = "lithe/host/documents/saveAs";
         let close = "lithe/host/documents/close";
+        let watch = "lithe/host/documents/watch";
         let target = json!({ "rootID": "r0", "path": "copy.txt" });
         for (method, params) in [
             (save, json!({ "context": context, "documentID": "d1" })),
@@ -1392,6 +1393,7 @@ mod tests {
                 json!({ "context": context, "documentID": "d1", "target": target }),
             ),
             (close, json!({ "context": context, "documentID": "d1" })),
+            (watch, json!({ "context": context, "documentID": "d1" })),
         ] {
             assert_eq!(
                 file_change_refusal(method, params.clone()),
@@ -1412,6 +1414,8 @@ mod tests {
                 json!({ "context": context, "documentID": "d1", "target": { "rootID": "r0", "path": "../x" } }),
             ),
             (close, json!({ "documentID": "d1" })),
+            (watch, json!({ "documentID": "d1" })),
+            (watch, json!({ "context": context })),
         ] {
             assert_eq!(
                 file_change_refusal(method, params.clone()),

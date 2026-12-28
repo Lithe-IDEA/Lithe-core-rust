@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.file-menu",
+  "displayName": "Outline Menu",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": {
+    "backend": 0,
+    "ui": 0
+  },
+  "vendor": {
+    "id": "org.example",
+    "displayName": "Example",
+    "signatureRequirement": "publisherPackage"
+  },
+  "permissions": [
+    "backend.launch",
+    "documents.read",
+    "editor.edit",
+    "ui.contribute",
+    "workspace.metadata"
+  ],
+  "activationEvents": [],
+  "languages": [],
+  "ui": {
+    "fileMenus": [
+      {
+        "id": "dev.lithe.fixture.file-menu.editor",
+        "files": [
+          "*.outline"
+        ],
+        "places": [
+          "editor"
+        ],
+        "mode": "replace",
+        "order": 0,
+        "items": [
+          {
+            "id": "dev.lithe.fixture.file-menu.promote",
+            "title": "Promote",
+            "function": "outline.promote"
+          },
+          {
+            "id": "dev.lithe.fixture.file-menu.insert",
+            "title": "Insert",
+            "separatorBefore": true,
+            "items": [
+              {
+                "id": "dev.lithe.fixture.file-menu.insert-chapter",
+                "title": "Chapter",
+                "function": "outline.insert"
+              },
+              {
+                "id": "dev.lithe.fixture.file-menu.insert-note",
+                "title": "Note",
+                "function": "outline.insert"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dev.lithe.fixture.file-menu.tree",
+        "files": [
+          "*.outline",
+          "docs/**/*.md"
+        ],
+        "places": [
+          "editorTab",
+          "projectTree"
+        ],
+        "order": 10,
+        "items": [
+          {
+            "id": "dev.lithe.fixture.file-menu.export",
+            "title": "Export outline",
+            "function": "outline.export",
+            "icon": {
+              "host": "run"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "backend": {
+    "launch": {
+      "kind": "packaged",
+      "path": "bin/backend"
+    }
+  }
+}

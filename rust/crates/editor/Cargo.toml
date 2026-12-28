@@ -8,6 +8,7 @@ description = "Deterministic editor commands: line edits and comment tokens, fin
 [dependencies]
 comrak = { version = "0.54.0", default-features = false, features = ["shortcodes"] }
 html5ever = "0.39.0"
+lithe-core-rules = { path = "../core-rules" }
 lithe-protocol = { path = "../protocol" }
 lithe-text = { path = "../text" }
 markup5ever = "0.39.0"

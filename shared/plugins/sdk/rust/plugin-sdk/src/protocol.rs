@@ -70,6 +70,7 @@ pub(crate) mod methods {
     pub const WORKSPACE_TRASH: &str = "lithe/host/workspace/trash";
     pub const DOCUMENTS_LIST: &str = "lithe/host/documents/list";
     pub const DOCUMENTS_GET_SNAPSHOT: &str = "lithe/host/documents/getSnapshot";
+    pub const DOCUMENTS_WATCH: &str = "lithe/host/documents/watch";
     pub const DOCUMENTS_SAVE: &str = "lithe/host/documents/save";
     pub const DOCUMENTS_SAVE_AS: &str = "lithe/host/documents/saveAs";
     pub const DOCUMENTS_CLOSE: &str = "lithe/host/documents/close";
