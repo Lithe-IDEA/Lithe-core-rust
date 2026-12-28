@@ -1281,7 +1281,11 @@ func (d *Documents) List(context WorkspaceContext) (json.RawMessage, error) {
 	return d.host.scoped(methodDocumentsList, context, nil)
 }
 
-// GetSnapshot takes documentID and answers { document, text }.
+// GetSnapshot takes documentID and answers { document, text }. A text over
+// 128 KiB is read in parts: with offset, in UTF-8 bytes from 0, the answer adds
+// byteCount and nextOffset, null after the last part. Later parts also take
+// expectedVersion, the version of the first; a changed text is
+// plugin.host.versionConflict.
 func (d *Documents) GetSnapshot(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return d.host.scoped(methodDocumentsSnap, context, params)
 }

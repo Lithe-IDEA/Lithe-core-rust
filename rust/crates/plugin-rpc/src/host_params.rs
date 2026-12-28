@@ -94,6 +94,7 @@ pub(crate) fn check_host_params(
             &["context", "serverID", "state", "message", "percentage"]
         }
         HostParams::ContentProvider => &["context", "scheme", "function"],
+        HostParams::DocumentSnapshot => &["context", "documentID", "offset", "expectedVersion"],
         HostParams::DocumentSave => &["context", "documentID", "expectedVersion"],
         HostParams::DocumentSaveAs => &["context", "documentID", "target"],
         HostParams::DocumentClose | HostParams::DocumentWatch => &["context", "documentID"],
@@ -435,7 +436,8 @@ pub(crate) fn check_host_params(
                 ));
             }
         }
-        HostParams::DocumentSave
+        HostParams::DocumentSnapshot
+        | HostParams::DocumentSave
         | HostParams::DocumentSaveAs
         | HostParams::DocumentClose
         | HostParams::DocumentWatch
@@ -543,7 +545,8 @@ fn check_file_change_params(
     }
     if matches!(
         rule,
-        HostParams::DocumentSave
+        HostParams::DocumentSnapshot
+            | HostParams::DocumentSave
             | HostParams::DocumentSaveAs
             | HostParams::DocumentClose
             | HostParams::DocumentWatch
@@ -560,6 +563,17 @@ fn check_file_change_params(
             .is_some_and(|version| version.as_u64().is_none())
         {
             return Err(invalid("expectedVersion is a whole number."));
+        }
+        if let Some(offset) = params.get("offset") {
+            let Some(offset) = offset.as_u64() else {
+                return Err(invalid("offset is a whole number of UTF-8 bytes."));
+            };
+            // Parts of two versions would join into a text that never was.
+            if offset > 0 && !params.contains_key("expectedVersion") {
+                return Err(invalid(
+                    "A part after the first needs the expectedVersion of the first.",
+                ));
+            }
         }
         if rule == HostParams::DocumentSaveAs && entry_resource(params, "target").is_none() {
             return Err(invalid(RESOURCE_MESSAGE));

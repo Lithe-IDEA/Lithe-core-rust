@@ -84,6 +84,9 @@ pub(crate) enum HostParams {
     /// `{ tool, context? }`: a tool ID, and the workspace whose choice of the
     /// tool counts (plan API-23).
     ToolResolve,
+    /// `{ context, documentID, offset?, expectedVersion? }`: the whole text,
+    /// or with `offset` the part that starts there (plan API-09).
+    DocumentSnapshot,
     /// `{ context, documentID, expectedVersion? }` (plan API-11).
     DocumentSave,
     /// `{ context, documentID, target }`: a save to a new file of the same
@@ -634,7 +637,7 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         method: "lithe/host/documents/getSnapshot",
         service: "documents",
         permission: Some("documents.read"),
-        params: HostParams::Object,
+        params: HostParams::DocumentSnapshot,
     },
     // Plan API-28: a custom editor shows a document it does not own, so it
     // hears of the changes that others make to it, an undo among them.
