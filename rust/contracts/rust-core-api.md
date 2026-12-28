@@ -4415,6 +4415,8 @@ sessions refuse it with `invalid_request`.
 
 `lsp.functionRequest` accepts `{ sessionId, operationId?, function: { pluginID,
 functionID }, params?, context?, timeoutMilliseconds?, nativeView? }` and returns `{ operationId }`.
+Once Core sends the invocation, cancellation of the submission still returns
+the operation ID. The host cancels the pending call with `lsp.cancelOperation`.
 Only the desktop host sets `nativeView: true` for native view business calls.
 These have no deadline and reject a simultaneous `timeoutMilliseconds`. The host
 cancels on request cancellation or view disposal. Normal completion, revocation
