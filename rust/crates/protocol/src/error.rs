@@ -32,9 +32,17 @@ pub enum ErrorCode {
     GitBranchChanged,
     /// The reviewed checkout or its GitHub origin no longer matches the current repository.
     GitCheckoutChanged,
+    /// The target Git identity config entry changed externally after Settings loaded it.
+    /// Nothing was overwritten; reload before saving again.
+    GitIdentityChanged,
     /// The Git remote refused the credentials, or none were available. Only
     /// `git.write` reports it, as `operationError.code` of a failed response.
     GitAuthenticationFailed,
+    /// The remote refused to update a ref a push sent, for example because it
+    /// has commits the local branch lacks. Only `git.write` reports it, as
+    /// `operationError.code` of a failed response, together with a structured
+    /// `pushRejection` that says why.
+    GitPushRejected,
     /// A `git.write` worktree mutation (`removeWorktree`, `lockWorktree`,
     /// `unlockWorktree`) names a path that is not a registered worktree of the
     /// repository, so the caller's worktree list is out of date.
@@ -52,6 +60,11 @@ pub enum ErrorCode {
     /// checkout has modified or untracked files, which a forced removal
     /// deletes. Reported as `operationError.code` of the failed response.
     GitWorktreeHasChanges,
+    /// Another Lithe Git writer still changes the same repository state (the
+    /// same branch, working tree, remote, configuration, ...) and the request's
+    /// deadline or Core's wait limit ended before it finished. Nothing was
+    /// changed; `details` names the running operation and the shared state.
+    GitOperationConflict,
     /// A commit's `author` is not `Name <email>`: a name, a space and an email address
     /// between angle brackets, without line breaks. Git would otherwise treat the value
     /// as a pattern that picks an earlier author.
@@ -65,6 +78,16 @@ pub enum ErrorCode {
     /// `file.write` text contains characters the requested encoding cannot
     /// represent; nothing is written and no character is substituted.
     EncodingUnmappable,
+    /// A `workspace.createEntry`, `renameEntry`, `copyEntry` or
+    /// `resolveEntry` path does not exist below its root, or the directory
+    /// that would hold its target does not. Nothing changed.
+    EntryNotFound,
+    /// A `workspace.createEntry`, `renameEntry` or `copyEntry` target already
+    /// exists. Nothing was replaced.
+    EntryExists,
+    /// The project or its tags changed after a recent-project tag editor opened.
+    /// The guarded update was not applied.
+    RecentProjectTagsChanged,
     /// The caller cooperatively cancelled the operation.
     Cancelled,
     /// The operation exceeded its declared deadline.

@@ -7,6 +7,7 @@
 //
 // Contract: contract/v1/README.md, "Plugin functions" and "Host services".
 
+import { ChannelRegistry } from './channels.mjs';
 import { HostError, PluginSdkError } from './errors.mjs';
 import {
   HOST_METHODS,
@@ -36,9 +37,17 @@ export class HostChannel {
   #early = [];
   #capabilities = null;
   #closed = false;
+  /** Channels to other plugins. */
+  channels;
 
   constructor(transport) {
     this.#transport = transport;
+    this.channels = new ChannelRegistry({
+      request: (method, params) => this.request(method, params, { slot: false }),
+      post: (method, params) => {
+        transport.send(method, params).response.catch(() => {});
+      },
+    });
   }
 
   /** Whether the host negotiated plugin functions, and with them host services, in this session. */
@@ -46,7 +55,13 @@ export class HostChannel {
     return this.#transport.negotiated();
   }
 
-  request(method, params, { signal } = {}) {
+  /**
+   * Sends a host request. One without a `slot` does not count towards the 16:
+   * Core answers it itself, and it can stay unanswered for as long as another
+   * plugin is slow. `onAbandoned` gets a result that arrives after `signal`
+   * gave the request up.
+   */
+  request(method, params, { signal, slot = true, onAbandoned } = {}) {
     if (typeof method !== 'string' || !method.startsWith('lithe/host/')) {
       return Promise.reject(new PluginSdkError('sdk.host.method', `${method} is not a host method; host requests are lithe/host/*.`));
     }
@@ -73,13 +88,16 @@ export class HostChannel {
       const entry = {
         start: () => {
           state = 'sent';
-          this.#inFlight += 1;
+          if (slot) this.#inFlight += 1;
           const sent = this.#transport.send(method, params);
           id = sent.id;
           sent.response
             .then(
               (result) => {
-                if (state === 'done') return;
+                if (state === 'done') {
+                  onAbandoned?.(result);
+                  return;
+                }
                 done();
                 resolve(result);
               },
@@ -92,6 +110,7 @@ export class HostChannel {
             .finally(() => {
               // The slot frees when Core answers, also after a cancellation:
               // Core answers a cancelled request at once.
+              if (!slot) return;
               this.#inFlight -= 1;
               this.#drain();
             });
@@ -115,6 +134,10 @@ export class HostChannel {
         reject(signal.reason);
       };
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (!slot) {
+        entry.start();
+        return;
+      }
       this.#queue.push(entry);
       this.#drain();
     });
@@ -202,6 +225,7 @@ export class HostChannel {
     }
     for (const subscription of this.#subscriptions.values()) subscription.live = false;
     this.#subscriptions.clear();
+    this.channels.close();
     this.#early = [];
     this.#capabilities = null;
   }
@@ -279,12 +303,61 @@ export function createHost(channel, callSignal, parentOperationId) {
       dispose: async (subscriptionID) => channel.dispose(subscriptionID),
     }),
     workspace: Object.freeze({
+      requestTrust: (context, options) => request(HOST_METHODS.workspaceRequestTrust, { context: contextReference(context) }, options),
+      openFolder: scoped(HOST_METHODS.workspaceOpenFolder),
+      watchSettings: (context, options) => request(HOST_METHODS.settingsWatch, { context: contextReference(context) }, options),
+      reveal: scoped(HOST_METHODS.workspaceReveal),
+      setDirectoryTypes: scoped(HOST_METHODS.workspaceSetDirectoryTypes),
+      setDirectoryMarks: scoped(HOST_METHODS.workspaceSetDirectoryMarks),
+      registerSearchProvider: async (context, params, options) =>
+        subscribe(
+          HOST_METHODS.workspaceRegisterSearchProvider,
+          { ...params, context: contextReference(context) },
+          undefined,
+          options,
+        ),
+
       listContexts: async (options) => request(HOST_METHODS.workspaceListContexts, {}, options),
       getContext: async (context, options) =>
         request(HOST_METHODS.workspaceGetContext, { context: contextReference(context) }, options),
       getFolders: async (context, options) =>
         request(HOST_METHODS.workspaceGetFolders, { context: contextReference(context) }, options),
       getHostPaths,
+      /**
+       * Reads the welcome screen's recent projects list and retention
+       * capacity: `{ capacity, defaultCapacity, entries }`. A remote entry
+       * carries only `remote: { name }`. Permission
+       * `workspace.recentProjects.read`, a method grant of its own.
+       */
+      recentProjectsList: async (options) =>
+        recentProjectsList(await request(HOST_METHODS.workspaceRecentProjectsList, {}, options)),
+      /**
+       * Applies a non-empty batch of operations (`upsert`, `remove`,
+       * `setPinned`, `setTags`) to the latest list, atomically; answers
+       * `{ added, removed }`. `dryRun` computes without saving or publishing.
+       * Permission `workspace.recentProjects.write`.
+       */
+      recentProjectsEdit: async (operations, dryRun, options) => {
+        if (!Array.isArray(operations) || operations.length === 0) {
+          throw new PluginSdkError('sdk.host.invalidParams', 'operations is a non-empty array of recent project edits.');
+        }
+        return recentProjectsChange(
+          await request(HOST_METHODS.workspaceRecentProjectsEdit, { operations, dryRun: !!dryRun }, options),
+        );
+      },
+      /**
+       * Sets the unpinned retention capacity (1-200); answers
+       * `{ capacity, removed }`. `dryRun` computes without saving or
+       * publishing. Permission `workspace.recentProjects.write`.
+       */
+      recentProjectsSetCapacity: async (capacity, dryRun, options) => {
+        if (!Number.isInteger(capacity) || capacity < 1 || capacity > LIMITS.maxRecentProjectCapacity) {
+          throw new PluginSdkError('sdk.host.invalidParams', 'capacity is 1-200.');
+        }
+        return recentProjectsCapacity(
+          await request(HOST_METHODS.workspaceRecentProjectsSetCapacity, { capacity, dryRun: !!dryRun }, options),
+        );
+      },
       processRoots: async (context, options) => {
         const kind = context?.authority?.kind;
         if (kind === 'local') return { folders: localFolders(context.folders) };
@@ -303,6 +376,41 @@ export function createHost(channel, callSignal, parentOperationId) {
         subscribe(HOST_METHODS.workspaceWatch, { ...params, context: contextReference(context) }, onEvent, options),
       findFiles: scoped(HOST_METHODS.workspaceFindFiles),
       findText: scoped(HOST_METHODS.workspaceFindText),
+      create: scoped(HOST_METHODS.workspaceCreate),
+      rename: scoped(HOST_METHODS.workspaceRename),
+      copy: scoped(HOST_METHODS.workspaceCopy),
+      trash: scoped(HOST_METHODS.workspaceTrash),
+    }),
+    /**
+     * One-shot text generation with the AI provider the user configured (plan
+     * API-34). `generate` needs `ai.generate`; the provider, model, endpoint
+     * and credential stay with the host.
+     */
+    ai: Object.freeze({
+      /** `{ text }` for `{ prompt, system? }`: the answer, trimmed, one wrapping fence removed. */
+      generate: scoped(HOST_METHODS.aiGenerate),
+    }),
+    /**
+     * Native agent sessions and usage totals (plan API-45). Core answers it;
+     * `write` and `report` need `agents.native`, `usage` `agents.usage.read`.
+     */
+    agents: Object.freeze({
+      /** Writes 1-256 lines, without line breaks, to the standard input of `session`'s CLI. */
+      write: async (session, lines, options) => {
+        await request(HOST_METHODS.agentsWrite, { session, lines }, options);
+      },
+      /** Reports 1-256 events of `session`; one refused event refuses them all. */
+      report: async (session, events, options) => {
+        await request(HOST_METHODS.agentsReport, { session, events }, options);
+      },
+      /** `{ sinceMs, untilMs, summaries, speeds, rateLimits }` for `{ groupBy, sinceMs?, untilMs?, utcOffsetSeconds? }`. */
+      usage: async (params, options) => {
+        const result = await request(HOST_METHODS.agentsUsage, params, options);
+        if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.agentsUsage} answered with something other than an object.`);
+        }
+        return result;
+      },
     }),
     functions: Object.freeze({
       providers: async (functionID, options) => {
@@ -312,11 +420,74 @@ export function createHost(channel, callSignal, parentOperationId) {
       invoke: async (context, call, options) =>
         request(HOST_METHODS.functionsInvoke, relayInvokeParams(context, call, parentOperationId), options),
     }),
+    /** The host's built-in Git, read-only (plan API-42). */
+    git: Object.freeze({
+      /** `{ repositories, token }`: what the commit panel would commit now, for `{ maximumCharacters? }`. */
+      stagedChanges: scoped(HOST_METHODS.gitStagedChanges),
+      /** `{ repositories }`: the repositories the workspace is in, with their branch and worktrees. */
+      repositories: async (context, options) =>
+        request(HOST_METHODS.gitRepositories, { context: contextReference(context) }, options),
+    }),
+    /** The tools the manifest lists in `requiresTools` (plan API-23). */
+    tools: Object.freeze({
+      /**
+       * `{ executable, home?, version?, environment }`: the installation of a
+       * required tool that the user chose for the workspace of `context`, or
+       * for this machine without one. The answer holds for one start.
+       */
+      resolve: async (tool, context, options) => {
+        const params = context == null ? { tool } : { tool, context: contextReference(context) };
+        const result = await request(HOST_METHODS.toolsResolve, params, options);
+        if (typeof result?.executable !== 'string' || result.executable === '') {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.toolsResolve} answered without an executable.`);
+        }
+        return { ...result, environment: result.environment ?? {} };
+      },
+    }),
+    /**
+     * Channels to the plugins that an extension point connects this one with
+     * (plan API-35). Needs `pluginExtensions` in the manifest.
+     */
+    channels: Object.freeze({
+      /**
+       * `[{ pluginID, version, data? }]`: the enabled plugins at the other side
+       * of `point`, sorted by plugin ID. Their backends need not run.
+       */
+      peers: async (point, options) => {
+        const result = await request(HOST_METHODS.channelsPeers, { point }, options);
+        if (!Array.isArray(result?.peers)) {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.channelsPeers} answered without its peers.`);
+        }
+        return result.peers;
+      },
+      /**
+       * Opens a channel to the backend of `pluginID`, which Lithe starts if it
+       * does not run. The caller closes the channel, which outlives the call it
+       * was opened in.
+       */
+      open: async (pluginID, point, options) => {
+        const claim = (result) => channel.channels.claim({ ...result, pluginID, point });
+        const onAbandoned = (result) => claim(result).close();
+        const result = await request(HOST_METHODS.channelsOpen, { pluginID, point }, { ...options, slot: false, onAbandoned });
+        if (typeof result?.channelID !== 'string') {
+          throw new PluginSdkError('sdk.host.invalidResult', `${HOST_METHODS.channelsOpen} answered without a channelID.`);
+        }
+        return claim(result);
+      },
+    }),
     documents: Object.freeze({
       list: scoped(HOST_METHODS.documentsList),
       getSnapshot: scoped(HOST_METHODS.documentsGetSnapshot),
+      save: scoped(HOST_METHODS.documentsSave),
+      saveAs: scoped(HOST_METHODS.documentsSaveAs),
+      close: scoped(HOST_METHODS.documentsClose),
     }),
     editor: Object.freeze({
+      showDiff: scoped(HOST_METHODS.editorShowDiff),
+      showWorkspaceChanges: (context, options) => request(HOST_METHODS.editorShowWorkspaceChanges, { context: contextReference(context) }, options),
+      /** Opens one of this plugin's declared tool window views in an editor tab; permission `editor.open`. */
+      openView: scoped(HOST_METHODS.editorOpenView),
+
       getActive: scoped(HOST_METHODS.editorGetActive),
       getSelections: scoped(HOST_METHODS.editorGetSelections),
       applyEdits: scoped(HOST_METHODS.editorApplyEdits),
@@ -327,7 +498,46 @@ export function createHost(channel, callSignal, parentOperationId) {
       registerActions: async (context, params, options) =>
         subscribe(HOST_METHODS.editorRegisterActions, { ...params, context: contextReference(context) }, undefined, options),
     }),
+    views: Object.freeze({
+      refresh: scoped(HOST_METHODS.viewsRefresh),
+      /** Broadcast a bounded topic notification to this plugin's open native views (plan API-13). */
+      notify: async (topic, payload, context, options) => {
+        const body = { topic };
+        if (payload !== undefined) body.payload = payload;
+        if (context != null) body.context = contextReference(context);
+        return request(HOST_METHODS.viewsNotify, body, options);
+      },
+    }),
+    output: Object.freeze({
+      create: scoped(HOST_METHODS.outputCreate),
+      append: scoped(HOST_METHODS.outputAppend),
+      clear: scoped(HOST_METHODS.outputClear),
+      show: scoped(HOST_METHODS.outputShow),
+      dispose: scoped(HOST_METHODS.outputDispose),
+    }),
+    progress: Object.freeze({
+      create: (context, params, onEvent, options) => subscribe(HOST_METHODS.progressCreate, { ...params, context: contextReference(context) }, onEvent, options),
+      report: scoped(HOST_METHODS.progressReport),
+      end: async (context, params, options) => {
+        const result = await scoped(HOST_METHODS.progressEnd)(context, params, options);
+        await channel.dispose(params.progressID);
+        return result;
+      },
+    }),
+    statusBar: Object.freeze({
+      setItem: scoped(HOST_METHODS.statusBarSetItem),
+      removeItem: scoped(HOST_METHODS.statusBarRemoveItem),
+    }),
+    clipboard: Object.freeze({
+      readText: scoped(HOST_METHODS.clipboardReadText),
+      writeText: scoped(HOST_METHODS.clipboardWriteText),
+    }),
+    network: Object.freeze({
+      request: scoped(HOST_METHODS.networkRequest),
+    }),
     preview: Object.freeze({
+      openMarkdown: scoped(HOST_METHODS.previewOpenMarkdown),
+
       openHTML: scoped(HOST_METHODS.previewOpenHTML),
     }),
     browser: Object.freeze({
@@ -342,7 +552,23 @@ export function createHost(channel, callSignal, parentOperationId) {
       onExit: async (context, terminalID, onEvent, options) =>
         subscribe(HOST_METHODS.terminalOnExit, { context: contextReference(context), terminalID }, onEvent, options),
     }),
+    tests: Object.freeze({
+      start: scoped(HOST_METHODS.testsStart),
+      results: scoped(HOST_METHODS.testsResults),
+    }),
     window: Object.freeze({
+      openSettings: scoped(HOST_METHODS.windowOpenSettings),
+      setViewBadge: scoped(HOST_METHODS.windowSetViewBadge),
+      showQuickPick: scoped(HOST_METHODS.windowShowQuickPick),
+      showInputBox: scoped(HOST_METHODS.windowShowInputBox),
+      /** One of this plugin's own windows (plan API-13); a tool window needs the context of its workspace. */
+      showView: async (viewID, context, options) =>
+        request(
+          HOST_METHODS.windowShowView,
+          context == null ? { viewID } : { viewID, context: contextReference(context) },
+          options,
+        ),
+
       showInformation: scoped(HOST_METHODS.windowShowInformation),
       showWarning: scoped(HOST_METHODS.windowShowWarning),
       showError: scoped(HOST_METHODS.windowShowError),
@@ -434,6 +660,62 @@ function localFolders(folders) {
     throw new PluginSdkError('sdk.host.invalidContext', "A local context's folders each carry a rootID and a path.");
   }
   return folders.map(({ rootID, path }) => ({ rootID, path }));
+}
+
+/** `{ capacity, defaultCapacity, entries }` of a list answer; a remote entry keeps only its name. */
+function recentProjectsList(result) {
+  const entries = result?.entries;
+  if (
+    !Number.isInteger(result?.capacity) ||
+    !Number.isInteger(result?.defaultCapacity) ||
+    !Array.isArray(entries)
+  ) {
+    throw new PluginSdkError(
+      'sdk.host.invalidResult',
+      'The host answered recentProjects.list without capacity, defaultCapacity and entries.',
+    );
+  }
+  return {
+    capacity: result.capacity,
+    defaultCapacity: result.defaultCapacity,
+    entries: entries.map((entry) => ({
+      path: entry.path,
+      lastOpenedAt: entry.lastOpenedAt ?? 0,
+      pinned: !!entry.pinned,
+      tags: Array.isArray(entry.tags) ? [...entry.tags] : [],
+      remote: entry.remote ? { name: entry.remote.name } : undefined,
+    })),
+  };
+}
+
+function recentProjectsPathList(result, key, method) {
+  const value = result?.[key];
+  if (!Array.isArray(value) || !value.every((path) => typeof path === 'string')) {
+    throw new PluginSdkError(
+      'sdk.host.invalidResult',
+      `The host answered ${method} without a ${key} path list.`,
+    );
+  }
+  return [...value];
+}
+
+/** `{ added, removed }` of an edit answer. */
+function recentProjectsChange(result) {
+  return {
+    added: recentProjectsPathList(result, 'added', 'recentProjects.edit'),
+    removed: recentProjectsPathList(result, 'removed', 'recentProjects.edit'),
+  };
+}
+
+/** `{ capacity, removed }` of a setCapacity answer. */
+function recentProjectsCapacity(result) {
+  if (!Number.isInteger(result?.capacity)) {
+    throw new PluginSdkError(
+      'sdk.host.invalidResult',
+      'The host answered recentProjects.setCapacity without capacity and removed.',
+    );
+  }
+  return { capacity: result.capacity, removed: recentProjectsPathList(result, 'removed', 'recentProjects.setCapacity') };
 }
 
 function checkCredentialKey(key) {

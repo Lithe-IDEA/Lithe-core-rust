@@ -402,7 +402,9 @@ impl OptionDeclaration {
                 format!("{field}.presentation"),
                 "A tree option is a multiSelect option.",
             )),
-            None if self.icon.is_some() => Err(invalid(
+            // The icon is the toolbar toggle's face; a tree checklist node
+            // has no place to draw one.
+            Some(OptionPresentation::Tree) | None if self.icon.is_some() => Err(invalid(
                 format!("{field}.icon"),
                 "Only toolbar options have an icon.",
             )),

@@ -432,7 +432,9 @@ impl PluginServerState {
             .then(|| command.to_string()))
     }
 
-    fn gates_open(&self) -> bool {
+    /// Whether every declared readiness notification has arrived. Ungated
+    /// servers are immediately available after protocol initialization.
+    pub fn gates_open(&self) -> bool {
         self.policy
             .gates
             .iter()

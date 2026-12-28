@@ -1,0 +1,43 @@
+{
+  "cases": [
+    {
+      "name": "paths and encoding",
+      "expected": {
+        "files": [
+          {"status": "A", "path": "\"\\\"lead.txt\"", "literalPath": "\"lead.txt"},
+          {"status": "A", "path": "\"ctrl-\\001\\a\\b\\t\\n\\v\\f\\r\\037\\177.txt\"", "literalPath": "ctrl-\u0001\u0007\b\t\n\u000b\f\r\u001f.txt"},
+          {"status": "A", "path": "plain.txt", "literalPath": "plain.txt"},
+          {"status": "A", "path": "replacement-�.txt", "literalPath": "replacement-�.txt"},
+          {"status": "A", "path": "replacement-�.txt"},
+          {"status": "A", "path": "\"tail\\\\\"", "literalPath": "tail\\"},
+          {"status": "A", "path": "日本語.txt", "literalPath": "日本語.txt"}
+        ]
+      }
+    },
+    {
+      "name": "display collision",
+      "expected": {
+        "files": [
+          {"status": "A", "path": "\"\\\"\\\\\\\"lead.txt\\\"\"", "literalPath": "\"\\\"lead.txt\""}
+        ]
+      }
+    },
+    {
+      "name": "rename and deletion",
+      "expected": {
+        "files": [
+          {"status": "R100", "path": "\"\\\"lead.txt\"", "literalPath": "\"lead.txt"},
+          {"status": "D", "path": "\"deleted\\\\\"", "literalPath": "deleted\\"}
+        ]
+      }
+    },
+    {
+      "name": "combined merge",
+      "expected": {
+        "files": [
+          {"status": "MM", "path": "\"\\\"lead.txt\"", "literalPath": "\"lead.txt"}
+        ]
+      }
+    }
+  ]
+}

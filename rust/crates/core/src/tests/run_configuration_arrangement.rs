@@ -299,3 +299,82 @@ fn copies_keep_every_choice_and_never_hide_the_original() {
     );
     assert_eq!(failed["error"]["message"], "Invalid run configuration name");
 }
+
+#[test]
+fn provider_template_saves_name_and_options_together_without_editing_the_service() {
+    let root = temporary_root("run-provider-template");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(root.join("api")).unwrap();
+    let reference = json!({
+        "pluginID":"dev.example.engine","buildSystemID":"engine","root":"api",
+        "run":"serve","projectID":"api","targetID":"app","execution":"service"
+    });
+    call(
+        "runConfig.generate",
+        json!({"root":root,"providerRuns":[
+            {"projectPath":"api","name":"Service","reference":reference}
+        ]}),
+    );
+    let list = call("runConfig.resolve", json!({"root":root}));
+    let original = list["configurations"][0]["id"].as_str().unwrap();
+    let mut request = json!({
+        "root":root,"scope":"localCopy","configurationId":original,
+        "copyName":"Service Test","workingDirectory":"api","arguments":"--label \"test server\"",
+        "environment":{"APP_PROFILES":"dev,test"},
+        "providerRunOptions":{"runtimeArguments":["-ea"],"entrypoint":"demo.Other"}
+    });
+    let copied = call("runConfig.updateOptions", request.clone());
+    assert_eq!(
+        changed_run_paths(&copied),
+        [".lithe/run/plugin/dev.example.engine.local.toml"]
+    );
+    let id = copied["id"].as_str().unwrap();
+    assert!(id.starts_with("user:"));
+    // The outgoing changes are the only effect of preparing the new document.
+    assert_eq!(
+        call("runConfig.resolve", json!({"root":root}))["configurations"],
+        list["configurations"]
+    );
+    apply_run_changes(&root, &copied);
+    let resolved = call("runConfig.resolve", json!({"root":root}));
+    assert_eq!(names(&resolved), ["Service", "Service Test"]);
+    assert!(entry(&resolved, original)["env"]["APP_PROFILES"].is_null());
+    let created = entry(&resolved, id);
+    assert_eq!(created["env"]["APP_PROFILES"], "dev,test");
+    assert_eq!(created["args"], json!(["--label", "test server"]));
+    assert_eq!(created["cwd"], "api");
+    assert_eq!(created["extensions"]["build"]["targetID"], "app");
+    assert_eq!(
+        created["extensions"]["build-run"]["entrypoint"],
+        "demo.Other"
+    );
+    assert_eq!(
+        created["extensions"]["build-run"]["runtimeArguments"],
+        json!(["-ea"])
+    );
+    // A provider variant must never publish local values to a project file.
+    for (field, value) in [
+        ("scope", json!("project")),
+        ("scope", json!("local")),
+        ("copyName", json!(" ")),
+        ("workingDirectory", json!("../outside")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value;
+        assert!(!reply("runConfig.updateOptions", invalid)["error"].is_null());
+    }
+    request["configurationId"] = json!(id);
+    request["providerRunOptions"] =
+        json!({"runtimeArgumentText": r#"-ea "-Dtitle=two words" "" "#});
+    let another = call("runConfig.updateOptions", request.clone());
+    assert_ne!(another["id"], copied["id"]);
+    apply_run_changes(&root, &another);
+    let resolved = call("runConfig.resolve", json!({"root":root}));
+    let next = entry(&resolved, another["id"].as_str().unwrap());
+    assert_eq!(
+        next["extensions"]["build-run"]["runtimeArguments"],
+        json!(["-ea", "-Dtitle=two words", ""])
+    );
+    request["providerRunOptions"]["runtimeArguments"] = json!(["-Xmx1g"]);
+    assert!(!reply("runConfig.updateOptions", request)["error"].is_null());
+}

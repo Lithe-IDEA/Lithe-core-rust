@@ -6,6 +6,8 @@
 //!
 //! Device polling: .agents/notes/implemented/bug-fix/2026-11-04-github-device-authorization-deadline.md
 
+mod inbox;
+
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,6 +17,15 @@ const DEVICE_EXPIRATION_MAX_SECONDS: u64 = 86_400;
 // Once an interval reaches the maximum lifetime, no further poll can occur.
 const DEVICE_INTERVAL_MAX_SECONDS: u64 = DEVICE_EXPIRATION_MAX_SECONDS;
 const DEVICE_SLOW_DOWN_SECONDS: u64 = 5;
+// The changelog shows the newest releases; one bounded page keeps the
+// anonymous request small.
+const RELEASE_PAGE_SIZE: u64 = 20;
+// With a tag prefix, the releases of other plugins sharing the repository
+// are filtered out, so one larger page (GitHub's maximum) is read to still
+// find RELEASE_PAGE_SIZE of the plugin's own.
+const PREFIXED_RELEASE_PAGE_SIZE: u64 = 100;
+// A Git ref name is bounded like a file name; GitHub refuses longer ones.
+const GIT_REF_MAX_BYTES: usize = 255;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,12 +205,19 @@ pub struct RequestPlanRequest {
     /// Repository required by repository-scoped operations.
     #[serde(default)]
     pub repository: Option<GitHubRepository>,
-    /// Pull request number required by pull-request-scoped operations.
+    /// Pull request or issue number.
     #[serde(default)]
     pub pull_number: Option<u64>,
+    /// One-based conversation comment page.
+    pub page: Option<u64>,
+    /// Conversation comments per page (1 through 100).
+    pub per_page: Option<u64>,
     /// Full commit SHA required by commit-status operations.
     #[serde(default)]
     pub commit: Option<String>,
+    /// Branch, tag or `HEAD` whose newest commit `latestCommit` looks up.
+    #[serde(default, rename = "ref")]
+    pub git_ref: Option<String>,
     /// OAuth application's public client identifier.
     #[serde(default)]
     pub client_id: Option<String>,
@@ -236,6 +254,12 @@ pub struct RequestPlanRequest {
     /// Optional assignee logins for issue metadata updates.
     #[serde(default)]
     pub assignees: Option<Vec<String>>,
+    /// `listReleases` only: the release tag prefix of one plugin in a
+    /// repository that publishes several (see [`split_release_tag`]). Absent
+    /// lists every release; present, even empty, reads a larger page so the
+    /// plugin's own releases remain after `normalizeResponse` filters.
+    #[serde(default)]
+    pub tag_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -277,6 +301,11 @@ pub struct NormalizeResponseRequest {
     pub status: u16,
     /// UTF-8 response body, or an empty string for a bodyless response.
     pub body: String,
+    /// `listReleases` only: the same `tagPrefix` the request was planned
+    /// with. Present, only releases tagged `<tagPrefix><MAJOR.MINOR.PATCH>`
+    /// are kept.
+    #[serde(default)]
+    pub tag_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -452,6 +481,69 @@ pub struct GitHubComparison {
     pub files: Vec<GitHubPullRequestFile>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// Normalized published release of a repository, as a changelog lists it.
+pub struct GitHubRelease {
+    /// Git tag the release was published from.
+    pub tag_name: String,
+    /// `MAJOR.MINOR.PATCH` the tag ends with (see [`split_release_tag`]),
+    /// which a host compares with an installed plugin version; null for a tag
+    /// that does not end with one.
+    pub version: Option<String>,
+    /// Release title; null when the author left it empty.
+    pub name: Option<String>,
+    /// Markdown release notes; empty when the author wrote none.
+    pub body: String,
+    /// ISO-8601 publication timestamp.
+    pub published_at: Option<String>,
+    /// Whether the author marked the release as a pre-release.
+    pub prerelease: bool,
+    /// Browser URL of the release page.
+    pub url: String,
+}
+
+/// Splits a release tag into its prefix and the `MAJOR.MINOR.PATCH` it ends
+/// with: `v1.2.0` is `("v", "1.2.0")`, `codex-v0.1.0` is `("codex-v",
+/// "0.1.0")`, and `1.2.0` has the empty prefix.
+///
+/// The major number takes every digit before it, and a prefix ending in `.`
+/// is refused (`x1.2.3.4` has no split). Each tag therefore has at most one
+/// split, so plugins sharing a repository under different prefixes never
+/// claim each other's releases.
+pub fn split_release_tag(tag: &str) -> Option<(&str, &str)> {
+    let bytes = tag.as_bytes();
+    let mut start = bytes.len();
+    for part in 0..3 {
+        let end = start;
+        while start > 0 && bytes[start - 1].is_ascii_digit() {
+            start -= 1;
+        }
+        if start == end {
+            return None;
+        }
+        if part < 2 {
+            if start == 0 || bytes[start - 1] != b'.' {
+                return None;
+            }
+            start -= 1;
+        }
+    }
+    let prefix = &tag[..start];
+    (!prefix.ends_with('.')).then(|| (prefix, &tag[start..]))
+}
+
+/// Whether `prefix` can be the prefix [`split_release_tag`] returns. A
+/// prefix ending in a digit or `.` would never match, so it is a caller error
+/// rather than an empty list.
+fn is_release_tag_prefix(prefix: &str) -> bool {
+    prefix.len() <= GIT_REF_MAX_BYTES
+        && !prefix
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        && !prefix.ends_with(|character: char| character == '.' || character.is_ascii_digit())
+}
+
 /// Parses one supported GitHub remote URL.
 pub fn parse_remote(request: ParseRemoteRequest) -> Result<GitHubRepository, CoreError> {
     let value = request.remote_url.trim().trim_end_matches('/');
@@ -548,6 +640,13 @@ pub fn request_plan(request: RequestPlanRequest) -> Result<GitHubRequestPlan, Co
                 true,
             )
         }
+        "listRepositoryInbox" | "pullRequestReviewHistory" => (
+            GitHubHost::Api,
+            "POST",
+            "/graphql".to_string(),
+            Some(inbox::body(&request)?),
+            true,
+        ),
         "listPullRequests" => {
             let repository = repository_path(&request)?;
             let state = request.state.as_deref().unwrap_or("open");
@@ -634,7 +733,60 @@ pub fn request_plan(request: RequestPlanRequest) -> Result<GitHubRequestPlan, Co
                 true,
             )
         }
-        "listPullRequestComments" => {
+        // Public reads: an anonymous request works on any public repository,
+        // so a signed-out user gets the same answer.
+        "latestCommit" => {
+            let repository = repository_path(&request)?;
+            let git_ref = git_ref(&request)?;
+            query.insert("sha".to_string(), git_ref.to_string());
+            query.insert("per_page".to_string(), "1".to_string());
+            (
+                GitHubHost::Api,
+                "GET",
+                format!("/repos/{repository}/commits"),
+                None,
+                false,
+            )
+        }
+        "listReleases" => {
+            let repository = repository_path(&request)?;
+            let page_size = match release_tag_prefix(request.tag_prefix.as_deref())? {
+                Some(_) => PREFIXED_RELEASE_PAGE_SIZE,
+                None => RELEASE_PAGE_SIZE,
+            };
+            query.insert("per_page".to_string(), page_size.to_string());
+            (
+                GitHubHost::Api,
+                "GET",
+                format!("/repos/{repository}/releases"),
+                None,
+                false,
+            )
+        }
+        "getIssue" => {
+            let repository = repository_path(&request)?;
+            let number = pull_number(&request)?;
+            (
+                GitHubHost::Api,
+                "GET",
+                format!("/repos/{repository}/issues/{number}"),
+                None,
+                true,
+            )
+        }
+        "listPullRequestComments" | "listIssueComments" => {
+            if request.operation == "listIssueComments" {
+                let page = request.page.unwrap_or(1);
+                let per_page = request.per_page.unwrap_or(30);
+                if page == 0 {
+                    return Err(invalid_field("page"));
+                }
+                if !(1..=100).contains(&per_page) {
+                    return Err(invalid_field("perPage"));
+                }
+                query.insert("page".to_string(), page.to_string());
+                query.insert("per_page".to_string(), per_page.to_string());
+            }
             let repository = repository_path(&request)?;
             let number = pull_number(&request)?;
             (
@@ -645,7 +797,7 @@ pub fn request_plan(request: RequestPlanRequest) -> Result<GitHubRequestPlan, Co
                 true,
             )
         }
-        "createPullRequestComment" => {
+        "createPullRequestComment" | "createIssueComment" => {
             let repository = repository_path(&request)?;
             let number = pull_number(&request)?;
             let body = required_text(request.body.as_deref(), "body")?;
@@ -734,17 +886,25 @@ pub fn normalize_response(request: NormalizeResponseRequest) -> Result<Value, Co
         "currentUser" => Ok(serde_json::to_value(normalize_user(&value)?).expect("user encodes")),
         "listBranches" => normalize_branch_list(value),
         "compareBranches" => normalize_comparison(value),
+        "listRepositoryInbox" | "pullRequestReviewHistory" => {
+            inbox::normalize(&request.operation, &value)
+        }
         "listPullRequests" => normalize_pull_request_list(value),
         "getPullRequest" | "createPullRequest" | "updatePullRequest" => Ok(serde_json::to_value(
             normalize_pull_request(&value)?,
         )
         .expect("pull request encodes")),
         "listPullRequestFiles" => normalize_file_list(value),
-        "listPullRequestComments" => normalize_comment_list(value),
+        "getIssue" => normalize_issue(&value),
+        "listPullRequestComments" | "listIssueComments" => normalize_comment_list(value),
         "listReviewComments" => normalize_review_comment_list(value),
         "listCheckRuns" => normalize_check_run_list(value),
         "getCombinedStatus" => normalize_combined_status(value),
-        "createPullRequestComment" => {
+        "latestCommit" => normalize_latest_commit(value),
+        "listReleases" => {
+            normalize_release_list(value, release_tag_prefix(request.tag_prefix.as_deref())?)
+        }
+        "createPullRequestComment" | "createIssueComment" => {
             Ok(serde_json::to_value(normalize_comment(&value)?).expect("comment encodes"))
         }
         "createPullRequestReview" | "updatePullRequestMetadata" => Ok(value),
@@ -764,6 +924,33 @@ fn commit_path(request: &RequestPlanRequest) -> Result<(String, String), CoreErr
         return Err(invalid_field("commit"));
     }
     Ok((repository, commit.to_string()))
+}
+
+/// The ref travels as a query value, so it is only bounded here; GitHub
+/// answers an unknown ref with an error.
+fn git_ref(request: &RequestPlanRequest) -> Result<&str, CoreError> {
+    let value = required_text(request.git_ref.as_deref(), "ref")?;
+    let valid = value.len() <= GIT_REF_MAX_BYTES
+        && !value.contains("..")
+        && !value.starts_with('-')
+        && value.chars().all(|character| {
+            character.is_ascii_graphic()
+                && !matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        });
+    if valid {
+        Ok(value)
+    } else {
+        Err(invalid_field("ref"))
+    }
+}
+
+/// Validates an optional `tagPrefix`; the empty prefix is a real filter (bare
+/// `MAJOR.MINOR.PATCH` tags), so only absence means "every release".
+fn release_tag_prefix(value: Option<&str>) -> Result<Option<&str>, CoreError> {
+    match value {
+        Some(prefix) if !is_release_tag_prefix(prefix) => Err(invalid_field("tagPrefix")),
+        other => Ok(other),
+    }
 }
 
 fn repository_path(request: &RequestPlanRequest) -> Result<String, CoreError> {
@@ -985,6 +1172,26 @@ fn normalize_user(value: &Value) -> Result<GitHubUser, CoreError> {
     })
 }
 
+fn normalize_issue(value: &Value) -> Result<Value, CoreError> {
+    let issue = object(value)?;
+    // GitHub's issues endpoint also returns pull requests.
+    if issue.contains_key("pull_request") {
+        return Err(parse_shape_error());
+    }
+    let author = normalize_user(issue.get("user").ok_or_else(parse_shape_error)?)?;
+    Ok(json!({
+        "number": integer(issue, "number")?,
+        "title": text(issue, "title")?,
+        "state": text(issue, "state")?,
+        "body": issue.get("body").and_then(Value::as_str).unwrap_or(""),
+        "url": text(issue, "html_url")?,
+        "author": {"login": author.login},
+        "createdAt": text(issue, "created_at")?,
+        "updatedAt": text(issue, "updated_at")?,
+        "commentsCount": integer(issue, "comments")?,
+    }))
+}
+
 fn normalize_comment_list(value: Value) -> Result<Value, CoreError> {
     let array = value.as_array().ok_or_else(parse_shape_error)?;
     let mut comments = array
@@ -1095,6 +1302,68 @@ fn normalize_combined_status(value: Value) -> Result<Value, CoreError> {
         .collect::<Result<Vec<_>, CoreError>>()?;
     checks.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(serde_json::to_value(checks).expect("combined status encodes"))
+}
+
+/// The commit list is asked for one entry: the ref's newest commit. A full
+/// SHA-1 or SHA-256 object name is required, because the caller builds an
+/// immutable file URL from it.
+fn normalize_latest_commit(value: Value) -> Result<Value, CoreError> {
+    let first = value
+        .as_array()
+        .and_then(|commits| commits.first())
+        .ok_or_else(parse_shape_error)?;
+    let sha = text(object(first)?, "sha")?;
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(parse_shape_error());
+    }
+    Ok(json!({ "sha": sha.to_ascii_lowercase() }))
+}
+
+/// Drafts are dropped (an anonymous reader never sees them). With a tag
+/// prefix, so are the releases of other plugins sharing the repository. The
+/// newest publication comes first; equal timestamps fall back to the tag so
+/// the order does not depend on GitHub's. At most `RELEASE_PAGE_SIZE` remain,
+/// whatever page size the request read.
+fn normalize_release_list(value: Value, tag_prefix: Option<&str>) -> Result<Value, CoreError> {
+    let mut releases = Vec::new();
+    for value in value.as_array().ok_or_else(parse_shape_error)? {
+        let object = object(value)?;
+        if object.get("draft").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let tag_name = text(object, "tag_name")?;
+        let split = split_release_tag(tag_name);
+        if tag_prefix.is_some_and(|prefix| split.map(|(own, _)| own) != Some(prefix)) {
+            continue;
+        }
+        let optional = |key: &str| {
+            object
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string)
+        };
+        releases.push(GitHubRelease {
+            tag_name: tag_name.to_string(),
+            version: split.map(|(_, version)| version.to_string()),
+            name: optional("name"),
+            body: optional("body").unwrap_or_default(),
+            published_at: optional("published_at"),
+            prerelease: object
+                .get("prerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            url: text(object, "html_url")?.to_string(),
+        });
+    }
+    releases.sort_by(|left, right| {
+        right
+            .published_at
+            .cmp(&left.published_at)
+            .then_with(|| right.tag_name.cmp(&left.tag_name))
+    });
+    releases.truncate(RELEASE_PAGE_SIZE as usize);
+    Ok(serde_json::to_value(releases).expect("release list encodes"))
 }
 
 fn normalize_file_list(value: Value) -> Result<Value, CoreError> {

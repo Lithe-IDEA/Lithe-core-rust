@@ -29,6 +29,7 @@
 //! this crate only supplies the IO boundary.
 
 pub mod connections;
+pub mod container_runtimes;
 pub mod containers;
 pub mod devcontainers;
 pub mod forwards;
@@ -43,6 +44,7 @@ mod resumption;
 mod scope;
 pub mod sessions;
 pub mod ssh_configuration;
+mod ssh_evidence;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod trust;

@@ -58,6 +58,8 @@ type running struct {
 }
 
 type state struct {
+	buildHandlers           map[string]buildHandler
+	buildVersion            int
 	phase                   phase
 	functions               map[string]FunctionHandler
 	keymapProviders         map[string]KeymapImportHandler
@@ -69,6 +71,8 @@ type state struct {
 	// functionsNegotiated is true when the host offered plugin functions,
 	// version FunctionsVersion.
 	functionsNegotiated bool
+	// locale is the host UI language tag committed on ready.
+	locale string
 	// incoming are the host requests being handled, by JSON-RPC ID.
 	incoming map[string]*running
 	// outgoing are the requests this backend sent to the host, by ID.
@@ -98,6 +102,10 @@ type shared struct {
 	// capabilities caches the session's getCapabilities answer.
 	capabilitiesMu sync.Mutex
 	capabilities   any
+
+	// channels are the channels to other plugins; its lock is never held
+	// while another one is taken.
+	channels inboxes
 }
 
 // notifySlots wakes every request waiting for a slot. The caller holds mu.
@@ -182,12 +190,14 @@ func (s *shared) failed(operation, code string) {
 func (s *shared) finish(code int) int {
 	s.mu.Lock()
 	s.state.phase = phaseExited
+	s.state.locale = ""
 	s.closeChannel()
 	tokens := s.runningCancellations()
 	s.mu.Unlock()
 	for _, token := range tokens {
 		token.Cancel()
 	}
+	s.channels.endAll()
 	s.outputMu.Lock()
 	s.output = nil
 	s.outputMu.Unlock()
@@ -240,10 +250,15 @@ type Backend struct {
 	version           string
 	hasVersion        bool
 	initializeHooks   []func(*Initialize) error
+	readyHooks        []func() error
 	shutdownHooks     []func()
 	commands          map[string]CommandHandler
 	contextsChanged   NotificationHandler
 	hostNotifications map[string]NotificationHandler
+	agentSessions     AgentSessionStarter
+	agentWorkers      agentWorkers
+	channelOpened     ChannelHandler
+	peersChanged      func(point string) error
 }
 
 // NewBackend returns a backend; name is reported as serverInfo.name.
@@ -344,6 +359,12 @@ func (b *Backend) OnInitialize(hook func(*Initialize) error) {
 	b.initializeHooks = append(b.initializeHooks, hook)
 }
 
+// OnReady runs hook once on a worker after the initialize answer and early logs.
+// The hook may call negotiated host services through the backend handle.
+func (b *Backend) OnReady(hook func() error) {
+	b.readyHooks = append(b.readyHooks, hook)
+}
+
 // OnShutdown runs hook on shutdown, after running calls were cancelled.
 func (b *Backend) OnShutdown(hook func()) {
 	b.shutdownHooks = append(b.shutdownHooks, hook)
@@ -362,6 +383,11 @@ func (b *Backend) OnCommand(commandID string, handler CommandHandler) error {
 	return nil
 }
 
+// OnSettingsChanged receives {context, revision, values} after Workspace.WatchSettings.
+func (b *Backend) OnSettingsChanged(handler NotificationHandler) error {
+	return b.OnHostNotification(methodSettingsDidChange, handler)
+}
+
 // OnContextsChanged handles lithe/host/workspace/didChangeContexts with
 // { revision }; call Host().Workspace().ListContexts() for the contexts.
 func (b *Backend) OnContextsChanged(handler NotificationHandler) {
@@ -369,13 +395,20 @@ func (b *Backend) OnContextsChanged(handler NotificationHandler) {
 }
 
 // OnHostNotification handles a lithe/host/* notification a later host adds.
-// Commands, context changes and subscription events have their own APIs.
+// Commands, context changes, subscription events, agent sessions and channels
+// have their own APIs.
 func (b *Backend) OnHostNotification(method string, handler NotificationHandler) error {
 	if !strings.HasPrefix(method, hostPrefix) {
 		return newSdkError("sdk.method.invalid", method+" is not a host notification.")
 	}
 	if method == methodContexts || method == methodNotify || method == methodCommandRan {
 		return newSdkError("sdk.method.reserved", method+" is routed by the SDK; use OnCommand, OnContextsChanged, or Host.Subscribe.")
+	}
+	if isAgentNotification(method) {
+		return newSdkError("sdk.method.reserved", method+" is routed by the SDK; use OnAgentSessions.")
+	}
+	if isChannelNotification(method) {
+		return newSdkError("sdk.method.reserved", method+" is routed by the SDK; use OnChannel or OnChannelPeersChanged.")
 	}
 	b.hostNotifications[method] = handler
 	return nil
@@ -403,10 +436,13 @@ func (b *Backend) Serve(input io.Reader, output io.Writer) int {
 	s := b.shared
 	s.mu.Lock()
 	s.state.phase = phaseListening
+	s.state.locale = ""
 	s.mu.Unlock()
 	s.outputMu.Lock()
 	s.output = bufio.NewWriter(output)
 	s.outputMu.Unlock()
+	// Agent sessions still open when serving ends get no further notices.
+	defer b.agentWorkers.closeAll()
 	reader := bufio.NewReader(input)
 	for {
 		message, err := readFrame(reader)
@@ -470,6 +506,8 @@ func (b *Backend) handleRequest(id any, method string, params any) {
 		switch method {
 		case methodInvoke:
 			s.invoke(id, params)
+		case buildModel, buildDependencies, buildDiscover, buildEntrypoints, buildExecute, buildTest, buildRun, buildDebug:
+			s.invokeBuild(id, method, params)
 		case methodKeymapImport:
 			s.invokeKeymap(id, params)
 		default:
@@ -512,6 +550,14 @@ func (b *Backend) hostNotification(method string, params any) {
 	s := b.shared
 	object, ok := params.(map[string]any)
 	if !s.functionsNegotiated() || !ok {
+		return
+	}
+	if isAgentNotification(method) {
+		b.routeAgentNotification(method, object)
+		return
+	}
+	if isChannelNotification(method) {
+		b.routeChannelNotification(method, object)
 		return
 	}
 	switch method {
@@ -583,7 +629,8 @@ func (b *Backend) initialize(id, params any) {
 		return
 	}
 	functions := offers(field(experimentalOffer, "litheFunctions"), FunctionsVersion)
-	init := &Initialize{params: params, functions: functions, existing: existing, added: map[string]FunctionHandler{}}
+	locale, _ := field(params, "locale").(string)
+	init := &Initialize{params: params, locale: locale, functions: functions, existing: existing, added: map[string]FunctionHandler{}}
 	for _, hook := range b.initializeHooks {
 		if refusal := runHook(hook, init); refusal != nil {
 			s.mu.Lock()
@@ -602,6 +649,16 @@ func (b *Backend) initialize(id, params any) {
 	}
 	s.state.functionsNegotiated = functions
 	experimental := map[string]any{"litheLogging": map[string]any{"version": LoggingVersion}}
+	s.state.buildVersion = -1
+	if len(s.state.buildHandlers) > 0 {
+		for version := BuildVersion; version >= 0; version-- {
+			if offers(field(experimentalOffer, "litheBuild"), int64(version)) {
+				s.state.buildVersion = version
+				experimental["litheBuild"] = map[string]any{"version": version}
+				break
+			}
+		}
+	}
 	if hasKeymapOffer && offers(keymapOffer, KeymapImportVersion) {
 		if providers, ok := field(keymapOffer, "providers").([]any); ok && len(providers) <= 8 {
 			var selected []string
@@ -629,6 +686,7 @@ func (b *Backend) initialize(id, params any) {
 	if b.hasVersion {
 		serverInfo["version"] = b.version
 	}
+	s.state.locale = init.locale
 	s.state.phase = phaseReady
 	s.respond(id, answer{result: map[string]any{
 		"capabilities": map[string]any{"experimental": experimental},
@@ -640,6 +698,17 @@ func (b *Backend) initialize(id, params any) {
 	s.mu.Unlock()
 	for _, params := range early {
 		s.write(map[string]any{"jsonrpc": "2.0", "method": methodLog, "params": params})
+	}
+	for _, hook := range b.readyHooks {
+		s.notifyHandler(func() error {
+			s.outputMu.Lock()
+			writable := s.output != nil
+			s.outputMu.Unlock()
+			if writable && s.currentPhase() == phaseReady {
+				return hook()
+			}
+			return nil
+		})
 	}
 }
 
@@ -814,7 +883,11 @@ func (s *shared) functionAnswer(call *Context, function string, ended outcome, s
 		return answer{err: responseError(ended.err)}
 	}
 	body, err := encodeJSON(ended.result)
-	if err != nil || len(body) > maxResultBytes {
+	limit := maxResultBytes
+	if call.build {
+		limit = maxBuildResultBytes
+	}
+	if err != nil || len(body) > limit {
 		diagnostics.terminal(function, errors.New("result_limit"), started)
 		return answer{err: internalResponse()}
 	}
@@ -856,6 +929,7 @@ func sortedKeys[V any](values map[string]V) []string {
 // it.
 type Initialize struct {
 	params    any
+	locale    string
 	functions bool
 	existing  []string
 	added     map[string]FunctionHandler
@@ -863,6 +937,10 @@ type Initialize struct {
 
 // Params are the host's initialize params.
 func (i *Initialize) Params() json.RawMessage { return raw(i.params) }
+
+// Locale is the host UI language tag from initialize.locale, with false when
+// omitted, empty, or not a string.
+func (i *Initialize) Locale() (string, bool) { return i.locale, i.locale != "" }
 
 // FunctionsVersion is the plugin-function protocol version the backend will
 // answer, with false when the host did not offer it.
@@ -936,6 +1014,7 @@ func fileURIPath(uri string) (string, bool) {
 
 // Context is one running function call.
 type Context struct {
+	build                 bool
 	shared                *shared
 	functionID            string
 	operationID           any
@@ -1000,7 +1079,8 @@ func (c *Context) progress(message string, percentage *int) {
 func (c *Context) Host() *Host { return c.host }
 
 // WorkspaceContext is the { contextID, generation } of the window the call
-// came from; nil for calls without one, such as from the plugin's own UI.
+// came from; nil for calls from no workspace, such as a view or page shown
+// without one.
 func (c *Context) WorkspaceContext() *WorkspaceContext { return c.workspaceContext }
 
 // Caller is the plugin that called this function through Core's relay; nil
@@ -1154,6 +1234,15 @@ func (h *BackendHandle) Diagnostics() *Diagnostics { return &Diagnostics{shared:
 // false before initialize or when the host did not offer it.
 func (h *BackendHandle) FunctionsVersion() (uint64, bool) {
 	return FunctionsVersion, h.shared.functionsNegotiated()
+}
+
+// Locale is the host UI language tag from the completed initialize request,
+// with false before initialize completes, when omitted, or after the session ends.
+func (h *BackendHandle) Locale() (string, bool) {
+	h.shared.mu.Lock()
+	locale := h.shared.state.locale
+	h.shared.mu.Unlock()
+	return locale, locale != ""
 }
 
 // FunctionIDs are the IDs of the functions the backend currently serves,

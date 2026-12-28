@@ -18,22 +18,6 @@ pub const EVENTS: &[&str] = &[
     "remote.forward.connection_failed",
 ];
 
-/// Connection lifecycle facts emitted through the same hook (S34). Each has
-/// its own fields; see `rust/logging/events/remote.json`.
-pub const LIFECYCLE_EVENTS: &[&str] = &[
-    "remote.connection.connect.started",
-    "remote.connection.connect.finished",
-    "remote.connection.connect.failed",
-    "remote.connection.shell_started",
-    "remote.server.deploy_finished",
-    "remote.connection.interrupted",
-    "remote.connection.cleaned",
-    "remote.forward.started",
-    "remote.forward.removed",
-    "remote.forward.host_started",
-    "remote.forward.host_removed",
-];
-
 /// Borrowed scalar fields; callers supply only fixed summaries and stable categories.
 pub type Fields<'a> = &'a [(&'static str, Value)];
 /// Process-owned callback; no file writer or dependency on Core lives here.
@@ -149,6 +133,7 @@ pub(crate) fn client_category(error: &crate::client::session::ClientError) -> St
     use crate::client::session::ClientError;
     match error {
         ClientError::Timeout => "timeout".into(),
+        ClientError::Cancelled => "cancelled".into(),
         ClientError::Disconnected { .. } => "closed".into(),
         ClientError::Transport(_) => "transport".into(),
         ClientError::Spawn(error) => format!("{:?}", error.kind()),

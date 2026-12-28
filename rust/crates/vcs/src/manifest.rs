@@ -247,6 +247,11 @@ impl VcsProviderDeclaration {
         )
     }
 
+    /// Name shown for the VCS.
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
     /// Display data and requirements a host keeps for a provider; the
     /// process launch is planned separately.
     pub fn descriptor(&self, plugin_id: &str) -> Value {

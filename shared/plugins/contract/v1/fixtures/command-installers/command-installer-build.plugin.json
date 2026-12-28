@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.test.build-commands",
+  "displayName": "Build Commands Fixture",
+  "version": "0.1.0",
+  "pluginAPIVersion": 0,
+  "requires": { "commandInstallers": 1, "buildSystems": 0, "buildProviders": 0 },
+  "requiresTools": ["builder"],
+  "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+  "permissions": ["commands.install", "languageServer.launch", "process.build"],
+  "activationEvents": ["onBuildSystem:sample"],
+  "languages": [],
+  "buildSystems": [{
+    "id": "sample",
+    "displayName": "Sample",
+    "detection": { "markers": ["sample.project"], "nesting": "outermost" },
+    "invocation": { "executables": [{ "kind": "command", "command": "sample" }] },
+    "provider": {
+      "launch": { "kind": "packaged", "path": "bin/provider" },
+      "executesProjectCode": true,
+      "mayUseNetwork": false
+    },
+    "model": { "source": "provider" }
+  }],
+  "commandInstallers": [{
+    "id": "helpers",
+    "buildProvider": true,
+    "commands": ["sample-compile", "sample-link"],
+    "tool": "builder",
+    "arguments": ["install", "helpers"],
+    "mayUseNetwork": true,
+    "targets": { "managed": { "environment": { "BUILDER_BIN": "${installDirectory}" } } }
+  }]
+}

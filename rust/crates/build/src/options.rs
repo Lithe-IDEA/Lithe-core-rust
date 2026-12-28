@@ -28,6 +28,9 @@ pub(crate) struct ModelOptionFacts<'a> {
 pub(crate) struct ModelOptionSelection {
     pub(crate) fingerprint: String,
     pub(crate) active_choices: BTreeMap<String, Vec<String>>,
+    /// Tokens actually passed for tool-observed options when the model was loaded.
+    #[serde(default)]
+    pub(crate) invocation_choices: BTreeMap<String, Vec<String>>,
 }
 
 impl ModelOptionSelection {
@@ -38,6 +41,30 @@ impl ModelOptionSelection {
         resolved: &ResolvedOptions,
     ) -> Option<&BTreeMap<String, Vec<String>>> {
         (self.fingerprint == fingerprint(build_system, resolved)).then_some(&self.active_choices)
+    }
+}
+
+/// Tool-reported choices and whether the model reflects the current invocation.
+#[derive(Clone, Copy)]
+pub(crate) struct ChoiceObservation<'a> {
+    selection: Option<&'a ModelOptionSelection>,
+    current: bool,
+}
+
+impl<'a> ChoiceObservation<'a> {
+    /// Compare the model's invocation once for all its options.
+    pub(crate) fn new(
+        selection: Option<&'a ModelOptionSelection>,
+        system: &BuildSystemDeclaration,
+        resolved: &ResolvedOptions,
+    ) -> Self {
+        Self {
+            selection,
+            current: selection.is_some_and(|s| s.matching_choices(system, resolved).is_some()),
+        }
+    }
+    fn reported(self, option: &OptionDeclaration) -> Option<&'a Vec<String>> {
+        self.selection?.active_choices.get(&option.id)
     }
 }
 
@@ -330,27 +357,39 @@ pub(crate) fn choice_state(
     option: &OptionDeclaration,
     resolved: &ResolvedOptions,
     facts: &ModelOptionFacts<'_>,
-    active: Option<&[String]>,
+    observation: ChoiceObservation<'_>,
 ) -> Vec<ResolvedChoice> {
     let exclude_prefix = effective_exclude_prefix(option, facts);
     let defaults = default_choice_set(option, facts);
     let chosen = resolved.chosen.contains(&option.id);
-    let stored_positives: BTreeSet<&str> = resolved
+    let tokens = resolved
         .chosen_values
         .get(&option.id)
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .filter(|value| !exclude_prefix.is_some_and(|prefix| value.starts_with(prefix)))
-        .collect();
-    let active = active.map(|choices| choices.iter().map(String::as_str).collect::<BTreeSet<_>>());
+        .filter_map(Value::as_str);
+    let mut stored_positives = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
+    for token in tokens {
+        if let Some(value) = exclude_prefix.and_then(|prefix| token.strip_prefix(prefix)) {
+            excluded.insert(value);
+        } else {
+            stored_positives.insert(token);
+        }
+    }
+    let active = observation
+        .reported(option)
+        .map(|choices| choices.iter().map(String::as_str).collect::<BTreeSet<_>>());
     let is_checked = |value: &str| {
         if option.kind != OptionKind::MultiSelect {
             return false;
         }
-        if let Some(active) = &active {
+        if let Some(active) = active.as_ref().filter(|_| observation.current) {
             active.contains(value)
+        } else if let Some(active) = active.as_ref().filter(|_| exclude_prefix.is_some()) {
+            stored_positives.contains(value)
+                || (active.contains(value) && defaults.contains(value) && !excluded.contains(value))
         } else if chosen {
             stored_positives.contains(value)
         } else {
@@ -395,7 +434,7 @@ pub(crate) fn choice_state(
         }
     }
     if option.kind == OptionKind::MultiSelect && option.allow_custom {
-        for value in &stored_positives {
+        for value in stored_positives.union(&excluded) {
             if seen.insert((*value).to_string()) {
                 choices.push(ResolvedChoice {
                     value: (*value).to_string(),
@@ -419,6 +458,8 @@ pub(crate) fn encode_selected_choices(
     selected: &[String],
     keep_override: bool,
     facts: &ModelOptionFacts<'_>,
+    previous: &ResolvedOptions,
+    observation: ChoiceObservation<'_>,
 ) -> Validation<Value> {
     if option.kind != OptionKind::MultiSelect {
         return Err(PluginRejection::new(
@@ -442,6 +483,61 @@ pub(crate) fn encode_selected_choices(
     }
     checked.sort();
     checked.dedup();
+    if let Some(prefix) = exclude_prefix.filter(|_| observation.reported(option).is_some()) {
+        // Only a change in a checkbox expresses new intent. The tool can
+        // activate a default without receiving any explicit option for it.
+        // Manifest defaults are invocation arguments too. Only defaults reported
+        // by the tool itself are implicit and must be left out of this set.
+        let mut tokens: BTreeSet<String> = previous
+            .values
+            .get(&option.id)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut remaining: BTreeSet<_> = checked.into_iter().collect();
+        for choice in choice_state(option, previous, facts, observation) {
+            let selected = remaining.remove(&choice.value);
+            if selected == choice.checked {
+                continue;
+            }
+            let excluded = format!("{prefix}{}", choice.value);
+            if selected {
+                let undo_exclusion = tokens.remove(&excluded);
+                // Undoing a staged exclusion can return to the activation the
+                // tool already reported. An inactive choice still needs an
+                // explicit enable, even if it is nominally a default.
+                let implicit = option.default.is_none()
+                    && choice.default_active
+                    && observation
+                        .reported(option)
+                        .is_some_and(|active| active.contains(&choice.value))
+                    && !observation
+                        .selection
+                        .and_then(|selection| selection.invocation_choices.get(&option.id))
+                        .is_some_and(|arguments| arguments.contains(&choice.value));
+                if !undo_exclusion || !implicit {
+                    tokens.insert(choice.value);
+                }
+            } else if !tokens.remove(&choice.value) || choice.default_active {
+                tokens.insert(excluded);
+            }
+        }
+        tokens.extend(remaining);
+        let restores_arguments = option
+            .default
+            .as_ref()
+            .is_some_and(|v| contributes(option, v));
+        return Ok(
+            if !keep_override && tokens.is_empty() && !restores_arguments {
+                Value::Null
+            } else {
+                json!(tokens)
+            },
+        );
+    }
     let defaults: Vec<String> = default_choice_set(option, facts).into_iter().collect();
     if !keep_override && checked == defaults {
         return Ok(Value::Null);
@@ -466,13 +562,12 @@ pub(crate) fn describe_with_facts(
     facts: ModelOptionFacts<'_>,
     selection: Option<&ModelOptionSelection>,
 ) -> Value {
-    let active = selection.and_then(|selection| selection.matching_choices(build_system, resolved));
+    let observation = ChoiceObservation::new(selection, build_system, resolved);
     let options: Vec<Value> = build_system
         .options
         .iter()
         .map(|option| {
-            let active = active.and_then(|choices| choices.get(&option.id).map(Vec::as_slice));
-            let resolved_choices = choice_state(option, resolved, &facts, active);
+            let resolved_choices = choice_state(option, resolved, &facts, observation);
             let choices: Vec<Value> = resolved_choices
                 .iter()
                 .map(|choice| {
@@ -528,7 +623,7 @@ pub(crate) fn describe_with_facts(
                 "allowCustom": option.allow_custom,
             });
             if option.kind == OptionKind::MultiSelect
-                && (active.is_some()
+                && (observation.reported(option).is_some()
                     || !defaults.is_empty()
                     || exclude_prefix.is_some()
                     || resolved_choices.iter().any(|choice| choice.custom))

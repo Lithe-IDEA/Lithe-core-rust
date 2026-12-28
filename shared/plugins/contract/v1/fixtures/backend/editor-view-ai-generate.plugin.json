@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.editor-view-ai",
+  "displayName": "Editor View and AI",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": {
+    "backend": 0,
+    "ui": 0
+  },
+  "vendor": {
+    "id": "org.example",
+    "displayName": "Example",
+    "signatureRequirement": "publisherPackage"
+  },
+  "permissions": [
+    "backend.launch",
+    "ui.contribute",
+    "editor.open",
+    "ai.generate"
+  ],
+  "activationEvents": [
+    "onView:dev.lithe.fixture.editor-view-ai.notes"
+  ],
+  "languages": [],
+  "ui": {
+    "toolWindows": [
+      {
+        "id": "dev.lithe.fixture.editor-view-ai.notes",
+        "title": "Notes",
+        "placement": "right",
+        "view": {
+          "function": "notes.draw"
+        },
+        "icon": {
+          "host": "plugin"
+        }
+      }
+    ]
+  },
+  "backend": {
+    "launch": {
+      "kind": "packaged",
+      "path": "bin/backend"
+    }
+  }
+}

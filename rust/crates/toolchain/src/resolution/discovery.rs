@@ -81,11 +81,18 @@ pub(crate) fn discovery_plan(
                     row
                 })
                 .collect();
-            json!({"tool":definition["id"],"pluginID":entry["pluginID"],"scans":scans,"providers":providers,
+            let mut plan = json!({"tool":definition["id"],"pluginID":entry["pluginID"],"scans":scans,"providers":providers,
             "homeLayouts":definition.get("homeLayouts").cloned().unwrap_or(json!([])),
             "executableLayouts":definition["executableLayouts"],"version":definition["version"],
             "pathPrepend":definition.get("pathPrepend").cloned().unwrap_or(json!([])),
-            "environment":environment,"projectFiles":project_files})
+            "environment":environment,"projectFiles":project_files});
+            if let Some(plugin_ids) = entry
+                .get("pluginIDs")
+                .filter(|value| value.as_array().is_some_and(|items| items.len() > 1))
+            {
+                plan["pluginIDs"] = plugin_ids.clone();
+            }
+            plan
         })
         .collect::<Vec<_>>();
     Ok(json!({"tools":tools,"limits":{"roots":256,"entries":4096,"ancestors":64}}))

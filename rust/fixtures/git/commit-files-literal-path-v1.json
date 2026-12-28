@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "name": "checkout root",
+      "request": {"root": "repo", "commit": "HEAD"},
+      "expected": {
+        "files": [
+          {"status": "A", "path": "sub/x", "literalPath": "sub/x"}
+        ]
+      }
+    },
+    {
+      "name": "linked worktree root",
+      "request": {"root": "linked", "commit": "HEAD"},
+      "expected": {
+        "files": [
+          {"status": "A", "path": "sub/x", "literalPath": "sub/x"}
+        ]
+      }
+    },
+    {
+      "name": "bare repository root",
+      "request": {"root": "bare.git", "commit": "HEAD"},
+      "expected": {
+        "files": [
+          {"status": "A", "path": "sub/x", "literalPath": "sub/x"}
+        ]
+      }
+    },
+    {
+      "name": "relative subdirectory with misleading entries",
+      "request": {"root": "repo/sub", "commit": "HEAD"},
+      "expected": {
+        "files": [
+          {"status": "A", "path": "x"}
+        ]
+      }
+    }
+  ]
+}

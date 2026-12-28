@@ -39,6 +39,33 @@ fn negotiates_version_zero_and_lists_the_functions() {
 }
 
 #[test]
+fn ready_can_query_the_host_after_early_diagnostics() {
+    let mut backend = Backend::new("test-backend");
+    let diagnostics = backend.handle().diagnostics();
+    backend.on_initialize(move |_| {
+        diagnostics.degraded("initialize", "fixture_early", None)?;
+        Ok(())
+    });
+    let handle = backend.handle();
+    let (done, result) = mpsc::channel();
+    backend.on_ready(move || {
+        let contexts = handle.host().workspace().list_contexts()?;
+        done.send(contexts).unwrap();
+        Ok(())
+    });
+    let mut host = Host::start(backend);
+    host.request(1, "initialize", json!({}));
+    assert!(host.next()["error"].is_object());
+    host.initialize(json!([0]));
+    assert_eq!(host.next()["params"]["code"], "fixture_early");
+    let query = host.next();
+    assert_eq!(query["method"], "lithe/host/workspace/listContexts");
+    host.send(json!({"jsonrpc":"2.0","id":query["id"],"result":{"revision":17,"contexts":[]}}));
+    assert_eq!(result.recv_timeout(WAIT).unwrap()["revision"], 17);
+    host.close();
+}
+
+#[test]
 fn a_host_without_plugin_functions_gets_no_functions() {
     let mut host = Host::start(echo_backend());
     assert_eq!(
@@ -540,5 +567,135 @@ fn diagnostics_use_original_rpc_id_when_operation_id_is_absent() {
     assert!(facts
         .iter()
         .all(|fact| fact["params"]["operationId"] == "wire-original"));
+    host.close();
+}
+
+#[test]
+fn initialize_locale_commits_on_ready_and_normalizes_missing_values() {
+    let mut backend = Backend::new("test-backend");
+    let handle = backend.handle();
+    assert_eq!(handle.locale(), None);
+    let (hook_tx, hook_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (shutdown_tx, shutdown_rx) = mpsc::channel();
+
+    let hook_handle = handle.clone();
+    let fail_once = std::sync::atomic::AtomicBool::new(true);
+    backend.on_initialize(move |init| {
+        let mut result = hook_tx.send((init.locale().map(str::to_string), hook_handle.locale()));
+        let _ = &mut result;
+        if fail_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(PluginError::new("init.rejected", "Try again").into());
+        }
+        Ok(())
+    });
+
+    let ready_handle = handle.clone();
+    backend.on_ready(move || {
+        ready_tx.send(ready_handle.locale()).unwrap();
+        Ok(())
+    });
+
+    let shutdown_handle = handle.clone();
+    backend.on_shutdown(move || {
+        shutdown_tx.send(shutdown_handle.locale()).unwrap();
+    });
+
+    backend
+        .function("locale.get", |_, ctx| Ok(json!(ctx.backend().locale())))
+        .unwrap();
+
+    let mut host = Host::start(backend);
+    assert_eq!(handle.locale(), None);
+
+    // First attempt without litheLogging is rejected and leaks nothing.
+    host.request(1, "initialize", json!({ "locale": "en" }));
+    assert!(host.answer(1).0["error"].is_object());
+    assert_eq!(handle.locale(), None);
+
+    // Second attempt runs on_initialize then rejects; still uncommitted on handle.
+    host.request(
+        2,
+        "initialize",
+        json!({
+            "locale": "fr-FR",
+            "capabilities": { "experimental": { "litheLogging": { "versions": [0] }, "litheFunctions": { "versions": [0] } } }
+        }),
+    );
+    assert!(host.answer(2).0["error"].is_object());
+    assert_eq!(
+        hook_rx.recv_timeout(WAIT).unwrap(),
+        (Some("fr-FR".to_string()), None)
+    );
+    assert_eq!(handle.locale(), None);
+
+    // Third valid attempt commits zh-Hans-CN on ready.
+    host.request(
+        3,
+        "initialize",
+        json!({
+            "locale": "zh-Hans-CN",
+            "capabilities": { "experimental": { "litheLogging": { "versions": [0] }, "litheFunctions": { "versions": [0] } } }
+        }),
+    );
+    assert!(host.answer(3).0["result"].is_object());
+    assert_eq!(
+        hook_rx.recv_timeout(WAIT).unwrap(),
+        (Some("zh-Hans-CN".to_string()), None)
+    );
+    assert_eq!(
+        ready_rx.recv_timeout(WAIT).unwrap(),
+        Some("zh-Hans-CN".to_string())
+    );
+    host.invoke(4, "locale.get", json!({}));
+    assert_eq!(host.answer(4).0["result"], json!("zh-Hans-CN"));
+
+    host.request(5, "shutdown", Value::Null);
+    assert_eq!(host.answer(5).0["result"], Value::Null);
+    assert_eq!(
+        shutdown_rx.recv_timeout(WAIT).unwrap(),
+        Some("zh-Hans-CN".to_string())
+    );
+    host.notify("exit", Value::Null);
+    assert_eq!(host.exit_code(), 0);
+    assert_eq!(handle.locale(), None);
+
+    for bad_locale in [json!(null), json!(""), json!(123), json!({}), json!([])] {
+        let mut b = Backend::new("test-backend");
+        let h = b.handle();
+        let (tx, rx) = mpsc::channel();
+        b.on_initialize(move |init| {
+            tx.send(init.locale().map(str::to_string)).unwrap();
+            Ok(())
+        });
+        b.function("locale.get", |_, ctx| Ok(json!(ctx.backend().locale())))
+            .unwrap();
+        let mut host = Host::start(b);
+        host.request(
+            1,
+            "initialize",
+            json!({
+                "locale": bad_locale,
+                "capabilities": { "experimental": { "litheLogging": { "versions": [0] }, "litheFunctions": { "versions": [0] } } }
+            }),
+        );
+        assert!(host.answer(1).0["result"].is_object());
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), None);
+        host.invoke(2, "locale.get", json!({}));
+        assert_eq!(host.answer(2).0["result"], Value::Null);
+        assert_eq!(h.locale(), None);
+        host.close();
+    }
+
+    // Omitted locale yields None as well.
+    let mut b = Backend::new("test-backend");
+    let h = b.handle();
+    b.function("locale.get", |_, ctx| Ok(json!(ctx.backend().locale())))
+        .unwrap();
+    let mut host = Host::start(b);
+    host.initialize(json!([0]));
+    host.invoke(1, "locale.get", json!({}));
+    assert_eq!(host.answer(1).0["result"], Value::Null);
+    assert_eq!(h.locale(), None);
     host.close();
 }

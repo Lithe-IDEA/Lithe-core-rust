@@ -658,7 +658,7 @@ mod tests {
         expected: serde_json::Value,
     }
 
-    // Both hosts replay this file, so a rule change must update it.
+    // Hosts replay this file, so a rule change must update it.
     #[test]
     fn shared_fixture_decisions_match() {
         let fixture: Fixture = serde_json::from_str(include_str!(

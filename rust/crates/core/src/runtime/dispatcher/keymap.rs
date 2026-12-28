@@ -9,6 +9,7 @@ use serde_json::Value;
 /// Runs one `keymap.*` command.
 pub(super) fn dispatch(command: KeymapCommand, id: Option<String>, payload: Value) -> CoreResponse {
     match command {
+        KeymapCommand::WorkbenchActions => rules_response(id, "keymap.workbenchActions", payload),
         KeymapCommand::DecodeImport => {
             plugin_response(id, payload, lithe_plugin_keymap_import::decode_command)
         }

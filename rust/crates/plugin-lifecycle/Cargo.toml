@@ -3,9 +3,10 @@ name = "lithe-plugin-lifecycle"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Enablement of installed Lithe plugins and the ordered steps of confirming an install, enabling, disabling and uninstalling one"
+description = "Enablement of installed Lithe plugins, the version of each that runs, and the ordered steps of confirming an install, enabling, disabling and uninstalling one"
 
 [dependencies]
+lithe-plugin-extensions = { path = "../plugin-extensions" }
 lithe-plugin-model = { path = "../plugin-model" }
 lithe-protocol = { path = "../protocol" }
 serde = { version = "1.0", features = ["derive"] }

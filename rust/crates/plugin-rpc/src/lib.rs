@@ -9,7 +9,8 @@
 //! workspace contexts with a workspace context on invocations, typed host
 //! failure codes and details, host notifications), and the cross-plugin
 //! function relay (`lithe/host/functions/*`) with the Core-written `caller`
-//! of an invocation. Functions never replace a domain
+//! of an invocation, and the channels between two plugins
+//! (`lithe/host/channels/*`). Functions never replace a domain
 //! operation: a build model, dependency tree, or task still travels over its
 //! typed `lithe/build/*` method and Core's plan and decode commands. This
 //! crate holds the deterministic rules (identifiers, registration, invocation
@@ -21,28 +22,33 @@
 //! dispatchers.
 
 pub mod host_api;
+pub mod workflow;
 
 use lithe_plugin_language_servers::is_protocol_name;
 use lithe_plugin_model::capabilities::{
     offered_versions, versions as capability_versions, BACKEND,
 };
-use lithe_plugin_model::{is_function_id, MAX_FUNCTION_ID_BYTES};
+use lithe_plugin_model::{is_content_scheme, is_function_id, is_tool_id, MAX_FUNCTION_ID_BYTES};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+mod channels;
 mod failures;
 mod functions;
 mod host_notifications;
 mod host_params;
 mod host_requests;
+mod tools;
 
+pub use channels::*;
 pub use failures::*;
 pub use functions::*;
 pub use host_notifications::*;
 pub use host_params::*;
 pub use host_requests::*;
+pub use tools::*;
 
 /// Key under `capabilities.experimental` on both sides of the exchange.
 const EXPERIMENTAL_KEY: &str = "litheFunctions";
@@ -83,6 +89,16 @@ const MAX_MESSAGE_BYTES: usize = 1024;
 /// domain protocol with its own decoder, not in a plugin-private reply.
 pub const MAX_RESULT_BYTES: usize = 1 << 20;
 
+/// Bound of the lines one `lithe/host/agents/write` carries, in UTF-8 bytes
+/// together. A prompt with images is one line of base64 to the agent CLI, so
+/// the write has a bound of its own instead of `hostRequestBytes`.
+pub const MAX_AGENT_WRITE_BYTES: usize = 16 << 20;
+
+/// Bound of one serialized `lithe/host/agents/write` request: the lines of
+/// [`MAX_AGENT_WRITE_BYTES`] with room for their JSON escapes, which can
+/// double a line of JSON. The agent runtime then checks the lines themselves.
+pub const MAX_AGENT_WRITE_REQUEST_BYTES: usize = 2 * MAX_AGENT_WRITE_BYTES;
+
 /// Upper bound of one invocation's deadline, matching build-provider requests.
 pub const MAX_FUNCTION_TIMEOUT_MS: u64 = 60 * 60_000;
 
@@ -115,6 +131,8 @@ pub(crate) const GRANTABLE_HOST_SERVICES: &[&str] = &[
     HOST_SERVICE_CREDENTIALS,
     HOST_SERVICE_WORKSPACE,
     HOST_SERVICE_FUNCTIONS,
+    HOST_SERVICE_CHANNELS,
+    HOST_SERVICE_TOOLS,
 ];
 
 /// Whether a launch grant names a service granted as a whole or an implemented
@@ -138,11 +156,29 @@ pub fn methods_for_permission(permission: &str) -> Vec<&'static str> {
 
 /// Permissions for the additive host services.
 pub const HOST_PERMISSIONS: &[&str] = &[
+    "window.input",
+    PERMISSION_WINDOW_SHOW,
+    "window.openSettings",
+    "workspace.requestTrust",
+    "workspace.openFolder",
+    "settings.watch",
+    "views.refresh",
+    "output.write",
+    "window.progress",
+    "statusBar.write",
+    "clipboard.read",
+    "clipboard.write",
+    "workspace.reveal",
+    "workspace.directoryMarks",
+    "workspace.recentProjects.read",
+    "workspace.recentProjects.write",
+    "network.request",
     "workspace.files.read",
     "workspace.files.watch",
     "build.options.read",
     "build.configuration.watch",
     "workspace.search",
+    PERMISSION_WORKSPACE_SEARCH_PROVIDERS,
     "documents.read",
     "editor.edit",
     "editor.actions",
@@ -153,20 +189,134 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     "window.messages",
     "terminal.create",
     "keymaps.readSelectedSources",
+    "tests.start",
     "run.start",
     "debug.start",
     PERMISSION_LANGUAGE_SERVER_REQUEST,
     PERMISSION_DOCUMENTS_CONTENT_PROVIDER,
+    PERMISSION_DOCUMENTS_SAVE,
+    PERMISSION_WORKSPACE_FILES_WRITE,
+    PERMISSION_AGENTS_NATIVE,
+    PERMISSION_AGENTS_USAGE,
+    PERMISSION_AI_GENERATE,
+    PERMISSION_GIT_STAGED_READ,
+    PERMISSION_GIT_REPOSITORIES_READ,
 ];
+
+/// Permission of `lithe/host/git/stagedChanges` (plan API-42): the backend
+/// reads what the next commit contains. Files that may hold credentials are
+/// listed without their contents, and nothing else of the repository is read.
+pub const PERMISSION_GIT_STAGED_READ: &str = "git.staged.read";
+
+/// Reads the staged changes the commit panel would commit (plan API-42).
+pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
+
+/// Permission of `lithe/host/git/repositories` (plan API-42): the backend reads
+/// where the workspace's repository and its worktrees are and which branch each
+/// has checked out. Commits, changes and file contents are not part of it.
+pub const PERMISSION_GIT_REPOSITORIES_READ: &str = "git.repositories.read";
+
+/// Reads the repositories of a workspace with their worktrees (plan API-42).
+pub const GIT_REPOSITORIES: &str = "lithe/host/git/repositories";
+
+/// Permission of `lithe/host/ai/generate` (plan API-34): the backend asks the
+/// host to generate text once with the AI provider the user configured, the
+/// same provider setup the host uses for commit messages and pull request
+/// descriptions. It grants nothing else and reads no other AI data.
+pub const PERMISSION_AI_GENERATE: &str = "ai.generate";
+
+/// Permission to show the plugin's own windows and mark its own views
+/// with a badge (plan API-13), never another plugin's or the host's.
+pub const PERMISSION_WINDOW_SHOW: &str = "window.show";
+
+/// Asks the host to confirm trust; a plugin never supplies the decision.
+pub const WORKSPACE_REQUEST_TRUST: &str = "lithe/host/workspace/requestTrust";
+/// Requests a user-confirmed folder open or the native picker.
+pub const WORKSPACE_OPEN_FOLDER: &str = "lithe/host/workspace/openFolder";
+/// Navigates to a host-owned settings destination.
+pub const WINDOW_OPEN_SETTINGS: &str = "lithe/host/window/openSettings";
+/// Updates a dot on the caller’s own tool window or editor tab.
+pub const WINDOW_SET_VIEW_BADGE: &str = "lithe/host/window/setViewBadge";
+/// Shows the workspace changes without returning their contents.
+pub const EDITOR_SHOW_WORKSPACE_CHANGES: &str = "lithe/host/editor/showWorkspaceChanges";
+/// Starts or resynchronizes live settings for one context.
+pub const SETTINGS_WATCH: &str = "lithe/host/settings/watch";
+
+/// Opens or raises one of the plugin's own tool windows or application
+/// windows (plan API-13).
+pub const WINDOW_SHOW_VIEW: &str = "lithe/host/window/showView";
+
+/// Broadcasts a bounded topic notification to this plugin's open native views
+/// (plan API-13), optionally scoped to one workspace context.
+pub const VIEWS_NOTIFY: &str = "lithe/host/views/notify";
+
+/// Opens one of the plugin's own tool window views in an editor tab of the
+/// host (plan API-28).
+pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";
+
+/// Generates text once with the AI provider the user configured (plan
+/// API-34).
+pub const AI_GENERATE: &str = "lithe/host/ai/generate";
+
+/// Host service of agent sessions (plan API-45). Core answers its methods
+/// itself; the host never sees them.
+pub const HOST_SERVICE_AGENTS: &str = "agents";
+
+/// Permission of `lithe/host/agents/write` and `lithe/host/agents/report`
+/// (plan API-45): the backend translates the native sessions of its own
+/// agents and receives their `lithe/host/agents/did*` notifications.
+pub const PERMISSION_AGENTS_NATIVE: &str = "agents.native";
+
+/// Permission of `lithe/host/agents/usage` (plan API-45): usage and quota
+/// totals of the agents the user consented to, numbers and model names only.
+pub const PERMISSION_AGENTS_USAGE: &str = "agents.usage.read";
 
 /// Permission of the `languageServer` host service (plan API-25): a backend
 /// may send requests and notifications to, and report the status of, the
 /// language servers its own plugin declares.
 pub const PERMISSION_LANGUAGE_SERVER_REQUEST: &str = "languageServer.request";
 
+/// Permission of `workspace/registerSearchProvider` (plan API-08): the
+/// backend registers custom Search Everywhere providers for a workspace
+/// context.
+pub(crate) const PERMISSION_WORKSPACE_SEARCH_PROVIDERS: &str = "workspace.searchProviders";
+
+/// Registers a backend function as a custom Search Everywhere provider for a
+/// workspace context (plan API-08).
+pub const WORKSPACE_REGISTER_SEARCH_PROVIDER: &str = "lithe/host/workspace/registerSearchProvider";
+
+/// Host icon IDs admitted for a search provider's tab and rows.
+pub const SEARCH_PROVIDER_ICON_IDS: &[&str] = &[
+    "search",
+    "plugin",
+    "database",
+    "services",
+    "terminal",
+    "run",
+    "debug",
+    "settings",
+    "git",
+    "problems",
+    "tool-window",
+];
+
+/// Maximum UTF-8 byte length of a search provider's localized display title.
+pub const MAX_SEARCH_PROVIDER_TITLE_BYTES: usize = 64;
+
 /// Permission of `documents/registerContentProvider` (plan API-12): the
 /// backend supplies the read-only text of URIs of a scheme it registers.
 pub(crate) const PERMISSION_DOCUMENTS_CONTENT_PROVIDER: &str = "documents.contentProvider";
+
+/// Permission of `documents/save`, `saveAs` and `close` (plan API-11): the
+/// backend asks the document's owner to write or close an open document. A
+/// close saves first; the owner never discards the user's edits for it.
+pub(crate) const PERMISSION_DOCUMENTS_SAVE: &str = "documents.save";
+
+/// Permission of `workspace/create`, `rename`, `copy` and `trash` (plan
+/// API-11): the backend changes files inside the context's root folders.
+/// None of them overwrites a file, and `trash` moves to the system trash
+/// instead of deleting.
+pub(crate) const PERMISSION_WORKSPACE_FILES_WRITE: &str = "workspace.files.write";
 
 const CREDENTIALS_GET: &str = "lithe/host/credentials/get";
 
@@ -190,6 +340,23 @@ const WORKSPACE_GET_FOLDERS: &str = "lithe/host/workspace/getFolders";
 /// part of the `workspace` service, so a host that does not serve it leaves
 /// it out of the session and adding it widened no existing grant.
 const WORKSPACE_GET_HOST_PATHS: &str = "lithe/host/workspace/getHostPaths";
+
+/// Reads the recent projects list and the retention capacity (plan API-05).
+/// `workspace.recentProjects.read` admits it as a grant of its own, so a host
+/// that does not serve it leaves it out of the session.
+pub const WORKSPACE_RECENT_PROJECTS_LIST: &str = "lithe/host/workspace/recentProjects.list";
+
+/// Applies a batch of edits to the recent projects list, optionally as a dry
+/// run (plan API-05). `workspace.recentProjects.write` admits it.
+pub const WORKSPACE_RECENT_PROJECTS_EDIT: &str = "lithe/host/workspace/recentProjects.edit";
+
+/// Sets the unpinned retention capacity, optionally as a dry run (plan
+/// API-05). `workspace.recentProjects.write` admits it.
+pub const WORKSPACE_RECENT_PROJECTS_SET_CAPACITY: &str =
+    "lithe/host/workspace/recentProjects.setCapacity";
+
+/// Largest unpinned retention capacity a `setCapacity` request may name.
+pub(crate) const MAX_RECENT_PROJECT_CAPACITY: usize = 200;
 
 /// Most root IDs one `getHostPaths` request may name.
 const MAX_HOST_PATH_ROOTS: usize = 256;
@@ -309,6 +476,14 @@ pub mod codes {
     /// The plugin has no package or managed runtime for the remote host's
     /// platform, so the process the request needs cannot run there.
     pub const HOST_PLATFORM_UNAVAILABLE: &str = "plugin.host.platformUnavailable";
+    /// The file or folder the request would create, or the target of a
+    /// rename, copy or save as, already exists. The host never overwrites
+    /// it.
+    pub const HOST_ALREADY_EXISTS: &str = "plugin.host.alreadyExists";
+    /// The file on disk changed, or was deleted, after the document last
+    /// read or wrote it, so a save would overwrite a change the document
+    /// does not hold. Nothing was written; the user settles the conflict.
+    pub const HOST_DISK_CHANGED: &str = "plugin.host.diskChanged";
     /// A page's call or a host operation ended because the backend process
     /// exited. Reported by hosts to pages, never sent to a backend.
     pub const BACKEND_EXITED: &str = "plugin.backend.exited";
@@ -340,6 +515,23 @@ pub mod codes {
     /// The provider's backend could not serve the call: it did not start in
     /// time, exited, or withdrew the function while the call ran.
     pub const PROVIDER_UNAVAILABLE: &str = "plugin.function.providerUnavailable";
+
+    // Channels between two plugins (`lithe/host/channels/*`). `didClose`
+    // carries the same codes as the reason a channel ended.
+
+    /// The calling plugin, or the plugin it names, neither offers nor extends
+    /// the extension point, or both are on the same side of it.
+    pub const CHANNEL_NOT_DECLARED: &str = "plugin.channel.notDeclared";
+    /// The other plugin is not installed or not enabled, or stopped being so
+    /// while the channel was open.
+    pub const CHANNEL_PEER_DISABLED: &str = "plugin.channel.peerDisabled";
+    /// One plugin extends the point in a version the other does not offer.
+    pub const CHANNEL_VERSION_MISMATCH: &str = "plugin.channel.versionMismatch";
+    /// The other plugin's backend did not start in time, or its process ended.
+    pub const CHANNEL_PEER_UNAVAILABLE: &str = "plugin.channel.peerUnavailable";
+    /// The channel is not open: one of its ends closed it, or this backend
+    /// never had it.
+    pub const CHANNEL_CLOSED: &str = "plugin.channel.closed";
 }
 
 #[cfg(test)]
@@ -610,7 +802,10 @@ mod tests {
 
     #[test]
     fn relay_errors_follow_the_fixture() {
-        for case in cases("relayErrors") {
+        for case in cases("relayErrors")
+            .into_iter()
+            .chain(cases("channelErrors"))
+        {
             let code = case["code"].as_str().unwrap();
             assert_eq!(host_rpc_code(code), case["rpcCode"], "{}", name(&case));
         }
@@ -632,6 +827,11 @@ mod tests {
             codes::TOO_MANY_CALLS,
             codes::PAYLOAD_TOO_LARGE,
             codes::PROVIDER_UNAVAILABLE,
+            codes::CHANNEL_NOT_DECLARED,
+            codes::CHANNEL_PEER_DISABLED,
+            codes::CHANNEL_VERSION_MISMATCH,
+            codes::CHANNEL_PEER_UNAVAILABLE,
+            codes::CHANNEL_CLOSED,
         ];
         let numbers: BTreeSet<i64> = relay_codes.iter().map(|code| host_rpc_code(code)).collect();
         assert_eq!(numbers.len(), relay_codes.len());
@@ -738,6 +938,44 @@ mod tests {
             host_notification(SUBSCRIPTIONS_NOTIFY, &params, Some(0), &granted)
                 .expect("a negotiated backend receives it")
         );
+    }
+
+    /// Adding a workflow method must not turn it into a metadata grant.
+    #[test]
+    fn workspace_actions_are_discovered_individually() {
+        let metadata =
+            capabilities_answer(0, &BTreeSet::from([HOST_SERVICE_WORKSPACE.to_string()]));
+        for (service, method) in [
+            ("workspace", WORKSPACE_REQUEST_TRUST),
+            ("workspace", WORKSPACE_OPEN_FOLDER),
+            ("editor", EDITOR_SHOW_WORKSPACE_CHANGES),
+            ("window", WINDOW_OPEN_SETTINGS),
+            ("window", WINDOW_SET_VIEW_BADGE),
+            ("settings", SETTINGS_WATCH),
+        ] {
+            assert!(is_host_grant(method));
+            assert!(!metadata["services"][service]["methods"]
+                .as_array()
+                .is_some_and(|list| list.contains(&json!(method))));
+            let grants = BTreeSet::from([method.to_string()]);
+            let answer = capabilities_answer(0, &grants);
+            assert_eq!(answer["services"][service]["methods"], json!([method]));
+            if method == SETTINGS_WATCH {
+                assert_eq!(
+                    answer["services"][service]["notifications"],
+                    json!(["lithe/host/settings/didChange"])
+                );
+                let params =
+                    json!({"context":{"contextID":"w1","generation":1},"revision":1,"values":{}});
+                assert!(!host_notification(
+                    "lithe/host/settings/didChange",
+                    &params,
+                    None,
+                    &grants
+                )
+                .unwrap());
+            }
+        }
     }
 
     /// Capability discovery lists only what the session may call.
@@ -866,6 +1104,427 @@ mod tests {
             .contains(&json!(WORKSPACE_GET_HOST_PATHS)));
     }
 
+    /// The recent projects methods are grants of their own (plan API-05):
+    /// read and write are separate, the aggregate workspace grant admits
+    /// neither, and edit/setCapacity keep the reducer's bounds.
+    #[test]
+    fn recent_projects_methods_are_separate_read_and_write_grants() {
+        assert_eq!(
+            methods_for_permission("workspace.recentProjects.read"),
+            [WORKSPACE_RECENT_PROJECTS_LIST]
+        );
+        assert_eq!(
+            methods_for_permission("workspace.recentProjects.write"),
+            [
+                WORKSPACE_RECENT_PROJECTS_EDIT,
+                WORKSPACE_RECENT_PROJECTS_SET_CAPACITY
+            ]
+        );
+        let read = BTreeSet::from([WORKSPACE_RECENT_PROJECTS_LIST.to_string()]);
+        let write = BTreeSet::from([
+            WORKSPACE_RECENT_PROJECTS_EDIT.to_string(),
+            WORKSPACE_RECENT_PROJECTS_SET_CAPACITY.to_string(),
+        ]);
+        // list takes no options.
+        assert_eq!(
+            host_request(
+                WORKSPACE_RECENT_PROJECTS_LIST,
+                Some(&json!({})),
+                Some(0),
+                &read
+            ),
+            Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE))
+        );
+        assert_eq!(
+            host_request(
+                WORKSPACE_RECENT_PROJECTS_LIST,
+                Some(&json!({"x": 1})),
+                Some(0),
+                &read
+            )
+            .unwrap_err()
+            .code,
+            codes::HOST_UNSUPPORTED_OPTION
+        );
+        // A read grant never admits a write.
+        assert_eq!(
+            host_request(
+                WORKSPACE_RECENT_PROJECTS_EDIT,
+                Some(&json!({"operations": [{"op": "remove", "paths": ["/p/a"]}]})),
+                Some(0),
+                &read
+            )
+            .unwrap_err()
+            .code,
+            codes::HOST_PERMISSION_DENIED
+        );
+        // edit needs a non-empty operations array; dryRun is an optional bool.
+        let edit = |params: Value| {
+            host_request(
+                WORKSPACE_RECENT_PROJECTS_EDIT,
+                Some(&params),
+                Some(0),
+                &write,
+            )
+        };
+        assert!(edit(json!({"operations": [{"op": "upsert", "entries": [{"path": "/p/a", "lastOpenedAt": 1}]}], "dryRun": true})).is_ok());
+        assert_eq!(
+            edit(json!({"operations": []})).unwrap_err().code,
+            codes::HOST_INVALID_PARAMS
+        );
+        assert_eq!(
+            edit(json!({})).unwrap_err().code,
+            codes::HOST_INVALID_PARAMS
+        );
+        assert_eq!(
+            edit(json!({"operations": [{"op": "remove", "paths": ["/p/a"]}], "dryRun": "yes"}))
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+        // setCapacity is 1-200.
+        let cap = |params: Value| {
+            host_request(
+                WORKSPACE_RECENT_PROJECTS_SET_CAPACITY,
+                Some(&params),
+                Some(0),
+                &write,
+            )
+        };
+        assert!(cap(json!({"capacity": 1})).is_ok());
+        assert!(cap(json!({"capacity": MAX_RECENT_PROJECT_CAPACITY, "dryRun": true})).is_ok());
+        assert_eq!(
+            cap(json!({"capacity": 0})).unwrap_err().code,
+            codes::HOST_INVALID_PARAMS
+        );
+        assert_eq!(
+            cap(json!({"capacity": MAX_RECENT_PROJECT_CAPACITY + 1}))
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+        // The aggregate workspace service grants none of the three.
+        let capabilities =
+            capabilities_answer(0, &BTreeSet::from([HOST_SERVICE_WORKSPACE.to_string()]));
+        let text = capabilities.to_string();
+        assert!(!text.contains(WORKSPACE_RECENT_PROJECTS_LIST));
+        assert!(!text.contains(WORKSPACE_RECENT_PROJECTS_EDIT));
+        let granted: BTreeSet<String> = read.union(&write).cloned().collect();
+        let capabilities = capabilities_answer(0, &granted);
+        let methods = capabilities["services"][HOST_SERVICE_WORKSPACE]["methods"]
+            .as_array()
+            .unwrap();
+        assert!(methods.contains(&json!(WORKSPACE_RECENT_PROJECTS_LIST)));
+        assert!(methods.contains(&json!(WORKSPACE_RECENT_PROJECTS_EDIT)));
+        assert!(methods.contains(&json!(WORKSPACE_RECENT_PROJECTS_SET_CAPACITY)));
+    }
+
+    /// Saving and file changes are method grants of their own (plan
+    /// API-11): a session granted the `workspace` service, or only reading,
+    /// never writes, and each new failure code has a number of its own.
+    fn file_change_refusal(method: &str, params: Value) -> Option<&'static str> {
+        let granted = BTreeSet::from([method.to_string()]);
+        host_request(method, Some(&params), Some(0), &granted)
+            .err()
+            .map(|refusal| refusal.code)
+    }
+
+    #[test]
+    fn file_changes_name_one_spelling_of_one_root() {
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let create = "lithe/host/workspace/create";
+        let with_path = |path: &str| json!({ "context": context, "resource": { "rootID": "r0", "path": path }, "kind": "directory" });
+        for path in ["src", "src/main.rs", ".config/a b"] {
+            assert_eq!(file_change_refusal(create, with_path(path)), None, "{path}");
+        }
+        let too_long = "a/".repeat(2048) + "b";
+        for path in [
+            "",
+            "/a",
+            "a//b",
+            "./a",
+            "a/",
+            "a/../b",
+            "..",
+            too_long.as_str(),
+        ] {
+            assert_eq!(
+                file_change_refusal(create, with_path(path)),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{path}"
+            );
+        }
+        for resource in [
+            json!({ "rootID": "r0" }),
+            json!({ "rootID": "", "path": "a" }),
+            json!({ "rootID": "r0", "path": "a", "extra": true }),
+            json!("r0/a"),
+        ] {
+            assert_eq!(
+                file_change_refusal(
+                    create,
+                    json!({ "context": context, "resource": resource, "kind": "directory" })
+                ),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{resource}"
+            );
+        }
+        assert_eq!(
+            file_change_refusal(
+                "lithe/host/workspace/trash",
+                json!({ "resource": { "rootID": "r0", "path": "a" } })
+            ),
+            Some(codes::HOST_INVALID_PARAMS)
+        );
+        assert_eq!(
+            file_change_refusal(
+                "lithe/host/workspace/trash",
+                json!({ "context": context, "resource": { "rootID": "r0", "path": "a" }, "permanent": true })
+            ),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+    }
+
+    #[test]
+    fn a_move_stays_in_its_root_and_outside_its_source() {
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let resource = json!({ "rootID": "r0", "path": "src" });
+        for method in ["lithe/host/workspace/rename", "lithe/host/workspace/copy"] {
+            let moving = |target: Value| json!({ "context": context, "resource": resource, "target": target });
+            for path in ["lib", "src2", "source/src", "SRC"] {
+                assert_eq!(
+                    file_change_refusal(method, moving(json!({ "rootID": "r0", "path": path }))),
+                    None,
+                    "{method} {path}"
+                );
+            }
+            // The same path is the disk's `alreadyExists`, not malformed.
+            assert_eq!(
+                file_change_refusal(method, moving(json!({ "rootID": "r0", "path": "src" }))),
+                None
+            );
+            for target in [
+                json!({ "rootID": "r0", "path": "src/inner" }),
+                json!({ "rootID": "r1", "path": "lib" }),
+                json!({ "rootID": "r0", "path": "" }),
+            ] {
+                assert_eq!(
+                    file_change_refusal(method, moving(target.clone())),
+                    Some(codes::HOST_INVALID_PARAMS),
+                    "{method} {target}"
+                );
+            }
+            assert_eq!(
+                file_change_refusal(method, json!({ "context": context, "resource": resource })),
+                Some(codes::HOST_INVALID_PARAMS)
+            );
+        }
+    }
+
+    #[test]
+    fn a_created_entry_takes_the_fields_of_its_kind() {
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let create = |fields: Value| {
+            let mut params =
+                json!({ "context": context, "resource": { "rootID": "r0", "path": "a" } });
+            for (key, value) in fields.as_object().expect("fields") {
+                params[key] = value.clone();
+            }
+            file_change_refusal("lithe/host/workspace/create", params)
+        };
+        for fields in [
+            json!({ "kind": "file" }),
+            json!({ "kind": "file", "text": "" }),
+            json!({ "kind": "file", "text": "x".repeat(MAX_CREATED_FILE_TEXT_BYTES) }),
+            json!({ "kind": "directory" }),
+            json!({ "kind": "symlink", "linkTarget": "../outside/file.txt" }),
+            json!({ "kind": "symlink", "linkTarget": "/absolute/path" }),
+        ] {
+            assert_eq!(create(fields.clone()), None, "{fields}");
+        }
+        for fields in [
+            json!({}),
+            json!({ "kind": "hardlink" }),
+            json!({ "kind": "file", "text": 1 }),
+            json!({ "kind": "file", "linkTarget": "x" }),
+            json!({ "kind": "directory", "text": "" }),
+            json!({ "kind": "directory", "linkTarget": "x" }),
+            json!({ "kind": "symlink" }),
+            json!({ "kind": "symlink", "linkTarget": "" }),
+            json!({ "kind": "symlink", "linkTarget": "a\u{0}b" }),
+            json!({ "kind": "symlink", "linkTarget": "x".repeat(MAX_FILE_CHANGE_PATH_BYTES + 1) }),
+            json!({ "kind": "symlink", "linkTarget": "x", "text": "" }),
+        ] {
+            assert_eq!(
+                create(fields.clone()),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{fields}"
+            );
+        }
+        let oversized = "x".repeat(MAX_CREATED_FILE_TEXT_BYTES + 1);
+        let granted = BTreeSet::from(["lithe/host/workspace/create".to_string()]);
+        let refusal = host_request(
+            "lithe/host/workspace/create",
+            Some(&json!({ "context": context, "resource": { "rootID": "r0", "path": "a" }, "kind": "file", "text": oversized })),
+            Some(0),
+            &granted,
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, codes::HOST_LIMIT_EXCEEDED);
+        assert_eq!(refusal.rpc_code, host_rpc_code(codes::HOST_LIMIT_EXCEEDED));
+    }
+
+    #[test]
+    fn a_save_names_a_document_and_save_as_a_new_path() {
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let save = "lithe/host/documents/save";
+        let save_as = "lithe/host/documents/saveAs";
+        let close = "lithe/host/documents/close";
+        let target = json!({ "rootID": "r0", "path": "copy.txt" });
+        for (method, params) in [
+            (save, json!({ "context": context, "documentID": "d1" })),
+            (
+                save,
+                json!({ "context": context, "documentID": "d1", "expectedVersion": 4 }),
+            ),
+            (
+                save_as,
+                json!({ "context": context, "documentID": "d1", "target": target }),
+            ),
+            (close, json!({ "context": context, "documentID": "d1" })),
+        ] {
+            assert_eq!(
+                file_change_refusal(method, params.clone()),
+                None,
+                "{method} {params}"
+            );
+        }
+        for (method, params) in [
+            (save, json!({ "context": context })),
+            (save, json!({ "context": context, "documentID": "" })),
+            (
+                save,
+                json!({ "context": context, "documentID": "d1", "expectedVersion": -1 }),
+            ),
+            (save_as, json!({ "context": context, "documentID": "d1" })),
+            (
+                save_as,
+                json!({ "context": context, "documentID": "d1", "target": { "rootID": "r0", "path": "../x" } }),
+            ),
+            (close, json!({ "documentID": "d1" })),
+        ] {
+            assert_eq!(
+                file_change_refusal(method, params.clone()),
+                Some(codes::HOST_INVALID_PARAMS),
+                "{method} {params}"
+            );
+        }
+        assert_eq!(
+            file_change_refusal(
+                close,
+                json!({ "context": context, "documentID": "d1", "force": true })
+            ),
+            Some(codes::HOST_UNSUPPORTED_OPTION)
+        );
+    }
+
+    #[test]
+    fn saves_and_file_changes_are_method_grants_of_their_own() {
+        assert_eq!(
+            methods_for_permission(PERMISSION_DOCUMENTS_SAVE),
+            [
+                "lithe/host/documents/save",
+                "lithe/host/documents/saveAs",
+                "lithe/host/documents/close",
+            ]
+        );
+        let writes = methods_for_permission(PERMISSION_WORKSPACE_FILES_WRITE);
+        assert_eq!(
+            writes,
+            [
+                "lithe/host/workspace/create",
+                "lithe/host/workspace/rename",
+                "lithe/host/workspace/copy",
+                "lithe/host/workspace/trash",
+            ]
+        );
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let resource = json!({ "rootID": "r0", "path": "a.txt" });
+        let target = json!({ "rootID": "r0", "path": "b.txt" });
+        let reading = BTreeSet::from([
+            HOST_SERVICE_WORKSPACE.to_string(),
+            "lithe/host/workspace/readFile".to_string(),
+        ]);
+        for method in &writes {
+            assert!(is_host_grant(method), "{method}");
+            let params = match *method {
+                "lithe/host/workspace/create" => {
+                    json!({ "context": context, "resource": resource, "kind": "file" })
+                }
+                "lithe/host/workspace/trash" => json!({ "context": context, "resource": resource }),
+                _ => json!({ "context": context, "resource": resource, "target": target }),
+            };
+            assert_eq!(
+                host_request(method, Some(&params), Some(0), &reading)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_PERMISSION_DENIED,
+                "{method}"
+            );
+            let granted = BTreeSet::from([method.to_string()]);
+            assert_eq!(
+                host_request(method, Some(&params), Some(0), &granted),
+                Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE)),
+                "{method}"
+            );
+        }
+        let save = BTreeSet::from(["lithe/host/documents/save".to_string()]);
+        assert_eq!(
+            host_request(
+                "lithe/host/documents/save",
+                Some(&json!({ "context": context, "documentID": "d1" })),
+                Some(0),
+                &save,
+            ),
+            Ok(HostRoute::Forward("documents"))
+        );
+        // Every code a host may report keeps a number of its own.
+        let host_codes = [
+            codes::HOST_UNAVAILABLE,
+            codes::HOST_INVALID_PARAMS,
+            codes::HOST_CANCELLED,
+            codes::HOST_PERMISSION_DENIED,
+            codes::HOST_CONTEXT_EXPIRED,
+            codes::HOST_AUTHORITY_UNSUPPORTED,
+            codes::HOST_VERSION_CONFLICT,
+            codes::HOST_LIMIT_EXCEEDED,
+            codes::HOST_TIMEOUT,
+            codes::HOST_NOT_FOUND,
+            codes::HOST_READ_ONLY,
+            codes::HOST_UNSUPPORTED_OPTION,
+            codes::HOST_PRECONDITION_FAILED,
+            codes::HOST_BUSY,
+            codes::HOST_RATE_LIMITED,
+            codes::HOST_LANGUAGE_SERVER_UNAVAILABLE,
+            codes::HOST_LANGUAGE_SERVER_ERROR,
+            codes::HOST_METHOD_NOT_DECLARED,
+            codes::HOST_TOOL_UNRESOLVED,
+            codes::HOST_FOREIGN_CONTRIBUTION,
+            codes::HOST_REMOTE_DISCONNECTED,
+            codes::HOST_PLATFORM_UNAVAILABLE,
+            codes::HOST_ALREADY_EXISTS,
+            codes::HOST_DISK_CHANGED,
+            codes::HOST_FAILED,
+        ];
+        for code in host_codes {
+            assert_eq!(host_failure(Some(code)).0, code, "{code}");
+        }
+        let numbers: BTreeSet<i64> = host_codes.iter().map(|code| host_rpc_code(code)).collect();
+        assert_eq!(numbers.len(), host_codes.len());
+        assert_eq!(host_rpc_code(codes::HOST_ALREADY_EXISTS), -32080);
+        assert_eq!(host_rpc_code(codes::HOST_DISK_CHANGED), -32081);
+    }
+
     /// A message over the bound is cut at a character boundary, never inside
     /// a multi-byte character.
     #[test]
@@ -874,6 +1533,26 @@ mod tests {
         let failure = invocation_outcome(&json!({ "error": { "code": 1, "message": message } }))
             .expect_err("an error response fails");
         assert_eq!(failure.message, "a".repeat(MAX_MESSAGE_BYTES - 1));
+    }
+
+    #[test]
+    fn only_internal_conversion_accepts_large_snapshots() {
+        let response =
+            json!({"result": {"files":[{"name":"x.jsonl", "content":"0\n".repeat(1 << 19)}]}});
+        assert_eq!(
+            invocation_outcome(&response).unwrap_err().code,
+            codes::INVALID_RESULT
+        );
+        assert_eq!(
+            conversion_outcome(&response).unwrap()["value"],
+            response["result"]
+        );
+        // The serialized string includes two quotes and one escape per newline.
+        let oversized = json!({"result": "\n".repeat(16 << 20)});
+        assert_eq!(
+            conversion_outcome(&oversized).unwrap_err().code,
+            codes::INVALID_RESULT
+        );
     }
 
     #[test]
@@ -952,5 +1631,98 @@ mod tests {
             apply_registration(&current, Some(&json!({ "functions": [{ "id": "extra" }] })))
                 .expect_err("the session limit holds");
         assert!(error.contains("Too many"));
+    }
+
+    #[test]
+    fn search_provider_registration_requires_permission_and_valid_params() {
+        let context = json!({ "contextID": "ctx-1", "generation": 1 });
+        let valid = json!({
+            "context": context,
+            "id": "endpoints",
+            "title": "Endpoints",
+            "function": "search.endpoints",
+            "icon": "services",
+            "includeInAll": true,
+        });
+        // Aggregate workspace.metadata grant must not admit workspace.searchProviders.
+        let metadata_only: BTreeSet<String> = [HOST_SERVICE_WORKSPACE.to_string()].into();
+        let denied = host_request(
+            WORKSPACE_REGISTER_SEARCH_PROVIDER,
+            Some(&valid),
+            Some(0),
+            &metadata_only,
+        )
+        .expect_err("workspace service grant alone must not admit registerSearchProvider");
+        assert_eq!(denied.code, codes::HOST_PERMISSION_DENIED);
+
+        let granted: BTreeSet<String> =
+            methods_for_permission(PERMISSION_WORKSPACE_SEARCH_PROVIDERS)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+        assert_eq!(
+            host_request(
+                WORKSPACE_REGISTER_SEARCH_PROVIDER,
+                Some(&valid),
+                Some(0),
+                &granted,
+            ),
+            Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE))
+        );
+
+        // Optional icon and includeInAll may be omitted.
+        let minimal = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "id": "mappers",
+            "title": "MyBatis Mappers",
+            "function": "search.mappers",
+        });
+        assert_eq!(
+            host_request(
+                WORKSPACE_REGISTER_SEARCH_PROVIDER,
+                Some(&minimal),
+                Some(0),
+                &granted,
+            ),
+            Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE))
+        );
+
+        // Unknown fields return unsupportedOption naming the field.
+        let extra = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "id": "endpoints",
+            "title": "Endpoints",
+            "function": "search.endpoints",
+            "priority": 10,
+        });
+        let unsupported = host_request(
+            WORKSPACE_REGISTER_SEARCH_PROVIDER,
+            Some(&extra),
+            Some(0),
+            &granted,
+        )
+        .expect_err("unknown field must fail with unsupportedOption");
+        assert_eq!(unsupported.code, codes::HOST_UNSUPPORTED_OPTION);
+        assert_eq!(unsupported.details, Some(json!({ "option": "priority" })));
+
+        // Invalid fields fail with invalidParams.
+        for bad in [
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "bad id", "title": "Endpoints", "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "   ", "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "a".repeat(MAX_SEARCH_PROVIDER_TITLE_BYTES + 1), "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Bad\nTitle", "function": "search.endpoints" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Endpoints", "function": "bad func" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Endpoints", "function": "search.endpoints", "icon": "custom.svg" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "id": "endpoints", "title": "Endpoints", "function": "search.endpoints", "includeInAll": "yes" }),
+        ] {
+            let err = host_request(
+                WORKSPACE_REGISTER_SEARCH_PROVIDER,
+                Some(&bad),
+                Some(0),
+                &granted,
+            )
+            .expect_err("malformed params must be rejected");
+            assert_eq!(err.code, codes::HOST_INVALID_PARAMS, "{bad}");
+        }
     }
 }

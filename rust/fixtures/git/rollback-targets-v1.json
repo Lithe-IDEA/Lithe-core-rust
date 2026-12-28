@@ -1,0 +1,120 @@
+{
+  "description": "git.rollbackTargets picks the active change list's changes a toolbar rollback asks about: staged changes, else the changes the row selection covers, else every change. Hosts send the active list's changes in the order they show them and present the changes at the returned indices.",
+  "cases": [
+    {
+      "name": "no selection takes the whole list",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "b.go" }, { "path": "c.go" }]
+      },
+      "indices": [0, 1, 2]
+    },
+    {
+      "name": "a selected row alone",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "b.go" }, { "path": "c.go" }],
+        "selection": { "selected": "b.go" }
+      },
+      "indices": [1]
+    },
+    {
+      "name": "marked rows win over the selected row",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "b.go" }, { "path": "c.go" }],
+        "selection": { "selected": "c.go", "marked": ["a.go", "c.go"], "anchor": "c.go" }
+      },
+      "indices": [0, 2]
+    },
+    {
+      "name": "staged changes win over the selection",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "b.go", "staged": true }, { "path": "c.go" }],
+        "selection": { "selected": "c.go", "marked": ["a.go", "c.go"] }
+      },
+      "indices": [1]
+    },
+    {
+      "name": "selected rows of another list are left out",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "b.go" }],
+        "selection": { "selected": "b.go", "marked": ["b.go", "other/list.go"] }
+      },
+      "indices": [1]
+    },
+    {
+      "name": "a selection that covers none of the list falls back to the whole list",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "b.go" }],
+        "selection": { "selected": "gone.go", "marked": ["gone.go", "other/list.go"] }
+      },
+      "indices": [0, 1]
+    },
+    {
+      "name": "a selected folder covers the changes inside it",
+      "request": {
+        "changes": [{ "path": "src/a.go" }, { "path": "src-b.go" }, { "path": "src/lib/c.go" }],
+        "selection": { "marked": ["src"] }
+      },
+      "indices": [0, 2]
+    },
+    {
+      "name": "a selected untracked directory summary covers the changes below it",
+      "request": {
+        "changes": [{ "path": "src/a.go" }, { "path": "README.md" }, { "path": "src/lib/b.go" }],
+        "selection": { "selected": "src/" }
+      },
+      "indices": [0, 2]
+    },
+    {
+      "name": "a summary's slashless form never matches a change of that exact path",
+      "request": {
+        "changes": [{ "path": "src" }, { "path": "src/a.go" }, { "path": "README.md" }],
+        "selection": { "marked": ["src/"] }
+      },
+      "indices": [1]
+    },
+    {
+      "name": "a staged deletion wins over its untracked copy at the same path",
+      "request": {
+        "changes": [{ "path": "a.go" }, { "path": "notes.txt", "staged": true }, { "path": "notes.txt" }],
+        "selection": { "selected": "notes.txt" }
+      },
+      "indices": [1]
+    },
+    {
+      "name": "an empty list stays empty",
+      "request": { "changes": [], "selection": { "selected": "a.go" } },
+      "indices": []
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty path",
+      "request": { "changes": [{ "path": "" }] }
+    },
+    {
+      "name": "marked workspace root",
+      "request": { "changes": [{ "path": "a.go" }], "selection": { "marked": [""] } }
+    },
+    {
+      "name": "unknown change field",
+      "request": { "changes": [{ "path": "a.go", "status": " M" }] }
+    },
+    {
+      "name": "one path unstaged twice, as from two repositories",
+      "request": {
+        "changes": [{ "path": "README.md" }, { "path": "README.md" }],
+        "selection": { "selected": "README.md" }
+      }
+    },
+    {
+      "name": "one path staged twice, as from two repositories",
+      "request": {
+        "changes": [{ "path": "README.md", "staged": true }, { "path": "README.md", "staged": true }]
+      }
+    },
+    {
+      "name": "missing changes",
+      "request": { "selection": { "selected": "a.go" } }
+    }
+  ]
+}

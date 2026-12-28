@@ -5,6 +5,7 @@ use crate::contracts::SearchNameRange;
 use lithe_platform::paths::relative_path_contains;
 use lithe_platform::Platform;
 use lithe_text::{line_preview, Utf16Span};
+use lithe_workspace as workspace;
 
 /// Applies workspace matching to provider snapshots in one bounded request.
 pub fn search_text_batch(request: SearchTextBatchRequest) -> Result<serde_json::Value, CoreError> {
@@ -292,13 +293,12 @@ pub(crate) fn search_with_index(
     if page.is_some() {
         candidates.sort_by_key(|id| index.file(*id).map(|file| file.path.as_str()));
     }
-    for id in candidates {
-        lithe_protocol::cancellation::check()?;
-        if matches.len() >= limit || content_matches >= content_limit {
-            break;
-        }
+    let folders = ScannedFolders::default();
+    // The content matches of one file in line order, at most `cap` of them.
+    let scan = |id: u32, cap: usize| -> Result<Vec<SearchMatch>, CoreError> {
+        let mut found = Vec::new();
         let Some(indexed_file) = index.file(id) else {
-            continue;
+            return Ok(found);
         };
         let path = &indexed_file.path;
         if page.is_some_and(|page| !page.accepts_path(path))
@@ -306,10 +306,10 @@ pub(crate) fn search_with_index(
             || !file_mask_allows(&masks, path)
             || !path_filters.allows(path)
         {
-            continue;
+            return Ok(found);
         }
-        let Ok(file) = safe_relative_path(root, path) else {
-            continue;
+        let Some((file, length)) = folders.file(root, path) else {
+            return Ok(found);
         };
         let text = request
             .text_overrides
@@ -318,14 +318,20 @@ pub(crate) fn search_with_index(
             .or_else(|| aliases.get(&file).copied())
             .map(str::to_owned)
             .or_else(|| {
-                read_searchable_text_limit(
-                    &file,
-                    request.max_file_bytes.unwrap_or(MAX_SEARCH_FILE_SIZE),
-                )
+                let limit = request.max_file_bytes.unwrap_or(MAX_SEARCH_FILE_SIZE);
+                match length {
+                    Some(length) => read_searchable_text_of_length(&file, length, limit),
+                    None => read_searchable_text_limit(&file, limit),
+                }
             });
-        let Some(text) = text else { continue };
+        let Some(text) = text else {
+            return Ok(found);
+        };
         for (index, line) in text.split('\n').map(line_content).enumerate() {
             lithe_protocol::cancellation::check()?;
+            if found.len() >= cap {
+                break;
+            }
             if matcher.matches(line) {
                 let (preview, content_match_ranges, preview_ranges) =
                     if request.include_content_ranges {
@@ -349,16 +355,105 @@ pub(crate) fn search_with_index(
                 if page.is_some_and(|page| !page.accepts(&result)) {
                     continue;
                 }
-                matches.push(result);
-                content_matches += 1;
-                if matches.len() >= limit || content_matches >= content_limit {
-                    break;
-                }
+                found.push(result);
             }
         }
+        Ok(found)
+    };
+    // Files are read a batch at a time, in order. The first batch is read on this thread: a
+    // query with matches in the first files fills its page there and starts no thread. A
+    // query whose matches are rare reads many files for one page, so the batches after it are
+    // read on several threads and their matches taken in the order of the files, which gives
+    // what reading one file after the other gives. A workspace on another host is read through
+    // the host this thread holds, one file after the other.
+    let workers = if workspace::current().is_some() {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_SCAN_WORKERS)
+    };
+    let mut batch_size = FIRST_SCAN_BATCH;
+    let mut next = 0;
+    'files: while next < candidates.len() {
+        let batch = &candidates[next..candidates.len().min(next + batch_size)];
+        let threaded = workers > 1 && next > 0 && batch.len() >= 2 * workers;
+        let mut scanned = if threaded {
+            lithe_protocol::cancellation::check()?;
+            let cap = (limit - matches.len()).min(content_limit - content_matches);
+            scan_on_threads(batch, workers, |id| scan(id, cap))?.into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
+        for &id in batch {
+            lithe_protocol::cancellation::check()?;
+            if matches.len() >= limit || content_matches >= content_limit {
+                break 'files;
+            }
+            let cap = (limit - matches.len()).min(content_limit - content_matches);
+            let mut found = match scanned.next() {
+                Some(found) => found,
+                None => scan(id, cap)?,
+            };
+            found.truncate(cap);
+            content_matches += found.len();
+            matches.append(&mut found);
+        }
+        next += batch.len();
+        batch_size = (batch_size * 4).min(MAX_SCAN_BATCH);
     }
 
     Ok(SearchResponse { matches })
+}
+
+/// How many files a content search reads on its own thread before it reads on several.
+const FIRST_SCAN_BATCH: usize = 32;
+/// The most files read ahead of the page's budget: what one batch on several threads holds.
+const MAX_SCAN_BATCH: usize = 1024;
+/// More threads than this read no faster and leave none for the rest of the application.
+const MAX_SCAN_WORKERS: usize = 8;
+
+/// Runs `scan` for every id of `batch` on `workers` threads and returns the results in the
+/// order of `batch`. The threads hold no cancellation scope and no workspace host: the caller
+/// checks for cancellation between batches and reads a workspace on another host itself.
+fn scan_on_threads<T: Send>(
+    batch: &[u32],
+    workers: usize,
+    scan: impl Fn(u32) -> Result<T, CoreError> + Sync,
+) -> Result<Vec<T>, CoreError> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<T, CoreError>>> = Vec::new();
+    results.resize_with(batch.len(), || None);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&id) = batch.get(at) else {
+                            return done;
+                        };
+                        done.push((at, scan(id)));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(done) => {
+                    for (at, result) in done {
+                        results[at] = Some(result);
+                    }
+                }
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.expect("every file of the batch was scanned"))
+        .collect()
 }
 
 /// The preview of a content match's line and its matches in it, as every
@@ -454,4 +549,127 @@ pub fn invalidate_search_index(request: SearchIndexRequest) -> Result<(), CoreEr
         .unwrap_or(requested_root);
     search_index::invalidate_root(&root);
     Ok(())
+}
+
+/// Where the folders of the files a content search reads are on disk, each looked up once.
+///
+/// A file is read at its canonical path, which must be inside the workspace. Asking the system
+/// for it once per file costs several calls per file, which is most of the time of a search
+/// that reads thousands of small files. The canonical path of a regular file is its name in the
+/// canonical path of its folder, so the folder is asked once and the file once, for what kind
+/// of entry it is and how long. A link, and anything else that is no regular file, is asked
+/// the long way.
+#[derive(Default)]
+struct ScannedFolders(std::sync::Mutex<HashMap<String, Option<PathBuf>>>);
+
+impl ScannedFolders {
+    /// The canonical path of the workspace file `path`, and its length when the file is a
+    /// regular file whose length is known. `None` when the file cannot be read or is outside
+    /// the workspace.
+    fn file(&self, root: &Path, path: &str) -> Option<(PathBuf, Option<u64>)> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let known = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(folder)
+            .cloned();
+        let canonical = match known {
+            Some(canonical) => canonical,
+            None => {
+                let canonical = if folder.is_empty() {
+                    fs::canonicalize(root)
+                        .ok()
+                        .filter(|found| found.starts_with(root))
+                } else {
+                    safe_relative_path(root, folder).ok()
+                };
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(folder.to_string(), canonical.clone());
+                canonical
+            }
+        };
+        if let Some(folder) = canonical {
+            let file = folder.join(name);
+            if let Some(metadata) = fs::symlink_metadata(&file)
+                .ok()
+                .filter(|metadata| metadata.is_file())
+            {
+                return Some((file, Some(metadata.len())));
+            }
+        }
+        safe_relative_path(root, path).ok().map(|file| (file, None))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod scanned_folders_tests {
+    use super::*;
+
+    /// A file found through its folder is the file `safe_relative_path` finds, whether it is a
+    /// regular file, a link, inside a linked folder, missing, or outside the workspace.
+    #[test]
+    fn a_file_found_through_its_folder_is_the_one_found_on_its_own() {
+        let base = crate::test_support::temporary_root("scanned-folders");
+        std::fs::create_dir_all(base.join("root/in/deep")).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        let base = base.canonicalize().unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+        let root = base.join("root");
+        std::fs::write(root.join("top.txt"), "top").unwrap();
+        std::fs::write(root.join("in/plain.txt"), "plain!").unwrap();
+        std::fs::write(root.join("in/deep/far.txt"), "").unwrap();
+        std::fs::write(base.join("outside/secret.txt"), "secret").unwrap();
+        let link = std::os::unix::fs::symlink;
+        link(root.join("in/plain.txt"), root.join("in/inside-link.txt")).unwrap();
+        link(
+            base.join("outside/secret.txt"),
+            root.join("in/outside-link.txt"),
+        )
+        .unwrap();
+        link(base.join("outside"), root.join("linked-out")).unwrap();
+        link(root.join("in/deep"), root.join("linked-in")).unwrap();
+        link(root.join("in/missing.txt"), root.join("in/broken-link.txt")).unwrap();
+
+        let folders = ScannedFolders::default();
+        for (path, length) in [
+            ("top.txt", Some(3)),
+            ("in/plain.txt", Some(6)),
+            ("in/deep/far.txt", Some(0)),
+            // A file in a linked folder is a regular file of the folder the link leads to.
+            ("linked-in/far.txt", Some(0)),
+            ("in/inside-link.txt", None),
+            ("in/outside-link.txt", None),
+            ("in/broken-link.txt", None),
+            ("in/missing.txt", None),
+            ("in/deep", None),
+            ("linked-out/secret.txt", None),
+            ("missing/file.txt", None),
+        ] {
+            // Twice: the second time the folder is known.
+            for _ in 0..2 {
+                let found = folders.file(&root, path);
+                assert_eq!(
+                    found.as_ref().map(|(file, _)| file.clone()),
+                    safe_relative_path(&root, path).ok(),
+                    "{path}"
+                );
+                assert_eq!(found.and_then(|(_, length)| length), length, "{path}");
+            }
+        }
+        assert!(folders.file(&root, "in/outside-link.txt").is_none());
+        assert!(folders.file(&root, "linked-out/secret.txt").is_none());
+        assert_eq!(
+            folders.file(&root, "linked-in/far.txt").unwrap().0,
+            root.join("in/deep/far.txt")
+        );
+    }
 }

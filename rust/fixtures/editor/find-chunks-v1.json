@@ -1,0 +1,275 @@
+{
+  "command": "editor.find",
+  "cases": [
+    {
+      "name": "unicode capture",
+      "document": "😀 αβ\nαβ",
+      "payload": {
+        "query": "(αβ)",
+        "regex": true,
+        "replacement": "${1}!",
+        "replaceStart": 5
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 5,
+            "end": 9
+          }
+        ],
+        "edits": [
+          {
+            "start": 5,
+            "end": 9,
+            "text": "αβ!"
+          }
+        ],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "forward wraps",
+      "document": "one two one",
+      "payload": {
+        "query": "one",
+        "after": {
+          "start": 8,
+          "end": 11
+        }
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 0,
+            "end": 3
+          }
+        ],
+        "edits": [],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "backward wraps",
+      "document": "one two one",
+      "payload": {
+        "query": "one",
+        "backwards": true,
+        "after": {
+          "start": 0,
+          "end": 3
+        }
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 8,
+            "end": 11
+          }
+        ],
+        "edits": [],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "single match wraps to itself",
+      "document": "one",
+      "payload": {
+        "query": "one",
+        "after": {
+          "start": 0,
+          "end": 3
+        }
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 0,
+            "end": 3
+          }
+        ],
+        "edits": [],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "zero width advances",
+      "document": "one two",
+      "payload": {
+        "query": "\\b",
+        "regex": true,
+        "after": {
+          "start": 0,
+          "end": 0
+        }
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 3,
+            "end": 3
+          }
+        ],
+        "edits": [],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "scope anchors and offsets",
+      "document": "out beta out",
+      "payload": {
+        "query": "^(beta)$",
+        "regex": true,
+        "range": {
+          "start": 4,
+          "end": 8
+        },
+        "replacement": "${1}!",
+        "replaceStart": 4
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 4,
+            "end": 8
+          }
+        ],
+        "edits": [
+          {
+            "start": 4,
+            "end": 8,
+            "text": "beta!"
+          }
+        ],
+        "selected": 0,
+        "truncated": false,
+        "range": {
+          "start": 4,
+          "end": 9
+        }
+      }
+    },
+    {
+      "name": "empty source zero width",
+      "document": "",
+      "payload": {
+        "query": "^$",
+        "regex": true,
+        "replacement": "x",
+        "replaceStart": 0
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 0,
+            "end": 0
+          }
+        ],
+        "edits": [
+          {
+            "start": 0,
+            "end": 0,
+            "text": "x"
+          }
+        ],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "literal dollars",
+      "document": "cat cat",
+      "payload": {
+        "query": "cat",
+        "replacement": "$1",
+        "replaceStart": 4
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 4,
+            "end": 7
+          }
+        ],
+        "edits": [
+          {
+            "start": 4,
+            "end": 7,
+            "text": "$1"
+          }
+        ],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "whole word",
+      "document": "scatter cat",
+      "payload": {
+        "query": "cat",
+        "wholeWord": true
+      },
+      "expected": {
+        "matches": [
+          {
+            "start": 8,
+            "end": 11
+          }
+        ],
+        "edits": [],
+        "selected": 0,
+        "truncated": false
+      }
+    },
+    {
+      "name": "missing match",
+      "document": "abc",
+      "payload": {
+        "query": "xyz"
+      },
+      "expected": {
+        "matches": [],
+        "edits": [],
+        "selected": null,
+        "truncated": false
+      }
+    },
+    {
+      "name": "bulk rejected",
+      "document": "one one",
+      "payload": {
+        "query": "one",
+        "replacement": "two"
+      },
+      "errorCode": "invalid_request",
+      "errorDetails": "bulk_replace_unavailable"
+    },
+    {
+      "name": "invalid unicode scope",
+      "document": "😀cat",
+      "payload": {
+        "query": "cat",
+        "range": {
+          "start": 1,
+          "end": 7
+        }
+      },
+      "errorCode": "invalid_request",
+      "errorDetails": "invalid_range"
+    },
+    {
+      "name": "invalid regex",
+      "document": "private",
+      "payload": {
+        "query": "[",
+        "regex": true
+      },
+      "errorCode": "invalid_request",
+      "errorDetails": "invalid_pattern"
+    }
+  ]
+}

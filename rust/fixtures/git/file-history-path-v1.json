@@ -1,0 +1,235 @@
+{
+  "cases": [
+    {
+      "name": "unrecorded case-only rename",
+      "path": "CONFIG.go",
+      "ignoreCase": true,
+      "index": [
+        "config.go",
+        "CONFIG.go.bak",
+        "other/CONFIG.go",
+        "CONFIG.go/nested.txt"
+      ],
+      "historyPath": "config.go"
+    },
+    {
+      "name": "staged case-only rename",
+      "path": "CONFIG.go",
+      "ignoreCase": true,
+      "index": [
+        "CONFIG.go"
+      ],
+      "historyPath": "CONFIG.go"
+    },
+    {
+      "name": "exact identity wins",
+      "path": "CONFIG.go",
+      "ignoreCase": true,
+      "index": [
+        "CONFIG.go",
+        "config.go"
+      ],
+      "historyPath": "CONFIG.go"
+    },
+    {
+      "name": "two alternate identities",
+      "path": "Config.go",
+      "ignoreCase": true,
+      "index": [
+        "CONFIG.go",
+        "config.go"
+      ],
+      "historyPath": "Config.go"
+    },
+    {
+      "name": "case sensitive checkout",
+      "path": "CONFIG.go",
+      "ignoreCase": false,
+      "index": [
+        "config.go"
+      ],
+      "historyPath": "CONFIG.go"
+    },
+    {
+      "name": "directory is not a file match",
+      "path": "CONFIG.go",
+      "ignoreCase": true,
+      "index": [
+        "config.go/nested.txt"
+      ],
+      "historyPath": "CONFIG.go"
+    },
+    {
+      "name": "literal wildcard and punctuation",
+      "path": "CASE[1].go",
+      "ignoreCase": true,
+      "index": [
+        "case[1].go",
+        "case1.go"
+      ],
+      "historyPath": "case[1].go"
+    },
+    {
+      "name": "unrecorded Unicode case-only rename",
+      "path": "ÉCOLE.go",
+      "ignoreCase": true,
+      "index": [
+        "école.go",
+        "other/école.go",
+        "école.go.bak"
+      ],
+      "historyPath": "école.go"
+    },
+    {
+      "name": "exact Unicode identity wins",
+      "path": "école.go",
+      "ignoreCase": true,
+      "index": [
+        "ÉCOLE.go",
+        "école.go"
+      ],
+      "historyPath": "école.go"
+    },
+    {
+      "name": "two Unicode names with only one narrow Git match",
+      "path": "École.go",
+      "ignoreCase": true,
+      "index": [
+        "ÉCOLE.go",
+        "école.go"
+      ],
+      "historyPath": "École.go"
+    },
+    {
+      "name": "case sensitive Unicode index",
+      "path": "ÉCOLE.go",
+      "ignoreCase": false,
+      "index": [
+        "école.go"
+      ],
+      "historyPath": "ÉCOLE.go"
+    },
+    {
+      "name": "conflict stages share one Unicode identity",
+      "path": "ÉCOLE.go",
+      "ignoreCase": true,
+      "index": [
+        {
+          "path": "école.go",
+          "stage": 2
+        },
+        {
+          "path": "école.go",
+          "stage": 3
+        }
+      ],
+      "historyPath": "école.go"
+    },
+    {
+      "name": "Unicode with literal regex punctuation",
+      "path": "É.[Q]+(I).GO",
+      "ignoreCase": true,
+      "index": [
+        "é.[q]+(i).go",
+        "éxqqqi.go"
+      ],
+      "historyPath": "é.[q]+(i).go"
+    },
+    {
+      "name": "a lossy index spelling is not an identity",
+      "path": "É�.GO",
+      "ignoreCase": true,
+      "index": [
+        {
+          "bytes": [
+            195,
+            169,
+            255,
+            46,
+            103,
+            111
+          ]
+        }
+      ],
+      "historyPath": "É�.GO"
+    },
+    {
+      "name": "long s index name for an ASCII request",
+      "path": "SOURCE.go",
+      "ignoreCase": true,
+      "index": [
+        "ſource.go"
+      ],
+      "historyPath": "ſource.go"
+    },
+    {
+      "name": "Kelvin index name for an ASCII request",
+      "path": "KEY.go",
+      "ignoreCase": true,
+      "index": [
+        "Key.go"
+      ],
+      "historyPath": "Key.go"
+    },
+    {
+      "name": "two spellings visible through different folds",
+      "path": "SOURCE.go",
+      "ignoreCase": true,
+      "index": [
+        "source.go",
+        "ſource.go"
+      ],
+      "historyPath": "SOURCE.go"
+    },
+    {
+      "name": "two Kelvin spellings visible through different folds",
+      "path": "KEY.go",
+      "ignoreCase": true,
+      "index": [
+        "key.go",
+        "Key.go"
+      ],
+      "historyPath": "KEY.go"
+    },
+    {
+      "name": "ASCII index name for a long s request",
+      "path": "ſource.go",
+      "ignoreCase": true,
+      "index": [
+        "SOURCE.go"
+      ],
+      "historyPath": "SOURCE.go"
+    },
+    {
+      "name": "Kelvin fold covers directory components only at full depth",
+      "path": "KEY/file.go",
+      "ignoreCase": true,
+      "index": [
+        "Key/file.go",
+        "key/nested/file.go",
+        "other/KEY/file.go"
+      ],
+      "historyPath": "Key/file.go"
+    },
+    {
+      "name": "byte exact ASCII path outranks the Kelvin spelling",
+      "path": "KEY.go",
+      "ignoreCase": true,
+      "index": [
+        "KEY.go",
+        "key.go",
+        "Key.go"
+      ],
+      "historyPath": "KEY.go"
+    },
+    {
+      "name": "case sensitive Git index does not fold long s",
+      "path": "SOURCE.go",
+      "ignoreCase": false,
+      "index": [
+        "ſource.go"
+      ],
+      "historyPath": "SOURCE.go"
+    }
+  ]
+}

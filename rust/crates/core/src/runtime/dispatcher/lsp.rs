@@ -42,6 +42,11 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
             payload,
             lithe_lsp_policy::declaration_or_usages::decide_command,
         ),
+        LspCommand::ImplementationOrDeclaration => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::implementation_or_declaration::decide_command,
+        ),
         LspCommand::PlainSnippet => {
             match serde_json::from_value::<lithe_text::PlainSnippetRequest>(payload).map_err(
                 |error| {
@@ -138,7 +143,7 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
             }
         }
         LspCommand::StopServer => {
-            match serde_json::from_value::<lithe_lsp_engine::SessionRequest>(payload)
+            match serde_json::from_value::<lithe_lsp_engine::StopServerRequest>(payload)
                 .map_err(|error| {
                     CoreError::new(ErrorCode::InvalidRequest, "Invalid LSP stop-server request")
                         .with_details(error.to_string())
@@ -190,6 +195,9 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
         }
         LspCommand::DocumentUri => {
             plugin_response(id, payload, lithe_document_uri::document_uri_command)
+        }
+        LspCommand::DocumentPath => {
+            plugin_response(id, payload, lithe_document_uri::document_path_command)
         }
         LspCommand::SyncDocument => {
             let uri = payload

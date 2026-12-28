@@ -13,6 +13,11 @@ pub(crate) fn is_command_id(value: &str) -> bool {
         })
 }
 
+/// A field that, when present, must be a boolean; absent is allowed.
+fn optional_bool(params: &serde_json::Map<String, Value>, key: &str) -> bool {
+    params.get(key).is_none_or(Value::is_boolean)
+}
+
 pub(crate) fn check_host_params(
     rule: HostParams,
     params: Option<&Value>,
@@ -30,6 +35,7 @@ pub(crate) fn check_host_params(
         _ => return Err(invalid("Params must be an object.")),
     };
     let allowed: &[&str] = match rule {
+        HostParams::Workflow => return Err(invalid("Workflow validation requires a method.")),
         HostParams::Empty => &[],
         HostParams::Credential { with_secret: true } => &["key", "secret"],
         HostParams::Credential { with_secret: false } => &["key"],
@@ -38,6 +44,20 @@ pub(crate) fn check_host_params(
         HostParams::HostPaths => &["context", "rootIDs"],
         HostParams::BuildConfiguration { watch: false } => &["context", "buildSystemID", "root"],
         HostParams::BuildConfiguration { watch: true } => &["context", "files"],
+        HostParams::Tests { results: false } => &[
+            "context",
+            "buildSystemID",
+            "root",
+            "project",
+            "target",
+            "suite",
+            "case",
+            "onFinish",
+            "runner",
+            "data",
+            "filters",
+        ],
+        HostParams::Tests { results: true } => &["context", "runID", "offset"],
         HostParams::FunctionProviders => &["functionID"],
         HostParams::FunctionInvoke => &[
             "pluginID",
@@ -47,7 +67,14 @@ pub(crate) fn check_host_params(
             "timeoutMilliseconds",
             "parentOperationID",
         ],
+        HostParams::ChannelPeers => &["point"],
+        HostParams::ChannelOpen => &["pluginID", "point"],
+        HostParams::Channel { with_text: false } => &["channelID"],
+        HostParams::Channel { with_text: true } => &["channelID", "text"],
+        HostParams::ToolResolve => &["context", "tool"],
         HostParams::KeymapSnapshot { chunk: false } => &["snapshotID", "providerID"],
+        HostParams::RecentProjectsEdit => &["operations", "dryRun"],
+        HostParams::RecentProjectsSetCapacity => &["capacity", "dryRun"],
         HostParams::KeymapSnapshot { chunk: true } => &[
             "snapshotID",
             "providerID",
@@ -67,6 +94,32 @@ pub(crate) fn check_host_params(
             &["context", "serverID", "state", "message", "percentage"]
         }
         HostParams::ContentProvider => &["context", "scheme", "function"],
+        HostParams::DocumentSave => &["context", "documentID", "expectedVersion"],
+        HostParams::DocumentSaveAs => &["context", "documentID", "target"],
+        HostParams::DocumentClose => &["context", "documentID"],
+        HostParams::WorkspaceCreate => &["context", "resource", "kind", "text", "linkTarget"],
+        HostParams::WorkspaceMove => &["context", "resource", "target"],
+        HostParams::WorkspaceTrash | HostParams::WorkspaceStat => &["context", "resource"],
+        HostParams::WorkspaceReadDirectory => &["context", "resource", "cursor", "limit"],
+        HostParams::WorkspaceReadFile => &["context", "resource", "maximumBytes"],
+        HostParams::WorkspaceWatch => &["context", "resource", "recursive"],
+        HostParams::WorkspaceFindFiles => &[
+            "context", "resource", "query", "fileMask", "cursor", "limit",
+        ],
+        HostParams::WorkspaceFindText => &[
+            "context",
+            "resource",
+            "pattern",
+            "fileMask",
+            "caseSensitive",
+            "wholeWords",
+            "regularExpression",
+            "cursor",
+            "limit",
+        ],
+        HostParams::WorkspaceSearchProvider => {
+            &["context", "id", "title", "function", "icon", "includeInAll"]
+        }
         HostParams::Object => {
             return match params.get("context") {
                 Some(context) if !is_context_reference(context) => {
@@ -141,6 +194,73 @@ pub(crate) fn check_host_params(
                 }
             }
         }
+        HostParams::Tests { results } => {
+            if !params.get("context").is_some_and(is_context_reference) {
+                return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+            }
+            if results {
+                if !params
+                    .get("runID")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_credential_key)
+                    || params
+                        .get("offset")
+                        .is_some_and(|v| v.as_u64().is_none_or(|n| n > 10000))
+                {
+                    return Err(invalid("Expected a run ID and an optional result offset."));
+                }
+            } else {
+                let text = |key: &str| {
+                    params.get(key).and_then(Value::as_str).is_some_and(|s| {
+                        !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
+                    })
+                };
+                if !params
+                    .get("onFinish")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_function_id)
+                    || ["project", "target", "suite", "case"]
+                        .iter()
+                        .any(|key| params.contains_key(*key) && !text(key))
+                    || (params.contains_key("target") && !params.contains_key("project"))
+                {
+                    return Err(invalid(
+                        "Expected a build instance, exact selectors and a completion function.",
+                    ));
+                }
+                if let Some(runner) = params.get("runner") {
+                    let valid_filters = params.get("filters").is_none_or(|value| {
+                        value.as_array().is_some_and(|filters| {
+                            let mut seen = BTreeSet::new();
+                            filters.len() <= 2
+                                && filters.iter().all(|filter| {
+                                    matches!(filter.as_str(), Some("suite" | "case"))
+                                        && seen.insert(filter.as_str())
+                                })
+                        })
+                    });
+                    if !runner.as_str().is_some_and(is_function_id)
+                        || ["root", "buildSystemID", "target"]
+                            .iter()
+                            .any(|key| params.contains_key(*key))
+                        || !valid_filters
+                        || params
+                            .get("data")
+                            .is_some_and(|v| v.to_string().len() > 65536)
+                    {
+                        return Err(invalid("Invalid test runner, filters or rerun data."));
+                    }
+                } else if !text("buildSystemID")
+                    || !text("root")
+                    || params.contains_key("data")
+                    || params.contains_key("filters")
+                {
+                    return Err(invalid(
+                        "Expected a declared build instance or a registered runner.",
+                    ));
+                }
+            }
+        }
         HostParams::BuildConfiguration { watch } => {
             if !params.get("context").is_some_and(is_context_reference) {
                 return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
@@ -189,6 +309,46 @@ pub(crate) fn check_host_params(
             }
         }
         HostParams::FunctionInvoke => check_function_invoke_params(params)?,
+        HostParams::ChannelPeers => {
+            if !names_extension_point(params) {
+                return Err(invalid(EXTENSION_POINT_MESSAGE));
+            }
+        }
+        HostParams::ChannelOpen => {
+            if !names_plugin(params) {
+                return Err(invalid(PLUGIN_ID_MESSAGE));
+            }
+            if !names_extension_point(params) {
+                return Err(invalid(EXTENSION_POINT_MESSAGE));
+            }
+        }
+        HostParams::Channel { with_text } => {
+            let names_channel = params
+                .get("channelID")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.len() <= MAX_CHANNEL_ID_BYTES && is_credential_key(id));
+            if !names_channel {
+                return Err(invalid("A channel is named by the ID it was opened with."));
+            }
+            if with_text {
+                check_channel_text(params.get("text"))?;
+            }
+        }
+        HostParams::ToolResolve => {
+            if !params
+                .get("tool")
+                .and_then(Value::as_str)
+                .is_some_and(is_tool_id)
+            {
+                return Err(invalid("`tool` must be a tool-definition ID."));
+            }
+            if params
+                .get("context")
+                .is_some_and(|context| !is_context_reference(context))
+            {
+                return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+            }
+        }
         HostParams::KeymapSnapshot { chunk } => {
             let opaque_id = |key: &str| {
                 params.get(key).and_then(Value::as_str).is_some_and(|id| {
@@ -224,6 +384,32 @@ pub(crate) fn check_host_params(
                 ));
             }
         }
+        HostParams::RecentProjectsEdit => {
+            let operations = params
+                .get("operations")
+                .and_then(Value::as_array)
+                .filter(|operations| !operations.is_empty());
+            if operations.is_none() || !optional_bool(params, "dryRun") {
+                return Err(invalid(
+                    "`operations` is a non-empty array and `dryRun`, when present, is a boolean.",
+                ));
+            }
+            // The shape of each operation and the total path bound are the
+            // reducer's to enforce; the host forwards the batch unchanged.
+        }
+        HostParams::RecentProjectsSetCapacity => {
+            let capacity = params
+                .get("capacity")
+                .and_then(Value::as_u64)
+                .filter(|capacity| {
+                    *capacity >= 1 && *capacity <= MAX_RECENT_PROJECT_CAPACITY as u64
+                });
+            if capacity.is_none() || !optional_bool(params, "dryRun") {
+                return Err(invalid(
+                    "`capacity` is 1-200 and `dryRun`, when present, is a boolean.",
+                ));
+            }
+        }
         HostParams::LanguageServerRequest
         | HostParams::LanguageServerNotify
         | HostParams::LanguageServerStatus => {
@@ -249,7 +435,199 @@ pub(crate) fn check_host_params(
                 ));
             }
         }
-        HostParams::Empty | HostParams::Object => {}
+        HostParams::DocumentSave
+        | HostParams::DocumentSaveAs
+        | HostParams::DocumentClose
+        | HostParams::WorkspaceCreate
+        | HostParams::WorkspaceMove
+        | HostParams::WorkspaceTrash => check_file_change_params(rule, params, &invalid)?,
+        HostParams::WorkspaceReadDirectory
+        | HostParams::WorkspaceStat
+        | HostParams::WorkspaceReadFile
+        | HostParams::WorkspaceWatch
+        | HostParams::WorkspaceFindFiles
+        | HostParams::WorkspaceFindText => check_workspace_read_params(rule, params, &invalid)?,
+        HostParams::WorkspaceSearchProvider => {
+            if !params.get("context").is_some_and(is_context_reference) {
+                return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+            }
+            if !params
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(is_credential_key)
+            {
+                return Err(invalid(
+                    "A search provider ID is 1-128 ASCII letters, digits, '.', '_', ':' or '-'.",
+                ));
+            }
+            let title = params.get("title").and_then(Value::as_str);
+            if !title.is_some_and(|value| {
+                let trimmed = value.trim();
+                !trimmed.is_empty()
+                    && value.len() <= MAX_SEARCH_PROVIDER_TITLE_BYTES
+                    && !value.chars().any(char::is_control)
+            }) {
+                return Err(invalid(
+                    "A search provider title is a non-empty string of at most 64 UTF-8 bytes without control characters.",
+                ));
+            }
+            if !params
+                .get("function")
+                .and_then(Value::as_str)
+                .is_some_and(is_function_id)
+            {
+                return Err(invalid(
+                    "The search provider function must be a plugin function ID.",
+                ));
+            }
+            if let Some(icon) = params.get("icon") {
+                if !icon
+                    .as_str()
+                    .is_some_and(|value| SEARCH_PROVIDER_ICON_IDS.contains(&value))
+                {
+                    return Err(invalid(
+                        "A search provider icon must name a supported host icon.",
+                    ));
+                }
+            }
+            if !optional_bool(params, "includeInAll") {
+                return Err(invalid("`includeInAll`, when present, must be a boolean."));
+            }
+        }
+        HostParams::Empty | HostParams::Object | HostParams::Workflow => {}
+    }
+    Ok(())
+}
+
+/// Most UTF-8 bytes of `text` that `workspace/create` writes, the same
+/// bound as a document snapshot, so the request stays well under the 1 MiB
+/// limit after JSON escaping.
+pub const MAX_CREATED_FILE_TEXT_BYTES: usize = 128 * 1024;
+
+/// Most bytes of a resource path or a symbolic link's target.
+pub const MAX_FILE_CHANGE_PATH_BYTES: usize = 4096;
+
+const RESOURCE_MESSAGE: &str = "A resource is exactly {rootID, path}: a root ID of 1-128 ASCII letters, digits, '.', '_', ':' or '-', and a '/'-separated path of up to 4096 bytes below the root with no empty, '.' or '..' component.";
+
+/// The `{rootID, path}` at `key`, or `None` when it is malformed. The root
+/// itself (`path: ""`) is malformed: no file change creates, moves or
+/// trashes a root.
+fn entry_resource<'a>(
+    params: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Option<(&'a str, &'a str)> {
+    let resource = params.get(key)?.as_object()?;
+    if resource.len() != 2 {
+        return None;
+    }
+    let root_id = resource.get("rootID")?.as_str()?;
+    let path = resource.get("path")?.as_str()?;
+    (is_credential_key(root_id)
+        && path.len() <= MAX_FILE_CHANGE_PATH_BYTES
+        && !lithe_platform::paths::invalid_entry_path(path, lithe_platform::Platform::HOST))
+    .then_some((root_id, path))
+}
+
+/// Checks the params of the API-11 saves and file changes, so a host acts
+/// only on a document ID, one root's paths it can name in one spelling, and
+/// a `kind` with the fields that kind takes. Whether the document, root and
+/// paths exist is the host's answer.
+fn check_file_change_params(
+    rule: HostParams,
+    params: &serde_json::Map<String, Value>,
+    invalid: &dyn Fn(&'static str) -> HostRequestRefusal,
+) -> Result<(), HostRequestRefusal> {
+    if !params.get("context").is_some_and(is_context_reference) {
+        return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+    }
+    if matches!(
+        rule,
+        HostParams::DocumentSave | HostParams::DocumentSaveAs | HostParams::DocumentClose
+    ) {
+        if !params
+            .get("documentID")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        {
+            return Err(invalid("documentID must name an open document."));
+        }
+        if params
+            .get("expectedVersion")
+            .is_some_and(|version| version.as_u64().is_none())
+        {
+            return Err(invalid("expectedVersion is a whole number."));
+        }
+        if rule == HostParams::DocumentSaveAs && entry_resource(params, "target").is_none() {
+            return Err(invalid(RESOURCE_MESSAGE));
+        }
+        return Ok(());
+    }
+    let Some((root_id, path)) = entry_resource(params, "resource") else {
+        return Err(invalid(RESOURCE_MESSAGE));
+    };
+    match rule {
+        HostParams::WorkspaceMove => {
+            let Some((target_root_id, target)) = entry_resource(params, "target") else {
+                return Err(invalid(RESOURCE_MESSAGE));
+            };
+            if target_root_id != root_id {
+                return Err(invalid("The target must be in the resource's root."));
+            }
+            if target
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return Err(invalid("The target cannot be inside the resource."));
+            }
+        }
+        HostParams::WorkspaceCreate => {
+            let kind = params.get("kind").and_then(Value::as_str);
+            let text = params.get("text");
+            let link_target = params.get("linkTarget");
+            match kind {
+                Some("file") => {
+                    if link_target.is_some() {
+                        return Err(invalid("Only a symlink takes linkTarget."));
+                    }
+                    match text {
+                        None => {}
+                        Some(Value::String(text)) if text.len() <= MAX_CREATED_FILE_TEXT_BYTES => {}
+                        Some(Value::String(_)) => {
+                            return Err(HostRequestRefusal {
+                                rpc_code: host_rpc_code(codes::HOST_LIMIT_EXCEEDED),
+                                code: codes::HOST_LIMIT_EXCEEDED,
+                                message: "text is over 128 KiB of UTF-8.",
+                                details: Some(
+                                    json!({ "maximumBytes": MAX_CREATED_FILE_TEXT_BYTES }),
+                                ),
+                            });
+                        }
+                        Some(_) => return Err(invalid("text must be a string.")),
+                    }
+                }
+                Some("directory") => {
+                    if text.is_some() || link_target.is_some() {
+                        return Err(invalid("A directory takes neither text nor linkTarget."));
+                    }
+                }
+                Some("symlink") => {
+                    if text.is_some() {
+                        return Err(invalid("Only a file takes text."));
+                    }
+                    if !link_target.and_then(Value::as_str).is_some_and(|target| {
+                        !target.is_empty()
+                            && target.len() <= MAX_FILE_CHANGE_PATH_BYTES
+                            && !target.contains('\0')
+                    }) {
+                        return Err(invalid(
+                            "A symlink takes linkTarget: 1-4096 bytes without NUL.",
+                        ));
+                    }
+                }
+                _ => return Err(invalid("kind is file, directory or symlink.")),
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -327,6 +705,41 @@ const FUNCTION_ID_MESSAGE: &str =
 /// The shape of a `lithe/host/functions/invoke` request. Whether the caller
 /// declared the call and the provider exports it is the relay's check, which
 /// needs the plugin snapshot.
+const PLUGIN_ID_MESSAGE: &str = "A plugin ID is lowercase letters, digits, '.' and '-'.";
+
+const EXTENSION_POINT_MESSAGE: &str =
+    "An extension point ID is dot-separated lowerCamelCase segments.";
+
+fn names_plugin(params: &serde_json::Map<String, Value>) -> bool {
+    let id = params.get("pluginID").and_then(Value::as_str);
+    id.is_some_and(is_plugin_id)
+}
+
+/// Whether `point` is an extension point ID, which is formed like a function
+/// ID.
+fn names_extension_point(params: &serde_json::Map<String, Value>) -> bool {
+    let id = params.get("point").and_then(Value::as_str);
+    id.is_some_and(is_function_id)
+}
+
+fn check_channel_text(text: Option<&Value>) -> Result<(), HostRequestRefusal> {
+    match text.and_then(Value::as_str) {
+        None => Err(HostRequestRefusal {
+            rpc_code: -32602,
+            code: codes::HOST_INVALID_PARAMS,
+            message: "A channel message is text.",
+            details: None,
+        }),
+        Some(text) if text.len() > MAX_CHANNEL_MESSAGE_BYTES => Err(HostRequestRefusal {
+            rpc_code: host_rpc_code(codes::HOST_LIMIT_EXCEEDED),
+            code: codes::HOST_LIMIT_EXCEEDED,
+            message: "A channel message is at most 16 MiB of text.",
+            details: None,
+        }),
+        Some(_) => Ok(()),
+    }
+}
+
 fn check_function_invoke_params(
     params: &serde_json::Map<String, Value>,
 ) -> Result<(), HostRequestRefusal> {
@@ -336,14 +749,8 @@ fn check_function_invoke_params(
         message,
         details: None,
     };
-    if !params
-        .get("pluginID")
-        .and_then(Value::as_str)
-        .is_some_and(is_plugin_id)
-    {
-        return Err(invalid(
-            "A plugin ID is lowercase letters, digits, '.' and '-'.",
-        ));
+    if !names_plugin(params) {
+        return Err(invalid(PLUGIN_ID_MESSAGE));
     }
     if !params
         .get("functionID")
@@ -381,39 +788,6 @@ fn check_function_invoke_params(
 /// A preparation state a plugin may report for its language server.
 fn is_status_state(value: &str) -> bool {
     matches!(value, "preparing" | "ready" | "degraded" | "failed")
-}
-
-/// Schemes the host or the platform resolves itself. A plugin that served
-/// one would replace what the user expects the URI to open.
-const RESERVED_CONTENT_SCHEMES: &[&str] = &[
-    "about",
-    "blob",
-    "data",
-    "file",
-    "ftp",
-    "http",
-    "https",
-    "javascript",
-    "lithe",
-    "mailto",
-    "untitled",
-    "ws",
-    "wss",
-];
-
-/// A URI scheme a plugin may serve (RFC 3986, lowercase, bounded).
-pub(crate) fn is_content_scheme(value: &str) -> bool {
-    let mut characters = value.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_lowercase())
-        && value.len() <= 64
-        && characters.all(|character| {
-            character.is_ascii_lowercase()
-                || character.is_ascii_digit()
-                || matches!(character, '+' | '-' | '.')
-        })
-        && !RESERVED_CONTENT_SCHEMES.contains(&value)
 }
 
 const CONTEXT_REFERENCE_MESSAGE: &str =
@@ -471,4 +845,111 @@ pub fn attach_caller(invoke_params: &mut Value, caller: Option<&str>) {
     if let Some(params) = invoke_params.as_object_mut() {
         params.insert("caller".to_string(), json!({ "pluginID": caller }));
     }
+}
+
+/// Checks the read surface before forwarding it to a context-owning host.
+fn check_workspace_read_params(
+    rule: HostParams,
+    params: &serde_json::Map<String, Value>,
+    invalid: &dyn Fn(&'static str) -> HostRequestRefusal,
+) -> Result<(), HostRequestRefusal> {
+    if !params.get("context").is_some_and(is_context_reference) {
+        return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+    }
+    let resource = params
+        .get("resource")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid(RESOURCE_MESSAGE))?;
+    if let Some(option) = resource
+        .keys()
+        .find(|key| !["rootID", "path"].contains(&key.as_str()))
+    {
+        return Err(HostRequestRefusal {
+            rpc_code: host_rpc_code(codes::HOST_UNSUPPORTED_OPTION),
+            code: codes::HOST_UNSUPPORTED_OPTION,
+            message: "Resource names an option this host does not support.",
+            details: Some(json!({"option": format!("resource.{option}")})),
+        });
+    }
+    let valid = resource
+        .get("rootID")
+        .and_then(Value::as_str)
+        .is_some_and(is_credential_key)
+        && resource
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| {
+                path.len() <= MAX_FILE_CHANGE_PATH_BYTES
+                    && !path.contains('\\')
+                    && (path.is_empty() && rule != HostParams::WorkspaceReadFile
+                        || !lithe_platform::paths::invalid_entry_path(
+                            path,
+                            lithe_platform::Platform::HOST,
+                        ))
+            });
+    if !valid {
+        return Err(invalid(RESOURCE_MESSAGE));
+    }
+    if params.get("cursor").is_some_and(|value| {
+        !value
+            .as_str()
+            .is_some_and(|text| !text.is_empty() && text.len() <= 8192)
+    }) {
+        return Err(invalid(
+            "cursor must be a nonempty string of at most 8192 bytes.",
+        ));
+    }
+    let search = matches!(
+        rule,
+        HostParams::WorkspaceFindFiles | HostParams::WorkspaceFindText
+    );
+    if search {
+        if resource.get("path").and_then(Value::as_str) != Some("") {
+            return Err(invalid("A search resource must name the workspace root."));
+        }
+        let key = if rule == HostParams::WorkspaceFindFiles {
+            "query"
+        } else {
+            "pattern"
+        };
+        if !params
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty() && value.len() <= 4096)
+        {
+            return Err(invalid("The search query must contain 1-4096 UTF-8 bytes."));
+        }
+        if params
+            .get("fileMask")
+            .is_some_and(|value| !value.as_str().is_some_and(|value| value.len() <= 4096))
+        {
+            return Err(invalid(
+                "fileMask must be a string of at most 4096 UTF-8 bytes.",
+            ));
+        }
+    }
+    for key in [
+        "recursive",
+        "caseSensitive",
+        "wholeWords",
+        "regularExpression",
+    ] {
+        if params.get(key).is_some_and(|value| !value.is_boolean()) {
+            return Err(invalid("Search and watch flags must be booleans."));
+        }
+    }
+    for (key, maximum) in [
+        ("limit", if search { 200 } else { 1000 }),
+        ("maximumBytes", 128 * 1024),
+    ] {
+        if params
+            .get(key)
+            .is_some_and(|value| !value.as_u64().is_some_and(|n| (1..=maximum).contains(&n)))
+        {
+            return Err(invalid(
+                "limit is outside the supported page size or maximumBytes is outside 1-131072.",
+            ));
+        }
+    }
+    Ok(())
 }

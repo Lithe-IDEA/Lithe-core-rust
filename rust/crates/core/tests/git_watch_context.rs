@@ -1,6 +1,8 @@
 //! Resolves native Git metadata ownership for nested repositories and linked workspaces.
 
 use lithe_core::execute_json;
+use lithe_platform::paths::simplify_verbatim_path;
+use lithe_platform::Platform;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,21 +85,21 @@ fn absolute_git_path(root: &Path, arguments: &[&str]) -> String {
 
 fn contract_path(path: &Path) -> String {
     let canonical = fs::canonicalize(path).expect("Git path should exist");
-    let text = canonical.to_string_lossy();
-    if let Some(network_path) = text.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{network_path}");
-    }
-    text.strip_prefix(r"\\?\")
-        .unwrap_or(text.as_ref())
-        .to_string()
+    simplify_verbatim_path(canonical, Platform::HOST)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn watch_context(root: &Path) -> Value {
+    request_watch_context(json!({ "root": root }))
+}
+
+fn request_watch_context(payload: Value) -> Value {
     let request = json!({
         "id": "git-watch-context",
         "command": "git.watchContext",
         "timeoutMilliseconds": 5000,
-        "payload": { "root": root }
+        "payload": payload
     });
     serde_json::from_str(&execute_json(
         &serde_json::to_string(&request).expect("watch context request should encode"),
@@ -133,7 +135,12 @@ fn watch_context_resolves_an_ordinary_repository_from_a_nested_workspace() {
         &workspace,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     );
-    let response = watch_context(&workspace);
+    git(&repository, &["config", "core.ignoreCase", "false"]);
+    assert!(watch_context(&workspace)["data"]
+        .get("ignoreCase")
+        .is_none());
+    let response = request_watch_context(json!({"root": workspace, "includeIgnoreCase": true}));
+    assert_eq!(response["data"]["ignoreCase"], false, "{response}");
 
     assert_context(
         &response,

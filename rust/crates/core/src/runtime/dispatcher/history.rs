@@ -2,9 +2,10 @@
 
 use super::plugin_response;
 use crate::project::{
-    HistoryContentRequest, HistoryDeleteRequest, HistoryEntriesRequest,
-    HistoryIgnorePreviewRequest, HistoryRecordRequest, HistoryRelocateRequest,
-    HistoryRenameRequest, HistoryStorageRequest,
+    HistoryContentRequest, HistoryDeleteRequest, HistoryDirectoryEventsRequest,
+    HistoryEntriesRequest, HistoryIgnorePreviewRequest, HistoryRecordRequest,
+    HistoryRelocateRequest, HistoryRenameRequest, HistorySnapshotBatchRequest,
+    HistoryStorageRequest,
 };
 use crate::protocol::{CoreError, CoreResponse, ErrorCode, HistoryCommand};
 use serde_json::Value;
@@ -145,6 +146,52 @@ pub(super) fn dispatch(
                 .and_then(crate::project::clear)
             {
                 Ok(()) => CoreResponse::success(id, serde_json::json!({"cleared": true})),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
+        HistoryCommand::SnapshotBatch => {
+            match serde_json::from_value::<HistorySnapshotBatchRequest>(payload)
+                .map_err(|error| {
+                    CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Invalid history snapshot batch request",
+                    )
+                    .with_details(error.to_string())
+                })
+                .and_then(|request| {
+                    // The project crate does not run Git; the files a Git operation changes
+                    // come from the Git crate.
+                    crate::project::snapshot_batch(request, |vcs| {
+                        lithe_git::affected_paths(
+                            &vcs.repository_root,
+                            vcs.target.as_deref(),
+                            vcs.merge_base,
+                            vcs.working_changes,
+                        )
+                    })
+                }) {
+                Ok(data) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(data).expect("history snapshot batch should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
+        HistoryCommand::DirectoryEvents => {
+            match serde_json::from_value::<HistoryDirectoryEventsRequest>(payload)
+                .map_err(|error| {
+                    CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Invalid history directory events request",
+                    )
+                    .with_details(error.to_string())
+                })
+                .and_then(crate::project::directory_events)
+            {
+                Ok(data) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(data).expect("history directory events should encode"),
+                ),
                 Err(error) => CoreResponse::failure(id, error),
             }
         }

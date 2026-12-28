@@ -8,12 +8,16 @@
 //! Contract: `contract/v1/README.md`, "Host services" and the host sections
 //! after it.
 
+use crate::agents::Agents;
 use crate::backend::{lock, Cancellation, Phase, Shared, State};
+use crate::channels::Channels;
 use crate::error::{sdk_codes, SdkError};
+use crate::git::Git;
 use crate::protocol::{
     generation, is_credential_key, is_function_id, is_parent_operation_id, methods,
     MAX_CREDENTIAL_SECRET_BYTES, MAX_EARLY_EVENTS, MAX_HOST_PATH_ROOTS, MAX_PENDING_HOST_REQUESTS,
 };
+use crate::tools::Tools;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +49,8 @@ pub(crate) struct Outgoing {
     slot: bool,
     /// Where the events of the subscription it creates go.
     route: Option<Route>,
+    /// Its caller was cancelled and reads no answer.
+    abandoned: bool,
 }
 
 /// The session's host-request state, guarded by the state lock.
@@ -134,7 +140,8 @@ impl Shared {
             })
             .collect();
         let live = route.as_ref().map(|route| Arc::clone(&route.live));
-        let outcome = self.send_and_wait(&id, method, params, slot, scope, route, sender, receiver);
+        let outcome =
+            self.send_and_wait(&id, method, params, slot, scope, route, sender, &receiver);
         for (token, watch) in watches {
             token.unwatch(watch);
         }
@@ -150,7 +157,10 @@ impl Shared {
                             .routes
                             .retain(|_, route| !Arc::ptr_eq(&route.live, live));
                     }
-                    state.outgoing.get_mut(&id).map(|entry| entry.route = None)
+                    state.outgoing.get_mut(&id).map(|entry| {
+                        entry.route = None;
+                        entry.abandoned = true;
+                    })
                 };
                 if pending.is_some() && self.functions_version().is_some() {
                     self.write(&json!({
@@ -158,6 +168,13 @@ impl Shared {
                         "method": methods::CANCEL_REQUEST,
                         "params": { "id": id },
                     }));
+                } else if pending.is_none() {
+                    // Answered just before the cancellation won.
+                    let late = receiver.iter().find_map(|settled| match settled {
+                        Settled::Answered(outcome) => Some(outcome),
+                        Settled::Cancelled => None,
+                    });
+                    self.abandon(method, late.as_ref());
                 }
                 // A cancelled mutation may already have taken effect; it is
                 // never sent again.
@@ -176,7 +193,7 @@ impl Shared {
         scope: &[Cancellation],
         route: Option<Route>,
         sender: mpsc::Sender<Settled>,
-        receiver: mpsc::Receiver<Settled>,
+        receiver: &mpsc::Receiver<Settled>,
     ) -> Settled {
         let mut state = lock(&self.state);
         if slot {
@@ -212,6 +229,7 @@ impl Shared {
                 sender,
                 slot,
                 route,
+                abandoned: false,
             },
         );
         drop(state);
@@ -269,6 +287,9 @@ impl Shared {
             }
         }
         drop(state);
+        if entry.abandoned {
+            self.abandon(&entry.method, Some(&outcome));
+        }
         let _ = entry.sender.send(Settled::Answered(outcome));
     }
 
@@ -352,7 +373,7 @@ impl Shared {
 /// session is ready. A handler's [`Context::host`](crate::Context::host)
 /// belongs to its call: requests still unanswered when the call is cancelled
 /// or ends fail with `sdk.call.cancelled` and are cancelled on the wire. At most 16 requests are on the wire at once; the rest wait
-/// their turn.
+/// their turn. Channel requests do not count.
 #[derive(Clone)]
 pub struct Host {
     shared: Arc<Shared>,
@@ -397,7 +418,13 @@ impl Host {
     /// adds; [`supports`](Self::supports) says whether the session may call
     /// it. `Value::Null` sends no params.
     pub fn request(&self, method: &str, params: Value) -> Result<Value, SdkError> {
-        self.send(method, params, None)
+        self.send(method, params, true, None)
+    }
+
+    /// A request Core answers itself, which takes none of the 16 slots: it can
+    /// stay unanswered for as long as another plugin is slow.
+    pub(crate) fn request_unslotted(&self, method: &str, params: Value) -> Outcome {
+        self.send(method, params, false, None)
     }
 
     /// Sends a request that answers `{ subscriptionID }` and routes the
@@ -411,7 +438,7 @@ impl Host {
             last: 0,
         };
         lock(&self.shared.state).channel.subscribing += 1;
-        let result = self.send(method, params, Some(route));
+        let result = self.send(method, params, true, Some(route));
         {
             let mut state = lock(&self.shared.state);
             let channel = &mut state.channel;
@@ -493,6 +520,36 @@ impl Host {
         Editor { host: self.clone() }
     }
 
+    /// Native views services; each method requires its own grant.
+    pub fn views(&self) -> Views {
+        Views { host: self.clone() }
+    }
+
+    /// Native output services; each method requires its own grant.
+    pub fn output(&self) -> Output {
+        Output { host: self.clone() }
+    }
+
+    /// Native progress services; each method requires its own grant.
+    pub fn progress(&self) -> Progress {
+        Progress { host: self.clone() }
+    }
+
+    /// Native statusBar services; each method requires its own grant.
+    pub fn status_bar(&self) -> StatusBar {
+        StatusBar { host: self.clone() }
+    }
+
+    /// Native clipboard services; each method requires its own grant.
+    pub fn clipboard(&self) -> Clipboard {
+        Clipboard { host: self.clone() }
+    }
+
+    /// Native network services; each method requires its own grant.
+    pub fn network(&self) -> Network {
+        Network { host: self.clone() }
+    }
+
     pub fn preview(&self) -> Preview {
         Preview { host: self.clone() }
     }
@@ -505,8 +562,25 @@ impl Host {
         Terminal { host: self.clone() }
     }
 
+    /// Native test runs owned by this backend session (API-29).
+    pub fn tests(&self) -> Tests {
+        Tests { host: self.clone() }
+    }
+
     pub fn window(&self) -> Window {
         Window { host: self.clone() }
+    }
+
+    /// The `ai` service of one-shot text generation (plan API-34); the provider
+    /// and credential stay with the host.
+    pub fn ai(&self) -> Ai {
+        Ai { host: self.clone() }
+    }
+
+    /// The `agents` service of native agent sessions and usage totals
+    /// (plan API-45); Core answers it, and each method needs its own grant.
+    pub fn agents(&self) -> Agents {
+        Agents { host: self.clone() }
     }
 
     /// Calls to other plugins' functions through Core.
@@ -514,7 +588,33 @@ impl Host {
         Functions { host: self.clone() }
     }
 
-    fn send(&self, method: &str, params: Value, route: Option<Route>) -> Outcome {
+    /// Channels to the plugins an extension point connects this one with (plan
+    /// API-35).
+    pub fn channels(&self) -> Channels {
+        Channels::new(self.clone())
+    }
+
+    /// What the user's next commit contains (plan API-42).
+    pub fn git(&self) -> Git {
+        Git::new(self.clone())
+    }
+
+    /// Where the tools the manifest requires are installed (plan API-23).
+    pub fn tools(&self) -> Tools {
+        Tools::new(self.clone())
+    }
+
+    /// The same session's host without the cancellation of a call, for what
+    /// outlives it.
+    pub(crate) fn session(&self) -> Host {
+        Self::new(Arc::clone(&self.shared), Vec::new())
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    fn send(&self, method: &str, params: Value, slot: bool, route: Option<Route>) -> Outcome {
         if !method.starts_with(methods::HOST_PREFIX) {
             return Err(SdkError::new(
                 "sdk.host.method",
@@ -532,12 +632,17 @@ impl Host {
             return Err(cancelled());
         }
         self.shared
-            .exchange(method, params, true, &self.scope, route)
+            .exchange(method, params, slot, &self.scope, route)
     }
 
     /// A method whose params name a workspace context; answers an object or
     /// `Value::Null`.
-    fn scoped(&self, method: &str, context: &WorkspaceContext, params: Value) -> Outcome {
+    pub(crate) fn scoped(
+        &self,
+        method: &str,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Outcome {
         let params = with_context(context, params)?;
         match self.request(method, params)? {
             result @ (Value::Null | Value::Object(_)) => Ok(result),
@@ -806,6 +911,67 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Asks the host to confirm trust, answering `{trusted}`. No decision is sent.
+    pub fn request_trust(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_REQUEST_TRUST, context, json!({}))
+    }
+
+    /// Offers an absolute `path` for confirmation, or uses the picker with `{}`.
+    pub fn open_folder(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_OPEN_FOLDER, context, params)
+    }
+
+    /// Answers `{revision, values}`. Register `on_settings_changed` first.
+    pub fn watch_settings(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::SETTINGS_WATCH, context, json!({}))
+    }
+
+    /// Reveal a saved resource in the file manager. Permission `workspace.reveal`.
+    pub fn reveal(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::WORKSPACE_REVEAL, context, params)
+    }
+
+    /// Registers or replaces this plugin session's contributed directory types for `context`.
+    pub fn set_directory_types(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_SET_DIRECTORY_TYPES, context, params)
+    }
+
+    /// Registers or replaces this plugin session's dynamic directory marks for `context`.
+    pub fn set_directory_marks(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WORKSPACE_SET_DIRECTORY_MARKS, context, params)
+    }
+
+    /// Registers a custom Search Everywhere provider (`id, title, function, icon?, includeInAll?`)
+    /// backed by one of this session's functions. Disposing the subscription unregisters it.
+    /// Permission `workspace.searchProviders`.
+    pub fn register_search_provider(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host.subscribe(
+            methods::WORKSPACE_REGISTER_SEARCH_PROVIDER,
+            with_context(context, params)?,
+        )
+    }
+
     /// `{ revision, contexts }`.
     pub fn list_contexts(&self) -> Result<Value, SdkError> {
         self.host
@@ -873,6 +1039,65 @@ impl Workspace {
         }
     }
 
+    /// Reads the welcome screen's recent projects list and retention capacity.
+    /// Permission `workspace.recentProjects.read`, a method grant of its own.
+    /// A remote entry carries only its display name, no connection route.
+    pub fn recent_projects_list(&self) -> Result<RecentProjectsList, SdkError> {
+        recent_projects_list(
+            &self
+                .host
+                .request(methods::WORKSPACE_RECENT_PROJECTS_LIST, json!({}))?,
+        )
+    }
+
+    /// Applies a batch of edits to the recent projects list: `{ added, removed }`.
+    /// Permission `workspace.recentProjects.write`. The batch is atomic and
+    /// applies to the latest list; `dry_run` computes without saving or
+    /// publishing. `operations` is a non-empty array of `upsert`, `remove`,
+    /// `setPinned` and `setTags` objects.
+    pub fn recent_projects_edit(
+        &self,
+        operations: &[RecentProjectsOperation],
+        dry_run: bool,
+    ) -> Result<RecentProjectsChange, SdkError> {
+        if operations.is_empty() {
+            return Err(SdkError::new(
+                "sdk.host.invalidParams",
+                "operations is a non-empty array of recent project edits.",
+            ));
+        }
+        let operations: Vec<Value> = operations
+            .iter()
+            .map(RecentProjectsOperation::to_value)
+            .collect();
+        recent_projects_change(&self.host.request(
+            methods::WORKSPACE_RECENT_PROJECTS_EDIT,
+            json!({ "operations": operations, "dryRun": dry_run }),
+        )?)
+    }
+
+    /// Sets the unpinned retention capacity (1-200): `{ capacity, removed }`.
+    /// Permission `workspace.recentProjects.write`. Lowering trims the unpinned
+    /// projects beyond the limit; `dry_run` computes without saving or
+    /// publishing. Pass [`RecentProjectsList::default_capacity`] to restore the
+    /// default.
+    pub fn recent_projects_set_capacity(
+        &self,
+        capacity: usize,
+        dry_run: bool,
+    ) -> Result<RecentProjectsCapacity, SdkError> {
+        if capacity == 0 || capacity > MAX_RECENT_PROJECT_CAPACITY {
+            return Err(SdkError::new(
+                "sdk.host.invalidParams",
+                "capacity is 1-200.",
+            ));
+        }
+        recent_projects_capacity(&self.host.request(
+            methods::WORKSPACE_RECENT_PROJECTS_SET_CAPACITY,
+            json!({ "capacity": capacity, "dryRun": dry_run }),
+        )?)
+    }
+
     /// `params`: `resource, cursor?, limit?`.
     pub fn read_directory(
         &self,
@@ -915,6 +1140,35 @@ impl Workspace {
     pub fn find_text(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host
             .scoped(methods::WORKSPACE_FIND_TEXT, context, params)
+    }
+
+    /// `params`: `resource, kind` (`"file"`, `"directory"` or `"symlink"`),
+    /// `text?` for a file, `linkTarget` for a symlink; answers
+    /// `{ resource, kind }`. A link stores `linkTarget` verbatim, absolute or
+    /// relative to the link's directory, and makes nothing outside the root
+    /// readable. Never overwrites: an existing resource is
+    /// `plugin.host.alreadyExists`.
+    pub fn create(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::WORKSPACE_CREATE, context, params)
+    }
+
+    /// `params`: `resource, target`, the full new path; answers
+    /// `{ resource }`. The host saves the open documents under `resource`
+    /// first, and they follow the file.
+    pub fn rename(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::WORKSPACE_RENAME, context, params)
+    }
+
+    /// `params`: `resource, target`, a path that does not exist; answers
+    /// `{ resource }` of the copy.
+    pub fn copy(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::WORKSPACE_COPY, context, params)
+    }
+
+    /// `params`: `resource`. Saves and closes its open documents, then moves
+    /// it to the system trash; nothing is deleted permanently.
+    pub fn trash(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::WORKSPACE_TRASH, context, params)
     }
 }
 
@@ -1028,6 +1282,244 @@ fn host_folders(result: &Value) -> Result<Vec<HostFolder>, SdkError> {
         .collect()
 }
 
+/// Largest unpinned retention capacity a set-capacity call may name.
+const MAX_RECENT_PROJECT_CAPACITY: usize = 200;
+
+/// Longest path one upsert entry may name, in UTF-8 bytes.
+const MAX_RECENT_PROJECT_PATH_BYTES: usize = 4096;
+
+/// One dated local entry of an `upsert` operation: a local path on the machine
+/// that runs Lithe and when the source tool last opened it, in Unix milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProjectEntry {
+    path: String,
+    last_opened_at: i64,
+}
+
+impl RecentProjectEntry {
+    /// A non-empty path of at most 4096 UTF-8 bytes without NUL, and a
+    /// non-negative millisecond time.
+    pub fn new(path: impl Into<String>, last_opened_at: i64) -> Result<Self, SdkError> {
+        let path = path.into();
+        if path.is_empty()
+            || path.len() > MAX_RECENT_PROJECT_PATH_BYTES
+            || path.contains('\0')
+            || last_opened_at < 0
+        {
+            return Err(SdkError::new(
+                "sdk.host.invalidParams",
+                "A recent project entry is a 1-4096 byte path without NUL and a non-negative millisecond time.",
+            ));
+        }
+        Ok(Self {
+            path,
+            last_opened_at,
+        })
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn last_opened_at(&self) -> i64 {
+        self.last_opened_at
+    }
+
+    fn to_value(&self) -> Value {
+        json!({ "path": self.path, "lastOpenedAt": self.last_opened_at })
+    }
+}
+
+/// One operation of [`Workspace::recent_projects_edit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecentProjectsOperation {
+    /// Merge dated local entries, keeping the newer time and current metadata.
+    Upsert(Vec<RecentProjectEntry>),
+    /// Drop local paths or remote identities.
+    Remove(Vec<String>),
+    /// Set the pin of an existing project.
+    SetPinned { path: String, pinned: bool },
+    /// Replace the tags of an existing project.
+    SetTags { path: String, tags: Vec<String> },
+}
+
+impl RecentProjectsOperation {
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Upsert(entries) => {
+                let entries: Vec<Value> =
+                    entries.iter().map(RecentProjectEntry::to_value).collect();
+                json!({ "op": "upsert", "entries": entries })
+            }
+            Self::Remove(paths) => json!({ "op": "remove", "paths": paths }),
+            Self::SetPinned { path, pinned } => {
+                json!({ "op": "setPinned", "path": path, "pinned": pinned })
+            }
+            Self::SetTags { path, tags } => json!({ "op": "setTags", "path": path, "tags": tags }),
+        }
+    }
+}
+
+/// One entry of [`RecentProjectsList`]. A remote project carries only its
+/// display name in [`remote_name`](Self::remote_name), no connection route.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProject {
+    path: String,
+    last_opened_at: i64,
+    pinned: bool,
+    tags: Vec<String>,
+    remote_name: Option<String>,
+}
+
+impl RecentProject {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn last_opened_at(&self) -> i64 {
+        self.last_opened_at
+    }
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+    pub fn remote_name(&self) -> Option<&str> {
+        self.remote_name.as_deref()
+    }
+}
+
+/// The answer of [`Workspace::recent_projects_list`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProjectsList {
+    capacity: usize,
+    default_capacity: usize,
+    entries: Vec<RecentProject>,
+}
+
+impl RecentProjectsList {
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    pub fn default_capacity(&self) -> usize {
+        self.default_capacity
+    }
+    pub fn entries(&self) -> &[RecentProject] {
+        &self.entries
+    }
+}
+
+/// The answer of [`Workspace::recent_projects_edit`]: paths newly retained and
+/// paths no longer retained after the batch and the cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProjectsChange {
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+impl RecentProjectsChange {
+    pub fn added(&self) -> &[String] {
+        &self.added
+    }
+    pub fn removed(&self) -> &[String] {
+        &self.removed
+    }
+}
+
+/// The answer of [`Workspace::recent_projects_set_capacity`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProjectsCapacity {
+    capacity: usize,
+    removed: Vec<String>,
+}
+
+impl RecentProjectsCapacity {
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    pub fn removed(&self) -> &[String] {
+        &self.removed
+    }
+}
+
+fn recent_projects_path_list(
+    result: &Value,
+    key: &str,
+    method: &str,
+) -> Result<Vec<String>, SdkError> {
+    let invalid = || {
+        SdkError::new(
+            "sdk.host.invalidResult",
+            format!("The host answered {method} without a `{key}` path list."),
+        )
+    };
+    result[key]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|path| path.as_str().map(str::to_string).ok_or_else(invalid))
+        .collect()
+}
+
+fn recent_projects_list(result: &Value) -> Result<RecentProjectsList, SdkError> {
+    let invalid = || {
+        SdkError::new(
+            "sdk.host.invalidResult",
+            "The host answered recentProjects.list without capacity, defaultCapacity and entries.",
+        )
+    };
+    let capacity = result["capacity"].as_u64().ok_or_else(invalid)? as usize;
+    let default_capacity = result["defaultCapacity"].as_u64().ok_or_else(invalid)? as usize;
+    let entries = result["entries"].as_array().ok_or_else(invalid)?;
+    let mut parsed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = entry["path"].as_str().ok_or_else(invalid)?.to_string();
+        let last_opened_at = entry["lastOpenedAt"].as_i64().unwrap_or(0);
+        let pinned = entry["pinned"].as_bool().unwrap_or(false);
+        let tags = entry["tags"]
+            .as_array()
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(|t| t.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let remote_name = entry["remote"]["name"].as_str().map(str::to_string);
+        parsed.push(RecentProject {
+            path,
+            last_opened_at,
+            pinned,
+            tags,
+            remote_name,
+        });
+    }
+    Ok(RecentProjectsList {
+        capacity,
+        default_capacity,
+        entries: parsed,
+    })
+}
+
+fn recent_projects_change(result: &Value) -> Result<RecentProjectsChange, SdkError> {
+    Ok(RecentProjectsChange {
+        added: recent_projects_path_list(result, "added", "recentProjects.edit")?,
+        removed: recent_projects_path_list(result, "removed", "recentProjects.edit")?,
+    })
+}
+
+fn recent_projects_capacity(result: &Value) -> Result<RecentProjectsCapacity, SdkError> {
+    let capacity = result["capacity"].as_u64().ok_or_else(|| {
+        SdkError::new(
+            "sdk.host.invalidResult",
+            "The host answered recentProjects.setCapacity without capacity and removed.",
+        )
+    })? as usize;
+    Ok(RecentProjectsCapacity {
+        capacity,
+        removed: recent_projects_path_list(result, "removed", "recentProjects.setCapacity")?,
+    })
+}
+
 /// `[{ rootID, path }]` of a `local` context's folders.
 fn local_folders(folders: &Value) -> Result<Vec<ProcessRoot>, SdkError> {
     let invalid = || {
@@ -1085,6 +1577,43 @@ impl Documents {
         self.host
             .scoped(methods::DOCUMENTS_GET_SNAPSHOT, context, params)
     }
+
+    /// `params`: `documentID, expectedVersion?`; answers `{ document }` after
+    /// the write. A file changed on disk is `plugin.host.diskChanged`, and
+    /// nothing is written.
+    pub fn save(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::DOCUMENTS_SAVE, context, params)
+    }
+
+    /// `params`: `documentID, target`, a path that does not exist; answers
+    /// `{ document }` of the new file, which the host opens.
+    pub fn save_as(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::DOCUMENTS_SAVE_AS, context, params)
+    }
+
+    /// `params`: `documentID`. Saves the document, then closes its tab; it
+    /// never discards the user's edits.
+    pub fn close(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::DOCUMENTS_CLOSE, context, params)
+    }
+}
+
+/// The host's `ai` service: one-shot text generation with the AI provider the
+/// user configured (plan API-34). `generate` needs `ai.generate`; the provider,
+/// model, endpoint and credential stay with the host.
+pub struct Ai {
+    pub(crate) host: Host,
+}
+
+impl Ai {
+    /// `{ prompt, system? }` answers `{ text }`: the generated text, trimmed,
+    /// with one Markdown fence wrapping the whole answer removed. `prompt` is at
+    /// most 32000 UTF-8 bytes and must not be blank; `system` is optional and at
+    /// most 16000 UTF-8 bytes.
+    pub fn generate(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::AI_GENERATE, context, params)
+    }
 }
 
 /// The text editor.
@@ -1093,6 +1622,25 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Opens the host's workspace-wide changes UI without reading any diff.
+    pub fn show_workspace_changes(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::EDITOR_SHOW_WORKSPACE_CHANGES, context, json!({}))
+    }
+
+    /// Compare two read-only inline texts. Permission `editor.open`.
+    pub fn show_diff(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::EDITOR_SHOW_DIFF, context, params)
+    }
+
+    /// Opens one of this plugin's declared tool window views in an editor tab,
+    /// answering `{ opened: true }`. Permission `editor.open`; `viewID` must be
+    /// a `ui.toolWindows` entry of this plugin's manifest. A `processView` has
+    /// a tab for each `key`.
+    pub fn open_view(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::EDITOR_OPEN_VIEW, context, params)
+    }
+
     /// The foreground text tab's document summary, or `Value::Null`.
     pub fn get_active(&self, context: &WorkspaceContext) -> Result<Value, SdkError> {
         self.host
@@ -1163,13 +1711,23 @@ impl Editor {
     }
 }
 
-/// HTML previews.
+/// Markdown and HTML previews.
 pub struct Preview {
     host: Host,
 }
 
 impl Preview {
-    /// `params`: HTML `resource, presentation?, range?`.
+    /// Show a resource or read-only inline Markdown. Permission `preview.open`.
+    pub fn open_markdown(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::PREVIEW_OPEN_MARKDOWN, context, params)
+    }
+
+    /// `params`: HTML `resource` or inline `id,title,text`, plus `presentation?,range?`.
     pub fn open_html(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host
             .scoped(methods::PREVIEW_OPEN_HTML, context, params)
@@ -1193,6 +1751,23 @@ impl Browser {
     }
 }
 
+/// Starts native Tests runs and reads the calling session's result pages.
+pub struct Tests {
+    host: Host,
+}
+
+impl Tests {
+    /// Starts one selection; the completion function receives the run ID and outcome.
+    pub fn start(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::TESTS_START, context, params)
+    }
+
+    /// Reads one page of exact case identities and statuses from a completed run.
+    pub fn results(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::TESTS_RESULTS, context, params)
+    }
+}
+
 /// Messages in the window. `params`: `text, actions?`; answers
 /// `{ selectedIndex }`, `Value::Null` on dismissal.
 pub struct Window {
@@ -1200,6 +1775,62 @@ pub struct Window {
 }
 
 impl Window {
+    /// Opens `target` (settings, plugin or marketplace), with optional `pluginID` for plugin.
+    pub fn open_settings(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_OPEN_SETTINGS, context, params)
+    }
+
+    /// Sets `visible` for this plugin's `viewID`, `target` and optional tab `key`.
+    pub fn set_view_badge(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_SET_VIEW_BADGE, context, params)
+    }
+
+    /// Choose one or more stable item IDs. Permission `window.input`.
+    pub fn show_quick_pick(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_SHOW_QUICK_PICK, context, params)
+    }
+    /// Request text or a masked password. Permission `window.input`.
+    pub fn show_input_box(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::WINDOW_SHOW_INPUT_BOX, context, params)
+    }
+
+    /// Opens or raises one of this plugin's own windows (plan API-13): a tool
+    /// window of its manifest in the workspace of `context`, or an application
+    /// window of `ui.windows` without a context. Permission `window.show`.
+    pub fn show_view(
+        &self,
+        view_id: &str,
+        context: Option<&WorkspaceContext>,
+    ) -> Result<(), SdkError> {
+        let mut params = json!({ "viewID": view_id });
+        if let Some(context) = context {
+            params["context"] = context.to_value();
+        }
+        self.host
+            .request(methods::WINDOW_SHOW_VIEW, params)
+            .map(drop)
+    }
+
     pub fn show_information(
         &self,
         context: &WorkspaceContext,
@@ -1391,6 +2022,144 @@ fn relay_params(call: Value, serving: Option<&str>) -> Result<Value, SdkError> {
         }
     }
     Ok(Value::Object(relayed))
+}
+
+/// Native views services with session-owned resources.
+pub struct Views {
+    host: Host,
+}
+impl Views {
+    /// Invalidate a visible owned view instance. Permission `views.refresh`.
+    pub fn refresh(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::VIEWS_REFRESH, context, params)
+    }
+
+    /// Broadcast a bounded topic notification to this plugin's open native
+    /// views (plan API-13). Pass `None` for `payload` to omit it, and `None`
+    /// for `context` to notify across all workspaces and settings regions.
+    /// Permission `views.refresh`.
+    pub fn notify(
+        &self,
+        topic: &str,
+        payload: Option<Value>,
+        context: Option<&WorkspaceContext>,
+    ) -> Result<Value, SdkError> {
+        let mut params = json!({ "topic": topic });
+        if let Some(payload) = payload {
+            params["payload"] = payload;
+        }
+        if let Some(context) = context {
+            params["context"] = context.to_value();
+        }
+        self.host.request(methods::VIEWS_NOTIFY, params)
+    }
+}
+
+/// Native output services with session-owned resources.
+pub struct Output {
+    host: Host,
+}
+impl Output {
+    /// Create an independent output channel. Permission `output.write`.
+    pub fn create(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OUTPUT_CREATE, context, params)
+    }
+    /// Append bounded output text. Permission `output.write`.
+    pub fn append(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OUTPUT_APPEND, context, params)
+    }
+    /// Clear an output channel. Permission `output.write`.
+    pub fn clear(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OUTPUT_CLEAR, context, params)
+    }
+    /// Show an output channel. Permission `output.write`.
+    pub fn show(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OUTPUT_SHOW, context, params)
+    }
+    /// Release an output channel. Permission `output.write`.
+    pub fn dispose(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OUTPUT_DISPOSE, context, params)
+    }
+}
+
+/// Native progress services with session-owned resources.
+pub struct Progress {
+    host: Host,
+}
+impl Progress {
+    /// Create cancellable progress. Permission `window.progress`.
+    pub fn create(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host
+            .subscribe(methods::PROGRESS_CREATE, with_context(context, params)?)
+    }
+    /// Update progress text or percentage. Permission `window.progress`.
+    pub fn report(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::PROGRESS_REPORT, context, params)
+    }
+    /// Release progress. Permission `window.progress`.
+    pub fn end(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        let id = params
+            .get("progressID")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let result = self.host.scoped(methods::PROGRESS_END, context, params)?;
+        self.host.shared.dispose(&id, None)?;
+        Ok(result)
+    }
+}
+
+/// Native statusBar services with session-owned resources.
+pub struct StatusBar {
+    host: Host,
+}
+impl StatusBar {
+    /// Create or replace a status item. Permission `statusBar.write`.
+    pub fn set_item(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::STATUS_BAR_SET_ITEM, context, params)
+    }
+    /// Remove an owned status item. Permission `statusBar.write`.
+    pub fn remove_item(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::STATUS_BAR_REMOVE_ITEM, context, params)
+    }
+}
+
+/// Native clipboard services with session-owned resources.
+pub struct Clipboard {
+    host: Host,
+}
+impl Clipboard {
+    /// Read system clipboard text. Permission `clipboard.read`.
+    pub fn read_text(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::CLIPBOARD_READ_TEXT, context, params)
+    }
+    /// Write system clipboard text. Permission `clipboard.write`.
+    pub fn write_text(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::CLIPBOARD_WRITE_TEXT, context, params)
+    }
+}
+
+/// Native network services with session-owned resources.
+pub struct Network {
+    host: Host,
+}
+impl Network {
+    /// Send a bounded HTTP request with host proxy policy. Permission `network.request`.
+    pub fn request(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::NETWORK_REQUEST, context, params)
+    }
 }
 
 #[cfg(test)]

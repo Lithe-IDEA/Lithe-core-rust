@@ -154,7 +154,16 @@ pub fn run_vcs_scenario(node: &str) {
         .unwrap_or_else(|| panic!("no sample root: {detection}"))
         .clone();
     assert_eq!(root["id"], "");
-    assert_eq!(root["path"], json!(workspace));
+    let expected_workspace = lithe_platform::paths::simplify_verbatim_path(
+        workspace.clone(),
+        lithe_platform::Platform::HOST,
+    );
+    let reported = root["path"].as_str().expect("root path");
+    assert!(
+        !reported.starts_with(r"\\?\"),
+        "root path must not retain a Windows verbatim prefix: {reported}"
+    );
+    assert_eq!(Path::new(reported), expected_workspace);
 
     // The host starts the provider from the plan Core expands.
     let plan = core(

@@ -63,7 +63,7 @@ impl LspEngine {
         let mut failed = self.lock_failed_starts()?;
         if let Some(id) = failed.first().cloned() {
             if self.lock_sessions()?.contains_key(&id) {
-                self.destroy(&id)?;
+                let _ = self.destroy(&id)?;
             }
             failed.remove(&id);
         }
@@ -169,6 +169,7 @@ impl LspEngine {
                 root_uri: request.root_uri.clone(),
                 process_id: (request.ui_process || !lithe_workspace::is_remote())
                     .then_some(std::process::id() as i64),
+                locale: request.locale,
                 initialization_options: request.initialization_options,
             },
             request.plugin_id.is_some(),
@@ -226,7 +227,8 @@ impl LspEngine {
                             request.function_relay_enabled
                                 || !matches!(
                                     service.as_str(),
-                                    lithe_plugin_rpc::HOST_SERVICE_FUNCTIONS
+                                    lithe_plugin_rpc::HOST_SERVICE_CHANNELS
+                                        | lithe_plugin_rpc::HOST_SERVICE_FUNCTIONS
                                         | lithe_plugin_rpc::FUNCTIONS_PROVIDERS
                                         | lithe_plugin_rpc::FUNCTIONS_INVOKE
                                 )
@@ -245,7 +247,7 @@ impl LspEngine {
                         document_version: None,
                         hover: None,
                         created_at: now,
-                        deadline: now + initialize_timeout,
+                        deadline: Some(now + initialize_timeout),
                     },
                 )]),
                 request_by_operation: BTreeMap::new(),
@@ -277,6 +279,7 @@ impl LspEngine {
             event_signal: Condvar::new(),
             process: process.handle,
             active: AtomicBool::new(true),
+            stderr: SessionStderr::default(),
             relay: Arc::clone(&self.relay),
         });
         session.transition(LspLifecycleState::Created, None)?;
@@ -375,21 +378,34 @@ impl LspEngine {
             .ok_or_else(|| unknown_session(session_id))
     }
 
-    pub(crate) fn destroy(&self, session_id: &str) -> Result<(), CoreError> {
+    pub(crate) fn destroy(&self, session_id: &str) -> Result<DestroyServerResponse, CoreError> {
         let session = self.session(session_id)?;
         let lifecycle = session.lock_state()?.lifecycle;
-        if !matches!(
-            lifecycle,
-            LspLifecycleState::Stopped | LspLifecycleState::Failed
-        ) {
+        if !lifecycle.is_disposable() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "A running language-server session cannot be destroyed.",
             ));
         }
         session.process.dispose(Duration::from_secs(2))?;
-        self.lock_sessions()?.remove(session_id);
-        Ok(())
+        session.active.store(false, Ordering::Release);
+        session.process.close_input();
+        session.wait_stderr_reader(STDERR_FLUSH_GRACE);
+        // A detached descendant can still hold either writer. Interrupt both
+        // reads only after the final stderr lines belong to this receipt.
+        session.process.close_output()?;
+        let removed = self
+            .lock_sessions()?
+            .remove(session_id)
+            .ok_or_else(|| unknown_session(session_id))?;
+        let mut state = removed.lock_state()?;
+        let state_value = state.lifecycle;
+        let events = state.events.drain(..).collect();
+        Ok(DestroyServerResponse {
+            destroyed: true,
+            state: state_value,
+            events,
+        })
     }
 
     pub(crate) fn lock_sessions(
@@ -416,17 +432,23 @@ fn canonical_workspace_path(root_uri: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn canonical_workspace_root(root_uri: &str) -> Option<String> {
-    let canonical = canonical_workspace_path(root_uri)?;
-    let canonical =
-        lithe_platform::paths::slash_separated_path(&canonical, lithe_platform::Platform::HOST);
-    // Windows canonical paths carry a verbatim `\\?\` prefix that language servers never report.
-    Some(
-        canonical
-            .strip_prefix("//?/UNC/")
-            .map(|rest| format!("//{rest}"))
-            .or_else(|| canonical.strip_prefix("//?/").map(str::to_string))
-            .unwrap_or(canonical),
-    )
+    canonical_workspace_path(root_uri)
+        .map(|canonical| ordinary_workspace_root(canonical, lithe_platform::Platform::HOST))
+}
+
+/// The `/`-separated form of a canonical workspace root, the way language servers
+/// report it.
+///
+/// Windows canonical paths carry a verbatim `\\?\` prefix that language servers
+/// never report. The prefix is dropped only when the ordinary form names the same
+/// entry; a root that needs verbatim semantics keeps it rather than matching a
+/// sibling.
+pub(crate) fn ordinary_workspace_root(
+    canonical: PathBuf,
+    platform: lithe_platform::Platform,
+) -> String {
+    let ordinary = lithe_platform::paths::simplify_verbatim_path(canonical, platform);
+    lithe_platform::paths::slash_separated_path(&ordinary, platform)
 }
 
 // Only a declarative language server carries a host attempt. SDK backends report

@@ -47,6 +47,160 @@ func main() {
 	}
 	backend := lithe.NewBackend("sample-backend").Version(version)
 
+	if os.Getenv("LITHE_SDK_TEST_READY") != "" {
+		handle := backend.Handle()
+		backend.OnReady(func() error {
+			listed, err := handle.Host().Workspace().ListContexts()
+			if err != nil {
+				return err
+			}
+			return handle.RegisterFunction("fixture.ready", func(json.RawMessage, *lithe.Context) (any, error) {
+				return listed, nil
+			})
+		})
+	}
+
+	if os.Getenv("LITHE_SDK_TEST_NEW_ITEMS") != "" {
+		must(backend.Function("starter.options", func(params json.RawMessage, _ *lithe.Context) (any, error) {
+			var input lithe.GeneratorOptionRequest
+			if err := json.Unmarshal(params, &input); err != nil {
+				return nil, err
+			}
+			title, _ := input.Metadata["title"].(string)
+			return lithe.GeneratorOptions{
+				Default:      "2",
+				Selectors:    []lithe.GeneratorOption{{Value: "2", Title: "Current"}, {Value: "1", Title: "Previous"}},
+				Items:        []lithe.GeneratorOption{{Value: "base", Title: "Basic"}, {Value: "extra", Title: title, Group: "General", Description: "For this release"}},
+				AvailableFor: map[string][]string{"extra": {"2"}},
+			}, nil
+		}))
+		must(backend.Function("library.draw", func(raw json.RawMessage, _ *lithe.Context) (any, error) {
+			var e struct {
+				Event string
+				Value bool
+			}
+			if err := json.Unmarshal(raw, &e); err != nil {
+				return nil, err
+			}
+			root := map[string]any{"id": "sdk", "label": "SDK", "icon": "library", "hasChildren": true}
+			if e.Event == "expand" && e.Value {
+				root["children"] = []any{map[string]any{"id": "sample", "label": "Example", "icon": "class", "contentURI": "sample-src://sdk/Example.java"}}
+			}
+			return map[string]any{"view": []any{map[string]any{"type": "tree", "id": "types", "items": []any{root}}}}, nil
+		}))
+		must(backend.Function("application.list", func(_ json.RawMessage, _ *lithe.Context) (any, error) {
+			return lithe.ApplicationTargets(lithe.ApplicationTarget{Title: "Main", Detail: "app", Values: map[string]string{"entry": "demo.Main"}}), nil
+		}))
+		must(backend.Function("application.plan", func(raw json.RawMessage, _ *lithe.Context) (any, error) {
+			var request struct {
+				Values map[string]string `json:"values"`
+			}
+			if err := json.Unmarshal(raw, &request); err != nil {
+				return nil, err
+			}
+			return lithe.ApplicationLaunch([]string{"two words", request.Values["entry"]}), nil
+		}))
+		must(backend.Function("source.newItem", func(params json.RawMessage, _ *lithe.Context) (any, error) {
+			var request lithe.NewItemRequest
+			if err := json.Unmarshal(params, &request); err != nil {
+				return nil, err
+			}
+			if request.Name == "!" {
+				message := "Invalid name"
+				if request.Language == "zh-Hans" {
+					message = "名称无效"
+				}
+				return lithe.NewItemError{Error: message}, nil
+			}
+			if request.VariantID == "" {
+				return lithe.NewItemDirectory{Path: request.Name}, nil
+			}
+			return lithe.NewItemFile{Path: request.Name + ".demo", Text: request.VariantID + " " + request.Name}, nil
+		}))
+	}
+	if os.Getenv("LITHE_SDK_TEST_LOCALE") != "" {
+		var hookLocale string
+		var hasHookLocale bool
+		backend.OnInitialize(func(init *lithe.Initialize) error {
+			hookLocale, hasHookLocale = init.Locale()
+			return nil
+		})
+		must(backend.Function("fixture.locale", func(_ json.RawMessage, call *lithe.Context) (any, error) {
+			var onInit any
+			if hasHookLocale {
+				onInit = hookLocale
+			}
+			var sessionLoc any
+			if loc, ok := call.Backend().Locale(); ok {
+				sessionLoc = loc
+			}
+			return map[string]any{"onInitialize": onInit, "locale": sessionLoc}, nil
+		}))
+	}
+
+	if os.Getenv("LITHE_SDK_TEST_CHANNELS") != "" {
+		backend.OnChannel(func(channel *lithe.PluginChannel) error {
+			for {
+				text, err := channel.Receive()
+				if err != nil {
+					return nil // The channel ended.
+				}
+				if err := channel.Send(channel.PluginID() + ": " + text); err != nil {
+					return err
+				}
+			}
+		})
+		must(backend.Function("fixture.channel", func(params json.RawMessage, call *lithe.Context) (any, error) {
+			var request struct{ Point, Text string }
+			if err := json.Unmarshal(params, &request); err != nil {
+				return nil, err
+			}
+			channels := call.Host().Channels()
+			peers, err := channels.Peers(request.Point)
+			if err != nil {
+				return nil, err
+			}
+			if len(peers) == 0 {
+				return nil, errors.New("the point has no peers")
+			}
+			channel, err := channels.Open(peers[0].PluginID, request.Point)
+			if err != nil {
+				return nil, err
+			}
+			defer channel.Close()
+			if err := channel.Send(request.Text); err != nil {
+				return nil, err
+			}
+			reply, err := channel.Receive()
+			if err != nil {
+				return nil, err
+			}
+			channel.Close()
+			for err == nil {
+				_, err = channel.Receive()
+			}
+			var ended *lithe.SdkError
+			if !errors.As(channel.Closed(), &ended) {
+				return nil, err
+			}
+			return map[string]any{
+				"peer": peers[0].PluginID, "data": peers[0].Data, "reply": reply, "ended": ended.Code(),
+			}, nil
+		}))
+	}
+
+	// A generic request supports new provider options without an SDK wrapper.
+	must(backend.Function("fixture.colors", func(params json.RawMessage, call *lithe.Context) (any, error) {
+		var value map[string]json.RawMessage
+		if err := json.Unmarshal(params, &value); err != nil {
+			return nil, err
+		}
+		if registration, ok := value["registration"]; ok {
+			return call.Host().Request("lithe/host/editor/registerProviders", registration)
+		}
+		return value["value"], nil
+	}))
+
 	// Exercised only when the Core end-to-end harness offers this provider.
 	must(backend.KeymapImportProvider("fixture", func(request lithe.KeymapImportRequest, call *lithe.Context) (any, error) {
 		files, err := request.ListInputs(call.Host())

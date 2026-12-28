@@ -1,0 +1,26 @@
+{
+  "request": {
+    "root": "/repo",
+    "todo": true,
+    "paths": [
+      "release notes.md"
+    ]
+  },
+  "response": {
+    "findings": [
+      {
+        "kind": "todo",
+        "path": "release notes.md",
+        "line": 2,
+        "text": "++ counter; // TODO overflow"
+      },
+      {
+        "kind": "todo",
+        "path": "release notes.md",
+        "line": 5,
+        "text": "// FIXME later"
+      }
+    ],
+    "truncated": false
+  }
+}

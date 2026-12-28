@@ -52,6 +52,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 20
+          cache: npm
+          cache-dependency-path: shared/plugins/sdk/node/package-lock.json
 
       - name: Test
         run: node --test shared/plugins/sdk/node/test/*.test.mjs
@@ -72,13 +74,14 @@ jobs:
         id: java8
         uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '8'
       - name: Set up Java 21 for Maven
         uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '21'
+          cache: maven
 
       - name: Build and test on Java 8
         env:
@@ -94,6 +97,12 @@ jobs:
       # The SDK supports Rust 1.87 and newer: the tests run on that release,
       # and formatting and lints on the toolchain rust-toolchain.toml pins.
       - uses: dtolnay/rust-toolchain@1.87
+      - name: Cache Rust SDK dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shared/plugins/sdk/rust -> target
+          shared-key: sdk-rust
+          cache-on-failure: true
       - name: Test on the oldest supported Rust
         run: cargo +1.87 test --locked --manifest-path shared/plugins/sdk/rust/Cargo.toml
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -104,6 +113,30 @@ jobs:
           cargo fmt --manifest-path shared/plugins/sdk/rust/Cargo.toml --all -- --check
           cargo clippy --locked --manifest-path shared/plugins/sdk/rust/Cargo.toml --all-targets -- -D warnings
 
+  sdk-go:
+    name: Go SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # The SDK supports the Go release its go.mod names, the one the desktop
+      # builds with. It has no dependencies, so there is nothing to cache.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shared/plugins/sdk/go/go.mod
+          cache: false
+
+      - name: Test
+        run: go -C shared/plugins/sdk/go test -race ./...
+      - name: Check formatting and vet
+        run: |
+          unformatted="$(gofmt -l shared/plugins/sdk/go)"
+          if [ -n "$unformatted" ]; then
+            printf '::error::Run gofmt -w on these files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          go -C shared/plugins/sdk/go vet ./...
+
   sdk-e2e:
     name: SDK end-to-end with Rust Core
     runs-on: ubuntu-latest
@@ -113,28 +146,35 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 20
+          cache: npm
+          cache-dependency-path: shared/plugins/sdk/node/package-lock.json
       - name: Set up Java 8 runtime
         id: java8
         uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '8'
       - name: Set up Java 21 for Maven
         uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '21'
+          cache: maven
       - uses: dtolnay/rust-toolchain@1.100.0
-
-      - uses: actions/cache@v6
+      # The Go sample builds with the release the SDK's go.mod names.
+      - uses: actions/setup-go@v7
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-            shared/plugins/sdk/rust/target
-          key: sdk-e2e-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'shared/plugins/sdk/rust/Cargo.lock') }}
-          restore-keys: sdk-e2e-${{ runner.os }}-
+          go-version-file: shared/plugins/sdk/go/go.mod
+          cache: false
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust -> target
+            shared/plugins/sdk/rust -> target
+          shared-key: sdk-e2e
+          cache-on-failure: true
 
       - name: Run the SDK scenarios against this Core
         env:

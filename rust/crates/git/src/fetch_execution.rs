@@ -1,7 +1,7 @@
 //! Per-remote Fetch results preserve partial successes and exact changed references.
 use super::{
     capture_git_with_options, configuration, execute_git, execution_events, fetch,
-    read_git_config_value, GitCommandResponse,
+    fetch_remote_url, GitCommandResponse,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::json;
@@ -83,7 +83,7 @@ pub(super) fn remote_names(
 ) -> Result<Vec<String>, CoreError> {
     let all_remotes = options.remote.is_none();
     let mut remotes = if let Some(remote) = &options.remote {
-        if read_git_config_value(root, &format!("remote.{remote}.url"))?.is_none() {
+        if fetch_remote_url(root, remote)?.is_none() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "Fetch remote is not configured",

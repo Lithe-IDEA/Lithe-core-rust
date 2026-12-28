@@ -68,7 +68,7 @@ impl HostFixture {
     }
 
     fn request_at(&self, remote_root: &std::path::Path, command: &str, payload: Value) -> Value {
-        let response = self.response_at(remote_root, command, payload);
+        let response = self.reply_at(remote_root, command, payload);
         assert_eq!(response["ok"], true, "{command}: {response}");
         assert!(
             response["data"]["operationError"].is_null(),
@@ -77,7 +77,7 @@ impl HostFixture {
         response["data"].clone()
     }
 
-    fn response_at(&self, remote_root: &std::path::Path, command: &str, payload: Value) -> Value {
+    fn reply_at(&self, remote_root: &std::path::Path, command: &str, payload: Value) -> Value {
         serde_json::from_str(&crate::execute_json(&json!({
             "id": test_support::unique_id(), "command": command, "timeoutMilliseconds": 30_000,
             "remoteWorkspace": {"sessionId": self.id, "localRoot": self.root.join("placeholder"), "remoteRoot": remote_root},
@@ -119,7 +119,7 @@ fn project_plugin_settings_use_the_captured_workspace_host() {
         std::fs::read_to_string(&source).unwrap(),
         cases["content"].as_str().unwrap()
     );
-    let stale = host.response_at(
+    let stale = host.reply_at(
         &host.root.join("host"),
         "workspace.publishPluginSettings",
         json!({"baseline":initial["baseline"],"content":"{}"}),
@@ -232,7 +232,7 @@ fn remote_toolchain_resolves_and_probes_in_the_host_directory() {
     std::os::unix::fs::symlink(&outside, host.root.join("host/escape")).unwrap();
     let mut unsafe_probe = request.clone();
     unsafe_probe["directory"] = json!("escape");
-    let refused = host.response_at(
+    let refused = host.reply_at(
         &host.root.join("host"),
         "toolchains.resolveRemote",
         unsafe_probe,
@@ -246,7 +246,7 @@ fn remote_toolchain_resolves_and_probes_in_the_host_directory() {
         "{unavailable}"
     );
 
-    let refused = host.response_at(
+    let refused = host.reply_at(
         &host.root.join("host"),
         "toolchains.resolveRemote",
         json!({"registry": {"plugins": []}, "tool": "fixture-tool", "directory": "version-2.1.0"}),
@@ -291,6 +291,62 @@ fn remote_run_start_uses_the_host_directory_and_posix_scratch_paths() {
     let refused = host.request("run.decodeStart", payload);
     assert_eq!(refused["status"], "rejected", "{refused}");
     assert_eq!(refused["error"]["field"], "process", "{refused}");
+}
+
+#[test]
+fn remote_git_commit_files_keeps_the_host_bytes_until_it_resolves_identity() {
+    let host = HostFixture::new();
+    let root = host.root.join("host");
+    let revision = super::git_commit_files::path_fixture(&root);
+    let data = host.call("git.commitFiles", json!({"commit": revision}));
+    let files = &data["files"];
+    super::git_commit_files::assert_legacy(files, &root, &revision);
+    assert_eq!(files[0]["literalPath"], "\"lead.txt");
+    let indistinguishable: Vec<_> = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| file["path"] == "replacement-�.txt")
+        .collect();
+    assert_eq!(indistinguishable.len(), 2);
+    assert_eq!(indistinguishable[0]["literalPath"], "replacement-�.txt");
+    assert!(indistinguishable[1].get("literalPath").is_none());
+}
+
+#[test]
+fn remote_git_commit_files_proves_repository_scope_on_the_host() {
+    use super::git_commit_files::{
+        assert_legacy, assert_multiline_git_diagnostics, scope_cases, scope_fixture,
+    };
+
+    let host = HostFixture::new();
+    let root = host.root.join("host");
+    let revision = scope_fixture(&root);
+    for case in scope_cases() {
+        let relative = case["request"]["root"].as_str().unwrap();
+        let data = host.request(
+            "git.commitFiles",
+            json!({"root": host.root.join("placeholder").join(relative), "commit": revision}),
+        );
+        assert_legacy(&data["files"], &root.join(relative), &revision);
+        assert_eq!(data, case["expected"], "{}", case["name"]);
+    }
+
+    assert_multiline_git_diagnostics(
+        &root.join("repo"),
+        &revision,
+        json!({
+            "command": "git.commitFiles",
+            "timeoutMilliseconds": 30_000,
+            "gitExecution": {"consoleQueries": ["log"]},
+            "remoteWorkspace": {
+                "sessionId": host.id,
+                "localRoot": host.root.join("placeholder"),
+                "remoteRoot": root,
+            },
+            "payload": {"root": host.root.join("placeholder/repo")},
+        }),
+    );
 }
 
 #[test]
@@ -762,6 +818,21 @@ fn real_remote_git_status_stage_commit_and_history_never_touch_the_placeholder()
     if let Some(cursor) = second["nextCursor"].as_str() {
         host.call("git.historyCursorClose", json!({"cursor": cursor}));
     }
+    let tracked = host.call("git.historyPage", json!({"limit": 1, "trackResume": true}));
+    let cursor = tracked["nextCursor"]
+        .as_str()
+        .expect("remote history cursor");
+    let token = tracked["resumeToken"]
+        .as_str()
+        .expect("remote resume token");
+    let closed = host.call("git.historyCursorClose", json!({"cursor": cursor}));
+    assert_eq!(closed["closed"], true);
+    let resumed = host.call(
+        "git.historyPage",
+        json!({"limit": 1, "cursor": cursor, "resumeToken": token}),
+    );
+    assert_eq!(resumed["commits"][0]["subject"], "first remote commit");
+    assert_eq!(resumed["hasMore"], false);
     assert_eq!(
         std::fs::read_dir(host.root.join("placeholder"))
             .unwrap()
@@ -769,6 +840,103 @@ fn real_remote_git_status_stage_commit_and_history_never_touch_the_placeholder()
         0
     );
     assert!(host.root.join("host/.git/index").is_file());
+}
+
+#[test]
+fn remote_git_status_refreshes_stale_index_stat_cache_without_touching_placeholder() {
+    let host = HostFixture::new();
+    let remote_dir = host.root.join("host");
+    let placeholder_dir = host.root.join("placeholder");
+
+    host.git(&["init", "-q", "-b", "main"]);
+    host.git(&["config", "user.name", "Lithe Remote Test"]);
+    host.git(&["config", "user.email", "remote@example.invalid"]);
+    host.git(&["config", "commit.gpgsign", "false"]);
+    host.git(&["config", "core.autocrlf", "false"]);
+    let remote_first = remote_dir.join("remote.txt");
+    let remote_second = remote_dir.join("second.txt");
+    std::fs::write(&remote_first, b"remote-one\n").unwrap();
+    std::fs::write(&remote_second, b"remote-two\n").unwrap();
+    host.git(&["add", "remote.txt", "second.txt"]);
+    host.git(&["commit", "-qm", "remote initial"]);
+
+    // Give the local placeholder its own Git repository to confirm remote status
+    // refresh never touches local placeholder metadata.
+    let local_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&placeholder_dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    local_git(&["init", "-q", "-b", "main"]);
+    local_git(&["config", "user.name", "Placeholder"]);
+    local_git(&["config", "user.email", "placeholder@example.invalid"]);
+    local_git(&["config", "commit.gpgsign", "false"]);
+    let placeholder_file = placeholder_dir.join("local.txt");
+    std::fs::write(&placeholder_file, b"local\n").unwrap();
+    local_git(&["add", "local.txt"]);
+    local_git(&["commit", "-qm", "local initial"]);
+    let placeholder_index = std::fs::read(placeholder_dir.join(".git/index")).unwrap();
+
+    let touch = |path: &std::path::Path, secs: u64| {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    let remote_mtime = |path: &str| -> String {
+        let out = host.git(&["ls-files", "--debug", "--", path]);
+        out["stdout"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("mtime: ").map(str::to_string))
+            .unwrap()
+    };
+
+    touch(&remote_first, 1_700_000_000);
+    touch(&placeholder_file, 1_700_000_000);
+    assert_ne!(remote_mtime("remote.txt"), "1700000000:0");
+
+    // Held `.git/index.lock` on the remote host skips refresh cleanly without error.
+    let lock_path = remote_dir.join(".git/index.lock");
+    let index_before_lock = std::fs::read(remote_dir.join(".git/index")).unwrap();
+    std::fs::write(&lock_path, b"remote-user-lock").unwrap();
+    let locked_status = host.call("git.status", json!({}));
+    assert_eq!(locked_status["changes"], json!([]));
+    assert_eq!(
+        std::fs::read(&lock_path).unwrap(),
+        b"remote-user-lock",
+        "locked remote index must remain intact"
+    );
+    assert_eq!(
+        std::fs::read(remote_dir.join(".git/index")).unwrap(),
+        index_before_lock
+    );
+    assert_ne!(remote_mtime("remote.txt"), "1700000000:0");
+    std::fs::remove_file(&lock_path).unwrap();
+
+    // Once unlocked, remote status refreshes the host index via `remote_process::capture`.
+    let refreshed_status = host.call("git.status", json!({}));
+    assert_eq!(refreshed_status["changes"], json!([]));
+    assert_eq!(remote_mtime("remote.txt"), "1700000000:0");
+    assert_eq!(
+        std::fs::read(placeholder_dir.join(".git/index")).unwrap(),
+        placeholder_index,
+        "remote refresh must never touch local placeholder index"
+    );
+
+    // Subsequent rapid read within cooldown does not re-trigger `update-index` on host.
+    let refreshed_index = std::fs::read(remote_dir.join(".git/index")).unwrap();
+    touch(&remote_second, 1_700_000_123);
+    let cooldown_status = host.call("git.status", json!({}));
+    assert_eq!(cooldown_status["changes"], json!([]));
+    assert_ne!(remote_mtime("second.txt"), "1700000123:0");
+    assert_eq!(
+        std::fs::read(remote_dir.join(".git/index")).unwrap(),
+        refreshed_index
+    );
 }
 
 #[test]
@@ -790,12 +958,163 @@ fn remote_file_context_uses_host_repository_and_preserves_placeholder_identity()
     assert_eq!(context["root"], json!(host.root.join("placeholder/nested")));
     assert_eq!(context["path"], "missing/file.txt");
     assert_eq!(context["ownership"], "git");
+    std::fs::write(host.root.join("host/config.go"), "fixture").unwrap();
+    host.git(&["config", "core.ignorecase", "true"]);
+    host.git(&["add", "--", "config.go"]);
+    let history = host.call(
+        "git.resolveFileContext",
+        json!({"path": "CONFIG.go", "forHistory": true}),
+    );
+    assert_eq!(history["root"], json!(host.root.join("placeholder")));
+    assert_eq!(history["path"], "CONFIG.go");
+    assert_eq!(history["historyPath"], "config.go");
     assert_eq!(
         std::fs::read_dir(host.root.join("placeholder"))
             .unwrap()
             .count(),
         0
     );
+}
+
+#[test]
+fn remote_file_context_history_reads_the_match_after_the_capture_limit() {
+    let host = HostFixture::new();
+    let root = host.root.join("host");
+    super::git_commit_files::git(&root, &["init", "-q"], None);
+    let expected = super::git_file_context::large_history_index(&root);
+    let history = host.call(
+        "git.resolveFileContext",
+        json!({"path": "ÉCOLE.go", "forHistory": true}),
+    );
+    let placeholder = host.root.join("placeholder");
+    assert_eq!(history["root"], json!(placeholder));
+    assert_eq!(history["path"], "ÉCOLE.go");
+    assert_eq!(history["historyPath"], expected);
+    assert_eq!(std::fs::read_dir(placeholder).unwrap().count(), 0);
+}
+
+#[test]
+fn remote_file_context_history_preserves_the_ordinary_git_capture_limit() {
+    let host = HostFixture::new();
+    let root = host.root.join("host");
+    super::git_commit_files::git(&root, &["init", "-q"], None);
+    super::git_file_context::large_history_index(&root);
+    let response = host.reply_at(
+        &root,
+        "git.command",
+        json!({"root": host.root.join("placeholder"), "arguments": ["ls-files", "-z"]}),
+    );
+    super::git_file_context::assert_index_capture_limit(&response);
+}
+
+#[test]
+fn remote_file_context_menu_resolves_status_renames_and_pending_staging_on_host() {
+    let host = HostFixture::new();
+    let root = host.root.join("host");
+    let placeholder = host.root.join("placeholder");
+    host.git(&["init", "-q", "-b", "main"]);
+    host.git(&["config", "user.name", "Lithe Tests"]);
+    host.git(&["config", "user.email", "test@example.com"]);
+    host.git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join(".gitignore"), "*.ignored\n").unwrap();
+    std::fs::write(root.join("clean.txt"), "clean\n").unwrap();
+    std::fs::write(root.join("modified.txt"), "initial\n").unwrap();
+    std::fs::write(
+        root.join("rename-src.txt"),
+        "remote rename 1\nremote rename 2\nremote rename 3\n",
+    )
+    .unwrap();
+    host.git(&[
+        "add",
+        "--",
+        ".gitignore",
+        "clean.txt",
+        "modified.txt",
+        "rename-src.txt",
+    ]);
+    host.git(&["commit", "-qm", "initial"]);
+
+    std::fs::write(root.join("modified.txt"), "modified\n").unwrap();
+    host.git(&["mv", "rename-src.txt", "rename-dst.txt"]);
+    std::fs::create_dir_all(root.join("bulk")).unwrap();
+    for index in 1..=105 {
+        std::fs::write(root.join(format!("bulk/item-{index:03}.txt")), "bulk\n").unwrap();
+    }
+    std::fs::write(root.join("skip.ignored"), "ignored\n").unwrap();
+    std::os::unix::fs::symlink(&root, root.join("alias-link")).unwrap();
+
+    let clean = host.call(
+        "git.resolveFileContext",
+        json!({"path": "clean.txt", "forMenu": true}),
+    );
+    assert_eq!(clean["root"], json!(placeholder));
+    assert_eq!(clean["menu"]["tracked"], true);
+    assert_eq!(clean["menu"]["ignored"], false);
+    assert!(clean["menu"].get("change").is_none());
+    assert_eq!(clean["menu"]["actions"]["annotate"], true);
+
+    let modified = host.call(
+        "git.resolveFileContext",
+        json!({"path": "modified.txt", "forMenu": true}),
+    );
+    assert_eq!(modified["menu"]["change"]["status"], " M");
+    assert_eq!(modified["menu"]["actions"]["stage"], true);
+
+    let staged_via_placeholder = host.call(
+        "git.resolveFileContext",
+        json!({
+            "path": "modified.txt",
+            "forMenu": true,
+            "pendingStaging": [{
+                "root": placeholder,
+                "stage": true,
+                "paths": ["modified.txt"]
+            }]
+        }),
+    );
+    assert_eq!(staged_via_placeholder["menu"]["change"]["staged"], true);
+    assert_eq!(staged_via_placeholder["menu"]["actions"]["unstage"], true);
+
+    let staged_via_alias = host.call(
+        "git.resolveFileContext",
+        json!({
+            "path": "modified.txt",
+            "forMenu": true,
+            "pendingStaging": [{
+                "root": placeholder.join("alias-link"),
+                "stage": true,
+                "paths": ["modified.txt"]
+            }]
+        }),
+    );
+    assert_eq!(staged_via_alias["menu"]["change"]["staged"], true);
+    assert_eq!(staged_via_alias["menu"]["actions"]["unstage"], true);
+
+    let bulk_untracked = host.call(
+        "git.resolveFileContext",
+        json!({"path": "bulk/item-001.txt", "forMenu": true}),
+    );
+    assert_eq!(bulk_untracked["menu"]["tracked"], false);
+    assert_eq!(bulk_untracked["menu"]["change"]["status"], "??");
+    assert_eq!(bulk_untracked["menu"]["actions"]["stage"], true);
+
+    let ignored = host.call(
+        "git.resolveFileContext",
+        json!({"path": "skip.ignored", "forMenu": true}),
+    );
+    assert_eq!(ignored["menu"]["tracked"], false);
+    assert_eq!(ignored["menu"]["ignored"], true);
+
+    let renamed = host.call(
+        "git.resolveFileContext",
+        json!({"path": "rename-dst.txt", "forMenu": true}),
+    );
+    assert_eq!(renamed["menu"]["tracked"], true);
+    assert_eq!(renamed["menu"]["change"]["status"], "R ");
+    assert_eq!(renamed["menu"]["change"]["originalPath"], "rename-src.txt");
+    assert_eq!(renamed["menu"]["actions"]["unstage"], true);
+
+    assert_eq!(std::fs::read_dir(placeholder).unwrap().count(), 0);
 }
 
 #[test]
@@ -811,6 +1130,7 @@ fn remote_symlink_repository_discovery_keeps_identity_for_status_and_stage() {
 fn discovered_repository_keeps_host_identity(symlink: bool) {
     let host = HostFixture::new();
     host.git(&["init", "-q", "-b", "main"]);
+    host.git(&["config", "core.ignoreCase", "true"]);
     let repository = host.root.join("host");
     std::fs::write(repository.join("remote.txt"), "remote only\n").unwrap();
     let remote_root = if symlink {
@@ -859,6 +1179,7 @@ fn discovered_repository_keeps_host_identity(symlink: bool) {
         assert_eq!(response["data"]["exitCode"], 0, "{response}");
     };
     local_git(&["init", "-q", "-b", "main"]);
+    local_git(&["config", "core.ignoreCase", "false"]);
     std::fs::write(expected.join("local.txt"), "local sentinel\n").unwrap();
     local_git(&["add", "local.txt"]);
     let index = std::fs::read(expected.join(".git/index")).unwrap();
@@ -886,6 +1207,16 @@ fn discovered_repository_keeps_host_identity(symlink: bool) {
     let context = routed("git.watchContext", json!({"root": root}));
     assert_eq!(context["repositoryRoot"], json!(expected));
     assert_eq!(context["gitCommonDirectory"], json!(expected.join(".git")));
+    assert!(context.get("ignoreCase").is_none());
+    let exclude_context = routed(
+        "git.watchContext",
+        json!({"root": root, "includeIgnoreCase": true}),
+    );
+    assert_eq!(
+        exclude_context["gitCommonDirectory"],
+        context["gitCommonDirectory"]
+    );
+    assert_eq!(exclude_context["ignoreCase"], true, "{exclude_context}");
     let staged = routed(
         "git.write",
         json!({"root": root, "operation": "stage", "paths": ["remote.txt"]}),
@@ -999,6 +1330,16 @@ fn remote_git_worktree_and_clone_destinations_use_the_host_filesystem() {
         .root
         .join("host/.worktrees/topic with spaces/.git")
         .is_file());
+    let discovered = host.call("workspace.repositories", json!({}));
+    assert!(
+        discovered["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|repo| repo["id"] == ".worktrees/topic with spaces"
+                && repo["path"] == json!(destination)),
+        "discovery must read the worktree gitfile and HEAD on the host: {discovered}"
+    );
     let entries = host.call("git.worktrees", json!({}));
     let entry = entries["worktrees"]
         .as_array()
@@ -1157,7 +1498,7 @@ fn remote_plugin_files_use_the_bound_root_and_preserve_the_plugin_contract() {
     );
     assert_eq!(second["entries"][0]["name"], "file10");
     assert!(second["nextCursor"].is_null());
-    let stale = host.response_at(
+    let stale = host.reply_at(
         &root,
         "workspace.pluginFile",
         params(
@@ -1186,13 +1527,13 @@ fn remote_plugin_files_use_the_bound_root_and_preserve_the_plugin_contract() {
         call("escape", json!({"kind":"stat"}))["kind"],
         "symbolicLink"
     );
-    let blocked = host.response_at(
+    let blocked = host.reply_at(
         &root,
         "workspace.pluginFile",
         params("escape/file2", 1, json!({"kind":"readFile"})),
     );
     assert_eq!(blocked["error"]["code"], "permission_denied");
-    let override_root = host.response_at(
+    let override_root = host.reply_at(
         &root,
         "workspace.pluginFile",
         params(
@@ -1237,17 +1578,16 @@ fn remote_plugin_editor_opens_only_documents_below_the_bound_root() {
         root.join("link/main.txt"),
         root.join("linked.txt"),
     ] {
-        let response =
-            host.response_at(&root, "workspace.pluginFile", payload(&path, open.clone()));
+        let response = host.reply_at(&root, "workspace.pluginFile", payload(&path, open.clone()));
         assert_eq!(response["error"]["code"], "permission_denied", "{response}");
     }
-    let parent = host.response_at(
+    let parent = host.reply_at(
         &root,
         "workspace.pluginFile",
         payload(&root.join("../host-other/main.txt"), open),
     );
     assert_eq!(parent["error"]["code"], "invalid_request");
-    let backend_read = host.response_at(
+    let backend_read = host.reply_at(
         &root,
         "workspace.pluginFile",
         payload(&absolute, json!({"kind":"readFile"})),
@@ -1286,7 +1626,7 @@ fn remote_plugin_search_pages_bind_to_query_attachment_and_disk_prefix() {
     assert!(next["nextCursor"].is_null());
 
     for (query, attachment) in [("before", 7), ("token", 8)] {
-        let invalid = host.response_at(
+        let invalid = host.reply_at(
             &root,
             "workspace.pluginFile",
             payload(query, attachment, cursor.clone()),
@@ -1294,7 +1634,7 @@ fn remote_plugin_search_pages_bind_to_query_attachment_and_disk_prefix() {
         assert_eq!(invalid["error"]["code"], "invalid_request");
     }
     std::fs::remove_file(root.join("one.txt")).unwrap();
-    let stale = host.response_at(
+    let stale = host.reply_at(
         &root,
         "workspace.pluginFile",
         payload("token", 7, cursor.clone()),

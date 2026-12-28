@@ -26,6 +26,9 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ListRequest {
     /// Engine whose CLI lists the containers.
     pub engine: ContainerEngine,
+    /// Explicit local or WSL runtime; sessionId remains mutually exclusive.
+    #[serde(default)]
+    pub runtime: Option<crate::container_runtimes::RuntimeTarget>,
     /// Connected session whose host runs the engine; this machine when
     /// absent.
     #[serde(default)]
@@ -61,6 +64,23 @@ pub(crate) fn list_with(
     let mut argv = list_command(request.engine);
     if let Some(program) = program {
         argv[0] = program.into();
+    }
+    if let Some(runtime) = request.runtime {
+        if request.session_id.is_some() || runtime.engine != request.engine {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Conflicting container runtime",
+            ));
+        }
+        let Some(outcome) = crate::container_runtimes::capture(&runtime, &argv, LIST_TIMEOUT)?
+        else {
+            return Ok(Containers::default());
+        };
+        return Ok(answer(
+            outcome.status.is_some_and(|s| s.success()),
+            &outcome.stdout,
+            &outcome.stderr,
+        ));
     }
     match request.session_id {
         None => list_here(&argv),
@@ -228,6 +248,7 @@ mod tests {
         ListRequest {
             engine,
             session_id: None,
+            runtime: None,
         }
     }
 
@@ -260,21 +281,6 @@ printf 'abc123\tweb,alias\tnginx:1\tUp 2 hours\n'"#,
     }
 
     #[test]
-    fn failed_listings_are_available_with_the_message_and_no_containers() {
-        let fake = FakeEngine::new(
-            "stopped",
-            "printf 'Cannot connect to the Docker daemon. Is the docker daemon running?\\n' >&2\nexit 1",
-        );
-        let listed = list_with(here(ContainerEngine::Docker), Some(&fake.program)).unwrap();
-        assert!(listed.available);
-        assert!(listed.containers.is_empty());
-        assert_eq!(
-            listed.diagnostics,
-            "Cannot connect to the Docker daemon. Is the docker daemon running?"
-        );
-    }
-
-    #[test]
     fn a_missing_engine_is_unavailable() {
         let fake = FakeEngine::new("missing", "exit 0");
         let missing = fake.root.join("absent").to_string_lossy().into_owned();
@@ -293,5 +299,28 @@ printf 'abc123\tweb,alias\tnginx:1\tUp 2 hours\n'"#,
         assert!(decode(serde_json::json!({"engine": "nerdctl"})).is_err());
         assert!(decode(serde_json::json!({"engine": "docker", "program": "sh"})).is_err());
         assert!(decode(serde_json::json!({})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod result_tests {
+    use super::*;
+
+    #[test]
+    fn failed_listings_are_available_with_the_message_and_no_containers() {
+        // This contract concerns an engine that ran and exited nonzero. A
+        // freshly written executable adds an unrelated spawn failure boundary;
+        // CLI launch and arguments are covered by the Unix fixture above.
+        let listed = answer(
+            false,
+            b"",
+            b"Cannot connect to the Docker daemon. Is the docker daemon running?\n",
+        );
+        assert!(listed.available);
+        assert!(listed.containers.is_empty());
+        assert_eq!(
+            listed.diagnostics,
+            "Cannot connect to the Docker daemon. Is the docker daemon running?"
+        );
     }
 }

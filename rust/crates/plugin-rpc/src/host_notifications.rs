@@ -13,6 +13,8 @@ pub(crate) const LANGUAGE_SERVER_DID_RECEIVE_NOTIFICATION: &str =
 /// How Core checks the params of one host-to-backend notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotificationParams {
+    /// A complete snapshot of this plugin's settings in one workspace.
+    Settings,
     /// Exactly `{ revision }`, a positive integer.
     Revision,
     /// Exactly `{ subscriptionID, sequence, event }`: the subscription the
@@ -31,6 +33,13 @@ pub(crate) enum NotificationParams {
     /// `{ context, serverID, generation, method, params? | truncated }`: a
     /// forwarded server notification, without params when too large.
     LanguageServerNotification,
+    /// A notification about one of the backend's agent sessions (plan
+    /// API-45). Only Core's agent runtime sends it, in session order; the
+    /// host may not, so `host_notification` refuses it.
+    Agent,
+    /// A notification about a channel to another plugin (plan API-35). Only
+    /// Core's relay sends it, in the channel's order; the host may not.
+    Channel,
 }
 
 /// One row of the host-notification table.
@@ -75,11 +84,36 @@ const MAX_RUN_ID_BYTES: usize = 128;
 /// plugin-owned session has it; a command names only the plugin's own IDs.
 pub(crate) const HOST_SERVICE_COMMANDS: &str = "commands";
 
+/// The agent CLI of a session started (plan API-45). The agent-session
+/// notifications below are sent by Core's agent runtime, in session order, to
+/// the backend that translates the session.
+pub const AGENTS_DID_START: &str = "lithe/host/agents/didStart";
+/// Lines the agent CLI wrote to standard output, in order.
+pub const AGENTS_DID_OUTPUT: &str = "lithe/host/agents/didOutput";
+/// A prompt the user sent to the session.
+pub const AGENTS_DID_PROMPT: &str = "lithe/host/agents/didPrompt";
+/// The user answered or cancelled a structured question.
+pub const AGENTS_DID_ANSWER_QUESTION: &str = "lithe/host/agents/didAnswerQuestion";
+/// The user cancelled a turn.
+pub const AGENTS_DID_CANCEL: &str = "lithe/host/agents/didCancel";
+/// The user answered a permission request the backend reported.
+pub const AGENTS_DID_DECIDE_PERMISSION: &str = "lithe/host/agents/didDecidePermission";
+/// The user picked a value of a session setting the backend reported.
+pub const AGENTS_DID_SET_CONFIG_OPTION: &str = "lithe/host/agents/didSetConfigOption";
+/// The agent CLI exited.
+pub const AGENTS_DID_EXIT: &str = "lithe/host/agents/didExit";
+
 /// Every host-to-backend notification the host may send through
 /// `lsp.hostNotify`. A notification missing here never reaches a backend,
 /// so the host cannot use the channel to call into the backend's own
 /// protocol (functions, build or VCS methods).
 pub(crate) const HOST_NOTIFICATIONS: &[HostNotification] = &[
+    HostNotification {
+        method: "lithe/host/settings/didChange",
+        service: "settings",
+        grant: Some(SETTINGS_WATCH),
+        params: NotificationParams::Settings,
+    },
     HostNotification {
         method: WORKSPACE_DID_CHANGE_CONTEXTS,
         service: HOST_SERVICE_WORKSPACE,
@@ -116,7 +150,88 @@ pub(crate) const HOST_NOTIFICATIONS: &[HostNotification] = &[
         grant: None,
         params: NotificationParams::LanguageServerNotification,
     },
+    // Listed so `getCapabilities` shows them; the host may not send them.
+    HostNotification {
+        method: AGENTS_DID_START,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_OUTPUT,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_PROMPT,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_ANSWER_QUESTION,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_CANCEL,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_DECIDE_PERMISSION,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_SET_CONFIG_OPTION,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: AGENTS_DID_EXIT,
+        service: HOST_SERVICE_AGENTS,
+        grant: Some(AGENTS_WRITE),
+        params: NotificationParams::Agent,
+    },
+    HostNotification {
+        method: CHANNELS_DID_OPEN,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_RECEIVE,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_CLOSE,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
+    HostNotification {
+        method: CHANNELS_DID_CHANGE_PEERS,
+        service: HOST_SERVICE_CHANNELS,
+        grant: None,
+        params: NotificationParams::Channel,
+    },
 ];
+
+/// Whether `method` is one of the agent-session notifications only Core's
+/// agent runtime sends.
+pub fn is_agent_notification(method: &str) -> bool {
+    HOST_NOTIFICATIONS
+        .iter()
+        .any(|entry| entry.method == method && entry.params == NotificationParams::Agent)
+}
 
 /// Whether the session holds a service: its aggregate grant, or, for a
 /// service granted per method, any of its methods.
@@ -159,6 +274,16 @@ pub fn host_notification(
             codes::HOST_UNAVAILABLE,
         ));
     };
+    if matches!(
+        entry.params,
+        NotificationParams::Agent | NotificationParams::Channel
+    ) {
+        return Err(refusal(
+            ErrorCode::InvalidRequest,
+            "Only Core sends agent-session and channel notifications.",
+            codes::HOST_UNAVAILABLE,
+        ));
+    }
     if !entry.admitted(granted) {
         return Err(refusal(
             ErrorCode::InvalidRequest,
@@ -182,6 +307,27 @@ pub fn host_notification(
     };
     let only = |keys: &[&str]| object.keys().all(|key| keys.contains(&key.as_str()));
     let well_formed = match entry.params {
+        NotificationParams::Settings => {
+            use lithe_plugin_model::settings::{is_setting_identifier, MAX_SETTINGS};
+            only(&["context", "revision", "values"])
+                && object.get("context").is_some_and(is_context_reference)
+                && positive("revision")
+                && object
+                    .get("values")
+                    .and_then(Value::as_object)
+                    .is_some_and(|values| {
+                        values.len() <= MAX_SETTINGS
+                            && values.iter().all(|(id, value)| {
+                                is_setting_identifier(id)
+                                    && (value.is_boolean()
+                                        || value.is_i64()
+                                        || value.is_string()
+                                        || value.as_array().is_some_and(|items| {
+                                            items.iter().all(Value::is_string)
+                                        }))
+                            })
+                    })
+        }
         NotificationParams::Revision => only(&["revision"]) && positive("revision"),
         NotificationParams::SubscriptionEvent => {
             only(&["subscriptionID", "sequence", "event"])
@@ -229,6 +375,7 @@ pub fn host_notification(
                     .is_some_and(is_language_server_state)
                 && positive("generation")
         }
+        NotificationParams::Agent | NotificationParams::Channel => false,
         NotificationParams::LanguageServerNotification => {
             let truncated = object.get("truncated");
             only(&[

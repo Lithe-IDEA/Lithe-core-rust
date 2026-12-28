@@ -1,0 +1,310 @@
+{
+  "protocolVersion": 1,
+  "cases": [
+    {
+      "name": "anchor a literal file",
+      "request": {
+        "path": "out.log"
+      },
+      "addition": "/out.log\n"
+    },
+    {
+      "name": "escape metacharacters and a Unix backslash",
+      "request": {
+        "path": "#!/a*[1]?\\b c"
+      },
+      "addition": "/\\#\\!/a\\*\\[1\\]\\?\\\\b\\ c\n"
+    },
+    {
+      "name": "preserve a directory marker and an interior space",
+      "request": {
+        "path": "build output/"
+      },
+      "addition": "/build\\ output/\n"
+    },
+    {
+      "name": "deduplicate an LF rule",
+      "request": {
+        "path": "secret.env",
+        "existingBase64": "IyBjb21tZW50Ci9zZWNyZXQuZW52Cg=="
+      },
+      "addition": ""
+    },
+    {
+      "name": "deduplicate a CRLF rule",
+      "request": {
+        "path": "build/",
+        "existingBase64": "IyBjb21tZW50DQovYnVpbGQvDQo="
+      },
+      "addition": ""
+    },
+    {
+      "name": "recognize the former Go spelling",
+      "request": {
+        "path": "file with space.txt",
+        "existingBase64": "L2ZpbGUgd2l0aCBzcGFjZS50eHQNCg=="
+      },
+      "addition": ""
+    },
+    {
+      "name": "recognize the former marker and bracket escaping",
+      "request": {
+        "path": "!/file[1].txt",
+        "existingBase64": "L1whL2ZpbGVcWzFdLnR4dAo="
+      },
+      "addition": ""
+    },
+    {
+      "name": "preserve missing final newline in a duplicate",
+      "request": {
+        "path": "log.txt",
+        "existingBase64": "L2xvZy50eHQ="
+      },
+      "addition": ""
+    },
+    {
+      "name": "terminate an existing final line before appending",
+      "request": {
+        "path": "new.log",
+        "existingBase64": "IyBjb21tZW50"
+      },
+      "addition": "\n/new.log\n"
+    },
+    {
+      "name": "escape trailing spaces on literal filenames",
+      "request": {
+        "path": "trailing ",
+        "existingBase64": "L3RyYWlsaW5nIAo="
+      },
+      "addition": "/trailing\\ \n"
+    },
+    {
+      "name": "compare raw bytes without lossy replacement",
+      "request": {
+        "path": "�",
+        "existingBase64": "L/8K"
+      },
+      "addition": "/�\n"
+    },
+    {
+      "name": "a colon is literal in a Unix Git filename",
+      "request": {
+        "path": "tools/config:dev"
+      },
+      "addition": "/tools/config:dev\n"
+    },
+    {
+      "name": "append after a matching negation",
+      "request": {
+        "path": "build output.log",
+        "existingBase64": "L2J1aWxkXCBvdXRwdXQubG9nCiEvYnVpbGQqLmxvZwo="
+      },
+      "addition": "/build\\ output.log\n"
+    },
+    {
+      "name": "deduplicate despite a later unrelated negation",
+      "request": {
+        "path": "build output.log",
+        "existingBase64": "L2J1aWxkXCBvdXRwdXQubG9nCiEvZGVidWcqLmxvZwo="
+      },
+      "addition": ""
+    },
+    {
+      "name": "deduplicate a legacy rule after an earlier negation",
+      "request": {
+        "path": "build output.log",
+        "existingBase64": "L2J1aWxkXCBvdXRwdXQubG9nCiEvYnVpbGQqLmxvZwovYnVpbGQgb3V0cHV0LmxvZwo="
+      },
+      "addition": ""
+    },
+    {
+      "name": "deduplicate when a later positive glob wins",
+      "request": {
+        "path": "build output.log",
+        "existingBase64": "L2J1aWxkXCBvdXRwdXQubG9nCiEvYnVpbGQqLmxvZwovKi5sb2cK"
+      },
+      "addition": ""
+    },
+    {
+      "name": "keep a root-anchored negation from matching a nested file",
+      "request": {
+        "path": "logs/build output.log",
+        "existingBase64": "L2xvZ3MvYnVpbGRcIG91dHB1dC5sb2cKIS9idWlsZCoubG9nCg=="
+      },
+      "addition": ""
+    },
+    {
+      "name": "append after a basename negation on a nested file",
+      "request": {
+        "path": "logs/build output.log",
+        "existingBase64": "L2xvZ3MvYnVpbGRcIG91dHB1dC5sb2cNCiFidWlsZCoubG9n"
+      },
+      "addition": "\n/logs/build\\ output.log\n"
+    },
+    {
+      "name": "directory-only negation does not match a file",
+      "request": {
+        "path": "build.log",
+        "existingBase64": "L2J1aWxkLmxvZwohL2J1aWxkKi8K"
+      },
+      "addition": ""
+    },
+    {
+      "name": "directory-only negation matches a directory",
+      "request": {
+        "path": "build/",
+        "existingBase64": "L2J1aWxkLwohL2J1aWxkKi8K"
+      },
+      "addition": "/build/\n"
+    },
+    {
+      "name": "a negation for a parent directory does not override a file rule",
+      "request": {
+        "path": "logs/build.log",
+        "existingBase64": "L2xvZ3MvYnVpbGQubG9nCiEvbG9ncy8K"
+      },
+      "addition": ""
+    },
+    {
+      "name": "a class with a non-UTF-8 byte can still match an ASCII byte",
+      "request": {
+        "path": "build1.log",
+        "existingBase64": "L2J1aWxkMS5sb2cKIS9idWlsZFv/MV0ubG9nCg=="
+      },
+      "addition": "/build1.log\n"
+    },
+    {
+      "name": "case-sensitive rules keep a differently cased negation from overriding an exact rule",
+      "request": {
+        "path": "output.log",
+        "existingBase64": "L291dHB1dC5sb2cKIS9PVVRQVVQqLkxPRwo=",
+        "ignoreCase": false
+      },
+      "addition": ""
+    },
+    {
+      "name": "case-insensitive rules allow a differently cased negation to win",
+      "request": {
+        "path": "output.log",
+        "existingBase64": "L291dHB1dC5sb2cKIS9PVVRQVVQqLkxPRwo=",
+        "ignoreCase": true
+      },
+      "addition": "/output.log\n"
+    },
+    {
+      "name": "case-insensitive rules also allow a final positive glob to win",
+      "request": {
+        "path": "output.log",
+        "existingBase64": "L291dHB1dC5sb2cKIS9vdXRwdXQqLmxvZwovT1VUUFVUKi5MT0cK",
+        "ignoreCase": true
+      },
+      "addition": ""
+    },
+    {
+      "name": "case-insensitive matching preserves the spelling inside a literal bracket list",
+      "request": {
+        "path": "builda.log",
+        "existingBase64": "L2J1aWxkYS5sb2cKIS9idWlsZCoubG9nCi9idWlsZFtBQl0ubG9nCg==",
+        "ignoreCase": true
+      },
+      "addition": "/builda.log\n"
+    },
+    {
+      "name": "case-insensitive matching keeps punctuation inside a mixed-case bracket range",
+      "request": {
+        "path": "build_.log",
+        "existingBase64": "L2J1aWxkXy5sb2cKIS9idWlsZFtBLXpdLmxvZwo=",
+        "ignoreCase": true
+      },
+      "addition": "/build_.log\n"
+    },
+    {
+      "name": "case-insensitive matching includes lowercase counterparts in an uppercase bracket range",
+      "request": {
+        "path": "buildb.log",
+        "existingBase64": "L2J1aWxkYi5sb2cKIS9idWlsZCoubG9nCi9idWlsZFtBLUNdLmxvZwo=",
+        "ignoreCase": true
+      },
+      "addition": ""
+    },
+    {
+      "name": "case-insensitive matching keeps the POSIX upper class effective",
+      "request": {
+        "path": "builda.log",
+        "existingBase64": "L2J1aWxkYS5sb2cKIS9idWlsZCoubG9nCi9idWlsZFtbOnVwcGVyOl1dLmxvZwo=",
+        "ignoreCase": true
+      },
+      "addition": ""
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty",
+      "request": {
+        "path": ""
+      }
+    },
+    {
+      "name": "absolute",
+      "request": {
+        "path": "/absolute"
+      }
+    },
+    {
+      "name": "parent",
+      "request": {
+        "path": "../not-relative"
+      }
+    },
+    {
+      "name": "line feed",
+      "request": {
+        "path": "two\nlines"
+      }
+    },
+    {
+      "name": "carriage return",
+      "request": {
+        "path": "one\rline"
+      }
+    },
+    {
+      "name": "null",
+      "request": {
+        "path": "has\u0000nul"
+      }
+    },
+    {
+      "name": "invalid base64",
+      "request": {
+        "path": "out.log",
+        "existingBase64": "!"
+      }
+    },
+    {
+      "name": "dot path",
+      "request": {
+        "path": "."
+      }
+    },
+    {
+      "name": "empty path segment",
+      "request": {
+        "path": "output//nested.txt"
+      }
+    },
+    {
+      "name": "repeated directory marker",
+      "request": {
+        "path": "build//"
+      }
+    },
+    {
+      "name": "ignoreCase must be a boolean",
+      "request": {
+        "path": "output.log",
+        "ignoreCase": "true"
+      }
+    }
+  ]
+}

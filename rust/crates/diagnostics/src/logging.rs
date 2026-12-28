@@ -24,8 +24,6 @@ pub const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_LOG_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
 /// Performance sampling must not consume the general error-log budget.
 pub const MAX_PERFORMANCE_BYTES: u64 = 20 * 1024 * 1024;
-/// A diagnostic session expires automatically after fifteen minutes.
-pub const DIAGNOSTIC_DURATION_MS: u64 = 15 * 60 * 1000;
 /// Total uncompressed log evidence accepted into one export or timeline query.
 pub const MAX_LOG_EXPORT_BYTES: usize = 10 * 1024 * 1024;
 
@@ -272,7 +270,7 @@ fn severity(level: &str) -> u8 {
     }
 }
 
-/// Merges module files into a stable timeline and applies the same filters on both hosts.
+/// Merges module files into a stable timeline and applies the same filters on every host.
 pub fn query_logs(request: LogQueryRequest) -> LogQueryResponse {
     let mut lines = Vec::new();
     let mut remaining = MAX_LOG_EXPORT_BYTES;

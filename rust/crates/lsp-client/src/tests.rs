@@ -33,11 +33,38 @@ fn document_uri_identity_keeps_reserved_characters_distinct() {
 }
 
 #[test]
+fn client_hover_contents_match_fixture() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../fixtures/lsp/hover-contents-v1.json")).unwrap();
+    let mut mismatches = Vec::new();
+    for case in fixture["cases"].as_array().unwrap() {
+        let actual = lsp_feature_result_for_method(
+            Some("textDocument/hover"),
+            Some(&case["result"]),
+            &Default::default(),
+        )
+        .unwrap();
+        if actual["hover"] != case["expected"] {
+            mismatches.push(json!({
+                "name": case["name"],
+                "expected": case["expected"],
+                "actual": actual["hover"]
+            }));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "hover normalization: {mismatches:#?}"
+    );
+}
+
+#[test]
 fn client_core_initializes_and_applies_server_capabilities() {
     let initialized = client_initialize(ClientInitializeRequest {
         state: LspClientState::default(),
         root_uri: "file:///tmp/project".to_string(),
         process_id: Some(42),
+        locale: None,
         initialization_options: Some(json!({
             "ui.semanticTokens": true
         })),
@@ -196,6 +223,7 @@ fn client_core_does_not_initialize_without_valid_capabilities() {
             state: LspClientState::default(),
             root_uri: "file:///tmp/project".to_string(),
             process_id: None,
+            locale: None,
             initialization_options: None,
         })
         .unwrap();
@@ -708,6 +736,78 @@ fn client_core_matches_reencoded_windows_uris_from_published_diagnostics() {
 }
 
 #[test]
+fn editor_intentions_follow_registered_kinds_commands_and_resolve_support() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/lsp/editor-intentions-v1.json"
+    ))
+    .unwrap();
+    let mut state = LspClientState::default();
+    apply_dynamic_registration(
+        &mut state,
+        &json!({"params":{"registrations":fixture["registrations"]}}),
+    );
+    let response = |state: &LspClientState, method: &str, result: Value| {
+        let mut state = state.clone();
+        state.pending_requests.insert("1".into(), method.into());
+        client_apply_server_message_for_plugin(state, &json!({"id":1,"result":result}), false)
+            .unwrap()
+            .events[0]
+            .result
+            .clone()
+            .unwrap_or(Value::Null)
+    };
+    let item = &fixture["completion"];
+    let completion = response(&state, "textDocument/completion", json!([item]));
+    assert_eq!(completion["items"][0]["resolvePayload"], *item);
+    for feature in [
+        "codeAction.quickfix",
+        "codeAction.source",
+        "codeAction.source.organizeImports",
+        "codeAction.refactor",
+    ] {
+        assert!(
+            state.server_capabilities.iter().any(|s| s == feature),
+            "{feature}"
+        );
+    }
+    let actions = response(
+        &state,
+        "textDocument/codeAction",
+        fixture["actions"].clone(),
+    );
+    assert_eq!(actions["actions"].as_array().unwrap().len(), 2);
+    assert_eq!(actions["actions"][0]["title"], "Lazy");
+    assert_eq!(actions["actions"][1]["title"], "Run");
+    assert!(response(&state, "codeAction/resolve", fixture["actions"][3].clone()).is_null());
+    apply_dynamic_unregistration(
+        &mut state,
+        &json!({"params":{"unregistrations":[
+            {"method":"textDocument/codeAction","id":"b"},
+            {"method":"workspace/executeCommand","id":"cmd"},
+            {"method":"textDocument/completion","id":"c"}
+        ]}}),
+    );
+    assert!(state.server_capabilities.iter().any(|s| s == "codeActions"));
+    assert!(!state
+        .server_capabilities
+        .iter()
+        .any(|s| s == "codeActionResolve" || s == "completionResolve"));
+    assert_eq!(
+        response(
+            &state,
+            "textDocument/codeAction",
+            fixture["actions"].clone()
+        )["actions"],
+        json!([])
+    );
+    assert!(
+        response(&state, "textDocument/completion", json!([item]))["items"][0]
+            .get("resolvePayload")
+            .is_none()
+    );
+}
+
+#[test]
 fn client_core_preserves_class_completion_namespace_and_import_edits() {
     // Incomplete class items carry the namespace in labelDetails; the import
     // `use` edit arrives only after completionItem/resolve.
@@ -1096,8 +1196,15 @@ fn client_core_rejects_duplicate_shutdown_requests() {
 
 #[test]
 fn client_core_shapes_feature_responses_for_host_models() {
+    let mut state = LspClientState::default();
+    register_action_provider(
+        &mut state,
+        "workspace/executeCommand",
+        "",
+        &json!({"commands":["rust-analyzer.applySourceChange"]}),
+    );
     let opened = client_open_document(ClientOpenDocumentRequest {
-        state: LspClientState::default(),
+        state,
         uri: "file:///tmp/project/main.rs".to_string(),
         language_id: "rust".to_string(),
         text: "fn main() { la }\n".to_string(),
@@ -2312,6 +2419,7 @@ fn inlay_hint_capabilities_track_independent_provider_registrations() {
             state: LspClientState::default(),
             root_uri: "file:///workspace".into(),
             process_id: None,
+            locale: None,
             initialization_options: None,
         })
         .unwrap();
@@ -2415,6 +2523,7 @@ fn client_editor_actions_signature_help_inlay_hints_and_apply_edit_match_fixture
         state: LspClientState::default(),
         root_uri: "file:///workspace".into(),
         process_id: None,
+        locale: None,
         initialization_options: None,
     })
     .unwrap();
@@ -2441,6 +2550,7 @@ fn client_editor_actions_signature_help_inlay_hints_and_apply_edit_match_fixture
             "result": {
                 "capabilities": {
                     "codeActionProvider": { "resolveProvider": true },
+                    "executeCommandProvider": { "commands": ["workspace.organizeImports"] },
                     "signatureHelpProvider": {
                         "triggerCharacters": ["(", ","],
                         "retriggerCharacters": [","]
@@ -2772,5 +2882,51 @@ fn workspace_apply_edit_rejects_stale_versions_and_malformed_text_before_forward
         );
         let wire: Value = serde_json::from_str(&response.messages[0]).unwrap();
         assert_eq!(wire["result"]["applied"], json!(false));
+    }
+}
+
+#[test]
+fn initialize_locale_matches_fixture_and_omits_unset_key() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/lsp/initialize-locale-v1.json"
+    ))
+    .unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    for plugin_owned in [false, true] {
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let input = case["input"].as_str().map(str::to_string);
+            let valid = case.get("valid").and_then(Value::as_bool).unwrap_or(true);
+            let result = client_initialize_for_plugin(
+                ClientInitializeRequest {
+                    state: LspClientState::default(),
+                    root_uri: "file:///workspace".into(),
+                    process_id: None,
+                    locale: input.clone(),
+                    initialization_options: None,
+                },
+                plugin_owned,
+            );
+            if !valid {
+                let err = result.expect_err(name);
+                assert!(matches!(err.code, ErrorCode::InvalidRequest), "{name}");
+                assert_eq!(err.details.as_deref(), Some("locale"), "{name}");
+                // Never echo raw caller input back in the redacted failure message.
+                assert!(err.message.contains("locale"), "{name}");
+                continue;
+            }
+            let initialized = result.expect(name);
+            let wire: Value = serde_json::from_str(&initialized.messages[0]).unwrap();
+            let params = wire["params"].as_object().expect("initialize params");
+            match case["expected"].as_str() {
+                Some(expected) => {
+                    assert_eq!(params.get("locale"), Some(&json!(expected)), "{name}")
+                }
+                None => assert!(
+                    !params.contains_key("locale"),
+                    "{name}: omitted/null locale must omit the wire key"
+                ),
+            }
+        }
     }
 }

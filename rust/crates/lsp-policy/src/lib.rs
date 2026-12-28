@@ -9,6 +9,7 @@ pub mod activation;
 pub mod completion_merge;
 pub mod declaration_or_usages;
 pub mod document_identity;
+pub mod implementation_or_declaration;
 pub mod navigation_target;
 pub mod problems;
 pub mod references;

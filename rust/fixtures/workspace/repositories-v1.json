@@ -26,7 +26,10 @@
             "name": "libs/core",
             "role": "nested"
           }
-        ]
+        ],
+        "truncated": false,
+        "maxDirectories": 4096,
+        "maxDepth": 16
       }
     },
     {
@@ -49,7 +52,10 @@
             "name": "modules/payments",
             "role": "nested"
           }
-        ]
+        ],
+        "truncated": false,
+        "maxDirectories": 4096,
+        "maxDepth": 16
       }
     },
     {
@@ -72,7 +78,10 @@
             "name": "vendor/lib",
             "role": "nested"
           }
-        ]
+        ],
+        "truncated": false,
+        "maxDirectories": 4096,
+        "maxDepth": 16
       }
     }
   ]

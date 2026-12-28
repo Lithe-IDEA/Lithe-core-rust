@@ -58,6 +58,10 @@
       "event": "externalChange",
       "snapshots": [
         {
+          "source": "beforeChange",
+          "reason": "beforeExternalChange"
+        },
+        {
           "source": "afterChange",
           "reason": "externalChange"
         }

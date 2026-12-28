@@ -12,6 +12,66 @@ use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::Value;
 use std::path::PathBuf;
 
+mod reviewed_pull;
+
+#[test]
+fn local_branch_names_reject_colon_refspecs_on_every_platform() {
+    assert_eq!(
+        super::local_branch_name("refs/heads/topic/nested").unwrap(),
+        "topic/nested"
+    );
+    for name in ["topic:main", ":main", "topic:refs/heads/main"] {
+        let error = super::local_branch_name(&format!("refs/heads/{name}")).unwrap_err();
+        assert!(
+            matches!(error.code, ErrorCode::InvalidRequest),
+            "{name}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn remote_and_branch_refspec_components_do_not_follow_unix_filename_rules() {
+    for name in ["origin", "origin/team", "topic/nested", "@"] {
+        assert!(super::is_safe_refspec_name(name), "{name}");
+    }
+    for name in [
+        "",
+        "/topic",
+        "../topic",
+        "topic/../main",
+        "origin:topic",
+        ":main",
+        "topic:refs/heads/main",
+        "topic\\main",
+        "topic\0main",
+    ] {
+        assert!(!super::is_safe_refspec_name(name), "{name:?}");
+    }
+}
+
+#[test]
+fn workspace_pathspecs_follow_platform_filename_rules() {
+    for path in ["a:b.txt", ":(glob)*.txt", ":(exclude)*.txt", r"D:\logs"] {
+        assert!(
+            super::is_safe_pathspec_for(path, lithe_platform::Platform::Unix),
+            "{path}"
+        );
+        assert!(
+            !super::is_safe_pathspec_for(path, lithe_platform::Platform::Windows),
+            "{path}"
+        );
+    }
+    for platform in lithe_platform::Platform::ALL {
+        assert!(super::is_safe_pathspec_for("src/main.rs", platform));
+        for invalid in ["", "/etc", "../secret", "a/../b", "a\0b"] {
+            assert!(
+                !super::is_safe_pathspec_for(invalid, platform),
+                "{invalid:?} on {platform:?}"
+            );
+        }
+    }
+}
+
 /// Only an exact `Name <email>` names an author; the options keep Git's order.
 #[test]
 fn commit_identity_requires_an_exact_author() {
@@ -182,6 +242,19 @@ fn windows_git_paths_follow_shared_identity_policy() {
         // A missing/stale worktree must not bypass the same identity check.
         assert!(super::canonicalize_or_original(&path).is_err());
     }
+    // Malformed verbatim UNC routes cannot simplify safely and must fail
+    // explicitly rather than leaking a `\\?\` prefix past validation.
+    for path in [
+        r"\\?\UNC\\server\share\repo",
+        r"\\?\UNC\.\share\repo",
+        r"\\?\UNC\..\share\repo",
+        r"\\?\UNC\server\..\repo",
+    ] {
+        let path = PathBuf::from(path);
+        let error = simplified_canonical_path(path.clone()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{path:?}");
+        assert!(super::canonicalize_or_original(&path).is_err());
+    }
 }
 
 #[test]
@@ -208,7 +281,12 @@ fn repository_root_discovery_does_not_acquire_a_write_lease() {
     .unwrap();
     assert_eq!(initialized.exit_code, 0);
 
-    let lease = super::rewrite::RewriteLease::acquire(&root).unwrap();
+    let lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "command",
+        &[super::operation_lease::Claim::Repository],
+    )
+    .unwrap();
     let response = crate::test_envelope(
         crate::test_request(serde_json::json!({ "root": root.clone() }))
             .and_then(super::discover_repository_root),
@@ -228,7 +306,7 @@ fn repository_root_discovery_does_not_acquire_a_write_lease() {
 }
 
 #[test]
-fn argument_and_typed_writes_reject_an_active_repository_lease() {
+fn argument_and_typed_writes_report_a_conflict_when_their_wait_ends() {
     struct Repository(std::path::PathBuf);
     impl Drop for Repository {
         fn drop(&mut self) {
@@ -252,12 +330,17 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
     .unwrap();
     assert_eq!(initialized.exit_code, 0);
 
-    let lease = super::rewrite::RewriteLease::acquire(&root).unwrap();
+    let lease = super::operation_lease::OperationLease::acquire(
+        &root,
+        "command",
+        &[super::operation_lease::Claim::Repository],
+    )
+    .unwrap();
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let run =
             |payload: Value, operation: fn(Value) -> Result<GitCommandResponse, CoreError>| {
-                let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(2_000));
+                let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(300));
                 let mut payload = payload;
                 payload["root"] = serde_json::json!(root);
                 crate::test_envelope(operation(payload))
@@ -274,9 +357,9 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
         let _ = completed.send(results);
     });
 
-    // The competing commands must finish while the writer still owns its
-    // lease. Always release it before asserting, so a blocking regression
-    // can terminate and be joined even when the first deadline is missed.
+    // The competing commands wait at most until their deadline while the
+    // writer still owns its lease. Always release it before asserting, so a
+    // regression can terminate and be joined even when a deadline is missed.
     let results = completion.recv_timeout(std::time::Duration::from_secs(5));
     drop(lease);
     if results.is_err() {
@@ -285,12 +368,15 @@ fn argument_and_typed_writes_reject_an_active_repository_lease() {
             .expect("competing writer should terminate after lease cleanup");
     }
     worker.join().expect("competing writer should not panic");
-    for result in results.expect("competing writers must fail without waiting for the lease") {
+    for result in results.expect("competing writers must stop waiting at their deadline") {
         assert_eq!(result["ok"], false, "{result}");
-        assert_eq!(result["error"]["code"], "invalid_request", "{result}");
         assert_eq!(
-            result["error"]["message"],
-            "Another Git write operation is running in this repository"
+            result["error"]["code"], "git_operation_conflict",
+            "{result}"
+        );
+        assert_eq!(
+            result["error"]["details"], "command is using the repository",
+            "{result}"
         );
     }
 }
@@ -485,6 +571,8 @@ fn traced_response_uses_the_final_invocation_for_compatibility_fields() {
         ],
         operation_error: None,
         stash_restore: None,
+        push_rejection: None,
+        push_update: None,
         tag_deletion: None,
         branch_deletion: None,
         history_rewrite: None,
@@ -593,6 +681,8 @@ fn command_response_matches_shared_fixture() {
         ],
         operation_error: None,
         stash_restore: None,
+        push_rejection: None,
+        push_update: None,
         tag_deletion: None,
         branch_deletion: None,
         history_rewrite: None,
@@ -744,6 +834,8 @@ fn history_page_response_matches_shared_fixture() {
             decorations: "HEAD -> feature/recent".into(),
         }],
         next_cursor: Some("git-history-cursor-fixture".into()),
+        resume_token: None,
+        history_changed: false,
         next_offset: None,
         has_more: true,
         limit_reached: false,
@@ -880,6 +972,8 @@ fn command_error_response_matches_shared_fixture() {
             "Invalid Git reference",
         )),
         stash_restore: None,
+        push_rejection: None,
+        push_update: None,
         tag_deletion: None,
         branch_deletion: None,
         history_rewrite: None,
@@ -956,4 +1050,253 @@ fn pathspec_batches_stay_within_the_budget_and_keep_every_path() {
         vec![&paths[0..2], &paths[2..3], &paths[3..4], &paths[4..5]]
     );
     assert!(pathspec_batches(&[], 8).is_empty());
+}
+
+#[test]
+fn validated_branch_name_rejects_leading_dash_before_invoking_git() {
+    // Rejecting leading dashes before spawning `git check-ref-format` prevents
+    // option injection even when the target path is not a Git repository.
+    let missing_root = std::env::temp_dir().join("lithe-nonexistent-branch-validation-root");
+    let root = missing_root.to_string_lossy().into_owned();
+    for invalid in ["--normalize", "--allow-onelevel", "-bad", "-"] {
+        let error = super::references::validated_branch_name(&root, Some(invalid)).unwrap_err();
+        assert!(
+            matches!(error.code, ErrorCode::InvalidRequest),
+            "{invalid:?}: {error:?}"
+        );
+        assert!(
+            error.details.is_none(),
+            "{invalid:?} should fail before invoking git: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn discard_mixed_tracked_and_untracked_paths_restores_tracked_and_removes_untracked() {
+    struct Repository(std::path::PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = Repository(std::env::temp_dir().join(format!(
+        "lithe-discard-mixed-{}-{}",
+        std::process::id(),
+        super::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    std::fs::create_dir_all(&repository.0).unwrap();
+    let root = repository.0.to_string_lossy().into_owned();
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+
+    let run = |args: &[&str]| {
+        let out = super::command(super::GitCommandRequest {
+            root: root.clone(),
+            arguments: args.iter().map(|arg| (*arg).to_string()).collect(),
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "git {args:?} failed: {}", out.output);
+    };
+
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(repository.0.join("tracked.txt"), "initial\n").unwrap();
+    std::fs::write(repository.0.join("plain.txt"), "v1\n").unwrap();
+    run(&["add", "tracked.txt", "plain.txt"]);
+    run(&["commit", "-q", "-m", "initial"]);
+
+    // Stage a newer change on tracked.txt, then edit the worktree again so
+    // `discard` must restore the staged content rather than HEAD.
+    std::fs::write(repository.0.join("tracked.txt"), "staged\n").unwrap();
+    run(&["add", "tracked.txt"]);
+    std::fs::write(repository.0.join("tracked.txt"), "unstaged\n").unwrap();
+    std::fs::write(repository.0.join("plain.txt"), "v2\n").unwrap();
+    std::fs::write(repository.0.join("untracked.txt"), "temp\n").unwrap();
+
+    let response = crate::test_request(serde_json::json!({
+        "root": root.clone(),
+        "operation": "discard",
+        "paths": ["tracked.txt", "plain.txt", "untracked.txt"],
+    }))
+    .and_then(super::write)
+    .unwrap();
+    assert_eq!(response.exit_code, 0, "discard failed: {}", response.output);
+    assert_eq!(
+        std::fs::read_to_string(repository.0.join("tracked.txt")).unwrap(),
+        "staged\n",
+        "discard should restore tracked.txt to its staged content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repository.0.join("plain.txt")).unwrap(),
+        "v1\n",
+        "discard should restore plain.txt to its clean content"
+    );
+    assert!(
+        !repository.0.join("untracked.txt").exists(),
+        "discard should remove untracked.txt"
+    );
+}
+
+#[test]
+fn run_git_honors_cancellation_scope() {
+    let operation_id = format!("lithe-run-git-cancel-{}", std::process::id());
+    let _scope =
+        lithe_protocol::cancellation::Scope::begin(Some(operation_id.clone()), Some(5_000));
+    assert!(lithe_protocol::cancellation::has_deadline());
+    assert!(lithe_protocol::cancellation::cancel(&operation_id));
+
+    let error = super::process::run_git(&std::env::temp_dir(), &["--version"]).unwrap_err();
+    assert!(
+        matches!(error.code, ErrorCode::Cancelled),
+        "run_git should abort when the scope is cancelled: {error:?}"
+    );
+}
+
+#[test]
+fn git_config_empty_overrides_still_apply_baseline_environment() {
+    let mut command = std::process::Command::new("git");
+    lithe_git_host::configuration::configure(&mut command, &[]).unwrap();
+    let envs: std::collections::HashMap<_, _> = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+        .collect();
+    assert_eq!(envs.get("GIT_PAGER").map(String::as_str), Some("cat"));
+    assert_eq!(envs.get("LC_ALL").map(String::as_str), Some("C"));
+    assert_eq!(
+        envs.get("GIT_TERMINAL_PROMPT").map(String::as_str),
+        Some("0")
+    );
+    assert!(
+        !envs.contains_key("GIT_CONFIG_COUNT"),
+        "empty overrides should not touch GIT_CONFIG_COUNT: {envs:?}"
+    );
+}
+
+#[test]
+fn with_git_invocation_trace_classifies_authentication_failure_for_traced_commands() {
+    let response = super::process::with_git_invocation_trace(|| {
+        let output = GitProcessOutput {
+            stdout: Vec::new(),
+            stderr: b"fatal: unable to access 'https://example.invalid/repo.git/': The requested URL returned error: 401\n".to_vec(),
+            exit_code: 128,
+        };
+        let response = output.into_command_response(&["fetch".into(), "origin".into()]);
+        super::process::record_git_invocation(&response);
+        Ok(response)
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            response.operation_error.as_ref().map(|err| &err.code),
+            Some(ErrorCode::GitAuthenticationFailed)
+        ),
+        "expected GitAuthenticationFailed classification: {response:?}"
+    );
+}
+
+/// Unmerged records are flagged as conflicts; Git still reports them staged
+/// and changed in the worktree, which alone would read as partly staged.
+#[test]
+fn status_fixture_flags_every_unmerged_record_as_conflicted() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/git/status-conflicts-v1.json"
+    ))
+    .unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    let mut unmerged = Vec::new();
+    for case in cases {
+        let record = case["record"].as_str().unwrap();
+        let changes = super::parse_status(record.as_bytes(), true);
+        assert_eq!(changes.len(), 1, "{}", case["name"]);
+        let actual = serde_json::to_value(&changes[0]).unwrap();
+        assert_eq!(actual, case["change"], "{}", case["name"]);
+        if actual["conflicted"] == true {
+            unmerged.push(actual["status"].as_str().unwrap().to_string());
+        }
+    }
+    unmerged.sort();
+    assert_eq!(unmerged, ["AA", "AU", "DD", "DU", "UA", "UD", "UU"]);
+
+    // The same records read together, NUL-terminated as Git writes them.
+    let output = cases
+        .iter()
+        .map(|case| format!("{}\0", case["record"].as_str().unwrap()))
+        .collect::<String>();
+    let changes = super::parse_status(output.as_bytes(), false);
+    assert_eq!(changes.len(), cases.len());
+    assert_eq!(
+        changes.iter().filter(|change| change.conflicted).count(),
+        unmerged.len()
+    );
+}
+
+/// Ignored files outside ignored directories and ignored directories themselves are reported
+/// separately when requested, leaving the ordinary change list untouched.
+#[test]
+fn status_reports_ignored_paths_only_when_requested() {
+    struct Repository(std::path::PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = Repository(std::env::temp_dir().join(format!(
+        "lithe-status-ignored-{}-{}",
+        std::process::id(),
+        super::TEMPORARY_INDEX_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    std::fs::create_dir_all(&repository.0).unwrap();
+    let root = repository.0.to_string_lossy().into_owned();
+    let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(10_000));
+    let run = |args: &[&str]| {
+        let out = super::command(super::GitCommandRequest {
+            root: root.clone(),
+            arguments: args.iter().map(|arg| (*arg).to_string()).collect(),
+            input: None,
+        })
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "git {args:?} failed: {}", out.output);
+    };
+
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(repository.0.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+    std::fs::write(repository.0.join("keep.txt"), "keep\n").unwrap();
+    run(&["add", ".gitignore", "keep.txt"]);
+    run(&["commit", "-q", "-m", "initial"]);
+    std::fs::write(repository.0.join("single.log"), "ignored file\n").unwrap();
+    std::fs::create_dir_all(repository.0.join("build")).unwrap();
+    std::fs::write(repository.0.join("build/out.txt"), "ignored dir\n").unwrap();
+
+    let plain = crate::status(crate::GitStatusRequest {
+        root: root.clone(),
+        include_index_only_changes: true,
+        repository_roots: Vec::new(),
+        summarize_untracked_directories: true,
+        include_ignored: false,
+    })
+    .unwrap();
+    assert!(plain.ignored_paths.is_empty(), "{plain:?}");
+    assert!(plain.changes.iter().all(|change| change.status != "!!"));
+
+    let with_ignored = crate::status(crate::GitStatusRequest {
+        root,
+        include_index_only_changes: true,
+        repository_roots: Vec::new(),
+        summarize_untracked_directories: true,
+        include_ignored: true,
+    })
+    .unwrap();
+    assert_eq!(
+        with_ignored.ignored_paths,
+        vec!["build/".to_string(), "single.log".to_string()]
+    );
+    assert!(with_ignored
+        .changes
+        .iter()
+        .all(|change| change.status != "!!"));
 }

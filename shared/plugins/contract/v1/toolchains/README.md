@@ -12,15 +12,15 @@ runs the definition's version probe on executables Core returns from
 settings detections are never used as launch permits. A host that also declares
 `toolchainProviders` starts or reuses each enabled provider's plugin backend,
 sends `toolchains/query` through `lsp.toolchainRequest`, and passes every raw
-reply with native facts to `decodeReply` (the desktop client does not declare
-`toolchainProviders` yet, so packages requiring it are not offered for
-installation there). The manifest shape is
+reply with native facts to `decodeReply`. The desktop client declares
+`toolchainProviders: 0`; version 1 requires a host that also advertises it.
+The manifest shape is
 [plugin-manifest.schema.json](../plugin-manifest.schema.json).
 
 ## Manifest admission and registry
 
 `toolDefinitions[]` needs `requires.toolDefinitions: 0`. `toolchainProviders[]`
-needs `requires.toolchainProviders: 0`, `backend: 0`, and permissions
+needs `requires.toolchainProviders: 0` or `1`, `backend: 0`, and permissions
 `backend.launch` / `toolchains.provide`. Capability lists are exact: missing or
 unused capabilities reject the manifest. A definition/provider alone is a valid
 contribution. Executable candidate sets keep their strict source types; the
@@ -29,7 +29,7 @@ does not gain definition-owned candidate fields (see
 [Executable resolution](../README.md#executable-resolution)).
 
 Definitions own IDs, labels/icons, optional display `category` and `audience`,
-`executableLayouts`, ordered `executables`,
+`executableLayouts`, optional `executableLinksOutsideHome`, ordered `executables`,
 `version`, `homeLayouts`, `discovery`, `homeVariable`, `commands`, `wrappers`,
 `exports`, `pathPrepend` and argv `launch`. Counts, relative paths, bounded globs,
 platforms, templates and version expressions are validated recursively; unknown
@@ -46,6 +46,16 @@ list shows the tool; resolution, pins and launches ignore them. Other values
 reject the manifest. They are `toolDefinitions` version 1: a manifest that sets
 either requires `toolDefinitions: 1`, and a host that supports only version 0
 does not install it. Definitions without them keep requiring `0`.
+
+`executableLinksOutsideHome` is a boolean added within `toolDefinitions` version 0.
+`true` lets an external installation's layout program link outside its home, as a
+virtual environment's `bin/python3` links to its base interpreter and Homebrew's
+`libexec/bin/python3` links to its framework. Absent or `false` keeps the program
+inside the home; other values reject the manifest. The field does not change project
+candidates, which follow their own `projectKind` rules, and it is never needed for a
+program that is a file inside its home. A host whose Core predates the field rejects
+manifests that set it, so a plugin that sets it requires a host release that has it.
+See [Pins and snapshot resolution](#pins-and-snapshot-resolution) for the checks.
 
 `version` is `{arguments, pattern}`. `arguments` lists one to eight distinct
 literal words of at most 64 bytes. The first is a flag (`-version`,
@@ -138,10 +148,17 @@ are not a substitute for that adapter. These commands perform no native I/O.
 Every `registry` input is the raw `{plugins:[{manifest}]}` request of the enabled
 plugins, not a previously normalized result. Core revalidates complete production
 manifests; the host supplies no proof of a plugin's origin, and a plugin's own
-claim of one is not read. Output is `{definitions:[{pluginID,definition}],
-providers:[{pluginID,provider}],conflicts:[{tool,pluginIDs}]}` in stable order.
+claim of one is not read. Output is `{definitions:[{pluginID,pluginIDs?,definition}],
+providers:[{pluginID,version,provider}],conflicts:[{tool,pluginIDs}]}` in stable
+order. A provider row's `version` is its revalidated manifest's
+`requires.toolchainProviders`, never a number claimed by a query response.
 
-A short ID defined by more than one enabled plugin belongs to none of them. Core
+When multiple enabled plugins declare the same short ID with **identical**
+normalized definitions, Core aggregates them into a single `definitions` entry
+whose `pluginID` is the first sorted declaring plugin ID and whose `pluginIDs`
+array lists all sorted declaring plugin IDs (also forwarded to
+`toolchains.discoveryPlan`). When multiple enabled plugins declare the same short
+ID with **differing** normalized definitions, it belongs to none of them: Core
 registers none of those definitions and registers every other definition as
 usual. `conflicts` lists each contested tool once, sorted by `tool`, with the IDs
 of all plugins that defined it, sorted. Ownership is never decided by arrival
@@ -149,11 +166,13 @@ order or by plugin ID order, because a hostile plugin could take a tool by being
 loaded first or by choosing a smaller ID. A contested tool is absent from the
 registry: `discoveryPlan` lists no scans or providers for it, and a consumer that
 resolves it treats it as declared by nobody. A host should tell the user which
-plugins contest the tool; the macOS settings page shows one diagnostic per
+plugins contest the tool; the settings page shows one diagnostic per
 conflict and advises keeping only one of those plugins enabled. Qualified IDs
 cannot be contested, since their prefix is the defining plugin's ID. A repeated
 plugin ID still rejects the whole batch without replacing earlier owners. Limits
-are 128 plugins, 512 aggregate definitions and 256 aggregate providers.
+are 128 plugins, 512 aggregate definitions and 256 aggregate providers. This
+aggregation is compatible within `toolDefinitions: 0` / `1` and introduces no new
+capability version.
 
 ## Provider backend negotiation
 
@@ -168,18 +187,20 @@ at least one provider is offered the protocol, in the client capabilities of
 `initialize`:
 
 ```json
-{"experimental": {"litheToolchains": {"versions": [0], "providers": ["first", "second"]}}}
+{"experimental": {"litheToolchains": {"versions": [0, 1], "providers": ["first", "second"]}}}
 ```
 
 `providers` lists the declared IDs in sorted order. The backend selects in the
 server capabilities of its `initialize` result:
 
 ```json
-{"experimental": {"litheToolchains": {"version": 0, "providers": ["first"]}}}
+{"experimental": {"litheToolchains": {"version": 1, "providers": ["first"]}}}
 ```
 
 The protocol has no version of its own: its version is that of the
-`toolchainProviders` capability, `0`. `version` must be an offered version and
+`toolchainProviders` capability, `0` or `1`. The backend selects the version
+its manifest declares; version 0 backends remain supported without changing
+their error numbers. `version` must be an offered version and
 `providers` a non-empty list of
 offered IDs without repeats; other fields are ignored. Any other answer, including
 an unoffered version, an undeclared, repeated or non-string ID, or an empty list,
@@ -251,8 +272,10 @@ A provider that cannot answer returns a JSON-RPC `error` instead of `result`.
 `error` has exactly `{code,message,data}`, and `data` has `{code,operationID,
 providerID}` plus an optional `details`:
 
-- `code` is a number from the table below and `data.code` is the stable code
-  on its row. Each number has exactly one stable code.
+- `code` is a number for the manifest's `requires.toolchainProviders` version
+  and `data.code` is the stable code on its row. Version 1 gives the two
+  toolchain-specific failures their own numbers, distinct from plugin-function
+  relay failures. The decoder derives the version from the revalidated registry.
 - `operationID` and `providerID` equal those of the request `params`.
 - `message` is non-empty diagnostic text of at most 1,024 UTF-8 bytes without
   control characters. It is shown as provider text and never selects behavior.
@@ -264,19 +287,26 @@ An error reply that breaks any of these rules, including an unknown number or a
 number that does not match `data.code`, is refused as
 `plugin.toolchain.invalidReply`.
 
-| JSON-RPC | Stable code | Meaning |
+| JSON-RPC (version 1) | Stable code | Meaning |
 | --- | --- | --- |
 | `-32601` | `plugin.toolchain.methodUnavailable` | The backend does not serve the query method |
 | `-32602` | `plugin.toolchain.invalidParams` | Malformed request or invalid declared input |
 | `-32800` | `plugin.toolchain.cancelled` | The caller cancelled the request |
-| `-32070` | `plugin.toolchain.permissionDenied` | A permission, review or enabled-state prerequisite is missing |
-| `-32071` | `plugin.toolchain.authorityUnsupported` | The provider cannot serve the requested authority |
+| `-32082` | `plugin.toolchain.permissionDenied` | A permission, review or enabled-state prerequisite is missing |
+| `-32083` | `plugin.toolchain.authorityUnsupported` | The provider cannot serve the requested authority |
 | `-32072` | `plugin.toolchain.timeout` | The local deadline passed |
 | `-32073` | `plugin.toolchain.providerUnavailable` | The backend failed to start, disconnected, or its upstream query failed |
 | `-32074` | `plugin.toolchain.invalidReply` | Malformed reply, or an installation reference to another tool |
 | `-32075` | `plugin.toolchain.limitExceeded` | A reply, scan or watch budget was exceeded |
 | `-32076` | `plugin.toolchain.unsafePath` | A path is not absolute, escapes its containment or fails executable checks |
 | `-32077` | `plugin.toolchain.operationExpired` | The context or generation was already stale when the query was sent |
+
+Version 0 keeps `-32070` for `plugin.toolchain.permissionDenied` and `-32071`
+for `plugin.toolchain.authorityUnsupported`; all other rows are identical. A
+version 0 provider using the new numbers, or a version 1 provider using the old
+ones, is rejected as `plugin.toolchain.invalidReply`. The stable string codes
+do not change. A relayed `plugin.function.failed` or `plugin.function.invalidResult`
+error is not a toolchain error in either version: its `data.code` fails validation.
 
 A missing installation, an incompatible version or conflicting requirements are
 not errors: report them in `result` (an unmet requirement has
@@ -313,6 +343,21 @@ another name, the reported executable is that layout path beneath the canonical
 home instead: a multi-call program such as rustup links `cargo` to itself and picks
 the tool from the name it starts with, so starting the link target would run the
 wrong program. The facts still check the target's kind, mode and containment.
+
+Every external installation (pin, `fixed:{home}`, `homeVariable`, discovery and
+provider report) passes one check. The canonical home must lie outside every
+workspace, and the layout program must be a regular executable file, or a link to
+one, whose canonical target lies outside every workspace. The target must also stay
+inside the canonical home, unless the definition sets `executableLinksOutsideHome:
+true`. Then a single-hop or multi-hop link to a target outside the home is accepted
+when every directory between the home and the program (such as `bin`) is observed as
+a directory whose canonical path stays inside the canonical home and outside every
+workspace; an unobserved or escaping directory fails with `unsafePath`. Such a
+program reports, is probed at and starts from its layout path beneath the canonical
+home, never its target, so a virtual environment keeps finding its `pyvenv.cfg` and
+packages; `${home}` exports still name the home. A host observes each of those
+directories when it records a home's layout programs.
+
 Shell environment home variables and `commandHomes` come from the native login-shell
 adapter, not command-name guessing. An environment candidate selects only through
 its declared `path` layout.

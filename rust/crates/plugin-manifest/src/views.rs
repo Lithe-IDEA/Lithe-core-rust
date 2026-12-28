@@ -5,7 +5,7 @@
 //! declares. The backend answers each view event with a whole view, patches
 //! against the view the host drew last, or nothing. Core checks the result
 //! against the surface's vocabulary and the plugin's declared settings,
-//! actions and tools, so both products draw the same nodes and refuse the
+//! actions and tools, so every host draws the same nodes and refuses the
 //! same results; the host only renders.
 
 use crate::{validate_manifest_value, DeclarativePluginManifest};
@@ -75,7 +75,10 @@ fn view_surface(
             .as_ref()
             .and_then(|ui| ui.tool_windows.iter().find(|window| &window.id == id))
             .filter(|window| window.view.is_some())
-            .map(|_| Surface::ToolWindow)
+            .map(|window| match window.placement {
+                crate::UIDock::Project => Surface::Project,
+                _ => Surface::ToolWindow,
+            })
             .ok_or_else(|| {
                 PluginRejection::at(
                     INVALID_VIEW,
@@ -194,6 +197,13 @@ mod tests {
         );
         assert_eq!(outcome["status"], "rejected", "{outcome}");
         assert_eq!(outcome["error"]["code"], INVALID_VIEW);
+    }
+
+    #[test]
+    fn a_settings_region_accepts_a_tool_picker() {
+        let picker = json!({"view": [{"type": "tool", "tool": "node", "choose": true}]});
+        let outcome = apply(json!({"settingRegionID": "overview"}), None, picker);
+        assert_eq!(outcome["status"], "ok", "{outcome}");
     }
 
     #[test]

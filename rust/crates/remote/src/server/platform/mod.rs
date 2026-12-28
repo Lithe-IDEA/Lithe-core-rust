@@ -27,12 +27,15 @@ pub(crate) use macos_watch as watcher;
 
 pub(crate) use host::{
     case_sensitive, copy_configuration_attributes, listening_ports, prepare_child,
-    rename_no_replace, session_members,
 };
+// Every Lithe process that must not overwrite a file renames through the same
+// no-replace call.
 #[cfg(target_os = "linux")]
 pub(crate) use libc::__errno_location as errno_location;
 #[cfg(target_os = "macos")]
 pub(crate) use libc::__error as errno_location;
+pub(crate) use lithe_platform::entries::rename_no_replace;
+pub(crate) use lithe_platform::processes::session_members;
 // Linux and macOS read a socket peer through different calls; lithe-platform
 // keeps both for every Lithe process that checks who is on a Unix socket.
 pub(crate) use lithe_platform::socket::peer_uid;
@@ -57,6 +60,7 @@ pub(crate) fn host_capabilities() -> HostCapabilities {
     let account = unix::current_account();
     let mut features = vec![
         Feature::Filesystem,
+        Feature::GuardedWrites,
         Feature::Upload,
         Feature::RunDirectories,
         Feature::PluginDeployments,
@@ -80,6 +84,7 @@ pub(crate) fn host_capabilities() -> HostCapabilities {
         home_directory: account.home_directory,
         default_shell: account.shell,
         path_separator: "/".into(),
+        windows_interop: host::windows_interop(),
         process: ProcessCapabilities {
             orphan_protection: host::ORPHAN_PROTECTION,
         },

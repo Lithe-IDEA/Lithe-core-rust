@@ -43,18 +43,10 @@ import java.util.stream.Stream;
  * with {@code setsid} are out of reach. Windows, and a system without
  * {@code perl}, fall back to {@code ProcessHandle} on Java 9 and newer, found
  * by reflection so the SDK still loads on Java 8; it reaches only the
- * descendants still attached to the tool. Lithe starts every backend inside
- * its own process scope ({@code LITHE_PLUGIN_BACKEND_SCOPE}) and ends whatever
- * is left of it when the session ends; that remains the final boundary.
+ * descendants still attached to the tool. When the backend ends, Lithe ends
+ * whatever it left running, except what started a session of its own.
  */
 public final class Processes {
-    /**
-     * Variables Lithe sets on the backend so it can find and end every process
-     * the backend started, even one that left its parent. A tool always
-     * inherits them, also when the plugin replaces the environment.
-     */
-    static final String[] HOST_MARKERS = {"LITHE_PROCESS_SCOPE", "LITHE_PLUGIN_BACKEND_SCOPE"};
-
     /** Every tool started through {@link #run} that has not exited or been stopped. */
     private static final Set<Running> RUNNING = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
@@ -87,7 +79,7 @@ public final class Processes {
             return this;
         }
 
-        /** Replaces the environment; the host's process markers are carried over regardless. */
+        /** Replaces the environment. */
         public Options environment(Map<String, String> value) {
             environment = value;
             return this;
@@ -199,14 +191,6 @@ public final class Processes {
             Map<String, String> environment = builder.environment();
             environment.clear();
             environment.putAll(settings.environment);
-            for (String name : HOST_MARKERS) {
-                String value = System.getenv(name);
-                if (value == null) {
-                    environment.remove(name);
-                } else {
-                    environment.put(name, value);
-                }
-            }
         }
         boolean grouped = GROUPS.available();
         if (grouped) {
@@ -564,7 +548,7 @@ public final class Processes {
                     signal.destroyForcibly();
                 }
             } catch (IOException error) {
-                // The host's process scope ends what this could not reach.
+                // Lithe ends what this could not reach together with the backend.
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
             }
@@ -620,8 +604,8 @@ public final class Processes {
                 try {
                     method.invoke(handle);
                 } catch (ReflectiveOperationException | RuntimeException error) {
-                    // The process already exited, or the platform refused; the
-                    // host's process scope ends what is left.
+                    // The process already exited, or the platform refused; Lithe
+                    // ends what is left together with the backend.
                 }
             }
         }

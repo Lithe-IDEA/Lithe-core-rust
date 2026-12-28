@@ -25,6 +25,9 @@ impl lithe_vcs::VcsManifest for DeclarativePluginManifest {
 }
 
 impl lithe_build::BuildManifest for DeclarativePluginManifest {
+    fn backend_run_types(&self) -> &[lithe_build::BackendRunType] {
+        &self.run_configuration_types
+    }
     /// Validated build systems, sorted by ID.
     fn build_systems(&self) -> &[lithe_build::BuildSystemDeclaration] {
         &self.build_systems
@@ -53,6 +56,19 @@ impl lithe_build::BuildManifest for DeclarativePluginManifest {
                 )
             })?;
         setting.executable_value(values.get(id))
+    }
+
+    fn activates_backend_on_build_system(&self, build_system_id: &str) -> bool {
+        if self.backend.is_none() {
+            return false;
+        }
+        self.build_systems.iter().any(|system| {
+            system.id == build_system_id
+                && self
+                    .activation_events
+                    .iter()
+                    .any(|event| event == &lithe_build::activation_event(system))
+        })
     }
 }
 

@@ -173,6 +173,16 @@ enum Kind {
     Link,
 }
 
+// Preserve the archive's metadata separately from its bounded payload reader.
+// Tar carries link targets in headers, while ZIP stores them in the payload.
+struct EntryHeader {
+    kind: Kind,
+    mode: u32,
+    size: u64,
+    target: Option<String>,
+    hard: bool,
+}
+
 struct Link {
     name: String,
     target: PathBuf,
@@ -233,7 +243,14 @@ impl Extraction<'_> {
             };
             metadata = TarMetadata::default();
             let mode = entry.header().mode().map_err(tar_error)?;
-            self.entry(&name, layout, mode, entry.size(), &mut entry, target, hard)?;
+            let header = EntryHeader {
+                kind: layout,
+                mode,
+                size: entry.size(),
+                target,
+                hard,
+            };
+            self.entry(&name, header, &mut entry)?;
         }
         if metadata.present() {
             return Err(invalid("runtime tar metadata has no following entry"));
@@ -267,7 +284,14 @@ impl Extraction<'_> {
                 0o120000 if !entry.is_dir() => Kind::Link,
                 _ => return Err(invalid("unsupported runtime ZIP entry")),
             };
-            self.entry(&name, kind, mode, entry.size(), &mut entry, None, false)?;
+            let header = EntryHeader {
+                kind,
+                mode,
+                size: entry.size(),
+                target: None,
+                hard: false,
+            };
+            self.entry(&name, header, &mut entry)?;
         }
         Ok(())
     }
@@ -276,13 +300,16 @@ impl Extraction<'_> {
     fn entry(
         &mut self,
         raw: &str,
-        kind: Kind,
-        mode: u32,
-        size: u64,
+        header: EntryHeader,
         reader: &mut dyn Read,
-        target: Option<String>,
-        hard: bool,
     ) -> Result<(), RemoteError> {
+        let EntryHeader {
+            kind,
+            mode,
+            size,
+            target,
+            hard,
+        } = header;
         self.expanded = self
             .expanded
             .checked_add(size)

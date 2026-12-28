@@ -9,6 +9,10 @@ const MANIFEST: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../shared/plugins/contract/v1/fixtures/ui/view-panel.plugin.json"
 ));
+const PROCESS_VIEW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../shared/plugins/contract/v1/fixtures/ui/process-view.plugin.json"
+));
 const RESULTS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../shared/plugins/contract/v1/fixtures/ui/view-results.json"
@@ -132,6 +136,38 @@ fn view_declarations_need_a_backend_and_one_body() {
     assert_eq!(rejected["status"], "rejected", "{rejected}");
 }
 
+/// A process view is a window body like the others, and a plugin whose only UI
+/// is a window of its own is a complete plugin: opening the window starts its
+/// backend.
+#[test]
+fn process_views_draw_tool_windows_and_application_windows() {
+    let manifest: Value = serde_json::from_str(PROCESS_VIEW).expect("process view fixture");
+    let result = validate(manifest.clone());
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(result["plugin"]["ui"]["windows"], manifest["ui"]["windows"]);
+
+    let mut window_only = manifest.clone();
+    let ui = window_only["ui"].as_object_mut().expect("ui");
+    ui.remove("toolWindows");
+    ui.remove("commands");
+    window_only["activationEvents"] = json!(["onView:dev.lithe.fixture.process-view.manager"]);
+    let result = validate(window_only);
+    assert_eq!(result["status"], "ok", "{result}");
+
+    let mut without_backend = manifest;
+    without_backend
+        .as_object_mut()
+        .expect("manifest")
+        .remove("backend");
+    without_backend["permissions"] = json!(["ui.contribute"]);
+    without_backend["requires"] = json!({"ui": 0});
+    let rejected = validate(without_backend);
+    assert_eq!(
+        rejected["error"]["field"], "ui.toolWindows[0].processView",
+        "{rejected}"
+    );
+}
+
 /// A region with only keywords needs no backend, and a region's view counts
 /// as UI: it needs `ui.contribute` and the `ui` capability.
 #[test]
@@ -164,4 +200,77 @@ fn keyword_regions_need_no_backend_and_view_regions_are_ui() {
     region_only["permissions"] = json!(["backend.launch", "ui.contribute"]);
     region_only["requires"] = json!({"backend": 0, "settings": 0});
     assert_eq!(validate(region_only)["status"], "rejected");
+}
+
+#[test]
+fn project_roots_share_view_events_but_only_accept_a_single_tree() {
+    let mut m = manifest();
+    m["ui"]["toolWindows"][0]["placement"] = json!("project");
+    let outcome = validate(m.clone());
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    let apply = |view: Value| {
+        apply_result(json!({
+            "manifest":m,"surface":{"toolWindowID":m["ui"]["toolWindows"][0]["id"]},
+            "result":{"view":view}
+        }))["data"]
+            .clone()
+    };
+    let tree = json!({"type":"tree","id":"items","items":[
+        {"id":"sdk","label":"SDK","hasChildren":true},
+        {"id":"core","label":"Core","detail":"1.3"}
+    ]});
+    let good = apply(json!([tree]));
+    assert_eq!(good["status"], "ok", "{good}");
+    for view in [
+        json!([]),
+        json!([tree, tree]),
+        json!([{"type":"text","text":"wrong"}]),
+        json!([{"type":"tree","id":"items","items":[{"id":"x","label":"bad\nline"}]}]),
+    ] {
+        let bad = apply(view);
+        assert_eq!(bad["error"]["code"], "plugin.ui.invalidView", "{bad}");
+    }
+    let w = &mut m["ui"]["toolWindows"][0];
+    w.as_object_mut().unwrap().remove("view");
+    w["text"] = json!("text");
+    let err = validate(m);
+    assert_eq!(
+        err["error"]["field"], "ui.toolWindows[0].placement",
+        "{err}"
+    );
+}
+
+#[test]
+fn a_project_view_may_request_its_own_language_server_only() {
+    let mut m = manifest();
+    m["requires"]["languages"] = json!(0);
+    m["requires"]["languageServers"] = json!(0);
+    m["permissions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("languageServer.launch"));
+    m["activationEvents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("onLanguage:fictional"));
+    m["languages"] =
+        json!([{"id":"fictional","displayName":"Fictional","fileExtensions":["fictional"]}]);
+    m["languageServers"] = json!([{"languageID":"fictional","launch":{"kind":"systemCommand","commands":["fictional-ls"]}}]);
+    m["ui"]["toolWindows"][0]["placement"] = json!("project");
+    m["ui"]["toolWindows"][0]["languageID"] = json!("fictional");
+    let valid = validate(m.clone());
+    assert_eq!(valid["status"], "ok", "{valid}");
+    for (dock, lang) in [
+        ("left", "fictional"),
+        ("project", "unknown"),
+        ("project", ""),
+    ] {
+        m["ui"]["toolWindows"][0]["placement"] = json!(dock);
+        m["ui"]["toolWindows"][0]["languageID"] = json!(lang);
+        let outcome = validate(m.clone());
+        assert_eq!(
+            outcome["error"]["field"], "ui.toolWindows[0].languageID",
+            "{outcome}"
+        );
+    }
 }

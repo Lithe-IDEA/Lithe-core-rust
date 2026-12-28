@@ -19,7 +19,7 @@
 | API 编号 | [API-29](../api-catalog.md#现在能用的-api)：构建、任务、测试、运行准备 |
 | 权限 | `process.build`；自有进程的提供者加 `languageServer.launch`；原生调试准备加 `debug.launch` |
 | 激活事件 | `onBuildSystem:<id>`；提供者在第一次由用户操作触发的构建请求时启动 |
-| 官方 SDK | [Node.js 0.5.0](../../sdk/node/README.md) 和 [Java 0.5.0](../../sdk/java/README.md) 有 `litheBuild` 的类型化处理器：模型、依赖、任务执行、测试执行、测试发现、运行准备、调试准备；原生配置（`lithe/build/configuration`、`editConfiguration`）没有类型化处理器。[Rust 0.4.0](../../sdk/rust/README.md) 没有构建提供者接口；`main` 上的 Rust SDK 源码有同样的类型化处理器（另含运行入口），随下一次 Rust SDK 发布提供。发布标签 `sdk-node-v0.5.0`、`sdk-java-v0.5.0`、`sdk-rust-v0.4.0`，见[官方 SDK](../capabilities-and-versions.md#官方-sdk) |
+| 官方 SDK | [Node.js 0.5.0](../../sdk/node/README.md) 和 [Java 0.5.0](../../sdk/java/README.md) 有 `litheBuild` 的类型化处理器：模型、依赖、任务执行、测试执行、测试发现、运行准备、调试准备；原生配置（`lithe/build/configuration`、`editConfiguration`）没有类型化处理器。[Rust 0.4.0](../../sdk/rust/README.md) 没有构建提供者接口；`main` 上的 Rust SDK 源码有同样的类型化处理器（另含运行入口），随下一次 Rust SDK 发布提供。Node.js 和 Rust 的发布标签为 `sdk-node-v0.5.0`、`sdk-rust-v0.4.0`；Java 按[获取说明](../../sdk/java/README.md#getting-the-sdk)固定 Core commit 引入源码，见[官方 SDK](../capabilities-and-versions.md#官方-sdk) |
 
 ### 两种形式
 
@@ -59,7 +59,7 @@
 
 ### 协商与隔离
 
-- 宿主发 `capabilities.experimental.litheBuild: {"versions": [0, 1]}`，提供者回答自己选的版本，例如 `{"version": 1}`。提供者没有回答版本，或回答了宿主没给出的版本，就不用于构建请求；共享形式的提供者仍然服务它的语言。双方都忽略这些对象和请求参数、结果里不认识的字段，所以任何一方都可以增加可选数据；只有对方不能忽略的改动，才会给 `buildProviders` 版本 `1`，协议随之变化。
+- 宿主发 `capabilities.experimental.litheBuild: {"versions": [0, 1]}`，提供者回答自己选的版本，例如 `{"version": 1}`。提供者没有回答版本，或回答了宿主没给出的版本，就不用于构建请求；共享形式的提供者仍然服务它的语言。双方都忽略这些对象和请求参数、结果里不认识的字段，所以任何一方都可以增加可选数据；只有对方不能忽略的改动，才会给 `buildProviders` 版本 `1`，协议随之变化。宿主还可在 `initialize` 中随标准 LSP `initialize.locale` 传入启动时的界面语言标签（未设置时省略），无需升级版本。
 - 一个插件、一个构建系统、一个工作区一个进程。两个插件从不共享进程，宿主也从不在进程之间转发消息；每个进程只经自己的标准输入输出与宿主说 JSON-RPC。共享形式只复用同一插件的语言服务器会话。
 - 提供者在第一次构建请求时启动（只有用户操作才会发出），在工作区关闭、插件停用，或者包被替换、回滚、卸载之前停止。插件设置改变后，下一次请求重启它，所以启动参数总是反映当前值；退出的提供者由下一次请求重新启动。
 - 安装时拒绝这样的包：提供者的启动指向不存在的文件、包外路径或经符号链接的路径，或者打包的可执行文件和运行时不是常规可执行文件。
@@ -139,7 +139,7 @@ Some build tools expose their project model only through their own API (the Grad
 | API IDs | [API-29](../api-catalog.md#apis-usable-now): build, tasks, tests, run preparation |
 | Permissions | `process.build`; `languageServer.launch` for an own-process provider; `debug.launch` for native debug preparation |
 | Activation events | `onBuildSystem:<id>`; a provider starts on the first build request, which only a user action sends |
-| Official SDKs | [Node.js 0.5.0](../../sdk/node/README.md) and [Java 0.5.0](../../sdk/java/README.md) have typed `litheBuild` handlers: model, dependencies, task execution, test execution, test discovery, run preparation, and debug preparation; native configuration (`lithe/build/configuration`, `editConfiguration`) has no typed handler. [Rust 0.4.0](../../sdk/rust/README.md) has no build-provider interface; the Rust SDK source on `main` has the same typed handlers (plus run entrypoints), shipping in the next Rust SDK release. Released as `sdk-node-v0.5.0`, `sdk-java-v0.5.0`, and `sdk-rust-v0.4.0`; see [official SDKs](../capabilities-and-versions.md#official-sdks) |
+| Official SDKs | [Node.js 0.5.0](../../sdk/node/README.md) and [Java 0.5.0](../../sdk/java/README.md) have typed `litheBuild` handlers: model, dependencies, task execution, test execution, test discovery, run preparation, and debug preparation; native configuration (`lithe/build/configuration`, `editConfiguration`) has no typed handler. [Rust 0.4.0](../../sdk/rust/README.md) has no build-provider interface; the Rust SDK source on `main` has the same typed handlers (plus run entrypoints), shipping in the next Rust SDK release. Node.js and Rust use release tags `sdk-node-v0.5.0` and `sdk-rust-v0.4.0`; Java uses [sources from a pinned Core commit](../../sdk/java/README.md#getting-the-sdk); see [official SDKs](../capabilities-and-versions.md#official-sdks) |
 
 ### Two forms
 
@@ -179,7 +179,7 @@ Every feature but run entrypoints, which belong to `buildProviders` `1`, belongs
 
 ### Negotiation and isolation
 
-- The host sends `capabilities.experimental.litheBuild: {"versions": [0, 1]}`, and the provider answers the version it chose, such as `{"version": 1}`. A provider that answers no version, or one the host did not offer, is not used for build requests; a shared provider still serves its language. Both sides ignore fields they do not know in these objects and in request params and results, so either side can add optional data; only a change the other side must not ignore gives `buildProviders` version `1`, and the protocol moves with it.
+- The host sends `capabilities.experimental.litheBuild: {"versions": [0, 1]}`, and the provider answers the version it chose, such as `{"version": 1}`. A provider that answers no version, or one the host did not offer, is not used for build requests; a shared provider still serves its language. Both sides ignore fields they do not know in these objects and in request params and results, so either side can add optional data; only a change the other side must not ignore gives `buildProviders` version `1`, and the protocol moves with it. The host may also pass the startup UI language tag through standard LSP `initialize.locale` (omitted when unset) without raising capability versions.
 - One process per plugin, build system, and workspace. Two plugins never share a process, and the host never relays messages between processes; each speaks JSON-RPC only with the host, over its own stdio. The shared form reuses a language server session of the same plugin only.
 - A provider starts on the first build request, which only a user action sends, and stops when its workspace closes, its plugin is disabled, or before its package is replaced, rolled back, or uninstalled. A change of the plugin's settings restarts it on the next request, so its launch arguments always reflect the current values; a provider that exits is started again by the next request.
 - Installation refuses a package whose provider launch points at a missing file, a path outside the package or through a symbolic link, or a packaged executable or runtime that is not a regular executable file.

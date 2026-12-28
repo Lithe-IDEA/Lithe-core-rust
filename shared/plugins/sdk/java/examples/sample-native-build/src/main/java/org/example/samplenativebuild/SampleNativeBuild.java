@@ -85,10 +85,17 @@ public final class SampleNativeBuild {
                 return object("program", path, "arguments", strings(params.get("userArguments")),
                         "workingDirectory", project.get("path"), "environment", object());
             }
-            List<String> arguments = strings(run.get("arguments"));
+            Map<String, Object> options = Json.object(params.get("launchOptions"));
+            if (options.containsKey("entrypoint") || options.containsKey("debug")) {
+                throw new PluginError("sample.options", "Unsupported launch target.");
+            }
+            List<String> arguments = strings(options.getOrDefault("runtimeArguments", Collections.emptyList()));
+            arguments.addAll(strings(run.get("arguments")));
+            arguments.addAll(strings(options.getOrDefault("arguments", Collections.emptyList())));
             arguments.addAll(strings(params.get("userArguments")));
             return object("executable", object("kind", "command", "value", run.get("command")), "arguments", arguments,
-                    "workingDirectory", project.get("path"), "environment", object());
+                    "workingDirectory", options.getOrDefault("workingDirectory", project.get("path")),
+                    "environment", Json.object(options.get("environment")));
     }
 
     private Map<String, Object> build(List<Map<String, Object>> projects, List<String> arguments, CallContext context) throws IOException {

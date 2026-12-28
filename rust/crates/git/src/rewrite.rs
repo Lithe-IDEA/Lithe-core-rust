@@ -3,14 +3,12 @@
 use super::*;
 use lithe_workspace::fs::{self, File};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RECOVERY_PREFIX: &str = "refs/lithe/history-recovery/";
 const MAX_RECOVERY_REFERENCES: usize = 20;
 const MAX_REWRITE_COMMITS: usize = 1_000;
-static ACTIVE_REWRITES: OnceLock<Mutex<HashMap<PathBuf, thread::ThreadId>>> = OnceLock::new();
 static RECOVERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Deserialize)]
@@ -97,79 +95,6 @@ impl GitHistoryRewritePreviewResponse {
             code: code.to_string(),
             message: message.to_string(),
         });
-    }
-}
-
-/// Prevents overlapping history rewrite preparation in one shared repository.
-/// External Git writers are still checked by the snapshot and final OID comparison.
-pub(super) struct RewriteLease {
-    common: PathBuf,
-    owns_lease: bool,
-}
-
-impl RewriteLease {
-    pub(super) fn acquire(root: &str) -> Result<Self, CoreError> {
-        // Keep coordination probes outside the command trace: pre-Git argument
-        // errors must retain their existing standard invalid_request envelope.
-        let resolved = capture_git_with_options(
-            root,
-            &[
-                "rev-parse".into(),
-                "--path-format=absolute".into(),
-                "--git-common-dir".into(),
-            ],
-            None,
-            true,
-        )?;
-        if resolved.exit_code != 0 {
-            // An uninitialized directory has no shared state to coordinate.
-            // The owning command still validates and reports its normal error.
-            return Ok(Self {
-                common: PathBuf::new(),
-                owns_lease: false,
-            });
-        }
-        let common = PathBuf::from(
-            std::str::from_utf8(&resolved.stdout)
-                .map_err(|_| invalid("Unsupported Git metadata path encoding"))?
-                .trim(),
-        );
-        let common =
-            lithe_workspace::identity_key(&fs::canonicalize(&common).map_err(snapshot_io_error)?);
-        let mut active = ACTIVE_REWRITES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .map_err(|_| invalid("Git history operation coordination failed"))?;
-        let owner = thread::current().id();
-        if let Some(existing) = active.get(&common) {
-            if *existing == owner {
-                return Ok(Self {
-                    common,
-                    owns_lease: false,
-                });
-            }
-            return Err(invalid(
-                "Another Git write operation is running in this repository",
-            ));
-        }
-        active.insert(common.clone(), owner);
-        Ok(Self {
-            common,
-            owns_lease: true,
-        })
-    }
-}
-
-impl Drop for RewriteLease {
-    fn drop(&mut self) {
-        if !self.owns_lease {
-            return;
-        }
-        if let Some(active) = ACTIVE_REWRITES.get() {
-            if let Ok(mut active) = active.lock() {
-                active.remove(&self.common);
-            }
-        }
     }
 }
 

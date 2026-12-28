@@ -383,28 +383,19 @@ pub fn pull_preflight(
 ) -> Result<GitPullPreflightResponse, CoreError> {
     let root = validate_root(&request.root)?;
 
-    let upstream = readonly_command(GitCommandRequest {
-        root: root.clone(),
-        arguments: vec![
-            "rev-parse".to_string(),
-            "--abbrev-ref".to_string(),
-            "--symbolic-full-name".to_string(),
-            "@{upstream}".to_string(),
-        ],
-        input: None,
-    })?;
-    // A non-zero exit here means "no upstream configured", not a failure.
-    if upstream.exit_code != 0 {
+    // A rejected push still needs the dirty flag and strategy even when
+    // this checkout has no fetched upstream.
+    let Some((target, upstream)) = reviewed_pull::target(&root)? else {
         return Ok(GitPullPreflightResponse {
+            update_target: None,
             upstream: None,
             ahead: 0,
             behind: 0,
             diverged: false,
-            has_local_changes: false,
-            configured_strategy: None,
+            has_local_changes: has_tracked_changes(&root)?,
+            configured_strategy: configured_pull_strategy(&root)?,
         });
-    }
-    let upstream = upstream.output.trim().to_string();
+    };
 
     let counts = readonly_command(GitCommandRequest {
         root: root.clone(),
@@ -412,7 +403,7 @@ pub fn pull_preflight(
             "rev-list".to_string(),
             "--left-right".to_string(),
             "--count".to_string(),
-            format!("{upstream}...HEAD"),
+            format!("{}...{}", target.upstream_head, target.head),
         ],
         input: None,
     })?;
@@ -427,8 +418,23 @@ pub fn pull_preflight(
     let behind = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let ahead = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
 
+    Ok(GitPullPreflightResponse {
+        update_target: Some(target),
+        upstream: Some(upstream),
+        ahead,
+        behind,
+        diverged: ahead > 0 && behind > 0,
+        has_local_changes: has_tracked_changes(&root)?,
+        configured_strategy: configured_pull_strategy(&root)?,
+    })
+}
+
+/// Whether tracked files differ from HEAD in the index or the working tree.
+/// Untracked files are left out: Git only refuses an integration over one that
+/// the incoming history would overwrite.
+pub(crate) fn has_tracked_changes(root: &str) -> Result<bool, CoreError> {
     let dirty = readonly_command(GitCommandRequest {
-        root: root.clone(),
+        root: root.to_string(),
         arguments: vec![
             "status".to_string(),
             "--porcelain".to_string(),
@@ -442,22 +448,25 @@ pub fn pull_preflight(
                 .with_details(dirty.output),
         );
     }
-
-    Ok(GitPullPreflightResponse {
-        upstream: Some(upstream),
-        ahead,
-        behind,
-        diverged: ahead > 0 && behind > 0,
-        has_local_changes: !dirty.output.trim().is_empty(),
-        configured_strategy: configured_pull_strategy(&root)?,
-    })
+    Ok(!dirty.output.trim().is_empty())
 }
 
-/// The pull strategy Git is explicitly configured for, or `None` when neither
-/// `pull.rebase` nor `pull.ff` says anything. `git.updatePlan` falls back to
-/// fast-forward only in that case.
+/// The pull strategy Git is explicitly configured for the checked-out branch,
+/// or `None` when neither `branch.<name>.rebase`, `pull.rebase` nor `pull.ff`
+/// says anything. `git.updatePlan` falls back to fast-forward only in that case.
+///
+/// `branch.<name>.rebase` wins over `pull.rebase`, as it does for `git pull`.
+/// Lithe integrates the fetched commit with a local merge or rebase instead of
+/// running `git pull`, so Git would not apply that precedence by itself.
 fn configured_pull_strategy(root: &str) -> Result<Option<&'static str>, CoreError> {
-    let rebase = read_git_config_value(root, "pull.rebase")?;
+    let branch_rebase = match optional_current_branch(root)? {
+        Some(branch) => read_head_config_value(root, &format!("branch.{branch}.rebase"))?,
+        None => None,
+    };
+    let rebase = match branch_rebase {
+        Some(value) => Some(value),
+        None => read_git_config_value(root, "pull.rebase")?,
+    };
     let fast_forward = read_git_config_value(root, "pull.ff")?;
     let enabled = |value: &Option<String>, accepted: &[&str]| {
         value
@@ -556,23 +565,35 @@ pub fn operation_state(
         }
     }
 
-    let status = execute_git_readonly(
+    // A conflicted path is one with unmerged stages in the index, so reading the index is
+    // enough: a status would scan the whole working tree again after every status refresh.
+    // `:/` and `--full-name` keep the whole repository and its paths from a subdirectory root;
+    // `--no-literal-pathspecs` keeps `:/` a pathspec when GIT_LITERAL_PATHSPECS is inherited.
+    let unmerged = execute_git_readonly(
         &root,
-        &["status".to_string(), "--porcelain".to_string()],
+        &[
+            "--no-literal-pathspecs".to_string(),
+            "ls-files".to_string(),
+            "--unmerged".to_string(),
+            "-z".to_string(),
+            "--full-name".to_string(),
+            "--".to_string(),
+            ":/".to_string(),
+        ],
         None,
     )?;
-    if status.exit_code != 0 {
+    if unmerged.exit_code != 0 {
         return Err(
-            CoreError::new(ErrorCode::ProcessFailed, "Git status failed")
-                .with_details(status.output),
+            CoreError::new(ErrorCode::ProcessFailed, "Git unmerged path listing failed")
+                .with_details(unmerged.output),
         );
     }
 
-    let mut conflicted_paths = status
-        .output
-        .lines()
-        .filter(|line| line.len() > 3 && is_conflicted_status(&line[..2]))
-        .map(|line| line[3..].trim().to_string())
+    // Each record is `<mode> <object> <stage>\t<path>`, one per stage of a path.
+    let mut conflicted_paths = unmerged
+        .stdout
+        .split('\0')
+        .filter_map(|record| record.split_once('\t').map(|(_, path)| path.to_string()))
         .filter(|path| !path.is_empty())
         .collect::<Vec<_>>();
     conflicted_paths.sort();
@@ -659,7 +680,126 @@ pub(crate) fn resolve_operation(
     execute_git(root, &arguments, None)
 }
 
-/// The porcelain status pairs Git uses for an unresolved merge conflict.
-fn is_conflicted_status(code: &str) -> bool {
-    matches!(code, "UU" | "AA" | "DD" | "DU" | "UD" | "AU" | "UA")
+/// Absolute paths of the working-tree files a Git operation may overwrite or remove, so
+/// local history can snapshot them first.
+///
+/// With `target`, the files that differ between `HEAD` and the target: from their merge base
+/// (`HEAD...target`) when `merge_base` is set, as an update brings in only the upstream's
+/// changes, otherwise directly, as checkout and reset do. Renames are split into their old and
+/// new paths so the file that disappears is listed. `working_changes` adds the files with
+/// uncommitted changes against `HEAD`. Paths are not checked for existence.
+///
+/// A change that only moves, adds or removes a submodule's commit (a gitlink on both sides, or
+/// on one side and nothing on the other) is left out: these operations do not recurse into
+/// submodules, so the files of the submodule's working tree stay as they are.
+pub fn affected_paths(
+    root: &str,
+    target: Option<&str>,
+    merge_base: bool,
+    working_changes: bool,
+) -> Result<Vec<std::path::PathBuf>, CoreError> {
+    let root = validate_root(root)?;
+    let mut ranges = Vec::new();
+    if let Some(target) = target {
+        if target.is_empty() || target.starts_with('-') {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid Git revision",
+            ));
+        }
+        ranges.push(if merge_base {
+            vec![format!("HEAD...{target}")]
+        } else {
+            vec!["HEAD".to_string(), target.to_string()]
+        });
+    }
+    if working_changes {
+        ranges.push(vec!["HEAD".to_string()]);
+    }
+    // `diff --raw` names paths from the repository's top level, whichever folder of it the
+    // request names, after the modes of the two sides.
+    let Some(top) = discover_containing_repository(std::path::Path::new(&root))? else {
+        return Ok(Vec::new());
+    };
+    let base = top.canonicalize().unwrap_or(top);
+    let mut paths = std::collections::BTreeSet::new();
+    for range in ranges {
+        let mut arguments = vec![
+            "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-renames".to_string(),
+            "--raw".to_string(),
+            "-z".to_string(),
+        ];
+        arguments.extend(range);
+        arguments.push("--".to_string());
+        let output = execute_git_readonly(&root, &arguments, None)?;
+        if output.exit_code != 0 {
+            return Err(CoreError::new(ErrorCode::ProcessFailed, "Git diff failed")
+                .with_details(output.output));
+        }
+        paths.extend(
+            raw_diff_paths(&output.output)
+                .into_iter()
+                .map(|path| base.join(path)),
+        );
+    }
+    Ok(paths.into_iter().collect())
+}
+
+/// The paths of `git diff --raw -z --no-renames` output, leaving out the entries that only
+/// change a submodule's commit. Each entry is `:<old mode> <new mode> <old id> <new id>
+/// <status>` and then its path, each ended by NUL.
+fn raw_diff_paths(output: &str) -> Vec<&str> {
+    const GITLINK: &str = "160000";
+    const MISSING: &str = "000000";
+    let mut paths = Vec::new();
+    let mut fields = output.split('\0');
+    while let Some(header) = fields.next() {
+        let Some(header) = header.strip_prefix(':') else {
+            continue;
+        };
+        let Some(path) = fields.next().filter(|path| !path.is_empty()) else {
+            break;
+        };
+        let mut modes = header.split(' ');
+        let (old, new) = (modes.next().unwrap_or(""), modes.next().unwrap_or(""));
+        let only_gitlink = [old, new]
+            .iter()
+            .all(|mode| *mode == GITLINK || *mode == MISSING);
+        if !only_gitlink {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+mod raw_diff_tests {
+    use super::raw_diff_paths;
+
+    #[test]
+    fn raw_diff_paths_leave_out_submodule_commits_only() {
+        let zero = "0".repeat(40);
+        let id = "a".repeat(40);
+        let entry = |old: &str, new: &str, status: &str, path: &str| {
+            format!(":{old} {new} {id} {zero} {status}\0{path}\0")
+        };
+        let output = [
+            entry("100644", "100644", "M", "src/main.rs"),
+            entry("160000", "160000", "M", "deps/moved"),
+            entry("000000", "160000", "A", "deps/added"),
+            entry("160000", "000000", "D", "deps/removed"),
+            // A file that becomes a submodule, or the reverse, changes a file on disk.
+            entry("100644", "160000", "T", "notes"),
+            entry("160000", "100644", "T", "vendor"),
+            entry("000000", "100755", "A", "path with spaces.sh"),
+        ]
+        .concat();
+        assert_eq!(
+            raw_diff_paths(&output),
+            ["src/main.rs", "notes", "vendor", "path with spaces.sh"]
+        );
+        assert!(raw_diff_paths("").is_empty());
+    }
 }

@@ -1,0 +1,22 @@
+{
+  "legacy": {
+    "restored": true,
+    "unfollowed": false
+  },
+  "mixed": {
+    "restored": true,
+    "unfollowed": false,
+    "restoredCount": 1,
+    "skippedBackupIds": [
+      "lithe:instructions"
+    ]
+  },
+  "allSkipped": {
+    "restored": false,
+    "unfollowed": false,
+    "restoredCount": 0,
+    "skippedBackupIds": [
+      "former"
+    ]
+  }
+}

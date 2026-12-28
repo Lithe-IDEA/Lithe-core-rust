@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Lithe-IDEA/Lithe-core-rust/main/shared/plugins/contract/v1/agent-composer.schema.json",
+  "title": "API-45 composerItems event (agents 0)",
+  "description": "An unturned lithe/host/agents/report event. Send only after didStart.composerItems is true. Every report replaces the complete session list, including an empty list. Definitions also describe references and desktop composer command payloads. No API, capability or document version changes.",
+  "$comment": "JSON Schema string lengths count Unicode characters. All contractual limits count UTF-8 bytes and are enforced by Core in addition to this schema. Core also enforces Unicode whitespace/control rules, uniqueness by (kind,id), cursor character boundaries, session ownership and atomic batch validation.",
+  "$ref": "#/$defs/composerItems",
+  "$defs": {
+    "kind": { "type": "string", "enum": ["command", "skill", "mcp"] },
+    "id": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Opaque identity, 1–256 UTF-8 bytes. Never logged." },
+    "name": {
+      "type": "string", "minLength": 1, "maxLength": 128,
+      "pattern": "^(?![/$])[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$",
+      "description": "1–128 UTF-8 bytes, no leading slash or dollar, no Unicode whitespace or control characters. Core enforces the complete Unicode rules. Never logged."
+    },
+    "reference": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "id", "name"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/kind" },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" }
+      }
+    },
+    "references": {
+      "type": "array", "maxItems": 64,
+      "description": "Optional on agents.prompt and didPrompt. Core removes deleted tokens and repeated (kind,id) pairs, preserving selection order, then omits the field from didPrompt when empty.",
+      "items": { "$ref": "#/$defs/reference" }
+    },
+    "item": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "name"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "$ref": "#/$defs/kind" },
+        "name": { "$ref": "#/$defs/name" },
+        "description": { "type": "string", "maxLength": 1024, "description": "At most 1024 UTF-8 bytes." },
+        "argumentHint": { "type": "string", "maxLength": 256, "description": "At most 256 UTF-8 bytes. Display only." },
+        "source": {
+          "type": "string", "maxLength": 64,
+          "description": "At most 64 UTF-8 bytes. Opaque display label, NOT an enum or a trust assertion. Examples: builtin, user, project, plugin, mcp, library."
+        }
+      }
+    },
+    "composerItems": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "items"],
+      "properties": {
+        "kind": { "const": "composerItems" },
+        "items": {
+          "type": "array", "maxItems": 512,
+          "description": "IDs must be unique per kind. An empty list clears candidates and suppresses library fallback for this live session.",
+          "items": { "$ref": "#/$defs/item" }
+        }
+      }
+    },
+    "didStart": {
+      "type": "object", "additionalProperties": false,
+      "required": ["session", "agentID", "cwd"],
+      "properties": {
+        "session": { "type": "string" },
+        "agentID": { "type": "string" },
+        "cwd": { "type": "string" },
+        "resume": { "type": "string" },
+        "toolCommands": { "type": "boolean" },
+        "composerItems": { "type": "boolean", "default": false, "description": "True announces that Core accepts composerItems and may send didPrompt.references. Missing means unsupported." }
+      }
+    },
+    "text": { "type": "string", "maxLength": 1048576, "description": "At most 1 MiB of UTF-8 text. Never logged." },
+    "cursor": { "type": "integer", "minimum": 0, "description": "UTF-8 byte offset, 0 through text byte length inclusive, at a character boundary." },
+    "analyzeRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["text", "cursor"],
+      "properties": {
+        "text": { "$ref": "#/$defs/text" },
+        "cursor": { "$ref": "#/$defs/cursor" }
+      }
+    },
+    "analysis": {
+      "type": "object", "additionalProperties": false,
+      "required": ["active", "triggerKind", "replaceStart", "replaceEnd", "query"],
+      "properties": {
+        "active": { "type": "boolean" },
+        "triggerKind": { "enum": ["command", "resource", "file", null] },
+        "replaceStart": { "type": "integer", "minimum": 0 },
+        "replaceEnd": { "type": "integer", "minimum": 0 },
+        "query": { "type": "string" }
+      },
+      "description": "Offsets are UTF-8 bytes, end exclusive. Replacement includes the marker and the complete token suffix after the cursor. An inactive result has null triggerKind, empty query and both positions at cursor."
+    },
+    "suggestRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["text", "cursor"],
+      "properties": {
+        "text": { "$ref": "#/$defs/text" },
+        "cursor": { "$ref": "#/$defs/cursor" },
+        "session": { "type": "string" },
+        "agent": { "type": "string", "description": "Catalog agent key for cold-start fallback; must agree with session if both are provided." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50 }
+      }
+    },
+    "reconcileRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["text", "references"],
+      "properties": {
+        "text": { "$ref": "#/$defs/text" },
+        "references": { "$ref": "#/$defs/references" }
+      }
+    }
+  }
+}

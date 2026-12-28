@@ -1,0 +1,11 @@
+{
+  "context": {
+    "contextID": "context-1",
+    "generation": 1
+  },
+  "buildSystemID": "sample",
+  "root": ".",
+  "suite": "cart",
+  "case": "add(2) / child",
+  "onFinish": "tests.finished"
+}

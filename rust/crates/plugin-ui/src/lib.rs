@@ -55,8 +55,10 @@ pub const MAX_INFO_CHARS: usize = 480;
 /// Where a view appears; some nodes belong to one surface only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
-    /// A plugin tool window. Trees appear only here.
+    /// A plugin tool window.
     ToolWindow,
+    /// A single tree below a root in the project browser.
+    Project,
     /// A plugin region of a settings page. Setting rows, tool rows, bound
     /// controls and setting-action buttons appear only here.
     Settings,
@@ -124,6 +126,11 @@ pub fn apply(
 fn check_at(context: &Context<'_>, view: &Value, path: &str) -> Validation<()> {
     if serde_json::to_vec(view).map_or(usize::MAX, |bytes| bytes.len()) > MAX_VIEW_BYTES {
         return Err(fail(path, "A view is at most 3 MiB of JSON."));
+    }
+    if context.surface == Surface::Project
+        && !matches!(view.as_array().map(Vec::as_slice), Some([node]) if node["type"] == "tree")
+    {
+        return Err(fail(path, "A Project view contains one tree."));
     }
     tree::Walk::new(context).nodes(view, path, 1)
 }
@@ -302,6 +309,25 @@ mod tests {
                 json!([{"type":"button","id":"x","text":"Run","action":"missing"}])
             ),
             "view[0].action"
+        );
+    }
+
+    #[test]
+    fn a_tool_row_can_be_a_picker_in_a_settings_region() {
+        let fixture = Fixture::new();
+        let settings = fixture.context(Surface::Settings);
+        let picker = json!([{"type":"tool","tool":"maven","choose":true}]);
+        check(&settings, &picker).expect("tool picker");
+        assert_eq!(
+            field(
+                &settings,
+                json!([{"type":"tool","tool":"maven","choose":"yes"}])
+            ),
+            "view[0].choose"
+        );
+        assert_eq!(
+            field(&fixture.context(Surface::ToolWindow), picker),
+            "view[0]"
         );
     }
 
@@ -615,5 +641,47 @@ mod tests {
             .collect();
         let error = apply(&context, Some(&current), &json!({"patches": many})).expect_err("many");
         assert_eq!(error.field.as_deref(), Some("result.patches"));
+    }
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn project_leaf_opens_only_registered_content_schemes() {
+        let ctx = Context {
+            surface: Surface::Project,
+            settings: &[],
+            actions: &[],
+            tools: &BTreeSet::new(),
+        };
+        let view = |uri: &str, branch: bool| {
+            json!([{"type":"tree","id":"lib","items":[
+                {"id":"package","label":"example","children":[
+                    {"id":"item","label":"Example","contentURI":uri,"hasChildren":branch}
+                ]}
+            ]}])
+        };
+        let uri = "example-source://lib/Example.java";
+        check(&ctx, &view(uri, false)).unwrap();
+        assert!(check(&ctx, &view(uri, true)).is_err());
+        for denied in [
+            "",
+            "relative",
+            "file:///a",
+            "https://example.org/",
+            "a:",
+            "a:b c",
+            "a:\nheader",
+        ] {
+            assert!(check(&ctx, &view(denied, false)).is_err(), "{denied:?}");
+        }
+        let dock = Context {
+            surface: Surface::ToolWindow,
+            ..ctx
+        };
+        assert!(check(&dock, &view(uri, false)).is_err());
     }
 }

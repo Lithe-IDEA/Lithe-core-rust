@@ -86,16 +86,12 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: x86_64-pc-windows-msvc
-      # Only downloaded crates are cached: build output would not fit the
-      # repository cache quota next to the SDK end-to-end cache.
-      - uses: actions/cache@v6
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: rust-core-cargo-${{ hashFiles('rust/Cargo.lock', 'scripts/rust-core/comment-lexer/Cargo.lock') }}
-          restore-keys: rust-core-cargo-
+          workspaces: rust -> target
+          shared-key: rust-core-linux
+          cache-on-failure: true
 
       - name: Check formatting
         run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
@@ -111,8 +107,16 @@ jobs:
           cargo clippy --locked --manifest-path rust/Cargo.toml "${packages[@]}" --all-targets --all-features -- -D warnings
       # Code behind cfg(windows) compiles only for Windows. Checking it here
       # finds its errors without a Windows runner; default features only,
-      # because the remote server feature targets Unix hosts.
+      # because the remote server feature targets Unix hosts. Clippy only
+      # checks and never links, so the C dependencies use host pkg-config
+      # metadata instead of compiling for MSVC on a Linux runner.
+      - name: Install Windows lint metadata
+        run: sudo apt-get install -y libzstd-dev
       - name: Lint for Windows
+        env:
+          LIBSQLITE3_SYS_USE_PKG_CONFIG: "1"
+          ZSTD_SYS_USE_PKG_CONFIG: "1"
+          PKG_CONFIG_ALLOW_CROSS: "1"
         run: |
           read -ra packages <<< "$PACKAGES"
           cargo clippy --locked --manifest-path rust/Cargo.toml "${packages[@]}" --all-targets --target x86_64-pc-windows-msvc -- -D warnings
@@ -140,6 +144,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          shared-key: rust-core-host
+          cache-on-failure: true
 
       - name: Test
         run: |

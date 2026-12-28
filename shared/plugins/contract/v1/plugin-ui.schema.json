@@ -304,14 +304,15 @@
       }
     },
     "toolRow": {
-      "description": "settings only: the host's row for a tool this plugin defines (toolDefinitions) or requires (requiresTools): its resolved version and path, as the toolchain pages draw it.",
+      "description": "settings only: the host's row for a tool this plugin defines (toolDefinitions) or requires (requiresTools): its resolved version and path, as the toolchain pages draw it. With choose the row is also the tool's picker.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "tool"],
       "properties": {
         "type": { "const": "tool" },
         "id": { "$ref": "#/$defs/id" },
-        "tool": { "type": "string", "minLength": 1, "maxLength": 128 }
+        "tool": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "choose": { "description": "The row opens the host's choices for the tool in the settings page's scope: the automatic choice, every installation the host found or the user added, and adding a directory. A choice edits the settings window's draft, which Apply commits and Cancel discards, as on the toolchain page.", "type": "boolean" }
       }
     },
     "tree": {
@@ -323,7 +324,8 @@
         "type": { "const": "tree" },
         "id": { "$ref": "#/$defs/id" },
         "label": { "$ref": "#/$defs/label" },
-        "items": { "type": "array", "items": { "$ref": "#/$defs/treeItem" } }
+        "items": { "type": "array", "items": { "$ref": "#/$defs/treeItem" } },
+        "cursor": { "description": "Opaque next-page cursor. The host emits loadMore near the real viewport edge, once per cursor. Omit when exhausted.", "type": "string", "minLength": 1, "maxLength": 256 }
       }
     },
     "treeItem": {
@@ -337,6 +339,8 @@
         "icon": { "$ref": "#/$defs/hostIcon" },
         "detail": { "$ref": "#/$defs/longLabel" },
         "expanded": { "type": "boolean" },
+        "hasChildren": { "description": "Shows a branch before children are loaded. Opening emits expand with value true; closing emits false.", "type": "boolean" },
+        "contentURI": { "type": "string", "maxLength": 2048, "description": "Only a Project leaf can open read-only content from this plugin's own registered scheme." },
         "children": { "type": "array", "items": { "$ref": "#/$defs/treeItem" } }
       }
     },

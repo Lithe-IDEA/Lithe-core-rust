@@ -14,8 +14,6 @@ use lithe_workspace::fs as workspace_fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 
 mod arrangement;

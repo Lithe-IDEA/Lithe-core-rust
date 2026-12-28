@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "files": [
+    "Cargo.toml",
+    "snapshots/nested/Cargo.toml",
+    "snapshots/nested/go.mod",
+    "examples/basic/Cargo.toml",
+    "examples/broken/Cargo.toml",
+    "legacy/settings.gradle",
+    "legacy/app/build.gradle",
+    "current/settings.gradle",
+    "current/app/build.gradle"
+  ],
+  "manifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.fixture.detect-plugin-ignored-paths",
+    "displayName": "Detection Ignore Fixture",
+    "version": "0.1.0",
+    "pluginAPIVersion": 0,
+    "requires": { "buildSystems": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["process.build"],
+    "activationEvents": ["onBuildSystem:cargo", "onBuildSystem:go", "onBuildSystem:gradle"],
+    "languages": [],
+    "buildSystems": [
+      {
+        "id": "cargo",
+        "displayName": "Cargo",
+        "detection": {
+          "markers": ["Cargo.toml"],
+          "ignoredPaths": ["snapshots/", "examples/*/", "!examples/basic/"]
+        },
+        "invocation": { "executables": [{ "kind": "command", "command": "cargo" }] }
+      },
+      {
+        "id": "go",
+        "displayName": "Go",
+        "detection": { "markers": ["go.mod"] },
+        "invocation": { "executables": [{ "kind": "command", "command": "go" }] }
+      },
+      {
+        "id": "gradle",
+        "displayName": "Gradle",
+        "detection": {
+          "markers": ["build.gradle", "settings.gradle"],
+          "nesting": "outermost",
+          "ignoredPaths": ["legacy/"]
+        },
+        "invocation": { "executables": [{ "kind": "command", "command": "gradle" }] }
+      }
+    ]
+  },
+  "expectedPluginIgnoredPaths": [
+    {
+      "pluginID": "dev.lithe.fixture.detect-plugin-ignored-paths",
+      "buildSystemID": "cargo",
+      "displayName": "Cargo",
+      "patterns": ["snapshots/", "examples/*/", "!examples/basic/"]
+    },
+    {
+      "pluginID": "dev.lithe.fixture.detect-plugin-ignored-paths",
+      "buildSystemID": "gradle",
+      "displayName": "Gradle",
+      "patterns": ["legacy/"]
+    }
+  ],
+  "cases": [
+    {
+      "name": "pluginRulesOnly",
+      "ignoredPaths": null,
+      "expectedInstances": ["cargo:.", "cargo:examples/basic", "go:snapshots/nested", "gradle:current"]
+    },
+    {
+      "name": "workspaceRestoresSnapshots",
+      "ignoredPaths": [".*", "!snapshots/"],
+      "expectedInstances": [
+        "cargo:.",
+        "cargo:examples/basic",
+        "cargo:snapshots/nested",
+        "go:snapshots/nested",
+        "gradle:current"
+      ]
+    },
+    {
+      "name": "workspaceRestoresLegacy",
+      "ignoredPaths": [".*", "!legacy/"],
+      "expectedInstances": [
+        "cargo:.",
+        "cargo:examples/basic",
+        "go:snapshots/nested",
+        "gradle:current",
+        "gradle:legacy"
+      ]
+    }
+  ]
+}

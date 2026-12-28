@@ -1,0 +1,13 @@
+{
+  "request": {
+    "root": "/repo",
+    "limit": 5
+  },
+  "response": {
+    "template": "fix:",
+    "recent": [
+      "base",
+      "feat: second\n\nWith a body."
+    ]
+  }
+}

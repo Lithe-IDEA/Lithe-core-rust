@@ -6,13 +6,25 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 /// Request to discover Git repositories belonging to one opened workspace.
 pub struct WorkspaceRepositoriesRequest {
-    pub(crate) root: String,
-    /// Optional traversal budget; defaults to all eligible directories below the workspace.
+    /// Absolute workspace root directory to scan.
+    pub root: String,
+    /// Optional traversal budget; defaults to `DEFAULT_REPOSITORY_SCAN_MAX_DIRECTORIES`.
     #[serde(default = "default_repository_scan_max_directories")]
     pub max_directories: usize,
-    /// Optional traversal depth; defaults to the complete eligible workspace tree.
+    /// Optional traversal depth; defaults to `DEFAULT_REPOSITORY_SCAN_MAX_DEPTH`.
     #[serde(default = "default_repository_scan_max_depth")]
     pub max_depth: usize,
+    /// Workspace-relative directories (or path prefixes) to exclude from nested discovery.
+    #[serde(default)]
+    pub excluded_directories: Vec<String>,
+    /// Workspace-relative directories opted back in despite `.gitignore` rules.
+    /// Manual `excluded_directories` still take precedence over opt-ins.
+    #[serde(skip)]
+    pub included_directories: Vec<String>,
+    /// Whether `.gitignore` rules prune nested discovery. When omitted (`None`),
+    /// Core uses the active indexing policy or defaults to `true`.
+    #[serde(default)]
+    pub respect_git_ignore: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +44,10 @@ pub struct GitStatusRequest {
     /// the file-level `--untracked-files=all` projection.
     #[serde(default)]
     pub summarize_untracked_directories: bool,
+    /// Also report ignored paths in `ignoredPaths` instead of mixing them into `changes`.
+    /// Omission keeps the existing status projection without an ignored scan.
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +55,9 @@ pub struct GitStatusRequest {
 /// Request for the directories and files a host watcher should observe.
 pub struct GitWatchContextRequest {
     pub(crate) root: String,
+    /// Also reads the repository setting needed for Git exclude matching.
+    #[serde(default)]
+    pub(crate) include_ignore_case: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +157,13 @@ pub struct GitCommandResponse {
     /// output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stash_restore: Option<GitStashRestoreResponse>,
+    /// Present when the remote refused the pushed branch, beside an
+    /// `operationError` with code `git_push_rejected`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_rejection: Option<crate::contracts::GitPushRejectionResponse>,
+    /// Present when a `pushUpdate` pushed or stopped on conflicts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_update: Option<crate::contracts::GitPushUpdateResponse>,
     /// Present when a tag deletion succeeded, carrying everything a host needs
     /// to offer a restore without re-querying the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,6 +300,10 @@ pub struct GitWriteRequest {
     pub fetch_options: Option<GitFetchOptions>,
     #[serde(default)]
     pub(crate) paths: Vec<String>,
+    /// Nonempty subset of discardAll paths naming staged rename sources to
+    /// recheck for untracked or ignored worktree copies under the write lease.
+    #[serde(default)]
+    pub(crate) rename_sources: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) reference: Option<String>,
     /// Preferred typed reference. Legacy callers may still use `reference` and
@@ -302,6 +332,15 @@ pub struct GitWriteRequest {
     pub signed: Option<bool>,
     #[serde(default)]
     pub(crate) remote: Option<String>,
+    /// `addRemote` and `setRemoteUrl`: the remote's fetch URL.
+    #[serde(default)]
+    pub(crate) url: Option<String>,
+    /// `setRemoteUrls`: every fetch URL of the remote, in order.
+    #[serde(default)]
+    pub(crate) urls: Option<Vec<String>>,
+    /// `setRemoteUrls`: every push URL of the remote, in order; empty pushes to `urls`.
+    #[serde(default)]
+    pub(crate) push_urls: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) destination: Option<String>,
     /// Operation-specific strategy, such as reset mode or pull reconciliation.
@@ -312,6 +351,9 @@ pub struct GitWriteRequest {
     /// Omission preserves interactive Pull compatibility.
     #[serde(default)]
     pub expected_branch: Option<String>,
+    /// Required only by `pullReviewed`; taken unchanged from `git.pullPreflight`.
+    #[serde(default)]
+    pub(crate) expected_update: Option<contracts::GitUpdateTarget>,
     /// Exact full object ID reviewed for `deleteBranch`; mandatory with `force`.
     /// Core refuses a changed target instead of deleting commits the user did not review.
     #[serde(default)]
@@ -360,6 +402,10 @@ pub struct GitWriteRequest {
     pub push_target: Option<PushTargetChoiceRequest>,
     #[serde(default)]
     pub(crate) auto_stash: bool,
+    /// `pushUpdate`: another repository's unpushed commit records this branch's
+    /// local commits, so they must stay reachable and `rebase` is refused.
+    #[serde(default)]
+    pub keep_local_commits: bool,
     /// Mandatory immutable preview for undo, reword, squash, and drop.
     #[serde(default)]
     pub expected_state: Option<GitHistoryRewriteExpectation>,
@@ -454,6 +500,9 @@ pub struct GitCommitRequest {
 pub struct GitCommitFilesRequest {
     pub(crate) root: String,
     pub(crate) commit: String,
+    /// Optional Git tree path to match against the names changed by this commit.
+    #[serde(default)]
+    pub(crate) exact_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -471,6 +520,14 @@ pub struct GitComparisonRequest {
     /// Include untracked worktree files; incompatible with reference-to-reference comparisons.
     #[serde(default)]
     pub include_untracked: bool,
+    /// Optional literal pathspecs limiting the comparison.
+    #[serde(default)]
+    pub pathspecs: Vec<String>,
+    /// When true, keep only entries at the exact depth of each pathspec instead
+    /// of descending into directories of the same name, while preserving Git's
+    /// repository path normalization (`core.precomposeUnicode`, `core.ignorecase`).
+    #[serde(default)]
+    pub exact_paths: bool,
 }
 
 #[derive(Debug, Deserialize)]

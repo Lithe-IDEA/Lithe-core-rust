@@ -594,6 +594,15 @@
           "description": "Stable Core lifecycle failure category, such as serverExited or transportFailed, without protocol or process contents"
         }
       }
+    },
+    {
+      "id": "plugins.marketplace.load.finished",
+      "channel": "plugins",
+      "level": "info",
+      "message": "Plugin marketplace catalogue load finished",
+      "fields": {},
+      "rate": 60,
+      "owner": "Lithe"
     }
   ]
 }

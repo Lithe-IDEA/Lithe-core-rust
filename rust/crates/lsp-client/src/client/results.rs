@@ -2,18 +2,17 @@
 
 use super::*;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 pub(crate) fn lsp_feature_result_for_method(
     method: Option<&str>,
     result: Option<&Value>,
-    open_documents: &BTreeMap<String, LspClientDocument>,
+    state: &LspClientState,
 ) -> Option<Value> {
     let result = result?;
     match method {
         Some("textDocument/completion") => Some(json!({
-            "items": parse_completion_items(result),
+            "items": parse_completion_items(result, state.server_capabilities.iter().any(|s| s == "completionResolve")),
             "isIncomplete": result.get("isIncomplete").and_then(Value::as_bool).unwrap_or(false)
         })),
         Some("completionItem/resolve") => parse_completion_item(result).map(|item| {
@@ -39,6 +38,7 @@ pub(crate) fn lsp_feature_result_for_method(
         Some("textDocument/documentSymbol") => Some(json!({
             "symbols": parse_document_symbols(result)
         })),
+        Some("textDocument/documentHighlight") => Some(parse_document_highlights(result)),
         Some("textDocument/inlayHint") => Some(json!({
             "hints": parse_inlay_hints(result)
         })),
@@ -60,9 +60,9 @@ pub(crate) fn lsp_feature_result_for_method(
             "lenses": parse_code_lenses(result)
         })),
         Some("textDocument/codeAction") => Some(json!({
-            "actions": parse_code_actions(result, open_documents)
+            "actions": parse_code_actions(result, state)
         })),
-        Some("codeAction/resolve") => parse_code_action(result, open_documents).map(|action| {
+        Some("codeAction/resolve") => parse_code_action(result, state, false).map(|action| {
             json!({
                 "action": action
             })
@@ -87,14 +87,28 @@ pub(crate) fn lsp_feature_result_for_method(
     }
 }
 
-fn parse_completion_items(result: &Value) -> Vec<Value> {
+fn parse_completion_items(result: &Value, resolve: bool) -> Vec<Value> {
     let values = result
         .as_array()
         .or_else(|| result.get("items").and_then(Value::as_array));
     let Some(values) = values else {
         return Vec::new();
     };
-    values.iter().filter_map(parse_completion_item).collect()
+    values
+        .iter()
+        .filter_map(|item| {
+            let mut mapped = parse_completion_item(item)?;
+            // Preserve wire positions and opaque server fields; the normalized edit
+            // uses utf16Column, which is not a valid LSP Position on the way back.
+            if resolve
+                && mapped.get("data").is_some()
+                && mapped.get("additionalTextEdits").is_none()
+            {
+                mapped["resolvePayload"] = item.clone();
+            }
+            Some(mapped)
+        })
+        .collect()
 }
 
 fn parse_completion_item(item: &Value) -> Option<Value> {
@@ -180,11 +194,25 @@ fn parse_hover(result: &Value) -> Option<Value> {
     }))
 }
 
+// LSP MarkedString is Markdown, either directly or as a language-tagged code block.
+// Only MarkupContent uses `kind` to explicitly select plaintext instead.
 fn hover_contents(value: &Value) -> Option<(String, bool)> {
     match value {
-        Value::String(text) => Some((text.clone(), false)),
+        Value::String(text) => Some((text.clone(), true)),
         Value::Object(object) => {
             if let Some(value) = object.get("value").and_then(Value::as_str) {
+                if let Some(language) = object.get("language").and_then(Value::as_str) {
+                    // A longer fence keeps backticks in the code from closing the block.
+                    let longest = value.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                    let fence = "`".repeat(longest.max(2) + 1);
+                    return Some((
+                        format!(
+                            "{fence}{language}\n{}\n{fence}",
+                            value.trim_end_matches('\n')
+                        ),
+                        true,
+                    ));
+                }
                 let is_markdown = object
                     .get("kind")
                     .and_then(Value::as_str)
@@ -699,6 +727,35 @@ fn parse_document_symbol(item: &Value) -> Option<Value> {
     }))
 }
 
+/// Retains only nonempty, ordered ranges and bounds the payload sent to the editor.
+fn parse_document_highlights(result: &Value) -> Value {
+    const MAX_HIGHLIGHTS: usize = 4096;
+    let mut highlights = result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|highlight| {
+            let range = parse_lsp_range(highlight.get("range")?)?;
+            let start = (range.start.line, range.start.utf16_column);
+            let end = (range.end.line, range.end.utf16_column);
+            if start.0 < 0 || start.1 < 0 || end.1 < 0 || start >= end {
+                return None;
+            }
+            let mut value = json!(range);
+            if let Some(kind) = highlight
+                .get("kind")
+                .and_then(Value::as_u64)
+                .filter(|kind| (1..=3).contains(kind))
+            {
+                value["kind"] = json!(kind);
+            }
+            Some(value)
+        });
+    let ranges: Vec<_> = highlights.by_ref().take(MAX_HIGHLIGHTS).collect();
+    let truncated = highlights.next().is_some();
+    json!({"ranges":ranges, "truncated":truncated})
+}
+
 fn parse_folding_ranges(result: &Value) -> Vec<LspFoldingRangeResponse> {
     result
         .as_array()
@@ -829,16 +886,17 @@ fn parse_locations(result: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn parse_code_actions(
-    result: &Value,
-    open_documents: &BTreeMap<String, LspClientDocument>,
-) -> Vec<Value> {
+fn parse_code_actions(result: &Value, state: &LspClientState) -> Vec<Value> {
     let Some(values) = result.as_array() else {
         return Vec::new();
     };
+    let may_resolve = state
+        .server_capabilities
+        .iter()
+        .any(|s| s == "codeActionResolve");
     let mut actions: Vec<Value> = values
         .iter()
-        .filter_map(|action| parse_code_action(action, open_documents))
+        .filter_map(|action| parse_code_action(action, state, may_resolve))
         .collect();
     actions.sort_by_key(|action| {
         let preferred = action
@@ -872,10 +930,7 @@ fn code_action_group(kind: Option<&str>) -> &'static str {
     }
 }
 
-fn parse_code_action(
-    action: &Value,
-    open_documents: &BTreeMap<String, LspClientDocument>,
-) -> Option<Value> {
+fn parse_code_action(action: &Value, state: &LspClientState, may_resolve: bool) -> Option<Value> {
     if action.get("disabled").is_some_and(|value| !value.is_null()) {
         return None;
     }
@@ -902,12 +957,29 @@ fn parse_code_action(
     } else {
         action.get("command").and_then(parse_lsp_command)
     };
+    if action.get("command").is_some_and(|value| !value.is_null()) {
+        let name = command.as_ref()?.get("command")?.as_str()?;
+        if !state
+            .command_providers
+            .values()
+            .any(|commands| commands.contains(name))
+        {
+            return None;
+        }
+    }
     // A code action must be applied as a unit. Never expose only the supported
     // subset of a malformed or partly unsupported WorkspaceEdit.
     let edit = match action.get("edit").filter(|edit| !edit.is_null()) {
-        Some(edit) => Some(WorkspaceEdit::parse(edit, open_documents).ok()?),
+        Some(edit) => Some(WorkspaceEdit::parse(edit, &state.open_documents).ok()?),
         None => None,
     };
+    let edit = edit.filter(|edit| !edit.is_empty());
+    if edit.is_none()
+        && command.is_none()
+        && !(may_resolve && action.get("data").is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
     Some(json!({
         "title": title,
         "kind": kind,
@@ -1013,4 +1085,42 @@ fn parse_lsp_position_value(value: &Value) -> Option<Value> {
             .and_then(Value::as_i64)
             .unwrap_or(0)
     }))
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use super::*;
+
+    #[test]
+    fn document_highlights_keep_optional_kinds_and_report_only_valid_range_truncation() {
+        let entry = |kind: Value| json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":kind});
+        let result = lsp_feature_result_for_method(
+            Some("textDocument/documentHighlight"),
+            Some(&json!([
+                entry(json!(1)),
+                entry(json!(2)),
+                entry(json!(3)),
+                entry(json!(9))
+            ])),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(result["truncated"], false);
+        for index in 0..3 {
+            assert_eq!(result["ranges"][index]["kind"], index + 1);
+        }
+        assert!(result["ranges"][3].get("kind").is_none());
+        for (count, truncated) in [(4096, false), (4097, true)] {
+            let mut entries = vec![entry(json!(3)); count];
+            entries.insert(0, json!({"kind":1}));
+            let value = lsp_feature_result_for_method(
+                Some("textDocument/documentHighlight"),
+                Some(&json!(entries)),
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(value["ranges"].as_array().unwrap().len(), 4096);
+            assert_eq!(value["truncated"], truncated);
+        }
+    }
 }

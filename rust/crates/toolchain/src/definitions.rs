@@ -426,6 +426,7 @@ fn definition(plugin_id: &str, value: &Value) -> Validation<()> {
             "launch",
             "category",
             "audience",
+            "executableLinksOutsideHome",
         ],
         &[
             "id",
@@ -472,6 +473,17 @@ fn definition(plugin_id: &str, value: &Value) -> Validation<()> {
                 "The audience must be user or plugin.",
             ));
         }
+    }
+    // Lets a program in the home link outside it, as a virtual environment's interpreter
+    // links to its base installation. Directories on the way stay checked.
+    if value
+        .get("executableLinksOutsideHome")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(invalid(
+            "toolDefinitions.executableLinksOutsideHome",
+            "The field must be a boolean.",
+        ));
     }
     if let Some(icon) = value.get("icon") {
         let icon: UIIcon = serde_json::from_value(icon.clone())
@@ -750,25 +762,33 @@ pub fn validate_declarations(
 }
 
 /// Revalidates the complete manifests of enabled plugins and builds the tool registry.
-/// A tool ID declared by several plugins belongs to none of them: install order and plugin
-/// ID must not decide ownership, or a hostile plugin could claim an ID before its rightful
-/// owner. Those definitions are left out and reported in `conflicts`; every other definition
-/// still registers. Duplicate plugin IDs make the enabled set ambiguous, so they reject the
-/// whole batch.
+/// When several plugins declare the same short tool ID with identical normalized definitions,
+/// they aggregate into one shared registry entry carrying `pluginIDs`. When their definitions
+/// differ, ownership belongs to none of them: install order and plugin ID must not decide
+/// ownership, or a hostile plugin could claim an ID before its rightful owner. Those differing
+/// definitions are left out and reported in `conflicts`; every other definition still registers.
+/// Duplicate plugin IDs make the enabled set ambiguous, so they reject the whole batch.
 ///
 /// `validate_manifest` revalidates each complete manifest. The plugin host supplies it:
 /// only the host assembles the sections every domain contributes to a manifest.
 pub fn registry(input: &Value, validate_manifest: ManifestValidator) -> Validation<Value> {
     object(input, &["plugins"], &["plugins"], "registry")?;
     let plugins = list(&input["plugins"], 0, 128, "plugins")?;
-    let mut definitions = Vec::new();
+    let mut grouped: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     let mut providers = Vec::new();
-    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut definition_count = 0usize;
     let mut plugin_ids = BTreeSet::new();
+    let mut identities = Vec::with_capacity(plugins.len());
     for entry in plugins {
         object(entry, &["manifest"], &["manifest"], "plugins")?;
         let manifest = validate_manifest(entry["manifest"].clone())?;
         let plugin_id = text(&manifest["id"], 128, "id")?;
+        identities.push(json!({
+            "id": plugin_id,
+            "displayName": manifest["displayName"],
+            "version": manifest["version"],
+            "hasManagedRuntimes": !manifest["managedRuntimes"].is_null(),
+        }));
         if !plugin_ids.insert(plugin_id.to_owned()) {
             return Err(invalid(
                 "plugins",
@@ -777,22 +797,23 @@ pub fn registry(input: &Value, validate_manifest: ManifestValidator) -> Validati
         }
         for definition in optional_list(&manifest, "toolDefinitions", 32)? {
             let id = text(&definition["id"], 192, "toolDefinitions.id")?;
-            owners
-                .entry(id.to_owned())
-                .or_default()
-                .insert(plugin_id.to_owned());
             let mut normalized = definition.clone();
             let indices = candidates(definition)?;
             normalized["executables"] = json!(indices
                 .iter()
                 .map(|index| definition["executables"][*index].clone())
                 .collect::<Vec<_>>());
-            definitions.push(json!({"pluginID":plugin_id,"definition":normalized}));
+            grouped
+                .entry(id.to_owned())
+                .or_default()
+                .insert(plugin_id.to_owned(), normalized);
+            definition_count += 1;
         }
         for provider in optional_list(&manifest, "toolchainProviders", 8)? {
-            providers.push(json!({"pluginID":plugin_id,"provider":provider}));
+            providers.push(json!({"pluginID":plugin_id,
+                "version":manifest["requires"]["toolchainProviders"],"provider":provider}));
         }
-        if definitions.len() > 512 || providers.len() > 256 {
+        if definition_count > 512 || providers.len() > 256 {
             return Err(invalid(
                 "plugins",
                 "The registry exceeds aggregate contribution limits.",
@@ -800,28 +821,41 @@ pub fn registry(input: &Value, validate_manifest: ManifestValidator) -> Validati
         }
     }
     // A qualified ID starts with its unique plugin ID, so only short IDs can be claimed twice.
-    let conflicts: Vec<Value> = owners
-        .iter()
-        .filter(|(_, claimants)| claimants.len() > 1)
-        .map(|(tool, claimants)| json!({"tool":tool,"pluginIDs":claimants}))
-        .collect();
-    definitions.retain(|entry| {
-        entry["definition"]["id"]
-            .as_str()
-            .and_then(|id| owners.get(id))
-            .is_some_and(|claimants| claimants.len() == 1)
-    });
-    definitions.sort_by_key(|entry| {
-        (
-            entry["definition"]["id"].as_str().unwrap_or("").to_owned(),
-            entry["pluginID"].as_str().unwrap_or("").to_owned(),
-        )
-    });
+    // Identical normalized declarations share one entry; differing ones stay unowned conflicts.
+    let mut definitions = Vec::new();
+    let mut conflicts = Vec::new();
+    for (tool, claimants) in grouped {
+        let mut entries = claimants.into_iter();
+        let Some((first_plugin, first_definition)) = entries.next() else {
+            continue;
+        };
+        let mut all_plugin_ids = vec![first_plugin.clone()];
+        let mut all_identical = true;
+        for (plugin_id, definition) in entries {
+            if definition != first_definition {
+                all_identical = false;
+            }
+            all_plugin_ids.push(plugin_id);
+        }
+        if all_plugin_ids.len() == 1 {
+            definitions.push(json!({"pluginID": first_plugin, "definition": first_definition}));
+        } else if all_identical {
+            definitions.push(json!({
+                "pluginID": first_plugin,
+                "pluginIDs": all_plugin_ids,
+                "definition": first_definition,
+            }));
+        } else {
+            conflicts.push(json!({"tool": tool, "pluginIDs": all_plugin_ids}));
+        }
+    }
     providers.sort_by_key(|entry| {
         (
             entry["pluginID"].as_str().unwrap_or("").to_owned(),
             entry["provider"]["id"].as_str().unwrap_or("").to_owned(),
         )
     });
-    Ok(json!({"definitions":definitions,"providers":providers,"conflicts":conflicts}))
+    Ok(
+        json!({"definitions":definitions,"providers":providers,"conflicts":conflicts,"identities":identities}),
+    )
 }

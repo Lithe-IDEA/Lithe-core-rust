@@ -1,0 +1,643 @@
+{
+  "cases": [
+    {
+      "name": "remote",
+      "request": {
+        "authority": "remote",
+        "requiredFeatures": [
+          "interactive"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "selected",
+        "selected": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "B",
+          "session": "stream",
+          "surface": "canvas",
+          "authority": [
+            "local",
+            "remote"
+          ],
+          "features": [
+            "interactive",
+            "hiddenStart",
+            "retainedText"
+          ]
+        }
+      }
+    },
+    {
+      "name": "explicit incompatible",
+      "request": {
+        "authority": "remote",
+        "requiredFeatures": [
+          "interactive"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          }
+        ],
+        "explicit": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "A"
+        },
+        "user": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "B"
+        }
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "explicitIncompatible"
+      }
+    },
+    {
+      "name": "no cross-row match",
+      "request": {
+        "authority": "local",
+        "requiredFeatures": [
+          "interactive"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          }
+        ],
+        "session": "stream",
+        "surface": "child"
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "choose",
+      "request": {
+        "authority": "local",
+        "requiredFeatures": [
+          "interactive"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "needsSelection",
+        "choices": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "workspace first",
+      "request": {
+        "authority": "local",
+        "requiredFeatures": [
+          "interactive"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          }
+        ],
+        "workspace": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "A"
+        },
+        "user": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "B"
+        }
+      },
+      "expected": {
+        "status": "selected",
+        "selected": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "A",
+          "session": "managed",
+          "surface": "child",
+          "authority": [
+            "local"
+          ],
+          "features": [
+            "interactive"
+          ]
+        }
+      }
+    },
+    {
+      "name": "background",
+      "request": {
+        "authority": "local",
+        "requiredFeatures": [
+          "hiddenStart",
+          "retainedText"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local",
+              "remote"
+            ],
+            "features": [
+              "interactive",
+              "hiddenStart",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "managed",
+            "surface": "child",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "interactive"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "selected",
+        "selected": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "B",
+          "session": "stream",
+          "surface": "canvas",
+          "authority": [
+            "local",
+            "remote"
+          ],
+          "features": [
+            "interactive",
+            "hiddenStart",
+            "retainedText"
+          ]
+        }
+      }
+    },
+    {
+      "name": "unknown extra feature is preserved",
+      "request": {
+        "authority": "local",
+        "session": "stream",
+        "surface": "canvas",
+        "requiredFeatures": [
+          "find",
+          "copy",
+          "clear",
+          "retainedText"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "futureFeature",
+              "find",
+              "copy",
+              "clear",
+              "retainedText"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "selected",
+        "selected": {
+          "pluginID": "dev.lithe.test.terminal",
+          "providerID": "demo",
+          "variantID": "A",
+          "session": "stream",
+          "surface": "canvas",
+          "authority": [
+            "local"
+          ],
+          "features": [
+            "futureFeature",
+            "find",
+            "copy",
+            "clear",
+            "retainedText"
+          ]
+        }
+      }
+    },
+    {
+      "name": "undeclared requirement cannot match",
+      "request": {
+        "authority": "local",
+        "session": "stream",
+        "surface": "canvas",
+        "requiredFeatures": [
+          "find",
+          "futureRequired"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "futureFeature",
+              "find",
+              "copy",
+              "clear",
+              "retainedText"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "cannot borrow find from another canvas variant",
+      "request": {
+        "authority": "local",
+        "session": "stream",
+        "surface": "canvas",
+        "requiredFeatures": [
+          "find",
+          "copy",
+          "clear",
+          "retainedText"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "copy",
+              "clear",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "find"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "cannot borrow copy from another canvas variant",
+      "request": {
+        "authority": "local",
+        "session": "stream",
+        "surface": "canvas",
+        "requiredFeatures": [
+          "find",
+          "copy",
+          "clear",
+          "retainedText"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "find",
+              "clear",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "copy"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "cannot borrow clear from another canvas variant",
+      "request": {
+        "authority": "local",
+        "session": "stream",
+        "surface": "canvas",
+        "requiredFeatures": [
+          "find",
+          "copy",
+          "clear",
+          "retainedText"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "find",
+              "copy",
+              "retainedText"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "clear"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "cannot borrow retainedText from another canvas variant",
+      "request": {
+        "authority": "local",
+        "session": "stream",
+        "surface": "canvas",
+        "requiredFeatures": [
+          "find",
+          "copy",
+          "clear",
+          "retainedText"
+        ],
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "A",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "find",
+              "copy",
+              "clear"
+            ]
+          },
+          {
+            "pluginID": "dev.lithe.test.terminal",
+            "providerID": "demo",
+            "variantID": "B",
+            "session": "stream",
+            "surface": "canvas",
+            "authority": [
+              "local"
+            ],
+            "features": [
+              "retainedText"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "unavailable",
+        "reason": "noMatch"
+      }
+    }
+  ]
+}

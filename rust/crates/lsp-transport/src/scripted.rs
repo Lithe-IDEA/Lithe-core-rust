@@ -41,6 +41,9 @@ struct ScriptedShared {
     input_pause_changed: Condvar,
     /// Set once the engine asked the launcher for a process.
     launched: AtomicBool,
+    /// The process ID the handle reports and the other processes of its tree,
+    /// when a test gives the server a place in a process table.
+    process: Mutex<Option<(u32, Vec<u32>)>>,
 }
 
 #[derive(Default)]
@@ -72,6 +75,7 @@ impl ScriptedServer {
                 input_pause: Mutex::new(ScriptedInputPause::default()),
                 input_pause_changed: Condvar::new(),
                 launched: AtomicBool::new(false),
+                process: Mutex::new(None),
             }),
         }
     }
@@ -122,54 +126,33 @@ impl ScriptedServer {
     }
 
     /// Blocks until the engine has written a request for `method`, returning its
-    /// JSON-RPC id. Polling the written bytes is what lets a test stay in step
-    /// with the engine's reader and monitor threads without fixed sleeps.
+    /// JSON-RPC id. Waking on each written frame is what lets a test stay in
+    /// step with the engine's reader and monitor threads without fixed sleeps.
     pub fn await_request(&self, method: &str) -> Option<String> {
         self.await_request_at(method, 0)
     }
 
     /// Blocks until the zero-based request occurrence for `method` is written.
     pub fn await_request_at(&self, method: &str, index: usize) -> Option<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if let Some(id) = self.request_ids(method).get(index).cloned() {
-                return Some(id);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        None
+        self.await_written_message(|messages| {
+            messages
+                .iter()
+                .filter(|message| message.get("method").and_then(Value::as_str) == Some(method))
+                .filter_map(|message| message.get("id").and_then(Value::as_str))
+                .nth(index)
+                .map(str::to_string)
+        })
     }
 
     /// Blocks until the engine has written a notification for `method`.
     pub fn await_notification(&self, method: &str) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if self
-                .messages()
+        self.await_written_message(|messages| {
+            messages
                 .iter()
                 .any(|message| message.get("method").and_then(Value::as_str) == Some(method))
-            {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        false
-    }
-
-    fn request_ids(&self, method: &str) -> Vec<String> {
-        self.messages()
-            .into_iter()
-            .filter_map(|message| {
-                (message.get("method").and_then(Value::as_str) == Some(method))
-                    .then(|| {
-                        message
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .flatten()
-            })
-            .collect()
+                .then_some(())
+        })
+        .is_some()
     }
 
     /// Blocks until the engine writes a response with the given JSON-RPC id.
@@ -193,7 +176,33 @@ impl ScriptedServer {
         })
     }
 
-    fn await_written_message(&self, find: impl Fn(&[Value]) -> Option<Value>) -> Option<Value> {
+    /// Blocks until the raw bytes written so far satisfy `done`, for
+    /// processes that are not framed as JSON-RPC, such as line-based CLIs.
+    pub fn await_written_bytes(&self, done: impl Fn(&[u8]) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut written = self.shared.written.lock().unwrap();
+        loop {
+            if done(&written) {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            written = self
+                .shared
+                .written_changed
+                .wait_timeout(written, remaining)
+                .unwrap()
+                .0;
+        }
+    }
+
+    /// Waits up to five seconds for the messages written so far to yield a
+    /// value. Every write signals `written_changed`, so the check reruns on
+    /// each new frame instead of on a timer, and a stuck engine fails the
+    /// caller's assertion rather than the CI job.
+    fn await_written_message<T>(&self, find: impl Fn(&[Value]) -> Option<T>) -> Option<T> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut written = self.shared.written.lock().unwrap();
         loop {
@@ -249,6 +258,12 @@ impl ScriptedServer {
         self.shared
             .cleanup_blocked
             .store(blocked, Ordering::Release);
+    }
+
+    /// Gives the server a process ID, with the other processes that ending
+    /// it would end, for a process table the test writes.
+    pub fn place_in_process_table(&self, process_id: u32, owned: &[u32]) {
+        *self.shared.process.lock().unwrap() = Some((process_id, owned.to_vec()));
     }
 
     /// Stops the next engine write before any bytes reach the scripted server.
@@ -342,6 +357,18 @@ struct ScriptedProcess {
 }
 
 impl LspProcessHandle for ScriptedProcess {
+    fn process_id(&self) -> Option<u32> {
+        let process = self.shared.process.lock().unwrap();
+        process.as_ref().map(|(id, _)| *id)
+    }
+
+    fn owns_process(&self, process_id: u32) -> bool {
+        let process = self.shared.process.lock().unwrap();
+        process
+            .as_ref()
+            .is_some_and(|(id, owned)| *id == process_id || owned.contains(&process_id))
+    }
+
     fn write_input(&self, frame: &[u8]) -> Result<(), CoreError> {
         {
             let mut pause = self.shared.input_pause.lock().unwrap();

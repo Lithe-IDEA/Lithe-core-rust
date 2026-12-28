@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -21,6 +22,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -144,10 +146,37 @@ public final class Backend {
         void handle(String commandId, Map<String, Object> workspaceContext) throws Exception;
     }
 
+    /**
+     * Makes the translation of a native agent session Core started. A failure
+     * or null leaves the session without a handler: its turns end as failed.
+     */
+    @FunctionalInterface
+    public interface AgentSessionStarter {
+        AgentSession start(AgentSessionStart start, AgentSessionHandle session) throws Exception;
+    }
+
+    /** Serves a channel another plugin opened, on a thread of its own. */
+    @FunctionalInterface
+    public interface ChannelHandler {
+        void handle(PluginChannel channel) throws Exception;
+    }
+
+    /** Learns that the plugins at the other side of an extension point changed. */
+    @FunctionalInterface
+    public interface ChannelPeersHandler {
+        void handle(String point) throws Exception;
+    }
+
     /** Runs before the {@code initialize} answer. */
     @FunctionalInterface
     public interface InitializeHook {
         void run(Map<String, Object> params, Negotiated negotiated) throws Exception;
+    }
+
+    /** Runs once after the initialize answer and buffered diagnostics. */
+    @FunctionalInterface
+    public interface ReadyHook {
+        void run() throws Exception;
     }
 
     /** Runs on {@code shutdown}, after running calls were cancelled. */
@@ -200,6 +229,11 @@ public final class Backend {
         BUILD_FORMATS = Collections.unmodifiableMap(formats);
     }
 
+    /** Notifications of channels to other plugins, which the SDK routes. */
+    private static final Set<String> CHANNEL_NOTIFICATIONS = Collections.unmodifiableSet(new TreeSet<>(Arrays.asList(
+            Protocol.HOST_CHANNELS_DID_OPEN, Protocol.HOST_CHANNELS_DID_RECEIVE,
+            Protocol.HOST_CHANNELS_DID_CLOSE, Protocol.HOST_CHANNELS_DID_CHANGE_PEERS)));
+
     private volatile boolean logging;
     /** The negotiated build protocol version, the newest the host offered; -1 before. */
     private volatile int buildVersion = -1;
@@ -219,7 +253,11 @@ public final class Backend {
     private final Map<String, NotificationHandler> notificationHandlers = new HashMap<>();
     private final Map<String, CommandHandler> commandHandlers = new HashMap<>();
     private final Map<String, NotificationHandler> hostNotificationHandlers = new HashMap<>();
+    private final AgentSessions agentSessions = new AgentSessions(this);
+    private volatile ChannelHandler channelHandler;
+    private volatile ChannelPeersHandler peersHandler;
     private NotificationHandler contextsHandler;
+    private final List<ReadyHook> readyHooks = new ArrayList<>();
     private final List<InitializeHook> initializeHooks = new ArrayList<>();
     private final List<ShutdownHook> shutdownHooks = new ArrayList<>();
     /** Host requests being handled, by JSON-RPC ID. */
@@ -235,6 +273,7 @@ public final class Backend {
     private volatile Phase phase = Phase.IDLE;
     private volatile Negotiated negotiated = Negotiated.NONE;
     private volatile Map<String, Object> initializeParams;
+    private volatile String locale;
     private volatile OutputStream output;
     private volatile PrintStream errorOutput = System.err;
     private int exitCode = 1;
@@ -292,6 +331,14 @@ public final class Backend {
         return initializeParams;
     }
 
+    /**
+     * The host's UI language from the completed {@code initialize} request,
+     * or null before initialization commits, when omitted, or after exit.
+     */
+    public String locale() {
+        return locale;
+    }
+
     /** IDs of the functions this backend currently serves, sorted. */
     public List<String> functionIds() {
         synchronized (lock) {
@@ -331,7 +378,11 @@ public final class Backend {
         return declareBuild(Protocol.BUILD_PREPARE_DEBUG, handler);
     }
 
-    /** Prepares a portable application launch. */
+    /**
+     * Prepares a portable launch. A run editor labels existing options.
+     * Copy its named environment fields from {@code launchOptions.environment}
+     * to the application's environment without logging their values.
+     */
     public Backend onPrepareRun(Handler handler) {
         return declareBuild(Protocol.BUILD_PREPARE_RUN, handler);
     }
@@ -426,6 +477,11 @@ public final class Backend {
         return this;
     }
 
+    /** Receives {@code {context, revision, values}} after workspace().watchSettings(). */
+    public Backend onSettingsChanged(NotificationHandler handler) {
+        return onHostNotification(Protocol.HOST_SETTINGS_DID_CHANGE, handler);
+    }
+
     /**
      * Handles {@code lithe/host/workspace/didChangeContexts} with
      * {@code { revision }}; call {@code host().workspace().listContexts()} for
@@ -443,7 +499,8 @@ public final class Backend {
 
     /**
      * Handles a {@code lithe/host/*} notification a later host adds. Commands,
-     * context changes, and subscription events have their own APIs.
+     * context changes, subscription events, agent sessions, and channels have
+     * their own APIs.
      */
     public Backend onHostNotification(String method, NotificationHandler handler) {
         if (method == null || !method.startsWith(Protocol.HOST_PREFIX)) {
@@ -454,6 +511,13 @@ public final class Backend {
             throw new PluginSdkError("sdk.method.reserved",
                     method + " is routed by the SDK; use onCommand, onContextsChanged, or Host.subscribe.");
         }
+        if (AgentSessions.NOTIFICATIONS.contains(method)) {
+            throw new PluginSdkError("sdk.method.reserved", method + " is routed by the SDK; use onAgentSessions.");
+        }
+        if (CHANNEL_NOTIFICATIONS.contains(method)) {
+            throw new PluginSdkError("sdk.method.reserved",
+                    method + " is routed by the SDK; use onChannel or onChannelPeersChanged.");
+        }
         if (handler == null) {
             throw new IllegalArgumentException("A handler must not be null.");
         }
@@ -463,10 +527,63 @@ public final class Backend {
         return this;
     }
 
+    /**
+     * Translates the native sessions of the plugin's agents (plan API-45).
+     * For each {@code lithe/host/agents/didStart}, {@code starter} makes the
+     * session's {@link AgentSession} on a worker of the session's own, which
+     * then gets the session's {@code didOutput}, {@code didPrompt},
+     * {@code didCancel}, {@code didDecidePermission},
+     * {@code didSetConfigOption} and {@code didExit} one at a time, in the
+     * order Core sent them. When the start fails, or a
+     * prompt fails, the SDK reports {@code turnEnded} with reason
+     * {@code failed} for the turn. A later registration replaces the earlier
+     * one.
+     */
+    public Backend onAgentSessions(AgentSessionStarter starter) {
+        if (starter == null) {
+            throw new IllegalArgumentException("A starter must not be null.");
+        }
+        agentSessions.starter(starter);
+        return this;
+    }
+
+    /**
+     * Serves the channels other plugins open to this one (plan API-35). Each
+     * runs {@code handler} on a thread of its own, and closes when the handler
+     * returns. Without a handler the SDK closes every channel at once.
+     */
+    public Backend onChannel(ChannelHandler handler) {
+        if (handler == null) {
+            throw new IllegalArgumentException("A handler must not be null.");
+        }
+        channelHandler = handler;
+        return this;
+    }
+
+    /**
+     * Runs {@code handler} when the plugins at the other side of one of this
+     * plugin's extension points changed; {@link Host.Channels#peers} lists them.
+     */
+    public Backend onChannelPeersChanged(ChannelPeersHandler handler) {
+        if (handler == null) {
+            throw new IllegalArgumentException("A handler must not be null.");
+        }
+        peersHandler = handler;
+        return this;
+    }
+
     /** Runs before the {@code initialize} answer, with the host's params and the negotiation. */
     public Backend onInitialize(InitializeHook hook) {
         synchronized (lock) {
             initializeHooks.add(hook);
+        }
+        return this;
+    }
+
+    /** Runs off the reader thread, so a hook can wait for a negotiated host request. */
+    public Backend onReady(ReadyHook hook) {
+        synchronized (lock) {
+            readyHooks.add(hook);
         }
         return this;
     }
@@ -622,6 +739,7 @@ public final class Backend {
                 throw new PluginSdkError("sdk.listen.repeated", "A backend listens once.");
             }
             phase = Phase.LISTENING;
+            locale = null;
             this.output = output;
             this.errorOutput = errorOutput;
         }
@@ -784,11 +902,19 @@ public final class Backend {
                 handler = commandId instanceof String ? commandHandlers.get(commandId) : null;
             }
             if (handler == null) {
-                diagnostics().degraded("notification", "command_unhandled");
+                diagnostics().failed("notification", "command_unhandled");
                 return;
             }
             Map<String, Object> context = workspaceContext(params.get("context"));
             notifyHandler(method, () -> handler.handle((String) commandId, context));
+            return;
+        }
+        if (AgentSessions.NOTIFICATIONS.contains(method)) {
+            agentSessions.route(method, params, executor);
+            return;
+        }
+        if (CHANNEL_NOTIFICATIONS.contains(method)) {
+            channelNotification(method, params);
             return;
         }
         NotificationHandler handler;
@@ -797,6 +923,41 @@ public final class Backend {
         }
         if (handler != null) {
             notifyHandler(method, () -> handler.handle(params));
+        }
+    }
+
+    /** Takes a channel's notifications on the reader thread, which keeps the order of its text. */
+    private void channelNotification(String method, Map<String, Object> params) {
+        String channelId = Json.string(params, "channelID");
+        switch (method) {
+            case Protocol.HOST_CHANNELS_DID_RECEIVE:
+                channel.channels.receive(channelId, Json.string(params, "text"));
+                return;
+            case Protocol.HOST_CHANNELS_DID_CLOSE:
+                channel.channels.end(channelId, Json.string(params, "code"), Json.string(params, "message"));
+                return;
+            case Protocol.HOST_CHANNELS_DID_CHANGE_PEERS:
+                ChannelPeersHandler changed = peersHandler;
+                if (changed != null) {
+                    notifyHandler(method, () -> changed.handle(Json.string(params, "point")));
+                }
+                return;
+            default:
+                PluginChannel opened = channel.channels.claim(channelId, Json.string(params, "pluginID"),
+                        Json.string(params, "point"), Host.contractVersion(params));
+                ChannelHandler handler = channelHandler;
+                if (handler == null) {
+                    diagnostics().failed("notification", "channel_unhandled");
+                    opened.close();
+                    return;
+                }
+                notifyHandler(method, () -> {
+                    try {
+                        handler.handle(opened);
+                    } finally {
+                        opened.close();
+                    }
+                });
         }
     }
 
@@ -818,6 +979,7 @@ public final class Backend {
     private void initialize(Object id, Map<String, Object> params) {
         Negotiated agreed;
         List<InitializeHook> hooks;
+        final String attemptLocale;
         synchronized (lock) {
             if (phase != Phase.LISTENING) {
                 respond(id, null, error(Protocol.INVALID_REQUEST, "initialize was already received."));
@@ -835,6 +997,7 @@ public final class Backend {
                         "The backend requires litheLogging version " + Protocol.LOGGING_VERSION + "."));
                 return;
             }
+            attemptLocale = extractLocale(params);
             buildVersion = -1;
             for (int version = Protocol.BUILD_VERSION; version >= 0 && buildVersion < 0; version--) {
                 if (offers(offered.get("litheBuild"), version)) {
@@ -861,6 +1024,7 @@ public final class Backend {
                 respond(id, null, toResponseError(failure, null));
                 return;
             }
+            List<ReadyHook> ready;
             synchronized (lock) {
                 // A shutdown or exit that arrived while a hook ran ended the
                 // session; finishing initialize must not reopen it.
@@ -909,12 +1073,26 @@ public final class Backend {
                 }
                 Map<String, Object> result = singleton("capabilities", answered);
                 result.put("serverInfo", serverInfo);
+                locale = attemptLocale;
                 phase = Phase.READY;
-                respond(id, result, null);
+                if (!respond(id, result, null)) {
+                    locale = null;
+                    return;
+                }
                 loggingReady = true;
                 List<Map<String, Object>> early = new ArrayList<>(earlyDiagnostics);
                 earlyDiagnostics.clear();
                 for (Map<String, Object> fact : early) logFact(fact);
+                ready = new ArrayList<>(readyHooks);
+            }
+            // Initialization already runs on the executor. Keep the reader and state lock free.
+            for (ReadyHook hook : ready) {
+                if (phase != Phase.READY || output == null) return;
+                try {
+                    hook.run();
+                } catch (Throwable failure) {
+                    diagnostics().terminal("notification", failure, System.nanoTime());
+                }
             }
         });
     }
@@ -1260,12 +1438,15 @@ public final class Backend {
                 return;
             }
             phase = Phase.EXITED;
+            locale = null;
             exitCode = code;
             pending = new ArrayList<>(outgoing.values());
             outgoing.clear();
         }
         channel.close();
         cancelAll("The session ended.");
+        // Agent sessions still open get no further notices.
+        agentSessions.closeAll();
         Processes.killAll();
         for (Pending request : pending) {
             request.future.completeExceptionally(new PluginSdkError("sdk.session.closed", "The session ended."));
@@ -1274,9 +1455,13 @@ public final class Backend {
         executor.shutdown();
     }
 
-    private void respond(Object id, Object result, Map<String, Object> error) {
+    boolean awaitExecutorTermination(long timeoutMillis) throws InterruptedException {
+        return executor.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean respond(Object id, Object result, Map<String, Object> error) {
         if (phase == Phase.EXITED) {
-            return;
+            return false;
         }
         Map<String, Object> message = message(id, null);
         if (error != null) {
@@ -1286,12 +1471,14 @@ public final class Backend {
         }
         try {
             writeEncoded(Framing.encode(message));
+            return output != null;
         } catch (Json.JsonException failure) {
             // A result JSON cannot encode must not end the session.
             diagnostics().terminal("result-encoding", failure, System.nanoTime());
             Map<String, Object> fallback = message(id, null);
             fallback.put("error", toResponseError(failure, null));
             write(fallback);
+            return false;
         }
     }
 
@@ -1310,7 +1497,7 @@ public final class Backend {
                 stream.flush();
             } catch (IOException error) {
                 // The host closed the pipe; the input side ends the session.
-                // The closed protocol pipe leaves the host owning the terminal process fact.
+                output = null;
             }
         }
     }
@@ -1519,6 +1706,17 @@ public final class Backend {
             return null;
         }
         return Collections.<String, Object>singletonMap("pluginID", pluginId);
+    }
+
+    private static String extractLocale(Map<String, Object> params) {
+        if (params == null) {
+            return null;
+        }
+        Object raw = params.get("locale");
+        if (raw instanceof String && !((String) raw).isEmpty()) {
+            return (String) raw;
+        }
+        return null;
     }
 
     /** The session's wire, for host services. */

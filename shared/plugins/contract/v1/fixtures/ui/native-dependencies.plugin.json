@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.native-dependencies",
+  "displayName": "Native Dependencies",
+  "version": "1.0.0",
+  "pluginAPIVersion": 0,
+  "requires": { "ui": 0, "nativeUI": 0 },
+  "vendor": {
+    "id": "org.example",
+    "displayName": "Example",
+    "signatureRequirement": "publisherPackage"
+  },
+  "permissions": ["ui.contribute"],
+  "activationEvents": ["onView:dev.lithe.fixture.native-dependencies.window"],
+  "ui": {
+    "toolWindows": [
+      {
+        "id": "dev.lithe.fixture.native-dependencies.window",
+        "title": "Native Dependencies",
+        "placement": "right",
+        "nativeView": {
+          "library": "lib/panel.dll",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "dependencies": [
+            {
+              "library": "lib/helper.dll",
+              "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+            },
+            {
+              "library": "vendor/runtime.dll",
+              "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 //! Shared document text-encoding rules for `file.read` and `file.write`.
 //!
-//! Both native clients keep editor buffers as Unicode and only convert bytes at
+//! Hosts keep editor buffers as Unicode and only convert bytes at
 //! the file boundary. The catalog, BOM handling, automatic detection and
 //! strict/lossy decoding live here so macOS and Windows agree byte for byte.
 //! Codec tables come from `encoding_rs` (WHATWG Encoding Standard).
@@ -25,21 +25,37 @@ const UTF32_LE_BOM: [u8; 4] = [0xFF, 0xFE, 0x00, 0x00];
 /// A document encoding selectable by clients, identified by a stable string id.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DocumentEncoding {
+    /// UTF-8 without a byte order mark.
     Utf8,
+    /// UTF-8 with a byte order mark.
     Utf8Bom,
+    /// Little-endian UTF-16 with a byte order mark.
     Utf16LeBom,
+    /// Big-endian UTF-16 with a byte order mark.
     Utf16BeBom,
+    /// Little-endian UTF-16 without a byte order mark.
     Utf16Le,
+    /// Big-endian UTF-16 without a byte order mark.
     Utf16Be,
+    /// GBK for simplified Chinese text.
     Gbk,
+    /// GB 18030 for Chinese text.
     Gb18030,
+    /// Big5 for traditional Chinese text.
     Big5,
+    /// Shift JIS for Japanese text.
     ShiftJis,
+    /// EUC-JP for Japanese text.
     EucJp,
+    /// EUC-KR for Korean text.
     EucKr,
+    /// Windows-1250 for Central European text.
     Windows1250,
+    /// Windows-1251 for Cyrillic text.
     Windows1251,
+    /// Windows-1252 for Western European text.
     Windows1252,
+    /// KOI8-R for Russian text.
     Koi8R,
 }
 

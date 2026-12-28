@@ -64,7 +64,7 @@
 | `executesProjectCode` | `languageServers` 1。服务器是否会运行工作区控制的代码或配置，例如导入的构建脚本、项目里的插件。不写时按 `true`：只在信任的工作区启动。只有把项目文件当文本读、不运行其中任何内容的服务器才写 `false`；见[工作区信任](../../contract/v1/README.md#workspace-trust)。 |
 | `requestMethods`、`commands`、`serializedCommands`、`forwardNotifications`、`state`、`remote` | 后端可以向运行中的服务器发什么，以及宿主怎样保存它的状态，见“插件自有会话”。 |
 
-宿主拥有语言服务器进程的生命周期、LSP 会话，以及在提供者被停用时停止进程。
+宿主拥有语言服务器进程的生命周期、LSP 会话，以及在提供者被停用时停止进程。宿主启动会话时还会通过标准 LSP `initialize.locale` 传入当前界面语言标签（未设置时省略）；切换界面语言只对新建会话生效，不会重启运行中的语言服务器。
 
 宿主在一次 LSP 会话里保留语言服务器的悬浮提示答案，在同一个符号上再次停留时不必再等服务器。保留的答案用于请求时的文档版本和位置；答案的 `range` 在请求所在行上且包含请求位置时，范围内的其他位置也用它。每个会话最多保留 32 个答案，先丢最久没用的。空答案、错误、文本超过 64 KiB 的答案，以及在清空之后才到达的答案都不保留，照常交付，下次重新请求。文档打开、修改、保存或关闭，工作区文件在磁盘上变化，设置或索引排除项变化，运行命令，插件后端向服务器发 `languageServer/request` 或 `languageServer/notify`、宿主向插件后端发通知，服务器向客户端发任何请求或结束一项 `$/progress`，以及会话停止时，宿主清空所有保留的答案。悬浮提示因其他原因变化的服务器，用请求（例如刷新）或结束一项进度来告知。完整规则见[契约](../../contract/v1/README.md#language-servers)。
 
@@ -89,7 +89,7 @@
 
 #### 工作区配置（`workspaceConfiguration`）
 
-语言服务器可以声明 `workspaceConfiguration`：一个对象，其中的字符串叶子可以是 `${setting:<id>}`。Core 用合并后的设置展开它，按节路径回答服务器的 `workspace/configuration` 请求，并在 `initialized` 之后发送 `workspace/didChangeConfiguration`。`immediate` 设置变化时，宿主通过 `lsp.updateWorkspaceConfiguration` 推送新值，运行中的服务器无需重启即可收到。
+语言服务器可以声明 `workspaceConfiguration`：一个对象，其中的字符串叶子可以是 `${setting:<id>}`。Core 用合并后的设置展开它，按节路径回答服务器的 `workspace/configuration` 请求，并在 `initialized` 之后发送 `workspace/didChangeConfiguration`。`immediate` 设置变化时，宿主通过 `lsp.updateWorkspaceConfiguration` 推送新值，运行中的服务器无需重启即可收到。新值整体替换原来的配置；[由后端决定启动方式](#后端决定启动方式launchkind-backend)、且应答自带 `workspaceConfiguration` 的服务器，新值由启动函数重新给出，不用声明的展开。
 
 #### 索引排除（`indexingExclusions`）
 
@@ -126,6 +126,7 @@
 | 调用 | 宿主建好四个目录，必要时启动插件后端，用 `lithe/function/invoke` 调用 `function`，参数是 `resolveParams`（`serverID`、`platform`、四个目录、`settings`）和工作区 `context`。调用失败、超时，或工作区代次已变，这次启动就不产生进程 |
 | 应答 | `executable`（`{kind: "packaged", path}` 是包内只读文件；`{kind: "tool", tool}` 是插件自己定义的工具，由宿主按工具解析）、`arguments`、`environment`、`initializationOptions`、`workspaceConfiguration`、`gates`（最多 8 个）、`writablePaths`（最多 32 个，都在四个目录之内）；不认识的字段会被拒绝 |
 | 解码 | 宿主把 `{manifest, languageID, request, result}` 交给 `plugins.languageServers.decodeLaunch`，得到普通的启动计划（`launch` 为 `packaged` 或 `tool`），`sessionPolicy` 另带应答的 `gates` |
+| 设置立即生效 | 服务器运行中 `immediate` 设置变化、且应答自带 `workspaceConfiguration` 时，宿主用这次启动的四个目录、工作区 `context` 和新的 `settings` 再调用一次 `function`，同样解码，只把计划里的 `workspaceConfiguration` 通过 `lsp.updateWorkspaceConfiguration` 发出；应答的其余部分等下次启动才生效。所以这类函数每次启动可能被调用多次，安装或下载只应在缺少时进行。应答不带 `workspaceConfiguration` 时，宿主发送声明的展开，不再调用函数 |
 | 拒绝码 | `plugin.launch.invalidResult`、`plugin.launch.outsidePackage`、`plugin.launch.undeclaredTool`、`plugin.launch.unwritablePath`、`plugin.launch.invalidRequest`、`plugin.launch.unavailable`、`plugin.launch.notBackend`、`plugin.launch.untrustedWorkspace`（工作区未信任；用户在两步之间撤销信任时，第二步同样拒绝） |
 
 ### 插件自有会话（`languageServers` 的会话字段）
@@ -347,7 +348,7 @@ associations take priority. The editor checks a complete first line of up to
 | `executesProjectCode` | `languageServers` 1. Whether the server runs code or configuration the workspace controls, such as build scripts it imports or project-local plugins. Absent means `true`: the server starts only in a trusted workspace. Declare `false` only for a server that reads project files as text and runs nothing from them; see [Workspace trust](../../contract/v1/README.md#workspace-trust). |
 | `requestMethods`, `commands`, `serializedCommands`, `forwardNotifications`, `state`, `remote` | What the backend may ask of the running server and how the host keeps its state; see "Plugin-owned sessions". |
 
-The host owns the language server process lifecycle, the LSP session, and stopping the process when the provider is disabled.
+The host owns the language server process lifecycle, the LSP session, and stopping the process when the provider is disabled. When starting a session, the host also forwards its current UI language tag via standard LSP `initialize.locale` when set (omitted when unset); UI language switches apply to subsequent starts without restarting running servers.
 
 The host keeps a language server's hover answers for the life of its LSP session, so resting on the same symbol again does not wait for the server. A kept answer is shown for the document version and position it was asked for, and for other positions inside the answer's `range` when that range lies on the requested line and contains the requested position. A session keeps at most 32 answers, dropping the least recently used first. Empty answers, errors, answers with more than 64 KiB of text, and answers that arrive after a clear are delivered but not kept. Every kept answer is forgotten when a document opens, changes, is saved or closes; a workspace file changes on disk; settings or indexing exclusions change; a command runs; a plugin backend sends `languageServer/request` or `languageServer/notify`, or the host notifies a plugin backend; the server sends the client any request or ends a `$/progress` report; and when the session stops. A server whose hover changes for any other reason announces it with a request, such as a refresh, or by ending a progress report. The full rules are in [the contract](../../contract/v1/README.md#language-servers).
 
@@ -372,7 +373,7 @@ A plugin that declares a language owns its process-backed features: the host sto
 
 #### Workspace configuration
 
-A language server may declare `workspaceConfiguration`, an object whose string leaves may be `${setting:<id>}` templates. Core expands it with the merged settings, answers the server's `workspace/configuration` requests by section path, and sends `workspace/didChangeConfiguration` after `initialized`. When an `immediate` setting changes, the host sends the new value with `lsp.updateWorkspaceConfiguration`, and the running server receives it without a restart.
+A language server may declare `workspaceConfiguration`, an object whose string leaves may be `${setting:<id>}` templates. Core expands it with the merged settings, answers the server's `workspace/configuration` requests by section path, and sends `workspace/didChangeConfiguration` after `initialized`. When an `immediate` setting changes, the host sends the new value with `lsp.updateWorkspaceConfiguration`, and the running server receives it without a restart. The value replaces the whole configuration. For a [backend-resolved launch](#backend-resolved-launch-launchkind-backend) whose answer carried its own `workspaceConfiguration`, the launch function gives the new value again, not the declaration.
 
 #### Indexing exclusions (`indexingExclusions`)
 
@@ -409,6 +410,7 @@ When a server's command line depends on what is known only at start (a version i
 | Call | The host creates the four directories, starts the plugin backend if needed, and calls `function` through `lithe/function/invoke` with `resolveParams` (`serverID`, `platform`, the four directories, `settings`) and the workspace `context`. A failed or timed-out call, or a changed workspace generation, ends the start without a process |
 | Answer | `executable` (`{kind: "packaged", path}` is a read-only file in the package; `{kind: "tool", tool}` names a tool definition of the plugin, which the host resolves), `arguments`, `environment`, `initializationOptions`, `workspaceConfiguration`, `gates` (at most 8), and `writablePaths` (at most 32, all inside the four directories). An unknown field is refused |
 | Decoding | The host passes `{manifest, languageID, request, result}` to `plugins.languageServers.decodeLaunch`, which returns an ordinary launch plan (`launch` is `packaged` or `tool`); its `sessionPolicy` also carries the answer's `gates` |
+| Immediate settings | When an `immediate` setting changes while the server runs and its answer carried `workspaceConfiguration`, the host calls `function` again with the running start's four directories, the workspace `context` and the new `settings`, decodes the answer the same way, and sends only the plan's `workspaceConfiguration` with `lsp.updateWorkspaceConfiguration`; the rest of the answer waits for the next start. Such a function may therefore be called more than once per start, and should install or download only what is missing. When the answer has no `workspaceConfiguration`, the host sends the declaration's expansion and does not call the function again |
 | Rejections | `plugin.launch.invalidResult`, `plugin.launch.outsidePackage`, `plugin.launch.undeclaredTool`, `plugin.launch.unwritablePath`, `plugin.launch.invalidRequest`, `plugin.launch.unavailable`, `plugin.launch.notBackend`, `plugin.launch.untrustedWorkspace` (the workspace is not trusted; the second step refuses too when the user revoked trust between the steps) |
 
 ### Plugin-owned sessions

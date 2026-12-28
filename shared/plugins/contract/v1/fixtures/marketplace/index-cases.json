@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Expected plugins.marketplace.validateIndex outcomes for index.json. `plugins` lists every accepted ID in output order with its availability; `rejected` lists refused entries in index order. `hostCapabilities`, when present, is sent with the request; a request without it offers no capability, so every version on a listed platform is unavailable with plugin.index.apiUnsupported.",
+  "description": "Expected plugins.marketplace.validateIndex outcomes for index.json. `plugins` lists every accepted ID in output order with its availability (and, in the first case, the release tag prefix derived from its download URLs); `rejected` lists refused entries in index order. `hostCapabilities`, when present, is sent with the request; a request without it offers no capability, so every version on a listed platform is unavailable with plugin.index.apiUnsupported.",
   "cases": [
     {
       "name": "official source on Apple silicon without a host capability table",
@@ -8,10 +8,10 @@
       "platform": "darwin-arm64",
       "expected": {
         "plugins": [
-          { "id": "dev.lithe.fixture.language-packaged-server", "latestVersion": "1.1.0", "platforms": ["darwin-arm64", "darwin-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } },
-          { "id": "io.example.elixir-tools", "latestVersion": "3.0.0", "platforms": ["darwin-arm64", "windows-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } },
-          { "id": "io.example.future-tools", "latestVersion": "3.0.0", "platforms": ["darwin-arm64", "linux-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } },
-          { "id": "io.example.zig-support", "latestVersion": "2.0.0", "platforms": ["darwin-arm64", "windows-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } }
+          { "id": "dev.lithe.fixture.language-packaged-server", "releaseTagPrefix": "plugin-php-support-v", "latestVersion": "1.1.0", "platforms": ["darwin-arm64", "darwin-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } },
+          { "id": "io.example.elixir-tools", "releaseTagPrefix": "v", "latestVersion": "3.0.0", "platforms": ["darwin-arm64", "windows-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } },
+          { "id": "io.example.future-tools", "releaseTagPrefix": "", "latestVersion": "3.0.0", "platforms": ["darwin-arm64", "linux-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } },
+          { "id": "io.example.zig-support", "releaseTagPrefix": "v", "latestVersion": "2.0.0", "platforms": ["darwin-arm64", "windows-x64"], "availability": { "status": "unsupported", "code": "plugin.index.apiUnsupported" } }
         ],
         "rejected": [
           { "id": "io.example.zig-support", "code": "plugin.index.duplicate" }

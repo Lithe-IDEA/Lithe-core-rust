@@ -7,15 +7,19 @@
 //! [`Platform::HOST`]; tests pass the platform whose rule they check.
 //!
 //! The few calls that need an operating-system API, such as Unix permission
-//! bits, the account behind a Unix socket or Windows process creation flags,
-//! stay behind `cfg` inside this crate. Tests that need a real Windows or Unix
+//! bits, the account behind a Unix socket, Windows process creation flags or
+//! the table of running processes, stay behind `cfg` inside this crate. Tests that need a real Windows or Unix
 //! host to observe them live in the `lithe-platform-tests` package.
 
 pub mod cli;
+pub mod entries;
 pub mod fs;
 pub mod names;
 pub mod paths;
 pub mod process;
+pub mod processes;
+pub mod scoped_read;
+pub mod shell;
 #[cfg(unix)]
 pub mod socket;
 

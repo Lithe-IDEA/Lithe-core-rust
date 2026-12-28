@@ -112,9 +112,10 @@ impl RunTypeReference {
             }
             _ => false,
         };
-        if [&self.plugin_id, &self.build_system_id, &self.type_id]
-            .iter()
-            .any(|id| !identifier(id))
+        if (self.build_system_id != "@plugin" && !identifier(&self.build_system_id))
+            || [&self.plugin_id, &self.type_id]
+                .iter()
+                .any(|id| !identifier(id))
             || self.values.len() > MAX_VALUES
             || self
                 .values
@@ -158,6 +159,8 @@ pub struct DeclaredRunType {
     pub description: Option<String>,
     /// The plugin's `UIIcon`, passed to the host unchanged.
     pub icon: Option<Value>,
+    /// Validated live planner, never written to a run configuration.
+    pub launcher: Option<Value>,
     /// How a started configuration behaves; never `service` or `group`, and
     /// always `task` for a before-launch task.
     pub execution: Execution,
@@ -639,6 +642,9 @@ impl DeclaredRunType {
         if let Some(icon) = &self.icon {
             item["icon"] = icon.clone();
         }
+        if let Some(launcher) = &self.launcher {
+            item["launcher"] = launcher.clone();
+        }
         item
     }
 }
@@ -795,6 +801,7 @@ mod tests {
             display_name: "Tool Check".into(),
             description: None,
             icon: None,
+            launcher: None,
             execution: Execution::Task,
             takes_arguments: true,
             fields: vec![

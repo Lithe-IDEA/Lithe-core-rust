@@ -40,6 +40,39 @@ export const METHODS = Object.freeze({
  * method, and `getCapabilities` says which ones this session may call.
  */
 export const HOST_METHODS = Object.freeze({
+  testsStart: 'lithe/host/tests/start',
+  testsResults: 'lithe/host/tests/results',
+  windowShowQuickPick: 'lithe/host/window/showQuickPick',
+  windowShowInputBox: 'lithe/host/window/showInputBox',
+  workspaceRequestTrust: 'lithe/host/workspace/requestTrust',
+  workspaceOpenFolder: 'lithe/host/workspace/openFolder',
+  windowOpenSettings: 'lithe/host/window/openSettings',
+  windowSetViewBadge: 'lithe/host/window/setViewBadge',
+  editorShowWorkspaceChanges: 'lithe/host/editor/showWorkspaceChanges',
+  settingsWatch: 'lithe/host/settings/watch',
+  windowShowView: 'lithe/host/window/showView',
+  previewOpenMarkdown: 'lithe/host/preview/openMarkdown',
+  editorShowDiff: 'lithe/host/editor/showDiff',
+  editorOpenView: 'lithe/host/editor/openView',
+  viewsRefresh: 'lithe/host/views/refresh',
+  viewsNotify: 'lithe/host/views/notify',
+  outputCreate: 'lithe/host/output/create',
+  outputAppend: 'lithe/host/output/append',
+  outputClear: 'lithe/host/output/clear',
+  outputShow: 'lithe/host/output/show',
+  outputDispose: 'lithe/host/output/dispose',
+  progressCreate: 'lithe/host/progress/create',
+  progressReport: 'lithe/host/progress/report',
+  progressEnd: 'lithe/host/progress/end',
+  statusBarSetItem: 'lithe/host/statusBar/setItem',
+  statusBarRemoveItem: 'lithe/host/statusBar/removeItem',
+  clipboardReadText: 'lithe/host/clipboard/readText',
+  clipboardWriteText: 'lithe/host/clipboard/writeText',
+  workspaceReveal: 'lithe/host/workspace/reveal',
+  workspaceSetDirectoryTypes: 'lithe/host/workspace/setDirectoryTypes',
+  workspaceSetDirectoryMarks: 'lithe/host/workspace/setDirectoryMarks',
+  networkRequest: 'lithe/host/network/request',
+
   credentialsGet: 'lithe/host/credentials/get',
   credentialsSet: 'lithe/host/credentials/set',
   credentialsDelete: 'lithe/host/credentials/delete',
@@ -49,14 +82,25 @@ export const HOST_METHODS = Object.freeze({
   workspaceGetContext: 'lithe/host/workspace/getContext',
   workspaceGetFolders: 'lithe/host/workspace/getFolders',
   workspaceGetHostPaths: 'lithe/host/workspace/getHostPaths',
+  workspaceRecentProjectsList: 'lithe/host/workspace/recentProjects.list',
+  workspaceRecentProjectsEdit: 'lithe/host/workspace/recentProjects.edit',
+  workspaceRecentProjectsSetCapacity: 'lithe/host/workspace/recentProjects.setCapacity',
   workspaceReadDirectory: 'lithe/host/workspace/readDirectory',
   workspaceStat: 'lithe/host/workspace/stat',
   workspaceReadFile: 'lithe/host/workspace/readFile',
   workspaceWatch: 'lithe/host/workspace/watch',
   workspaceFindFiles: 'lithe/host/workspace/findFiles',
   workspaceFindText: 'lithe/host/workspace/findText',
+  workspaceRegisterSearchProvider: 'lithe/host/workspace/registerSearchProvider',
+  workspaceCreate: 'lithe/host/workspace/create',
+  workspaceRename: 'lithe/host/workspace/rename',
+  workspaceCopy: 'lithe/host/workspace/copy',
+  workspaceTrash: 'lithe/host/workspace/trash',
   documentsList: 'lithe/host/documents/list',
   documentsGetSnapshot: 'lithe/host/documents/getSnapshot',
+  documentsSave: 'lithe/host/documents/save',
+  documentsSaveAs: 'lithe/host/documents/saveAs',
+  documentsClose: 'lithe/host/documents/close',
   editorRegisterActions: 'lithe/host/editor/registerActions',
   editorGetActive: 'lithe/host/editor/getActive',
   editorGetSelections: 'lithe/host/editor/getSelections',
@@ -78,20 +122,54 @@ export const HOST_METHODS = Object.freeze({
   terminalOnExit: 'lithe/host/terminal/onExit',
   functionsProviders: 'lithe/host/functions/providers',
   functionsInvoke: 'lithe/host/functions/invoke',
+  aiGenerate: 'lithe/host/ai/generate',
+  agentsWrite: 'lithe/host/agents/write',
+  agentsReport: 'lithe/host/agents/report',
+  agentsUsage: 'lithe/host/agents/usage',
+  toolsResolve: 'lithe/host/tools/resolve',
+  gitStagedChanges: 'lithe/host/git/stagedChanges',
+  gitRepositories: 'lithe/host/git/repositories',
+  channelsPeers: 'lithe/host/channels/peers',
+  channelsOpen: 'lithe/host/channels/open',
+  channelsSend: 'lithe/host/channels/send',
+  channelsClose: 'lithe/host/channels/close',
 });
 
 /** Host-to-backend notifications. */
+export const SETTINGS_DID_CHANGE = 'lithe/host/settings/didChange';
+
 export const HOST_NOTIFICATIONS = Object.freeze({
   didChangeContexts: 'lithe/host/workspace/didChangeContexts',
   subscriptionNotify: 'lithe/host/subscriptions/notify',
   commandDidRun: 'lithe/host/commands/didRun',
 });
 
+/** Native agent session notifications (plan API-45); see `onAgentSessions`. */
+export const AGENT_NOTIFICATIONS = Object.freeze({
+  didStart: 'lithe/host/agents/didStart',
+  didOutput: 'lithe/host/agents/didOutput',
+  didPrompt: 'lithe/host/agents/didPrompt',
+  didAnswerQuestion: 'lithe/host/agents/didAnswerQuestion',
+  didCancel: 'lithe/host/agents/didCancel',
+  didDecidePermission: 'lithe/host/agents/didDecidePermission',
+  didSetConfigOption: 'lithe/host/agents/didSetConfigOption',
+  didExit: 'lithe/host/agents/didExit',
+});
+
+/** Notifications of channels to other plugins (plan API-35); see `onChannel`. */
+export const CHANNEL_NOTIFICATIONS = Object.freeze({
+  didOpen: 'lithe/host/channels/didOpen',
+  didReceive: 'lithe/host/channels/didReceive',
+  didClose: 'lithe/host/channels/didClose',
+  didChangePeers: 'lithe/host/channels/didChangePeers',
+});
+
 /**
  * Host failure codes (`error.data.code`) and the JSON-RPC number Core sends
  * with each to a backend. A number never changes meaning; a later host adds
  * codes after the last one listed here. The `plugin.function.*` codes are the
- * relay's own.
+ * relay's own; a channel to another plugin fails and ends with the
+ * `plugin.channel.*` codes.
  */
 export const HOST_ERRORS = Object.freeze({
   'plugin.host.unavailable': -32601,
@@ -128,6 +206,13 @@ export const HOST_ERRORS = Object.freeze({
   'plugin.function.invalidResult': -32071,
   'plugin.host.remoteDisconnected': -32078,
   'plugin.host.platformUnavailable': -32079,
+  'plugin.host.alreadyExists': -32080,
+  'plugin.host.diskChanged': -32081,
+  'plugin.channel.notDeclared': -32084,
+  'plugin.channel.peerDisabled': -32085,
+  'plugin.channel.versionMismatch': -32086,
+  'plugin.channel.peerUnavailable': -32087,
+  'plugin.channel.closed': -32088,
 });
 
 /**
@@ -193,6 +278,8 @@ export const LIMITS = Object.freeze({
   maxCredentialSecretBytes: 16 * 1024,
   maxPendingHostRequests: 16,
   maxHostPathRoots: 256,
+  maxRecentProjectCapacity: 200,
+  maxRecentProjectPathBytes: 4096,
   // The relay's bounds are Core's to enforce; the SDK only names them.
   relayDefaultTimeoutMilliseconds: 60000,
   relayMaxTimeoutMilliseconds: 600000,

@@ -23,10 +23,14 @@ pub enum HostRoute {
     Forward(&'static str),
     /// Answered by Core with this result; the host never sees the request.
     Answer(Value),
-    /// Another plugin's function: Core's relay checks, dispatches, and
-    /// answers it. The host sees only the start request for a provider whose
-    /// backend is not running.
+    /// Another plugin's function, or a channel to its backend: Core's relay
+    /// checks, dispatches, and answers it. The host sees only the start
+    /// request for a plugin whose backend is not running.
     Relay,
+    /// An agent-session method (plan API-45): Core's agent runtime checks
+    /// that the session belongs to the backend and answers it. The host never
+    /// sees the request.
+    Agents,
 }
 
 /// How Core checks the params of one host method before the host sees them.
@@ -43,10 +47,18 @@ pub(crate) enum HostParams {
     /// `{ context, rootIDs? }`: a well-formed context reference and at most
     /// 256 distinct root IDs (plan API-40).
     HostPaths,
+    /// Starts tests on a declared build instance or reads a page of its completed results.
+    Tests { results: bool },
     /// Build option lookup or build configuration subscription.
     BuildConfiguration { watch: bool },
     /// Snapshot source listing or one bounded chunk from a selected source.
     KeymapSnapshot { chunk: bool },
+    /// `{ operations, dryRun? }`: a non-empty batch of recent-project edits
+    /// (plan API-05).
+    RecentProjectsEdit,
+    /// `{ capacity, dryRun? }`: an unpinned retention capacity of 1-200
+    /// (plan API-05).
+    RecentProjectsSetCapacity,
     /// `{ context, serverID, method, params?, timeoutMilliseconds? }`: one
     /// request to the plugin's own language server (plan API-25).
     LanguageServerRequest,
@@ -62,14 +74,53 @@ pub(crate) enum HostParams {
     FunctionProviders,
     /// `{ pluginID, functionID, context, params?, timeoutMilliseconds? }`.
     FunctionInvoke,
+    /// Exactly `{ point }`, a well-formed extension point ID (plan API-35).
+    ChannelPeers,
+    /// Exactly `{ pluginID, point }` (plan API-35).
+    ChannelOpen,
+    /// `{ channelID }`, or `{ channelID, text }` when `with_text` (plan
+    /// API-35).
+    Channel { with_text: bool },
+    /// `{ tool, context? }`: a tool ID, and the workspace whose choice of the
+    /// tool counts (plan API-23).
+    ToolResolve,
+    /// `{ context, documentID, expectedVersion? }` (plan API-11).
+    DocumentSave,
+    /// `{ context, documentID, target }`: a save to a new file of the same
+    /// root's files (plan API-11).
+    DocumentSaveAs,
+    /// `{ context, documentID }` (plan API-11).
+    DocumentClose,
+    /// `{ context, resource, kind, text?, linkTarget? }`: a new file,
+    /// directory or symbolic link below a root (plan API-11).
+    WorkspaceCreate,
+    /// `{ context, resource, target }`: a rename or copy within one root
+    /// (plan API-11).
+    WorkspaceMove,
+    /// `{ context, resource }`: a move to the system trash (plan API-11).
+    WorkspaceTrash,
+    /// `{ context, resource, cursor?, limit? }` (plan API-06).
+    WorkspaceReadDirectory,
+    /// `{ context, resource }`, including the root (plan API-06).
+    WorkspaceStat,
+    /// `{ context, resource, maximumBytes? }` (plan API-06).
+    WorkspaceReadFile,
+    /// `{ context, resource, recursive? }` (plan API-07).
+    WorkspaceWatch,
+    /// `{ context, resource, query, fileMask?, cursor?, limit? }` (plan API-08).
+    WorkspaceFindFiles,
+    /// A bounded text search at the workspace root (plan API-08).
+    WorkspaceFindText,
+    /// `{ context, id, title, function, icon?, includeInAll? }`: registers a
+    /// custom Search Everywhere provider for a workspace context (plan API-08).
+    WorkspaceSearchProvider,
+    /// Strict, bounded interactive, presentation and managed-network requests.
+    Workflow,
     /// Any object whose `context`, when present, is a well-formed
     /// reference. The service checks the rest and answers
     /// `plugin.host.invalidParams` or, for a field it does not know,
     /// `plugin.host.unsupportedOption` itself; for methods whose params
     /// Core cannot type without owning their domain.
-    // No row uses it yet; the file, editor, and window services that follow
-    // add their rows with it.
-    #[allow(dead_code)]
     Object,
 }
 
@@ -85,9 +136,237 @@ pub(crate) struct HostMethod {
 
 /// Every backend-to-host method Core admits. A method missing here is
 /// `plugin.host.unavailable` whatever the host could do, so a new host
-/// service adds its rows here, its grant to `GRANTABLE_HOST_SERVICES` and
-/// the manifest permission, and its handler to the host's dispatcher.
+/// service adds its rows here, its manifest permissions and a handler in
+/// the host's dispatcher. Aggregate grants are reserved for whole services.
 pub(crate) const HOST_METHODS: &[HostMethod] = &[
+    HostMethod {
+        method: "lithe/host/window/showQuickPick",
+        service: "window",
+        permission: Some("window.input"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/window/showInputBox",
+        service: "window",
+        permission: Some("window.input"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WORKSPACE_REQUEST_TRUST,
+        service: "workspace",
+        permission: Some("workspace.requestTrust"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WORKSPACE_OPEN_FOLDER,
+        service: "workspace",
+        permission: Some("workspace.openFolder"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WINDOW_OPEN_SETTINGS,
+        service: "window",
+        permission: Some("window.openSettings"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WINDOW_SET_VIEW_BADGE,
+        service: "window",
+        permission: Some(PERMISSION_WINDOW_SHOW),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: EDITOR_SHOW_WORKSPACE_CHANGES,
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: SETTINGS_WATCH,
+        service: "settings",
+        permission: Some("settings.watch"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-42: what the user's next commit contains, bounded and read-only.
+    HostMethod {
+        method: GIT_STAGED_CHANGES,
+        service: "git",
+        permission: Some(PERMISSION_GIT_STAGED_READ),
+        params: HostParams::Workflow,
+    },
+    // Plan API-42: where the workspace's repository and its worktrees are.
+    HostMethod {
+        method: GIT_REPOSITORIES,
+        service: "git",
+        permission: Some(PERMISSION_GIT_REPOSITORIES_READ),
+        params: HostParams::Workflow,
+    },
+    // Plan API-13: opens one of the plugin's own windows. Core checks that the
+    // manifest declares it before the host sees the request.
+    HostMethod {
+        method: WINDOW_SHOW_VIEW,
+        service: "window",
+        permission: Some(PERMISSION_WINDOW_SHOW),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/preview/openMarkdown",
+        service: "preview",
+        permission: Some("preview.open"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/editor/showDiff",
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-28: opens one of the plugin's own tool window views in an
+    // editor tab. Core checks that the view is declared before the host sees
+    // the request, so a backend cannot name another plugin's view.
+    HostMethod {
+        method: EDITOR_OPEN_VIEW,
+        service: "editor",
+        permission: Some("editor.open"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-34: one-shot text generation with the AI provider the user
+    // configured. The host resolves credentials and performs HTTP, like it
+    // does for commit messages and pull request descriptions.
+    HostMethod {
+        method: AI_GENERATE,
+        service: "ai",
+        permission: Some(PERMISSION_AI_GENERATE),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/views/refresh",
+        service: "views",
+        permission: Some("views.refresh"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-13: broadcasts a bounded topic notification to this plugin's
+    // open native views, optionally scoped to one workspace context.
+    HostMethod {
+        method: VIEWS_NOTIFY,
+        service: "views",
+        permission: Some("views.refresh"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/output/create",
+        service: "output",
+        permission: Some("output.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/output/append",
+        service: "output",
+        permission: Some("output.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/output/clear",
+        service: "output",
+        permission: Some("output.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/output/show",
+        service: "output",
+        permission: Some("output.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/output/dispose",
+        service: "output",
+        permission: Some("output.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/progress/create",
+        service: "progress",
+        permission: Some("window.progress"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/progress/report",
+        service: "progress",
+        permission: Some("window.progress"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/progress/end",
+        service: "progress",
+        permission: Some("window.progress"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/statusBar/setItem",
+        service: "statusBar",
+        permission: Some("statusBar.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/statusBar/removeItem",
+        service: "statusBar",
+        permission: Some("statusBar.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/clipboard/readText",
+        service: "clipboard",
+        permission: Some("clipboard.read"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/clipboard/writeText",
+        service: "clipboard",
+        permission: Some("clipboard.write"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/workspace/reveal",
+        service: "workspace",
+        permission: Some("workspace.reveal"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/workspace/setDirectoryTypes",
+        service: "workspace",
+        permission: Some("workspace.directoryMarks"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: "lithe/host/workspace/setDirectoryMarks",
+        service: "workspace",
+        permission: Some("workspace.directoryMarks"),
+        params: HostParams::Workflow,
+    },
+    HostMethod {
+        method: WORKSPACE_RECENT_PROJECTS_LIST,
+        service: "workspace",
+        permission: Some("workspace.recentProjects.read"),
+        params: HostParams::Empty,
+    },
+    HostMethod {
+        method: WORKSPACE_RECENT_PROJECTS_EDIT,
+        service: "workspace",
+        permission: Some("workspace.recentProjects.write"),
+        params: HostParams::RecentProjectsEdit,
+    },
+    HostMethod {
+        method: WORKSPACE_RECENT_PROJECTS_SET_CAPACITY,
+        service: "workspace",
+        permission: Some("workspace.recentProjects.write"),
+        params: HostParams::RecentProjectsSetCapacity,
+    },
+    HostMethod {
+        method: "lithe/host/network/request",
+        service: "network",
+        permission: Some("network.request"),
+        params: HostParams::Workflow,
+    },
     HostMethod {
         method: RUN_START,
         service: HOST_SERVICE_RUN,
@@ -117,6 +396,36 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: HOST_SERVICE_FUNCTIONS,
         permission: None,
         params: HostParams::FunctionInvoke,
+    },
+    HostMethod {
+        method: CHANNELS_PEERS,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::ChannelPeers,
+    },
+    HostMethod {
+        method: CHANNELS_OPEN,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::ChannelOpen,
+    },
+    HostMethod {
+        method: CHANNELS_SEND,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::Channel { with_text: true },
+    },
+    HostMethod {
+        method: CHANNELS_CLOSE,
+        service: HOST_SERVICE_CHANNELS,
+        permission: None,
+        params: HostParams::Channel { with_text: false },
+    },
+    HostMethod {
+        method: TOOLS_RESOLVE,
+        service: HOST_SERVICE_TOOLS,
+        permission: None,
+        params: HostParams::ToolResolve,
     },
     HostMethod {
         method: "lithe/host/keymapImport/listInputs",
@@ -215,6 +524,18 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         params: HostParams::Context,
     },
     HostMethod {
+        method: "lithe/host/tests/start",
+        service: "tests",
+        permission: Some("tests.start"),
+        params: HostParams::Tests { results: false },
+    },
+    HostMethod {
+        method: "lithe/host/tests/results",
+        service: "tests",
+        permission: Some("tests.start"),
+        params: HostParams::Tests { results: true },
+    },
+    HostMethod {
         method: "lithe/host/build/getOptions",
         service: "build",
         permission: Some("build.options.read"),
@@ -236,37 +557,70 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         method: "lithe/host/workspace/readDirectory",
         service: "workspace",
         permission: Some("workspace.files.read"),
-        params: HostParams::Object,
+        params: HostParams::WorkspaceReadDirectory,
     },
     HostMethod {
         method: "lithe/host/workspace/stat",
         service: "workspace",
         permission: Some("workspace.files.read"),
-        params: HostParams::Object,
+        params: HostParams::WorkspaceStat,
     },
     HostMethod {
         method: "lithe/host/workspace/readFile",
         service: "workspace",
         permission: Some("workspace.files.read"),
-        params: HostParams::Object,
+        params: HostParams::WorkspaceReadFile,
     },
     HostMethod {
         method: "lithe/host/workspace/watch",
         service: "workspace",
         permission: Some("workspace.files.watch"),
-        params: HostParams::Object,
+        params: HostParams::WorkspaceWatch,
     },
     HostMethod {
         method: "lithe/host/workspace/findFiles",
         service: "workspace",
         permission: Some("workspace.search"),
-        params: HostParams::Object,
+        params: HostParams::WorkspaceFindFiles,
     },
     HostMethod {
         method: "lithe/host/workspace/findText",
         service: "workspace",
         permission: Some("workspace.search"),
-        params: HostParams::Object,
+        params: HostParams::WorkspaceFindText,
+    },
+    HostMethod {
+        method: WORKSPACE_REGISTER_SEARCH_PROVIDER,
+        service: HOST_SERVICE_WORKSPACE,
+        permission: Some(PERMISSION_WORKSPACE_SEARCH_PROVIDERS),
+        params: HostParams::WorkspaceSearchProvider,
+    },
+    // Plan API-11: file changes the host makes on the backend's behalf. The
+    // host never overwrites a file, saves an open document before it moves
+    // or trashes its file, and moves to the trash instead of deleting.
+    HostMethod {
+        method: "lithe/host/workspace/create",
+        service: "workspace",
+        permission: Some(PERMISSION_WORKSPACE_FILES_WRITE),
+        params: HostParams::WorkspaceCreate,
+    },
+    HostMethod {
+        method: "lithe/host/workspace/rename",
+        service: "workspace",
+        permission: Some(PERMISSION_WORKSPACE_FILES_WRITE),
+        params: HostParams::WorkspaceMove,
+    },
+    HostMethod {
+        method: "lithe/host/workspace/copy",
+        service: "workspace",
+        permission: Some(PERMISSION_WORKSPACE_FILES_WRITE),
+        params: HostParams::WorkspaceMove,
+    },
+    HostMethod {
+        method: "lithe/host/workspace/trash",
+        service: "workspace",
+        permission: Some(PERMISSION_WORKSPACE_FILES_WRITE),
+        params: HostParams::WorkspaceTrash,
     },
     HostMethod {
         method: "lithe/host/documents/list",
@@ -279,6 +633,26 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: "documents",
         permission: Some("documents.read"),
         params: HostParams::Object,
+    },
+    // Plan API-11: saving and closing an open document through its owner,
+    // which keeps the document's version, dirty state and undo history.
+    HostMethod {
+        method: "lithe/host/documents/save",
+        service: "documents",
+        permission: Some(PERMISSION_DOCUMENTS_SAVE),
+        params: HostParams::DocumentSave,
+    },
+    HostMethod {
+        method: "lithe/host/documents/saveAs",
+        service: "documents",
+        permission: Some(PERMISSION_DOCUMENTS_SAVE),
+        params: HostParams::DocumentSaveAs,
+    },
+    HostMethod {
+        method: "lithe/host/documents/close",
+        service: "documents",
+        permission: Some(PERMISSION_DOCUMENTS_SAVE),
+        params: HostParams::DocumentClose,
     },
     HostMethod {
         method: "lithe/host/editor/registerActions",
@@ -338,13 +712,13 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         method: "lithe/host/preview/openHTML",
         service: "preview",
         permission: Some("preview.open"),
-        params: HostParams::Object,
+        params: HostParams::Workflow,
     },
     HostMethod {
         method: "lithe/host/browser/openExternal",
         service: "browser",
         permission: Some("browser.open"),
-        params: HostParams::Object,
+        params: HostParams::Workflow,
     },
     HostMethod {
         method: "lithe/host/window/showInformation",
@@ -392,7 +766,37 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some(PERMISSION_DOCUMENTS_CONTENT_PROVIDER),
         params: HostParams::ContentProvider,
     },
+    // Plan API-45: the native relay of the plugin's own agent sessions, and
+    // the usage totals of consented agents. Core's agent runtime answers
+    // them and checks session ownership.
+    HostMethod {
+        method: AGENTS_WRITE,
+        service: HOST_SERVICE_AGENTS,
+        permission: Some(PERMISSION_AGENTS_NATIVE),
+        params: HostParams::Object,
+    },
+    HostMethod {
+        method: AGENTS_REPORT,
+        service: HOST_SERVICE_AGENTS,
+        permission: Some(PERMISSION_AGENTS_NATIVE),
+        params: HostParams::Object,
+    },
+    HostMethod {
+        method: AGENTS_USAGE,
+        service: HOST_SERVICE_AGENTS,
+        permission: Some(PERMISSION_AGENTS_USAGE),
+        params: HostParams::Object,
+    },
 ];
+
+/// Writes lines to the standard input of one of the backend's agent CLIs.
+pub const AGENTS_WRITE: &str = "lithe/host/agents/write";
+
+/// Reports session events the backend translated from CLI output.
+pub const AGENTS_REPORT: &str = "lithe/host/agents/report";
+
+/// Reads usage and quota totals of the agents the user consented to.
+pub const AGENTS_USAGE: &str = "lithe/host/agents/usage";
 
 /// Host service of the plugin's own language servers (plan API-25).
 pub(crate) const HOST_SERVICE_LANGUAGE_SERVER: &str = "languageServer";
@@ -416,6 +820,13 @@ pub(crate) fn is_implicit_service(service: &str) -> bool {
     service == HOST_SERVICE_HOST
         || service == HOST_SERVICE_SUBSCRIPTIONS
         || service == HOST_SERVICE_COMMANDS
+}
+
+/// Services whose requests Core answers itself; the host never sees them.
+pub(crate) fn is_core_served(service: &str) -> bool {
+    service == HOST_SERVICE_FUNCTIONS
+        || service == HOST_SERVICE_CHANNELS
+        || service == HOST_SERVICE_AGENTS
 }
 
 /// Where a backend request for a host service goes, or why it is refused.
@@ -455,7 +866,7 @@ pub fn host_request(
             details: None,
         });
     }
-    if params.is_some_and(|value| value.to_string().len() > MAX_RESULT_BYTES) {
+    if params.is_some_and(|value| value.to_string().len() > request_bytes(entry.method)) {
         return Err(HostRequestRefusal {
             rpc_code: host_rpc_code(codes::HOST_LIMIT_EXCEEDED),
             code: codes::HOST_LIMIT_EXCEEDED,
@@ -463,14 +874,32 @@ pub fn host_request(
             details: None,
         });
     }
-    check_host_params(entry.params, params)?;
+    if entry.params == HostParams::Workflow {
+        workflow::check_params(method, params.unwrap_or(&Value::Null))?;
+    } else {
+        check_host_params(entry.params, params)?;
+    }
     if entry.method == GET_CAPABILITIES {
         return Ok(HostRoute::Answer(capabilities_answer(version, granted)));
     }
-    if entry.service == HOST_SERVICE_FUNCTIONS {
+    if entry.service == HOST_SERVICE_FUNCTIONS || entry.service == HOST_SERVICE_CHANNELS {
         return Ok(HostRoute::Relay);
     }
+    if entry.service == HOST_SERVICE_AGENTS {
+        return Ok(HostRoute::Agents);
+    }
     Ok(HostRoute::Forward(entry.service))
+}
+
+/// Bound of one serialized request of `method`: `hostRequestBytes`, except
+/// that an agent write and a channel message can carry images and have bounds
+/// of their own.
+fn request_bytes(method: &str) -> usize {
+    match method {
+        AGENTS_WRITE => MAX_AGENT_WRITE_REQUEST_BYTES,
+        CHANNELS_SEND => MAX_CHANNEL_SEND_REQUEST_BYTES,
+        _ => MAX_RESULT_BYTES,
+    }
 }
 
 /// The params the host receives for an accepted request: the backend's own,
@@ -540,6 +969,79 @@ pub(crate) fn capabilities_answer(version: u64, granted: &BTreeSet<String>) -> V
 }
 
 #[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn independent_runner_cannot_combine_build_fields_or_invent_filters() {
+        let method = "lithe/host/tests/start";
+        let grants = [method.to_owned()].into_iter().collect();
+        let mut params = json!({"context":{"contextID":"ctx","generation":1},"runner":"tests.run","onFinish":"tests.done","filters":["case"]});
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &grants).unwrap(),
+            HostRoute::Forward("tests")
+        );
+        for (field, value) in [("root", json!(".")), ("filters", json!(["file"]))] {
+            params[field] = value;
+            assert_eq!(
+                host_request(method, Some(&params), Some(0), &grants)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_INVALID_PARAMS
+            );
+            params.as_object_mut().unwrap().remove(field);
+        }
+    }
+
+    #[test]
+    fn test_start_and_pages_require_the_declared_grant_and_context() {
+        let method = "lithe/host/tests/start";
+        let mut params: Value = serde_json::from_str(include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/build-providers/native-tests-start.json"
+        )).unwrap();
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &BTreeSet::new())
+                .unwrap_err()
+                .code,
+            codes::HOST_PERMISSION_DENIED
+        );
+        let granted = [method.to_owned(), "lithe/host/tests/results".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted).unwrap(),
+            HostRoute::Forward("tests")
+        );
+        params["target"] = json!("unit");
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted)
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+        params["project"] = json!("module");
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted).unwrap(),
+            HostRoute::Forward("tests")
+        );
+        params["case"] = json!("");
+        assert_eq!(
+            host_request(method, Some(&params), Some(0), &granted)
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+        let page = json!({"context":params["context"],"runID":"test-1","offset":10001});
+        assert_eq!(
+            host_request("lithe/host/tests/results", Some(&page), Some(0), &granted)
+                .unwrap_err()
+                .code,
+            codes::HOST_INVALID_PARAMS
+        );
+    }
+}
+
+#[cfg(test)]
 mod build_configuration_tests {
     use super::*;
 
@@ -580,5 +1082,163 @@ mod build_configuration_tests {
             host_request(watch, Some(&files), Some(0), &granted).unwrap(),
             HostRoute::Forward("build")
         );
+    }
+}
+
+#[cfg(test)]
+mod workspace_read_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_read_methods_check_options_context_resources_and_bounds() {
+        let context = json!({"contextID":"context-1","generation":1});
+        for (method, extra) in [
+            (
+                "lithe/host/workspace/readDirectory",
+                json!({"cursor":"opaque","limit":1000}),
+            ),
+            ("lithe/host/workspace/stat", json!({})),
+            ("lithe/host/workspace/watch", json!({"recursive":true})),
+            (
+                "lithe/host/workspace/findFiles",
+                json!({"query":"alpha","limit":200}),
+            ),
+            (
+                "lithe/host/workspace/findText",
+                json!({"pattern":"alpha","wholeWords":true}),
+            ),
+            (
+                "lithe/host/workspace/readFile",
+                json!({"maximumBytes":131072}),
+            ),
+        ] {
+            let granted = [method.to_owned()].into_iter().collect();
+            let mut params =
+                json!({"context":context,"resource":{"rootID":"root-1","path":"src/a"}});
+            if method.ends_with("findFiles") || method.ends_with("findText") {
+                params["resource"]["path"] = json!("");
+            }
+            for (key, value) in extra.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            assert_eq!(
+                host_request(method, Some(&params), Some(0), &granted).unwrap(),
+                HostRoute::Forward("workspace")
+            );
+            let mut unknown = params.clone();
+            unknown["unknown"] = json!(true);
+            assert_eq!(
+                host_request(method, Some(&unknown), Some(0), &granted)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_UNSUPPORTED_OPTION
+            );
+            let mut unknown = params.clone();
+            unknown["resource"]["unknown"] = json!(true);
+            assert_eq!(
+                host_request(method, Some(&unknown), Some(0), &granted)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_UNSUPPORTED_OPTION
+            );
+            for resource in [
+                json!({"rootID":"other","path":"../escape"}),
+                json!({"rootID":"","path":"a"}),
+                json!({"rootID":"root-1","path":"a\\b"}),
+            ] {
+                let mut invalid = params.clone();
+                invalid["resource"] = resource;
+                assert_eq!(
+                    host_request(method, Some(&invalid), Some(0), &granted)
+                        .unwrap_err()
+                        .code,
+                    codes::HOST_INVALID_PARAMS
+                );
+            }
+            let mut invalid = params.clone();
+            invalid["context"] = Value::Null;
+            assert_eq!(
+                host_request(method, Some(&invalid), Some(0), &granted)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_INVALID_PARAMS
+            );
+        }
+        for (method, key, value) in [
+            ("lithe/host/workspace/readDirectory", "limit", json!(0)),
+            ("lithe/host/workspace/readDirectory", "limit", json!(1001)),
+            ("lithe/host/workspace/readDirectory", "cursor", json!(null)),
+            (
+                "lithe/host/workspace/readFile",
+                "maximumBytes",
+                json!(131073),
+            ),
+            ("lithe/host/workspace/watch", "recursive", json!("true")),
+            ("lithe/host/workspace/findFiles", "limit", json!(201)),
+            ("lithe/host/workspace/findText", "wholeWords", json!(1)),
+            ("lithe/host/workspace/findText", "pattern", json!("")),
+            (
+                "lithe/host/workspace/findFiles",
+                "resource",
+                json!({"rootID":"r1","path":"sub"}),
+            ),
+        ] {
+            let mut params = json!({"context":context,"resource":{"rootID":"root-1","path":"a"}});
+            if method.ends_with("findFiles") || method.ends_with("findText") {
+                params["resource"]["path"] = json!("");
+                params[if method.ends_with("findFiles") {
+                    "query"
+                } else {
+                    "pattern"
+                }] = json!("alpha");
+            }
+            params[key] = value;
+            assert_eq!(
+                host_request(
+                    method,
+                    Some(&params),
+                    Some(0),
+                    &[method.to_owned()].into_iter().collect()
+                )
+                .unwrap_err()
+                .code,
+                codes::HOST_INVALID_PARAMS,
+                "{method}: {params}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod agent_write_tests {
+    use super::*;
+
+    /// A write request of `bytes` bytes of line text.
+    fn write_of(bytes: usize) -> Value {
+        json!({ "session": "agent-1", "lines": ["x".repeat(bytes)] })
+    }
+
+    #[test]
+    fn an_agent_write_takes_more_than_the_host_request_bound() {
+        let granted = BTreeSet::from([AGENTS_WRITE.to_owned(), AGENTS_REPORT.to_owned()]);
+        // A prompt line with a few screenshots in base64 is several MiB.
+        let screenshots = write_of(4 * MAX_RESULT_BYTES);
+        assert_eq!(
+            host_request(AGENTS_WRITE, Some(&screenshots), Some(0), &granted).unwrap(),
+            HostRoute::Agents
+        );
+        // Every other method keeps the host request bound.
+        let refusal =
+            host_request(AGENTS_REPORT, Some(&screenshots), Some(0), &granted).unwrap_err();
+        assert_eq!(refusal.code, codes::HOST_LIMIT_EXCEEDED);
+        // The write keeps a bound of its own.
+        let refusal = host_request(
+            AGENTS_WRITE,
+            Some(&write_of(MAX_AGENT_WRITE_REQUEST_BYTES)),
+            Some(0),
+            &granted,
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, codes::HOST_LIMIT_EXCEEDED);
     }
 }

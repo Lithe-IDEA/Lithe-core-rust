@@ -1,0 +1,90 @@
+{
+  "cases": [
+    {
+      "name": "rename matches its source",
+      "revision": "rename",
+      "exactPath": "config.go",
+      "expected": {
+        "files": [
+          {
+            "status": "R100",
+            "path": "moved.go",
+            "literalPath": "moved.go"
+          }
+        ]
+      }
+    },
+    {
+      "name": "rename matches its destination",
+      "revision": "rename",
+      "exactPath": "moved.go",
+      "expected": {
+        "files": [
+          {
+            "status": "R100",
+            "path": "moved.go",
+            "literalPath": "moved.go"
+          }
+        ]
+      }
+    },
+    {
+      "name": "backup matches only itself",
+      "revision": "rename",
+      "exactPath": "config.go.bak",
+      "expected": {
+        "files": [
+          {
+            "status": "A",
+            "path": "config.go.bak",
+            "literalPath": "config.go.bak"
+          }
+        ]
+      }
+    },
+    {
+      "name": "case distinction is literal",
+      "revision": "rename",
+      "exactPath": "CONFIG.go",
+      "expected": {
+        "files": []
+      }
+    },
+    {
+      "name": "copying does not change the source",
+      "revision": "copy",
+      "exactPath": "config.go",
+      "expected": {
+        "files": []
+      }
+    },
+    {
+      "name": "quoted name uses raw bytes",
+      "revision": "paths",
+      "exactPath": "\"lead.txt",
+      "expected": {
+        "files": [
+          {
+            "status": "A",
+            "path": "\"\\\"lead.txt\"",
+            "literalPath": "\"lead.txt"
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid bytes do not equal replacement character",
+      "revision": "paths",
+      "exactPath": "replacement-�.txt",
+      "expected": {
+        "files": [
+          {
+            "status": "A",
+            "path": "replacement-�.txt",
+            "literalPath": "replacement-�.txt"
+          }
+        ]
+      }
+    }
+  ]
+}

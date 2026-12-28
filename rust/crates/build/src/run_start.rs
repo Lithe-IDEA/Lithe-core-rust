@@ -5,6 +5,8 @@
 //! either a tool the plugin required by definition ID or a file packaged with the plugin; the
 //! host resolves it and owns the process. Nothing here starts a process or writes a file.
 
+pub(crate) mod application;
+
 use super::decode;
 use super::run_preparation::{
     output_encoding, process_fields, process_placement, valid_configuration_type,
@@ -48,6 +50,9 @@ struct StartParams {
     #[serde(default, rename = "context")]
     _context: Option<Value>,
     label: String,
+    /// The host also checks the live test invocation, session and workspace.
+    #[serde(default, rename = "testRunID")]
+    test_run_id: Option<String>,
     process: Map<String, Value>,
     #[serde(default)]
     temporary_files: Vec<TemporaryFile>,
@@ -77,10 +82,14 @@ struct StartDebug {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rerun {
     function: String,
     data: Value,
+    /// The other mode for the same target. A normal start supplies debug
+    /// parameters here, and a debug start supplies normal parameters.
+    #[serde(default)]
+    alternate_data: Option<Value>,
 }
 
 fn invalid(field: &str, message: impl Into<String>) -> PluginRejection {
@@ -191,6 +200,15 @@ fn decode_start(payload: &DecodeStartPayload, required_tools: &[String]) -> Vali
             })
             .collect::<Vec<_>>(),
     });
+    if let Some(id) = params.test_run_id {
+        if id.is_empty() || id.len() > 128 || !id.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err(invalid(
+                "testRunID",
+                "The test run ID must be 1 to 128 printable ASCII characters without spaces.",
+            ));
+        }
+        start["testRunID"] = Value::String(id);
+    }
     if let Some(encoding) = output_encoding {
         start["outputEncoding"] = json!(encoding);
     }
@@ -446,17 +464,25 @@ fn rerun_target(rerun: &Rerun) -> Validation<Value> {
             "A rerun names one of the plugin's registered function IDs.",
         ));
     }
-    // The function protocol passes an object as the params of a function, so the data is one.
-    if !rerun.data.is_object() {
+    check_rerun_data("rerun.data", &rerun.data)?;
+    let mut result = json!({"function": rerun.function, "data": rerun.data});
+    if let Some(other) = &rerun.alternate_data {
+        check_rerun_data("rerun.alternateData", other)?;
+        result["alternateData"] = other.clone();
+    }
+    Ok(result)
+}
+
+// Each mode is a separate function call, subject to the same argument limit.
+fn check_rerun_data(field: &str, data: &Value) -> Validation<()> {
+    if !data.is_object() {
         return Err(invalid(
-            "rerun.data",
+            field,
             "Rerun data is a JSON object, the params of the function.",
         ));
     }
-    if serde_json::to_vec(&rerun.data).map_or(usize::MAX, |bytes| bytes.len())
-        > MAX_RERUN_DATA_BYTES
-    {
-        return Err(invalid("rerun.data", "Rerun data is at most 64 KiB."));
+    if serde_json::to_vec(data).map_or(usize::MAX, |bytes| bytes.len()) > MAX_RERUN_DATA_BYTES {
+        return Err(invalid(field, "Rerun data is at most 64 KiB."));
     }
-    Ok(json!({"function": rerun.function, "data": rerun.data}))
+    Ok(())
 }

@@ -2,6 +2,20 @@
   "protocolVersion": 1,
   "operations": [
     {
+      "operation": "pullReviewed",
+      "payload": {
+        "mode": "merge",
+        "expectedUpdate": {
+          "branch": "refs/heads/main",
+          "head": "1111111111111111111111111111111111111111",
+          "upstream": "refs/remotes/origin/main",
+          "upstreamHead": "2222222222222222222222222222222222222222",
+          "upstreamRemote": "origin",
+          "upstreamSourceRef": "refs/heads/main"
+        }
+      }
+    },
+    {
       "operation": "pull",
       "payload": {
         "mode": "ffOnly",
@@ -124,6 +138,19 @@
       }
     },
     {
+      "operation": "pushUpdate",
+      "payload": {
+        "gitReference": {
+          "fullName": "refs/heads/feature/core",
+          "shortName": "feature/core",
+          "kind": "local"
+        },
+        "mode": "rebase",
+        "autoStash": true,
+        "pushTags": "none"
+      }
+    },
+    {
       "operation": "pull",
       "payload": {
         "gitReference": {
@@ -177,6 +204,33 @@
       "payload": {
         "reference": "refs/heads/feature/pending"
       }
+    },
+    {
+      "operation": "addRemote",
+      "payload": {
+        "name": "upstream",
+        "url": "https://example.com/team/project.git"
+      }
+    },
+    {
+      "operation": "renameRemote",
+      "payload": {
+        "remote": "upstream",
+        "name": "mirror"
+      }
+    },
+    {
+      "operation": "setRemoteUrl",
+      "payload": {
+        "remote": "mirror",
+        "url": "git@example.com:team/project.git"
+      }
+    },
+    {
+      "operation": "removeRemote",
+      "payload": {
+        "remote": "mirror"
+      }
     }
   ],
   "responses": [
@@ -198,6 +252,22 @@
     }
   ],
   "invalidRequests": [
+    {
+      "operation": "addRemote",
+      "payload": {
+        "name": "-u",
+        "url": "https://example.com/team/project.git"
+      },
+      "errorCode": "invalid_request"
+    },
+    {
+      "operation": "setRemoteUrl",
+      "payload": {
+        "remote": "origin",
+        "url": "--upload-pack=touch"
+      },
+      "errorCode": "invalid_request"
+    },
     {
       "operation": "reset",
       "payload": {
@@ -257,6 +327,19 @@
           "shortName": "main",
           "kind": "local"
         }
+      },
+      "errorCode": "invalid_request"
+    },
+    {
+      "operation": "pushUpdate",
+      "payload": {
+        "gitReference": {
+          "fullName": "refs/heads/feature/core",
+          "shortName": "feature/core",
+          "kind": "local"
+        },
+        "mode": "rebase",
+        "keepLocalCommits": true
       },
       "errorCode": "invalid_request"
     }

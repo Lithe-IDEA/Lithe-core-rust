@@ -2,7 +2,6 @@
 
 use super::{unix, ChildKind};
 use crate::protocol::methods::{ListeningPort, OperatingSystem, OrphanProtection};
-use std::collections::HashSet;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -54,21 +53,9 @@ pub(crate) fn prepare_child(command: &mut Command, kind: ChildKind) {
     }
 }
 
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let from_c = unix::c_path(from)?;
-    let to_c = unix::c_path(to)?;
-    // SAFETY: both pointers reference NUL-terminated strings that outlive the
-    // call.
-    let status = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
-    if status == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        // Volumes such as SMB or FAT mounts may not support RENAME_EXCL.
-        Some(libc::ENOTSUP) | Some(libc::EINVAL) => unix::rename_if_absent(from, to),
-        _ => Err(error),
-    }
+/// macOS hosts have no WSL, so no Windows interoperability.
+pub(crate) fn windows_interop() -> Option<bool> {
+    None
 }
 
 /// APFS and HFS+ volumes are case-insensitive by default but can be
@@ -84,51 +71,6 @@ pub(crate) fn case_sensitive(path: &Path) -> Option<bool> {
         0 => Some(false),
         _ => unix::probe_case_sensitivity(path),
     }
-}
-
-/// Processes whose session id is `session`. macOS has no `/proc`; the pid
-/// list comes from libproc and each session id from `getsid`.
-pub(crate) fn session_members(session: u32) -> Vec<u32> {
-    process_sessions()
-        .into_iter()
-        .filter(|(_, member_session)| *member_session == session)
-        .map(|(pid, _)| pid)
-        .collect()
-}
-
-/// The sessions among `sessions` that have a member, from one scan.
-pub(crate) fn sessions_with_members(sessions: &HashSet<u32>) -> HashSet<u32> {
-    process_sessions()
-        .into_iter()
-        .map(|(_, session)| session)
-        .filter(|session| sessions.contains(session))
-        .collect()
-}
-
-/// `(pid, session id)` of every process.
-fn process_sessions() -> Vec<(u32, u32)> {
-    // SAFETY: a null buffer asks for the number of pids.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if count <= 0 {
-        return Vec::new();
-    }
-    // Room for processes started between the two calls.
-    let mut pids = vec![0 as libc::pid_t; count as usize + 64];
-    let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-    // SAFETY: the buffer is writable for `bytes` bytes.
-    let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    if filled <= 0 {
-        return Vec::new();
-    }
-    pids.truncate(filled as usize);
-    pids.into_iter()
-        .filter(|pid| *pid > 0)
-        .filter_map(|pid| {
-            // SAFETY: getsid has no memory-safety preconditions.
-            let session = unsafe { libc::getsid(pid) };
-            (session > 0).then_some((pid as u32, session as u32))
-        })
-        .collect()
 }
 
 /// Listening TCP sockets of the remote user's processes. macOS has no

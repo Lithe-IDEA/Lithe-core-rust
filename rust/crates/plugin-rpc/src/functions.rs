@@ -180,6 +180,19 @@ pub fn plan_invocation(
 /// wrapped as `{ "value": result }` like build-provider replies, so `null` is
 /// a valid result distinct from a missing one.
 pub fn invocation_outcome(response: &Value) -> Result<Value, FunctionFailure> {
+    bounded_outcome(response, MAX_RESULT_BYTES)
+}
+
+/// Serialized snapshot budget for Core's private conversion calls. Ordinary
+/// invocations and all results forwarded to the host keep the 1 MiB limit.
+pub const MAX_SESSION_SNAPSHOT_BYTES: usize = 32 << 20;
+
+/// Validates the result of an internal session converter, never a host request.
+pub fn conversion_outcome(response: &Value) -> Result<Value, FunctionFailure> {
+    bounded_outcome(response, MAX_SESSION_SNAPSHOT_BYTES)
+}
+
+fn bounded_outcome(response: &Value, limit: usize) -> Result<Value, FunctionFailure> {
     if let Some(error) = response.get("error") {
         let message = error
             .get("message")
@@ -202,8 +215,8 @@ pub fn invocation_outcome(response: &Value) -> Result<Value, FunctionFailure> {
     let Some(result) = response.get("result") else {
         return Err(invalid_result("The plugin function returned no result."));
     };
-    // Serialized length is what crosses the C ABI and the host bridge.
-    if result.to_string().len() > MAX_RESULT_BYTES {
+    // Bound the serialized representation, including escapes and field names.
+    if result.to_string().len() > limit {
         return Err(invalid_result(
             "The plugin function returned more data than a function result may hold.",
         ));

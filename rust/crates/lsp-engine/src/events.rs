@@ -75,6 +75,11 @@ pub(crate) fn push_request_event(
         );
         return;
     }
+    // A call of Core's agent runtime: its caller waits for it, not the host.
+    if agent_host::is_agent_operation_id(operation_id) {
+        agent_host::finish_call(operation_id, method, result, error);
+        return;
+    }
     enqueue_request_completed(session, state, operation_id, method, result, error);
 }
 
@@ -606,6 +611,7 @@ pub(crate) fn clear_runtime_state(session: &RuntimeSession, state: &mut SessionS
     state.pending.clear();
     state.request_by_operation.clear();
     state.function_by_operation.clear();
+    state.host_requests.clear();
     abandon_apply_edits(session, state, None);
     clear_function_registry(session, state);
     state.client.vcs_provider = None;

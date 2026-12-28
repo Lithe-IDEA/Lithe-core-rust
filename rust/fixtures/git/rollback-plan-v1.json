@@ -3,7 +3,9 @@
   "cases": [
     {"name":"staged addition is unstaged but preserved", "changes":[{"path":"new.txt","status":"A "}], "deleteAddedFiles":false, "steps":[{"operation":"unstage","paths":["new.txt"]}]},
     {"name":"intent to add is unstaged", "changes":[{"path":"intent.txt","status":" A"}], "deleteAddedFiles":false, "steps":[{"operation":"unstage","paths":["intent.txt"]}]},
-    {"name":"rename restores both sides", "changes":[{"path":"new.txt","originalPath":"old.txt","status":"R "}], "deleteAddedFiles":false, "steps":[{"operation":"discardAll","paths":["old.txt","new.txt"]}]},
+    {"name":"rename restores both sides", "changes":[{"path":"new.txt","originalPath":"old.txt","status":"R "}], "deleteAddedFiles":false, "steps":[{"operation":"discardAll","paths":["old.txt","new.txt"],"renameSources":["old.txt"]}]},
+    {"name":"rename with an unstaged edit restores both sides", "changes":[{"path":"new.txt","originalPath":"old.txt","status":"RM"}], "deleteAddedFiles":false, "steps":[{"operation":"discardAll","paths":["old.txt","new.txt"],"renameSources":["old.txt"]}]},
+    {"name":"batched renames keep each protected source", "changes":[{"path":"new.txt","originalPath":"old.txt","status":"R "},{"path":"after.txt","originalPath":"before.txt","status":"RM"}], "deleteAddedFiles":false, "steps":[{"operation":"discardAll","paths":["old.txt","new.txt","before.txt","after.txt"],"renameSources":["old.txt","before.txt"]}]},
     {"name":"copy preserves source", "changes":[{"path":"copy.txt","originalPath":"source.txt","status":"C "}], "deleteAddedFiles":false, "steps":[{"operation":"unstage","paths":["copy.txt"]}]},
     {"name":"worktree copy is not silently skipped", "changes":[{"path":"copy.txt","originalPath":"source.txt","status":" C"}], "deleteAddedFiles":false, "steps":[{"operation":"unstage","paths":["copy.txt"]}]},
     {"name":"ordinary tracked modification", "changes":[{"path":"modified.txt","status":"MM"}], "deleteAddedFiles":false, "steps":[{"operation":"discardAll","paths":["modified.txt"]}]},

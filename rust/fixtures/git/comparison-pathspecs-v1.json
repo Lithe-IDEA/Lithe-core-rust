@@ -1,0 +1,10 @@
+{
+  "request": {
+    "reference": "HEAD",
+    "includeUntracked": true,
+    "pathspecs": ["z-target.txt"]
+  },
+  "expected": [
+    { "path": "z-target.txt", "status": "M" }
+  ]
+}

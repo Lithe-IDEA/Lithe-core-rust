@@ -1,8 +1,152 @@
 //! The `editor.*` commands through the JSON dispatcher: shared fixtures for
-//! navigation input, text edit plans and navigation history, and the request
-//! envelope for malformed payloads.
+//! navigation input, text edit plans, navigation history, rainbow coloring,
+//! default folding and the file tab limit.
 
 use serde_json::{json, Value};
+
+#[test]
+fn malformed_rainbow_palettes_record_a_private_fallback_fact_per_theme() {
+    let (response, facts) = lithe_diagnostics::core_events::capture::run(false, || {
+        crate::execute_json(
+            &json!({"command":"editor.preferences.resolve","payload":{
+                "rainbowLightColors":["private-invalid-color"],
+                "rainbowDarkColors":[],"lineNumbers":false,"futureOption":true
+            }})
+            .to_string(),
+        )
+    });
+    let response: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["data"]["lineNumbers"], false);
+    let fallbacks: Vec<_> = facts
+        .iter()
+        .filter(|fact| fact.event == "editor.preferences.palette_fallback_selected")
+        .collect();
+    assert_eq!(fallbacks.len(), 2);
+    for (fact, theme) in fallbacks.iter().zip(["light", "dark"]) {
+        assert_eq!(fact.level, lithe_diagnostics::record::LogLevel::Warn);
+        assert_eq!(fact.fields["palette"], theme);
+        assert_eq!(fact.fields["reason"], "invalid_palette");
+        assert_eq!(fact.fields.len(), 2);
+    }
+    let (_, facts) = lithe_diagnostics::core_events::capture::run(false, || {
+        crate::execute_json(
+            &json!({"command":"editor.preferences.resolve","payload":{}}).to_string(),
+        )
+    });
+    assert!(facts
+        .iter()
+        .all(|fact| fact.event != "editor.preferences.palette_fallback_selected"));
+}
+
+#[test]
+fn rainbow_brackets_match_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/rainbow-brackets-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxBrackets"],
+        lithe_editor::rainbow_brackets::MAX_BRACKETS
+    );
+    assert_command_fixture(&fixture);
+}
+
+#[test]
+fn rainbow_variables_match_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/rainbow-variables-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxVariables"],
+        lithe_editor::rainbow_variables::MAX_VARIABLES
+    );
+    assert_eq!(
+        fixture["maxNameBytes"],
+        lithe_editor::rainbow_variables::MAX_NAME_BYTES
+    );
+    assert_command_fixture(&fixture);
+}
+
+#[test]
+fn default_folding_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/default-folding-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxRanges"],
+        lithe_editor::default_folding::MAX_RANGES
+    );
+    assert_eq!(
+        fixture["maxSymbols"],
+        lithe_editor::default_folding::MAX_SYMBOLS
+    );
+    assert_eq!(
+        fixture["maxVisibleLines"],
+        lithe_editor::default_folding::MAX_VISIBLE_LINES
+    );
+    assert_command_fixture(&fixture);
+}
+
+#[test]
+fn tab_limit_resolve_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/tab-limit-resolve-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["defaultLimit"],
+        lithe_editor::tab_limit::DEFAULT_LIMIT
+    );
+    assert_command_fixture(&fixture);
+}
+
+#[test]
+fn tab_limit_plan_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/tab-limit-plan-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxDocuments"],
+        lithe_editor::tab_limit::MAX_DOCUMENTS
+    );
+    assert_command_fixture(&fixture);
+}
+
+/// Runs each case of a `{command, cases:[{payload, expected|expectedError}]}`
+/// fixture through the JSON dispatcher. A case naming a `document` starts from
+/// that entry of the fixture's `documents` (without its description), and its
+/// own payload fields replace the document's.
+fn assert_command_fixture(fixture: &Value) {
+    for case in fixture["cases"].as_array().unwrap() {
+        let payload = match case["document"].as_str() {
+            Some(name) => {
+                let mut document = fixture["documents"][name].clone();
+                let fields = document.as_object_mut().unwrap();
+                fields.remove("description");
+                for (key, value) in case["payload"].as_object().unwrap() {
+                    fields.insert(key.clone(), value.clone());
+                }
+                document
+            }
+            None => case["payload"].clone(),
+        };
+        let response: Value = serde_json::from_str(&crate::execute_json(
+            &json!({"command": fixture["command"], "payload": payload}).to_string(),
+        ))
+        .unwrap();
+        if let Some(code) = case.get("expectedError") {
+            assert_eq!(response["ok"], false, "{}: {response}", case["name"]);
+            assert_eq!(response["error"]["code"], *code, "{}", case["name"]);
+        } else {
+            assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+            assert_eq!(response["data"], case["expected"], "{}", case["name"]);
+        }
+    }
+}
 
 #[test]
 fn navigation_input_matches_shared_fixture() {
@@ -146,6 +290,61 @@ fn copy_reference_location_matches_shared_fixture() {
         let response: Value = serde_json::from_str(&crate::execute_json(
             &json!({"command":"editor.copyReferenceLocation","payload":case["request"]})
                 .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+        assert_eq!(response["data"], case["expected"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn file_type_mappings_match_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/file-type-mappings-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture["maxMappingsPerScope"],
+        lithe_editor::file_type_mappings::MAX_MAPPINGS_PER_SCOPE
+    );
+    for case in fixture["normalizeCases"].as_array().unwrap() {
+        let response: Value = serde_json::from_str(&crate::execute_json(
+            &json!({
+                "command": "editor.fileTypeMappings.normalize",
+                "payload": case["payload"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+        assert!(
+            !response["data"]["builtins"].as_array().unwrap().is_empty(),
+            "{}: expected builtins",
+            case["name"]
+        );
+        assert_eq!(
+            response["data"]["global"], case["expectedGlobal"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            response["data"]["project"], case["expectedProject"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            response["data"]["issues"], case["expectedIssues"],
+            "{}",
+            case["name"]
+        );
+    }
+    for case in fixture["resolveCases"].as_array().unwrap() {
+        let response: Value = serde_json::from_str(&crate::execute_json(
+            &json!({
+                "command": "editor.fileTypeMappings.resolve",
+                "payload": case["payload"]
+            })
+            .to_string(),
         ))
         .unwrap();
         assert_eq!(response["ok"], true, "{}: {response}", case["name"]);

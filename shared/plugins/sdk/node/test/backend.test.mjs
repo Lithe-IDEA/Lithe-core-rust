@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { PassThrough, Writable } from 'node:stream';
 import { createBackend, isFunctionId, PluginError, PluginSdkError } from '../src/index.mjs';
 import { checkViewEvent } from '../src/view.mjs';
 import { gate, TestHost, withTimeout } from './harness.mjs';
@@ -154,6 +155,14 @@ test('a view event without its required shape is refused', () => {
   assert.equal(checkViewEvent(parsed), parsed);
   const resize = event({ event: 'resize', width: 340 });
   assert.equal(checkViewEvent(resize), resize);
+  // Tree events, as the Rust, Go and Java SDKs parse them.
+  for (const tree of [
+    event({ event: 'refresh' }),
+    event({ event: 'expand', node: 'files', item: 'src', value: true }),
+    event({ event: 'loadMore', node: 'files', cursor: 'page-2' }),
+  ]) {
+    assert.equal(checkViewEvent(tree), tree);
+  }
   for (const params of [
     null,
     [],
@@ -164,6 +173,7 @@ test('a view event without its required shape is refused', () => {
     event({ surface: {} }),
     event({ settings: { effective: {} } }),
     event({ node: 3 }),
+    event({ event: 'loadMore', node: 'files', cursor: 2 }),
     event({ value: ['a'] }),
     event({ viewport: { x: 0 } }),
     event({ width: 'wide' }),
@@ -379,6 +389,42 @@ test('a malformed body is answered with a parse error and the session continues'
   assert.equal(parseError.id, null);
   assert.ok((await host.initialize()).result);
   await host.close();
+});
+
+test('ready can query the host after the answer and buffered diagnostics', async (t) => {
+  const backend = createBackend();
+  const done = gate();
+  let calls = 0;
+  backend.onInitialize(() => backend.diagnostics.degraded('initialize', 'fixture_early'));
+  backend.onReady(async () => {
+    calls++;
+    done.open(await backend.host.workspace.listContexts());
+  });
+  const host = new TestHost(backend);
+  t.after(() => host.close());
+  assert.ok((await host.request('initialize', {})).error);
+  const answer = await host.initialize();
+  const query = await host.waitFor(m => m.method === 'lithe/host/workspace/listContexts');
+  assert.deepEqual(host.messages.slice(1, 4).map(m => m.method ?? m.id),
+    [answer.id, 'lithe/log', query.method]);
+  host.send({ id: query.id, result: { contexts: [], revision: 17 } });
+  assert.equal((await withTimeout(done.opened, 'ready callback')).revision, 17);
+  assert.ok((await host.request('initialize', {})).error);
+  assert.equal(calls, 1);
+});
+
+test('a failed initialize write ends the session without starting ready hooks', async () => {
+  let called = false;
+  const backend = createBackend().onReady(() => { called = true; });
+  const input = new PassThrough();
+  const output = new Writable({ write(_bytes, _encoding, callback) { callback(new Error('closed pipe')); } });
+  const done = backend.listen({ input, output, errorOutput: new PassThrough(), exit: null });
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+    capabilities: { experimental: { litheLogging: { versions: [0] } } },
+  } });
+  input.end(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  assert.equal(await withTimeout(done, 'the broken session to exit'), 1);
+  assert.equal(called, false);
 });
 
 test('registering from an initialize hook joins the initial list without a request', async () => {

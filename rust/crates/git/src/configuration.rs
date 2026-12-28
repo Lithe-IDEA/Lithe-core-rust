@@ -1,8 +1,8 @@
 //! Allowlisted Git configuration inspection, provenance, and explicit scoped edits.
 
 use super::{
-    capture_git_with_options, execute_git, execution_events, execution_policy, fetch, rewrite,
-    validate_root,
+    capture_git_with_options, execute_git, execution_events, execution_policy, fetch,
+    operation_lease, validate_root,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,17 @@ pub fn remote_url(payload: Value) -> Result<Value, CoreError> {
         ));
     }
     let root = validate_root(&request.root)?;
-    let url = super::read_git_config_value(&root, &format!("remote.{}.url", request.remote))?;
+    // Fetch uses the first URL, while a single-value config lookup returns the last.
+    let key = format!("remote.{}.url", request.remote);
+    let (_, output) = read(&root, &["config", "--null", "--get-all", "--", &key])?;
+    let first = output.split(|byte| *byte == 0).next().unwrap_or_default();
+    let url = std::str::from_utf8(first)
+        .map_err(|_| CoreError::new(ErrorCode::ParseFailed, "Git remote URL is not UTF-8"))?
+        .trim();
+    let url = (!url.is_empty()).then_some(url);
+    if let Some(value) = url {
+        super::validate_push_component(value)?;
+    }
     Ok(json!({ "url": url }))
 }
 
@@ -484,7 +494,15 @@ pub fn dispatch(payload: Value, save: bool) -> Result<Value, CoreError> {
         {
             return Err(invalid_value());
         }
-        let _lease = rewrite::RewriteLease::acquire(&root)?;
+        let _lease = operation_lease::OperationLease::acquire(
+            &root,
+            "configure",
+            &[if request.scope == "local" {
+                operation_lease::Claim::Config
+            } else {
+                operation_lease::Claim::UserConfig
+            }],
+        )?;
         if request.expected_values.as_ref() != Some(&scoped_values(&root, &request.scope, &key)?) {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -528,7 +546,7 @@ pub fn dispatch(payload: Value, save: bool) -> Result<Value, CoreError> {
 pub fn locate_executable() -> Result<Value, CoreError> {
     if let Some(host) = lithe_workspace::current() {
         let params =
-            super::remote_process::parameters(&host, "/", &["--version".into()], false, true, &[])?;
+            super::remote_process::read_only_parameters(&host, "/", &["--version".into()])?;
         return Ok(json!({"executable": params.argv.first(),
             "version": host.connection.git_tool.lock().unwrap_or_else(|error| error.into_inner()).as_ref().map(|(_, version)| version.clone())}));
     }

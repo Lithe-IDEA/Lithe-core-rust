@@ -1,6 +1,7 @@
 //! Reviewed local interactive rebases backed by Git's native, restartable sequencer.
 
-use super::rewrite::{GitHistoryRewriteBlocker, GitHistoryRewriteCommit, RewriteLease};
+use super::operation_lease::{Claim, OperationLease};
+use super::rewrite::{GitHistoryRewriteBlocker, GitHistoryRewriteCommit};
 use super::*;
 use lithe_workspace::fs;
 use std::collections::{BTreeMap, BTreeSet};
@@ -913,7 +914,11 @@ fn finish_mutation(
 /// Persists reviewed todo/messages and recovery before starting the native rebase.
 pub fn start(request: GitRebaseStartRequest) -> Result<GitRebaseMutationResponse, CoreError> {
     let root = normalized_root(&request.root)?;
-    let _lease = RewriteLease::acquire(&root)?;
+    let _lease = OperationLease::acquire(
+        &root,
+        "interactiveRebase",
+        &[Claim::Checkout, Claim::RecoveryRefs],
+    )?;
     if request.expected_state.operation != "interactiveRebase"
         || request.expected_state.revisions.len() != 1
         || !request.expected_state.revisions.iter().all(|hash| {
@@ -1024,7 +1029,11 @@ pub fn start(request: GitRebaseStartRequest) -> Result<GitRebaseMutationResponse
 /// Continues, skips, or explicitly aborts one matching persisted native session.
 pub fn control(request: GitRebaseControlRequest) -> Result<GitRebaseMutationResponse, CoreError> {
     let root = normalized_root(&request.root)?;
-    let _lease = RewriteLease::acquire(&root)?;
+    let _lease = OperationLease::acquire(
+        &root,
+        "interactiveRebase",
+        &[Claim::Checkout, Claim::RecoveryRefs],
+    )?;
     let record =
         load_record(&root)?.ok_or_else(|| invalid("No Lithe rebase session is available"))?;
     if record.session_id != request.session_id || !native_owned(&root, &record)? {

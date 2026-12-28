@@ -1,0 +1,60 @@
+{
+  "description": "git.write push runs `git push --porcelain` and reads a refused ref from the standard output report. A failed push with a refused ref gets operationError.code git_push_rejected and this pushRejection; null means the failure is left to the other classifiers. Reports were captured from Git 2.56 under LC_ALL=C.",
+  "errorCode": "git_push_rejected",
+  "cases": [
+    {
+      "name": "fetch first",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n!\tHEAD:refs/heads/main\t[rejected] (fetch first)\nDone\n",
+      "pushRejection": {"reason": "fetchFirst", "updatable": true, "detail": "fetch first"}
+    },
+    {
+      "name": "non-fast-forward",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n!\t0123456789abcdef0123456789abcdef01234567:refs/heads/main\t[rejected] (non-fast-forward)\nDone\n",
+      "pushRejection": {"reason": "nonFastForward", "updatable": true, "detail": "non-fast-forward"}
+    },
+    {
+      "name": "lease no longer matches",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n!\tHEAD:refs/heads/main\t[rejected] (stale info)\nDone\n",
+      "pushRejection": {"reason": "staleInfo", "updatable": false, "detail": "stale info"}
+    },
+    {
+      "name": "hook declined",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n!\tHEAD:refs/heads/main\t[remote rejected] (pre-receive hook declined)\nDone\n",
+      "pushRejection": {"reason": "remoteRejected", "updatable": false, "detail": "pre-receive hook declined"}
+    },
+    {
+      "name": "refused tag beside an updated branch is not updatable",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n \tHEAD:refs/heads/main\t2a92f8a..7b87dc3\n!\trefs/tags/v1:refs/tags/v1\t[rejected] (already exists)\nDone\n",
+      "pushRejection": {"reason": "other", "updatable": false, "detail": "already exists"}
+    },
+    {
+      "name": "the pushed branch wins over a refused tag",
+      "remoteBranch": "feature/x",
+      "stdout": "To https://example.com/a.git\n!\trefs/tags/v1:refs/tags/v1\t[rejected] (already exists)\n!\tHEAD:refs/heads/feature/x\t[rejected] (fetch first)\nDone\n",
+      "pushRejection": {"reason": "fetchFirst", "updatable": true, "detail": "fetch first"}
+    },
+    {
+      "name": "another destination does not make the branch updatable",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n!\tHEAD:refs/heads/other\t[rejected] (fetch first)\nDone\n",
+      "pushRejection": {"reason": "fetchFirst", "updatable": false, "detail": "fetch first"}
+    },
+    {
+      "name": "successful report",
+      "remoteBranch": "main",
+      "stdout": "To https://example.com/a.git\n \tHEAD:refs/heads/main\t7b87dc3..7dcfea3\nDone\n",
+      "pushRejection": null
+    },
+    {
+      "name": "no report after a submodule check or a transport failure",
+      "remoteBranch": "main",
+      "stdout": "",
+      "pushRejection": null
+    }
+  ]
+}

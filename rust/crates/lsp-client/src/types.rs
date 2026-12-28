@@ -178,6 +178,12 @@ pub struct LspClientState {
     /// Feature names the server's capabilities advertise.
     #[serde(default)]
     pub server_capabilities: Vec<String>,
+    /// Code action kinds and resolve support per static or dynamic registration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub code_action_providers: BTreeMap<String, Value>,
+    /// Commands executable by this server, not client-side command identifiers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub command_providers: BTreeMap<String, BTreeSet<String>>,
     /// `completionProvider` options by registration id: the static capability
     /// under the empty id, dynamic registrations under their own ids. Only the
     /// trigger and commit characters are read from them.
@@ -259,6 +265,8 @@ impl Default for LspClientState {
             initialized: false,
             shutdown_requested: false,
             server_capabilities: Vec::new(),
+            code_action_providers: BTreeMap::new(),
+            command_providers: BTreeMap::new(),
             completion_providers: BTreeMap::new(),
             signature_help_providers: BTreeMap::new(),
             inlay_hint_providers: BTreeMap::new(),
@@ -347,6 +355,9 @@ pub struct ClientInitializeRequest {
     /// Host process ID; `None` sends `null`.
     #[serde(default)]
     pub process_id: Option<i64>,
+    /// Host UI language as a BCP 47 tag for LSP `initialize.locale`; omitted when absent.
+    #[serde(default)]
+    pub locale: Option<String>,
     /// Server-specific `initializationOptions`.
     #[serde(default)]
     pub initialization_options: Option<Value>,

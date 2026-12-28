@@ -3,7 +3,8 @@
   "launch": [
     {
       "args": [],
-      "action": "welcome"
+      "action": "welcome",
+      "handOff": true
     },
     {
       "args": [
@@ -12,6 +13,73 @@
       ],
       "action": "open",
       "detach": true
+    },
+    {
+      "args": [
+        "--",
+        "/work/project"
+      ],
+      "action": "open",
+      "handOff": true
+    },
+    {
+      "args": [
+        "--new-window",
+        "--",
+        "/work/project"
+      ],
+      "action": "open",
+      "newWindow": true
+    },
+    {
+      "args": [
+        "--cli",
+        "--new-window",
+        "notes.md"
+      ],
+      "action": "open",
+      "detach": true,
+      "newWindow": true
+    },
+    {
+      "args": [
+        "--version"
+      ],
+      "action": "version"
+    },
+    {
+      "args": [
+        "lithe://plugins/dev.lithe.test.sample/"
+      ],
+      "action": "link",
+      "handOff": true,
+      "pluginID": "dev.lithe.test.sample"
+    },
+    {
+      "args": [
+        "--cli",
+        "lithe://plugins/dev.lithe.test.sample"
+      ],
+      "action": "link",
+      "detach": true,
+      "pluginID": "dev.lithe.test.sample"
+    },
+    {
+      "args": [
+        "file:///work/A%20B/notes.md"
+      ],
+      "action": "open",
+      "handOff": true,
+      "path": "/work/A B/notes.md"
+    },
+    {
+      "args": [
+        "--",
+        "lithe://plugins/dev.lithe.test.sample"
+      ],
+      "action": "open",
+      "handOff": true,
+      "path": "lithe://plugins/dev.lithe.test.sample"
     }
   ],
   "targets": [

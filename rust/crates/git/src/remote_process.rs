@@ -1,6 +1,9 @@
 //! Executes the existing Git engine's invocations on its request-scoped host.
 
-use super::{command_trace, execution_events, execution_policy, GitProcessOutput};
+use super::{
+    command_trace, execution_events, execution_policy, finish_repository_setup, CaptureOptions,
+    GitProcessOutput,
+};
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_remote::protocol::methods::{self, EnvironmentSource, OutputStream, SpawnParams};
 use lithe_workspace::{self as workspace, host as workspace_host};
@@ -15,23 +18,33 @@ pub(super) fn capture(
     root: &str,
     arguments: &[String],
     input: Option<&str>,
-    disable_optional_locks: bool,
-    environment: &[(String, String)],
-    visible: bool,
+    options: &mut CaptureOptions<'_>,
     trace: &mut command_trace::Trace,
 ) -> Option<Result<GitProcessOutput, CoreError>> {
     workspace::current().map(|host| {
+        let visible = options.visible;
         let session = &host.connection.session;
-        let params = parameters(
-            &host,
-            root,
-            arguments,
-            input.is_some(),
-            disable_optional_locks,
-            environment,
-        )?;
-        let executable = params.argv.first().cloned();
-        let mut invocation = execution_events::Invocation::reported(visible);
+        let (mut params, executable) =
+            parameters(&host, root, arguments, input.is_some(), options)?;
+        if options.index_stdout.is_some() {
+            // A successful host exit can follow a bounded pipe drain. Require
+            // an empty field on Git's stdout so a truncated list cannot prove
+            // uniqueness. Pass every Git argument separately from the script.
+            params.argv.splice(
+                ..0,
+                [
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r#""$@" && printf '\000'"#.into(),
+                    "lithe-index-query".into(),
+                ],
+            );
+        }
+        let mut invocation = if options.suppress_invocation {
+            None
+        } else {
+            execution_events::Invocation::reported(visible)
+        };
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let result = workspace_host::process_observing(
@@ -42,7 +55,7 @@ pub(super) fn capture(
                 match event.event.as_str() {
                     "process.started" => {
                         if let Some(invocation) = &invocation {
-                            invocation.started_on_host(root, arguments, executable.clone());
+                            invocation.started_on_host(root, arguments, Some(executable.clone()));
                         }
                     }
                     methods::EVENT_PROCESS_OUTPUT => {
@@ -58,10 +71,15 @@ pub(super) fn capture(
                             )
                             .with_details(error.to_string())
                         })?;
-                        let target = if event.stream == OutputStream::Stdout {
-                            &mut stdout
-                        } else {
-                            &mut stderr
+                        let (stream, target) = match event.stream {
+                            OutputStream::Stdout => {
+                                if let Some(observe) = &mut options.index_stdout {
+                                    observe(&bytes);
+                                    return Ok(());
+                                }
+                                (lithe_git_host::Stream::Stdout, &mut stdout)
+                            }
+                            OutputStream::Stderr => (lithe_git_host::Stream::Stderr, &mut stderr),
                         };
                         if target.len() + bytes.len() > MAX_CAPTURE_BYTES {
                             return Err(CoreError::new(
@@ -70,15 +88,12 @@ pub(super) fn capture(
                             ));
                         }
                         target.extend_from_slice(&bytes);
-                        if let Some(invocation) = &mut invocation {
-                            invocation.output(
-                                if event.stream == OutputStream::Stdout {
-                                    lithe_git_host::Stream::Stdout
-                                } else {
-                                    lithe_git_host::Stream::Stderr
-                                },
-                                &bytes,
-                            );
+                        if options.repository_scope.is_none()
+                            || matches!(stream, lithe_git_host::Stream::Stdout)
+                        {
+                            if let Some(invocation) = &mut invocation {
+                                invocation.output(stream, &bytes);
+                            }
                         }
                     }
                     _ => {}
@@ -91,6 +106,11 @@ pub(super) fn capture(
             .ok()
             .and_then(|value| value["exitCode"].as_i64())
             .and_then(|code| i32::try_from(code).ok());
+        let stderr = finish_repository_setup(
+            stderr,
+            options.repository_scope.as_deref_mut(),
+            invocation.as_mut(),
+        );
         trace.observe(exit, &stderr);
         if let Some(invocation) = invocation {
             let expected =
@@ -106,17 +126,35 @@ pub(super) fn capture(
     })
 }
 
+/// The version and history readers need neither stdin nor environment overrides.
+pub(super) fn read_only_parameters(
+    host: &workspace::Host,
+    root: &str,
+    arguments: &[String],
+) -> Result<SpawnParams, CoreError> {
+    parameters(
+        host,
+        root,
+        arguments,
+        false,
+        &CaptureOptions {
+            disable_optional_locks: true,
+            ..CaptureOptions::default()
+        },
+    )
+    .map(|(params, _)| params)
+}
+
 /// Builds host-native argv and environment without exporting client executable paths.
 /// Every remote Git process starts from these parameters, so they are refused with
 /// `git_untrusted_workspace` when the request's workspace is untrusted.
-pub(super) fn parameters(
+fn parameters(
     host: &workspace::Host,
     root: &str,
     arguments: &[String],
     pipe_stdin: bool,
-    disable_optional_locks: bool,
-    environment: &[(String, String)],
-) -> Result<SpawnParams, CoreError> {
+    options: &CaptureOptions<'_>,
+) -> Result<(SpawnParams, String), CoreError> {
     execution_policy::require_project_code()?;
     let result = workspace_host::request_cancellable(
         &host.connection.session,
@@ -138,10 +176,10 @@ pub(super) fn parameters(
                 .with_details(error.to_string())
         })?;
     let mut env = BTreeMap::new();
-    if disable_optional_locks {
+    if options.disable_optional_locks {
         env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
     }
-    for (key, value) in environment {
+    for (key, value) in options.environment {
         // These paths are generated by the Git engine in workspace URL identity.
         let value = if matches!(
             key.as_str(),
@@ -196,12 +234,14 @@ pub(super) fn parameters(
     env.insert("GIT_PAGER".into(), "cat".into());
     env.insert("LC_ALL".into(), "C".into());
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+    env.insert("SSH_ASKPASS_REQUIRE".into(), "never".into());
     // The remote credential helper/SSH agent owns authentication until the
     // host AskPass relay is installed; never export the local helper path.
     let executable = remote_git_executable(host, &resolved)?;
-    let mut argv = vec![executable];
+    let mut argv = vec![executable.clone()];
     argv.extend_from_slice(arguments);
-    Ok(SpawnParams {
+    configure_login(&mut argv, &resolved.environment, options.ignore_config_file);
+    let params = SpawnParams {
         process_id: 0,
         argv,
         command_candidates: Vec::new(),
@@ -216,7 +256,29 @@ pub(super) fn parameters(
         path_prepend: Vec::new(),
         pipe_stdin,
         label: None,
-    })
+    };
+    Ok((params, executable))
+}
+
+/// Login overrides can set variables but cannot remove them. Unset
+/// GIT_CONFIG only in the explicit query's child. No Git argument,
+/// path or login value becomes part of the shell program.
+fn configure_login(
+    argv: &mut Vec<String>,
+    login: &BTreeMap<String, String>,
+    ignore_config_file: bool,
+) {
+    if ignore_config_file && login.contains_key("GIT_CONFIG") {
+        argv.splice(
+            ..0,
+            [
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"unset GIT_CONFIG && exec "$@""#.into(),
+                "lithe-config-query".into(),
+            ],
+        );
+    }
 }
 
 fn remote_git_executable(
@@ -335,4 +397,56 @@ fn remote_git_executable(
         ErrorCode::ProcessStartFailed,
         "Git is not available on the remote login PATH",
     ))
+}
+
+/// Execute the exact POSIX argv used by the SSH host, without changing
+/// this test process's environment or relying on an external SSH service.
+#[cfg(all(test, unix))]
+#[test]
+fn remote_login_config_is_scoped_to_each_git_query() {
+    use std::time::Instant;
+    let context = crate::TemporaryGitCommitContext::prepare_snapshot(None).unwrap();
+    let root = &context.directory;
+    let init = crate::run_git(root, &["init", "--template=", "-q"]).unwrap();
+    assert_eq!(init.exit_code, 0);
+    let config = root.join(".git/config");
+    let alternate = root.join("selected config");
+    let section = r#"[remote "example$(false)"]"#;
+    std::fs::write(&config, format!("{section}\nurl = repository\n")).unwrap();
+    std::fs::write(&alternate, format!("{section}\nurl = selected\n")).unwrap();
+    let query = |file: &Path, explicit: bool, args: &[&str], code, value| {
+        let login = BTreeMap::from([("GIT_CONFIG".to_owned(), file.display().to_string())]);
+        let mut argv = vec!["git".to_owned(), "config".to_owned()];
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        configure_login(&mut argv, &login, explicit);
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]).envs(login).current_dir(root);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let result = lithe_git_host::run(
+            &mut command,
+            None,
+            || Instant::now() >= deadline,
+            || {},
+            |_, _| {},
+        );
+        assert_eq!(
+            result.status.and_then(|status| status.code()),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim_end(), value);
+    };
+    let key = "remote.example$(false).url";
+    query(&config, true, &["--get", key], 0, "repository");
+    query(&alternate, true, &["--get", key], 0, "repository");
+    query(
+        &alternate,
+        true,
+        &["--local", "--get", key],
+        0,
+        "repository",
+    );
+    query(&alternate, true, &["--get", "remote.missing.url"], 1, "");
+    query(&alternate, false, &["--get", key], 0, "selected");
 }

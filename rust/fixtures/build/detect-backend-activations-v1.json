@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "files": [
+    "pom.xml",
+    "sub/pom.xml",
+    "Cargo.toml",
+    "go.mod",
+    "Makefile",
+    ".hidden/pom.xml"
+  ],
+  "plugins": [
+    {
+      "schemaVersion": 0,
+      "id": "dev.lithe.fixture.build-backend-maven",
+      "displayName": "Build Backend Maven",
+      "version": "1.0.0",
+      "pluginAPIVersion": 0,
+      "requires": { "backend": 0, "buildSystems": 0 },
+      "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+      "permissions": ["backend.launch", "process.build", "workspace.metadata"],
+      "activationEvents": ["onBuildSystem:maven"],
+      "languages": [],
+      "buildSystems": [
+        {
+          "id": "maven",
+          "displayName": "Maven",
+          "detection": { "markers": ["pom.xml"] },
+          "invocation": { "executables": [{ "kind": "command", "command": "mvn" }] }
+        }
+      ],
+      "backend": {
+        "launch": { "kind": "packaged", "path": "bin/backend" },
+        "arguments": ["--state", "${stateDir}"]
+      }
+    },
+    {
+      "schemaVersion": 0,
+      "id": "dev.lithe.fixture.build-backend-multi",
+      "displayName": "Build Backend Multi",
+      "version": "1.0.0",
+      "pluginAPIVersion": 0,
+      "requires": { "backend": 0, "buildSystems": 0 },
+      "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+      "permissions": ["backend.launch", "process.build", "workspace.metadata"],
+      "activationEvents": ["onBuildSystem:cargo", "onBuildSystem:go"],
+      "languages": [],
+      "buildSystems": [
+        {
+          "id": "cargo",
+          "displayName": "Cargo",
+          "detection": { "markers": ["Cargo.toml"] },
+          "invocation": { "executables": [{ "kind": "command", "command": "cargo" }] }
+        },
+        {
+          "id": "go",
+          "displayName": "Go",
+          "detection": { "markers": ["go.mod"] },
+          "invocation": { "executables": [{ "kind": "command", "command": "go" }] }
+        }
+      ],
+      "backend": {
+        "launch": { "kind": "packaged", "path": "bin/backend" },
+        "arguments": ["--state", "${stateDir}"]
+      }
+    },
+    {
+      "schemaVersion": 0,
+      "id": "dev.lithe.fixture.build-no-backend-make",
+      "displayName": "Build Without Backend",
+      "version": "1.0.0",
+      "pluginAPIVersion": 0,
+      "requires": { "buildSystems": 0 },
+      "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+      "permissions": ["process.build"],
+      "activationEvents": ["onBuildSystem:makefile"],
+      "languages": [],
+      "buildSystems": [
+        {
+          "id": "makefile",
+          "displayName": "Makefile",
+          "detection": { "markers": ["Makefile"] },
+          "invocation": { "executables": [{ "kind": "command", "command": "make" }] }
+        }
+      ]
+    }
+  ],
+  "shadowingWinner": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.fixture.build-maven-preferred",
+    "displayName": "Preferred Maven Without Backend",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "buildSystems": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["process.build"],
+    "activationEvents": ["onBuildSystem:maven"],
+    "languages": [],
+    "buildSystems": [
+      {
+        "id": "maven",
+        "displayName": "Maven",
+        "detection": { "markers": ["pom.xml"], "priority": 80 },
+        "invocation": { "executables": [{ "kind": "command", "command": "mvn" }] }
+      }
+    ]
+  },
+  "expectedDetectedActivations": [
+    {
+      "index": 0,
+      "pluginID": "dev.lithe.fixture.build-backend-maven",
+      "buildSystemIDs": ["maven"]
+    },
+    {
+      "index": 1,
+      "pluginID": "dev.lithe.fixture.build-backend-multi",
+      "buildSystemIDs": ["cargo", "go"]
+    }
+  ],
+  "duplicatePluginVersions": {
+    "plugins": [
+      {
+        "schemaVersion": 0,
+        "id": "dev.lithe.fixture.build-backend-dup",
+        "displayName": "Build Backend Duplicate v1",
+        "version": "1.0.0",
+        "pluginAPIVersion": 0,
+        "requires": { "backend": 0, "buildSystems": 0 },
+        "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+        "permissions": ["backend.launch", "process.build", "workspace.metadata"],
+        "activationEvents": ["onBuildSystem:maven"],
+        "languages": [],
+        "buildSystems": [
+          {
+            "id": "maven",
+            "displayName": "Maven",
+            "detection": { "markers": ["pom.xml"] },
+            "invocation": { "executables": [{ "kind": "command", "command": "mvn" }] }
+          }
+        ],
+        "backend": {
+          "launch": { "kind": "packaged", "path": "bin/backend" },
+          "arguments": ["--state", "${stateDir}"]
+        }
+      },
+      {
+        "schemaVersion": 0,
+        "id": "dev.lithe.fixture.build-backend-dup",
+        "displayName": "Build Backend Duplicate v2",
+        "version": "2.0.0",
+        "pluginAPIVersion": 0,
+        "requires": { "backend": 0, "buildSystems": 0 },
+        "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+        "permissions": ["backend.launch", "process.build", "workspace.metadata"],
+        "activationEvents": ["onBuildSystem:cargo"],
+        "languages": [],
+        "buildSystems": [
+          {
+            "id": "cargo",
+            "displayName": "Cargo",
+            "detection": { "markers": ["Cargo.toml"] },
+            "invocation": { "executables": [{ "kind": "command", "command": "cargo" }] }
+          }
+        ],
+        "backend": {
+          "launch": { "kind": "packaged", "path": "bin/backend" },
+          "arguments": ["--state", "${stateDir}"]
+        }
+      }
+    ],
+    "expectedActivations": [
+      {
+        "index": 0,
+        "pluginID": "dev.lithe.fixture.build-backend-dup",
+        "buildSystemIDs": ["maven"]
+      },
+      {
+        "index": 1,
+        "pluginID": "dev.lithe.fixture.build-backend-dup",
+        "buildSystemIDs": ["cargo"]
+      }
+    ]
+  }
+}

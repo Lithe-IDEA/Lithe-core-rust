@@ -1,8 +1,9 @@
 //! Prepares the real index for an explicitly selected set of changed files.
 
 use super::{
-    commit_state, execute_git_readonly_with_environment, is_safe_pathspec, parse_status,
-    pathspec_batches, rewrite::RewriteLease, stage_paths, unstage_paths, validate_root,
+    commit_state, execute_git_readonly_with_environment, is_safe_pathspec,
+    operation_lease::{Claim, OperationLease},
+    parse_status, pathspec_batches, stage_paths, unstage_paths, validate_root,
     LS_FILES_PATHSPEC_BUDGET,
 };
 use crate::contracts::GitChange;
@@ -181,13 +182,11 @@ fn snapshot(
             untracked: true,
             submodule: None,
             can_toggle_staging: true,
+            conflicted: false,
             untracked_file_count: item.path.ends_with('/').then_some(1),
         });
     }
     Ok(Snapshot { changes, expanded })
-}
-fn conflict(change: &GitChange) -> bool {
-    change.status.contains('U') || change.status == "AA" || change.status == "DD"
 }
 fn validate_selected(selected: &[Selected], changes: &[GitChange]) -> Result<(), CoreError> {
     let mut records: BTreeMap<&str, Vec<&GitChange>> = BTreeMap::new();
@@ -200,7 +199,7 @@ fn validate_selected(selected: &[Selected], changes: &[GitChange]) -> Result<(),
                 change.original_path == item.original_path
                     && change.status == item.status
                     && change.can_toggle_staging
-                    && !conflict(change)
+                    && !change.conflicted
             })
         });
         if !found {
@@ -221,7 +220,7 @@ fn steps(
         .iter()
         .filter(|change| change.staged && !chosen.contains(change.path.as_str()))
     {
-        if conflict(change) {
+        if change.conflicted {
             return Err(stale());
         }
         excluded.insert(change.path.clone());
@@ -370,7 +369,11 @@ pub fn prepare_commit_selection_command(payload: Value) -> Result<Value, CoreErr
     // A single-root request can hold its lease throughout preflight and writes,
     // avoiding a second complete index/status scan on the common path.
     let single_lease = if request.repositories.len() == 1 {
-        Some(RewriteLease::acquire(&request.repositories[0].root)?)
+        Some(OperationLease::acquire(
+            &request.repositories[0].root,
+            "selectCommitChanges",
+            &[Claim::Checkout],
+        )?)
     } else {
         None
     };
@@ -405,7 +408,11 @@ pub fn prepare_commit_selection_command(payload: Value) -> Result<Value, CoreErr
     for repo in &request.repositories {
         lithe_protocol::cancellation::check()?;
         let _lease = if single_lease.is_none() {
-            Some(RewriteLease::acquire(&repo.root)?)
+            Some(OperationLease::acquire(
+                &repo.root,
+                "selectCommitChanges",
+                &[Claim::Checkout],
+            )?)
         } else {
             None
         };
@@ -507,6 +514,7 @@ mod tests {
                         staged: !status.starts_with([' ', '?']),
                         worktree: !status.ends_with([' ', '?']),
                         untracked: status == "??",
+                        conflicted: crate::status::unmerged_status(&status),
                         status,
                         submodule: None,
                         can_toggle_staging: true,

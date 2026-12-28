@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lithe Core 开发规范"
+  short_description: "面向 Lithe-core-rust 的开发、平台测试、注释门禁、日志目录与四语 SDK 同步交付规范"
+  default_prompt: "使用 $develop-core 按 Lithe-core-rust 规范实现、修复或验证 Rust Core 与插件契约/SDK 改动。"

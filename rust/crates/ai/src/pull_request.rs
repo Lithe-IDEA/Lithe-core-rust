@@ -5,13 +5,13 @@
 //! comparison, resolve credentials, and perform HTTP.
 
 use super::generation::{
-    chat_token_field, commit_endpoint_error, commit_protocol, sensitive_path,
-    COMMIT_OUTPUT_TOKEN_BUDGET,
+    chat_token_field, commit_endpoint_error, commit_protocol, COMMIT_OUTPUT_TOKEN_BUDGET,
 };
 use super::provider_request::{
     encode_body, endpoint_url, response_text, strip_fence, PromptRequest, ResponseError,
 };
 use super::{CommitFile, CommitRequestPlan, Provider};
+use lithe_core_rules::credential_files::may_hold_credentials;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -136,7 +136,7 @@ pub fn plan_pull_request(
     if comparison
         .files
         .iter()
-        .any(|file| sensitive_path(&file.path))
+        .any(|file| may_hold_credentials(&file.path))
     {
         return Err("AI_COMMIT_SENSITIVE_FILE");
     }

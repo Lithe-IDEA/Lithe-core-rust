@@ -6,6 +6,7 @@
 //! callers own prompts, budgets, and their own stable error codes. Native hosts
 //! add credentials and perform HTTP.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// Wire protocols Core can encode and decode. Names describe the protocol, not a vendor product.
@@ -102,12 +103,24 @@ fn with_suffix(path: &str, suffix: &str) -> String {
 }
 
 /// Output-limit field accepted by a Chat Completions server.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) enum ChatTokenField {
     /// Modern field that also bounds reasoning tokens.
+    #[serde(rename = "max_completion_tokens")]
     MaxCompletionTokens,
     /// Legacy field accepted by older gateways.
+    #[serde(rename = "max_tokens")]
     MaxTokens,
+}
+
+impl ChatTokenField {
+    /// The JSON field this output limit is encoded under.
+    pub(crate) fn field_name(self) -> &'static str {
+        match self {
+            Self::MaxCompletionTokens => "max_completion_tokens",
+            Self::MaxTokens => "max_tokens",
+        }
+    }
 }
 
 /// Protocol-neutral request content. Every field is credential free.
@@ -136,11 +149,7 @@ pub(crate) fn encode_body(protocol: WireProtocol, request: &PromptRequest<'_>) -
         }
         WireProtocol::ChatCompletions => {
             let mut body = json!({"model": request.model,"messages":[{"role":"system","content":request.system},{"role":"user","content":request.user}]});
-            let field = match request.chat_token_field {
-                ChatTokenField::MaxCompletionTokens => "max_completion_tokens",
-                ChatTokenField::MaxTokens => "max_tokens",
-            };
-            body[field] = json!(request.output_tokens);
+            body[request.chat_token_field.field_name()] = json!(request.output_tokens);
             if let Some(effort) = request.reasoning_effort {
                 body["reasoning_effort"] = json!(effort);
             }

@@ -2,11 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Lithe-IDEA/Lithe-core-rust/main/shared/plugins/contract/v1/plugin-l10n.schema.json",
   "title": "Lithe plugin translation file (plugin contract v1)",
-  "description": "Shape of l10n/<language>.json in a plugin package, such as l10n/zh-Hans.json: the plugin's own text in one interface language. Every member is optional, and text it leaves out stays as written in plugin.json. Rules that JSON Schema cannot express (every ID, option value and heading must exist in plugin.json, a field is translated only when plugin.json has it, no key repeats) are defined in README.md and enforced by plugins.declarative.settingsState, which reports a file that breaks one with plugin.settings.invalidLocalization and applies none of it; the run configuration editor checks runConfigurationTypes and beforeLaunchTasks the same way and reports plugin.build.invalidLocalization. Core ignores top-level members it does not know, so a file that also translates text a later host supports stays usable on older hosts; this schema lists only the members Core reads today.",
+  "description": "Shape of l10n/<language>.json in a plugin package, such as l10n/zh-Hans.json: the plugin's own text in one interface language. Every member is optional, and text it leaves out stays as written in plugin.json. Rules that JSON Schema cannot express (every ID, option value and heading must exist in plugin.json, a field is translated only when plugin.json has it, no key repeats) are defined in README.md and enforced by plugins.declarative.settingsState, which reports a file that breaks one with plugin.settings.invalidLocalization and applies none of it; the run configuration editor checks runConfigurationTypes and beforeLaunchTasks the same way and reports plugin.build.invalidLocalization; plugins.installed.contributions checks ui the same way and reports plugin.ui.invalidLocalization. Core ignores top-level members it does not know, so a file that also translates text a later host supports stays usable on older hosts; this schema lists only the members Core reads today.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "$schema": { "description": "Editor hint only; Core ignores it.", "type": "string" },
+    "projectGenerators": {
+      "type": "object",
+      "description": "New Project labels keyed by generator ID.",
+      "additionalProperties": { "$ref": "#/$defs/generatorText" }
+    },
     "settings": {
       "description": "Text of settings[] entries, by setting ID.",
       "type": "object",
@@ -43,9 +48,9 @@
       }
     },
     "runConfigurationTypes": {
-      "description": "Text of buildSystems[].runConfigurationTypes, by build system ID, then type ID.",
+      "description": "Text by build system ID or @plugin for workspace applications, then type ID.",
       "type": "object",
-      "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
+      "propertyNames": { "pattern": "^(?:@plugin|[a-z][a-z0-9-]*)(?![\\s\\S])", "maxLength": 64 },
       "additionalProperties": {
         "type": "object",
         "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
@@ -62,6 +67,28 @@
         "additionalProperties": { "$ref": "#/$defs/runTypeText" }
       }
     },
+    "buildRunEditors": {
+      "description": "Existing provider run labels by build system and run ID. Environment labels are keyed by the declared variable.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "displayName": { "$ref": "#/$defs/label" },
+            "entrypointTitle": { "$ref": "#/$defs/label" },
+            "runtimeArgumentsTitle": { "$ref": "#/$defs/label" },
+            "configurationTab": { "$ref": "#/$defs/label" },
+            "optionsTab": { "$ref": "#/$defs/label" },
+            "environmentFields": {
+              "type": "object", "maxProperties": 8,
+              "propertyNames": { "pattern": "^[A-Z_][A-Z_0-9]*(?![\\s\\S])", "maxLength": 64 },
+              "additionalProperties": { "$ref": "#/$defs/label" }
+            }
+          }
+        }
+      }
+    },
     "buildOptions": {
       "description": "Text of buildSystems[].options, by build system ID, then option ID. Core applies it to the manifest (build.localizeOptions), so every surface that shows an option shows it translated.",
       "type": "object",
@@ -70,6 +97,43 @@
         "type": "object",
         "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]*(?![\\s\\S])", "maxLength": 120 },
         "additionalProperties": { "$ref": "#/$defs/optionText" }
+      }
+    },
+    "ui": {
+      "description": "Text of ui.* contributions, by contribution ID. Core applies it in plugins.installed.contributions so tool windows, application windows, commands and commit actions show translated titles.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "toolWindows": {
+          "description": "Text of ui.toolWindows[] entries, by tool window ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
+        "windows": {
+          "description": "Text of ui.windows[] entries, by window ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
+        "commands": {
+          "description": "Text of ui.commands[] entries, by command ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
+        "newItems": {
+          "description": "Titles by action ID or by action ID followed by a dot and a variant ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 193 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        },
+        "commitActions": {
+          "description": "Text of ui.commitActions[] entries, by commit action ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9.-]+(?![\\s\\S])", "maxLength": 128 },
+          "additionalProperties": { "$ref": "#/$defs/uiTitleText" }
+        }
       }
     }
   },
@@ -87,6 +151,54 @@
       "minLength": 1,
       "maxLength": 480,
       "pattern": "\\S"
+    },
+    "generatorText": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": {
+          "$ref": "#/$defs/label"
+        },
+        "description": {
+          "$ref": "#/$defs/description"
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/label"
+              },
+              "description": {
+                "$ref": "#/$defs/description"
+              },
+              "placeholder": {
+                "$ref": "#/$defs/label"
+              },
+              "options": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "title": {
+                      "$ref": "#/$defs/label"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/description"
+                    },
+                    "group": {
+                      "$ref": "#/$defs/label"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "settingText": {
       "description": "Each member replaces the field of the same name; plugin.json must have that field.",
@@ -164,6 +276,21 @@
         "title": { "$ref": "#/$defs/label" },
         "description": { "$ref": "#/$defs/description" }
       }
+    },
+    "uiTitleText": {
+      "description": "Translated title of one UI contribution entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/uiTitle" }
+      }
+    },
+    "uiTitle": {
+      "description": "Short UI title: not only whitespace, no control characters, at most 256 UTF-8 bytes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "\\S"
     }
   }
 }

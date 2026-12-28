@@ -665,6 +665,42 @@ func TestSubscriptionEventsArriveInOrderAlsoWhenSentBeforeTheAnswer(t *testing.T
 	s.close()
 }
 
+func TestWorkspaceActionsPreserveContextAndCancellation(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	defer s.close()
+	ctx := testContext()
+	folder := map[string]any{"path": "/projects/notes"}
+	settings := map[string]any{"target": "plugin", "pluginID": "dev.lithe.test.notes"}
+	badge := map[string]any{"viewID": "notes", "target": "editorTab", "key": "one", "visible": false}
+	for _, c := range []struct {
+		method string
+		params map[string]any
+		call   func() (json.RawMessage, error)
+		result string
+	}{
+		{"workspace/requestTrust", nil, func() (json.RawMessage, error) { return host.Workspace().RequestTrust(ctx) }, `{"trusted":false}`},
+		{"workspace/openFolder", folder, func() (json.RawMessage, error) { return host.Workspace().OpenFolder(ctx, folder) }, `{"opened":false}`},
+		{"window/openSettings", settings, func() (json.RawMessage, error) { return host.Window().OpenSettings(ctx, settings) }, `{"opened":true}`},
+		{"editor/showWorkspaceChanges", nil, func() (json.RawMessage, error) { return host.Editor().ShowWorkspaceChanges(ctx) }, `{"opened":true}`},
+		{"window/setViewBadge", badge, func() (json.RawMessage, error) { return host.Window().SetViewBadge(ctx, badge) }, `null`},
+		{"settings/watch", nil, func() (json.RawMessage, error) { return host.Workspace().WatchSettings(ctx) }, `{"revision":1,"values":{}}`},
+	} {
+		pending := background(c.call)
+		request := s.take("lithe/host/" + c.method)
+		want := map[string]any{"context": ctx}
+		for key, value := range c.params {
+			want[key] = value
+		}
+		eq(t, request["params"], encode(t, want))
+		s.reply(request, j(t, c.result))
+		result := done(t, pending)
+		must(t, result.err)
+		eq(t, result.value, c.result)
+	}
+}
+
 func TestCommandsContextChangesAndLaterHostNotificationsReachTheirHandlers(t *testing.T) {
 	var delivered []map[string]any
 	for _, c := range cases(t, fixture(t), "hostNotifications") {
@@ -718,6 +754,14 @@ func TestCommandsContextChangesAndLaterHostNotificationsReachTheirHandlers(t *te
 			generic[method] = true
 		}
 	}
+	if !generic["lithe/host/settings/didChange"] {
+		t.Fatal("missing settings notification fixture")
+	}
+	delete(generic, "lithe/host/settings/didChange")
+	must(t, backend.OnSettingsChanged(func(params json.RawMessage) error {
+		seen <- []any{"notification", "lithe/host/settings/didChange", params}
+		return nil
+	}))
 	if len(generic) != 3 {
 		t.Fatalf("%d generic methods, want 3", len(generic))
 	}
@@ -803,6 +847,80 @@ func TestNativeTerminalMethodsKeepContextAndLiteralArguments(t *testing.T) {
 	s.close()
 }
 
+func TestSaveAndFileChangeMethodsCarryTheirParamsWithTheContext(t *testing.T) {
+	backend := lithe.NewBackend("file-changes-test")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	resource := map[string]any{"rootID": "r1", "path": "src/a.txt"}
+	target := map[string]any{"rootID": "r1", "path": "src/b.txt"}
+	for _, call := range []struct {
+		method string
+		params map[string]any
+		run    func(map[string]any) (json.RawMessage, error)
+	}{
+		{"documents/save", map[string]any{"documentID": "d1", "expectedVersion": 3},
+			func(p map[string]any) (json.RawMessage, error) { return host.Documents().Save(testContext(), p) }},
+		{"documents/saveAs", map[string]any{"documentID": "d1", "target": target},
+			func(p map[string]any) (json.RawMessage, error) { return host.Documents().SaveAs(testContext(), p) }},
+		{"documents/close", map[string]any{"documentID": "d1"},
+			func(p map[string]any) (json.RawMessage, error) { return host.Documents().Close(testContext(), p) }},
+		{"workspace/create", map[string]any{"resource": resource, "kind": "file", "text": "x"},
+			func(p map[string]any) (json.RawMessage, error) { return host.Workspace().Create(testContext(), p) }},
+		{"workspace/rename", map[string]any{"resource": resource, "target": target},
+			func(p map[string]any) (json.RawMessage, error) { return host.Workspace().Rename(testContext(), p) }},
+		{"workspace/copy", map[string]any{"resource": resource, "target": target},
+			func(p map[string]any) (json.RawMessage, error) { return host.Workspace().Copy(testContext(), p) }},
+		{"workspace/trash", map[string]any{"resource": resource},
+			func(p map[string]any) (json.RawMessage, error) { return host.Workspace().Trash(testContext(), p) }},
+	} {
+		operation := background(func() (json.RawMessage, error) { return call.run(call.params) })
+		request := s.take("lithe/host/" + call.method)
+		eq(t, at(request, "params", "context"), `{"contextID": "w1", "generation": 2}`)
+		for key, value := range call.params {
+			want, _ := json.Marshal(value)
+			eq(t, at(request, "params", key), string(want))
+		}
+		s.reply(request, nil)
+		result := done(t, operation)
+		must(t, result.err)
+		eq(t, result.value, `null`)
+	}
+	s.close()
+}
+
+func TestOpenViewAndAIGenerateCarryTheirParamsWithTheContext(t *testing.T) {
+	backend := lithe.NewBackend("editor-view-ai-test")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	for _, call := range []struct {
+		method string
+		params map[string]any
+		answer map[string]any
+		run    func(map[string]any) (json.RawMessage, error)
+	}{
+		{"editor/openView", map[string]any{"viewID": "dev.example.notes.panel", "title": "Notes", "key": "today"},
+			map[string]any{"opened": true},
+			func(p map[string]any) (json.RawMessage, error) { return host.Editor().OpenView(testContext(), p) }},
+		{"ai/generate", map[string]any{"prompt": "Summarize the selection.", "system": "Be brief."},
+			map[string]any{"text": "The selection sorts the list."},
+			func(p map[string]any) (json.RawMessage, error) { return host.AI().Generate(testContext(), p) }},
+	} {
+		operation := background(func() (json.RawMessage, error) { return call.run(call.params) })
+		request := s.take("lithe/host/" + call.method)
+		eq(t, at(request, "params", "context"), `{"contextID": "w1", "generation": 2}`)
+		for key, value := range call.params {
+			want, _ := json.Marshal(value)
+			eq(t, at(request, "params", key), string(want))
+		}
+		s.reply(request, call.answer)
+		result := done(t, operation)
+		must(t, result.err)
+		want, _ := json.Marshal(call.answer)
+		eq(t, result.value, string(want))
+	}
+	s.close()
+}
+
 func TestHostPathRootIDsCoreRefusesFailLocallyAndTheAnswerHoldsHostPaths(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	workspace := backend.Handle().Host().Workspace()
@@ -870,6 +988,61 @@ func TestHostPathRootIDsCoreRefusesFailLocallyAndTheAnswerHoldsHostPaths(t *test
 			t.Errorf("%s: %v", answer, err)
 		}
 	}
+	s.close()
+}
+
+func TestRecentProjectsMethodsRoundTripAndKeepTheirBounds(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	workspace := backend.Handle().Host().Workspace()
+	s := startSession(t, backend, []any{0})
+
+	// list: a remote entry carries only its display name.
+	asking := background(func() (lithe.RecentProjectsList, error) { return workspace.RecentProjectsList() })
+	request := s.take("lithe/host/workspace/recentProjects.list")
+	eq(t, request["params"], `{}`)
+	s.reply(request, map[string]any{
+		"capacity": 20, "defaultCapacity": 20,
+		"entries": []any{
+			map[string]any{"path": "/projects/atlas", "lastOpenedAt": 3, "pinned": true, "tags": []any{"work"}},
+			map[string]any{"path": "remote:ssh:1:abc", "lastOpenedAt": 2, "remote": map[string]any{"name": "dev-box", "connectionId": "secret"}},
+		},
+	})
+	list := done(t, asking)
+	must(t, list.err)
+	if list.value.Capacity != 20 || len(list.value.Entries) != 2 || list.value.Entries[1].RemoteName != "dev-box" {
+		t.Fatalf("list = %+v", list.value)
+	}
+
+	// edit: operations and dryRun reach the host.
+	operations := []any{map[string]any{"op": "upsert", "entries": []lithe.RecentProjectEntry{{Path: "/projects/atlas", LastOpenedAt: 3}}}}
+	askingEdit := background(func() (lithe.RecentProjectsChange, error) { return workspace.RecentProjectsEdit(operations, true) })
+	request = s.take("lithe/host/workspace/recentProjects.edit")
+	eq(t, request["params"], encode(t, map[string]any{"operations": operations, "dryRun": true}))
+	s.reply(request, map[string]any{"added": []any{"/projects/atlas"}, "removed": []any{}})
+	change := done(t, askingEdit)
+	must(t, change.err)
+	eq(t, change.value, `{"added":["/projects/atlas"],"removed":[]}`)
+
+	// An empty batch and out-of-range capacity fail locally.
+	if _, err := workspace.RecentProjectsEdit(nil, false); code(err) != "sdk.host.invalidParams" {
+		t.Errorf("empty operations: %v", err)
+	}
+	if _, err := workspace.RecentProjectsSetCapacity(0, false); code(err) != "sdk.host.invalidParams" {
+		t.Errorf("capacity 0: %v", err)
+	}
+	if _, err := workspace.RecentProjectsSetCapacity(201, false); code(err) != "sdk.host.invalidParams" {
+		t.Errorf("capacity 201: %v", err)
+	}
+	s.assertQuiet()
+
+	// setCapacity: capacity and removed round-trip.
+	askingCap := background(func() (lithe.RecentProjectsCapacity, error) { return workspace.RecentProjectsSetCapacity(5, true) })
+	request = s.take("lithe/host/workspace/recentProjects.setCapacity")
+	eq(t, request["params"], encode(t, map[string]any{"capacity": 5, "dryRun": true}))
+	s.reply(request, map[string]any{"capacity": 5, "removed": []any{"/projects/gone"}})
+	capacity := done(t, askingCap)
+	must(t, capacity.err)
+	eq(t, capacity.value, `{"capacity":5,"removed":["/projects/gone"]}`)
 	s.close()
 }
 
@@ -985,10 +1158,11 @@ func TestRelayRequestsCarryTheFixtureParamsAndOnlyTheFieldsTheMethodsDefine(t *t
 	s := startSession(t, backend, []any{0})
 	forwarded := 0
 	for _, c := range cases(t, fixture(t), "hostRequests") {
-		if at(c, "expected", "relay") != true {
+		method := c["method"].(string)
+		// Channels have tests of their own.
+		if at(c, "expected", "relay") != true || !strings.HasPrefix(method, "lithe/host/functions/") {
 			continue
 		}
-		method := c["method"].(string)
 		params := c["params"].(map[string]any)
 		providers := strings.HasSuffix(method, "/providers")
 		answer := j(t, `{"value": {"settings": []}}`)
@@ -1234,5 +1408,69 @@ func TestCancellingACallCancelsTheRelayedCallItWaitsOn(t *testing.T) {
 		cancels = append(cancels, frame["params"])
 	}
 	eq(t, cancels, encode(t, []any{map[string]any{"id": request["id"]}}))
+	s.close()
+}
+
+func TestProgressCancellationAndEndReleaseSubscription(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	creating := background(func() (*lithe.Subscription, error) {
+		return host.Progress().Create(testContext(), map[string]any{"title": "Index", "cancellable": true})
+	})
+	create := s.take("lithe/host/progress/create")
+	eq(t, create["params"], `{"context":{"contextID":"w1","generation":2},"title":"Index","cancellable":true}`)
+	s.reply(create, map[string]any{"progressID": "p1", "subscriptionID": "p1"})
+	result := done(t, creating)
+	must(t, result.err)
+	subscription := result.value
+	s.notify("lithe/host/subscriptions/notify", map[string]any{"subscriptionID": "p1", "sequence": 1, "event": map[string]bool{"cancelled": true}})
+	event, err := subscription.RecvTimeout(wait)
+	must(t, err)
+	eq(t, j(t, string(event.Event())), `{"cancelled":true}`)
+	ending := background(func() (json.RawMessage, error) {
+		return host.Progress().End(testContext(), map[string]any{"progressID": "p1"})
+	})
+	end := s.take("lithe/host/progress/end")
+	eq(t, end["params"], `{"context":{"contextID":"w1","generation":2},"progressID":"p1"}`)
+	s.reply(end, nil)
+	dispose := s.take("lithe/host/subscriptions/dispose")
+	eq(t, dispose["params"], `{"subscriptionID":"p1"}`)
+	if !subscription.IsDisposed() {
+		t.Fatal("ending progress left subscription live")
+	}
+	s.reply(dispose, nil)
+	must(t, done(t, ending).err)
+	if _, err := subscription.RecvTimeout(wait); !errors.Is(err, lithe.ErrSubscriptionDisposed) {
+		t.Fatalf("ended subscription: %v", err)
+	}
+	s.close()
+}
+
+func TestWorkspaceRegisterSearchProviderAndDispose(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	registering := background(func() (*lithe.Subscription, error) {
+		return host.Workspace().RegisterSearchProvider(testContext(), map[string]any{
+			"id":           "endpoints",
+			"title":        "Endpoints",
+			"function":     "search.endpoints",
+			"icon":         "services",
+			"includeInAll": true,
+		})
+	})
+	req := s.take("lithe/host/workspace/registerSearchProvider")
+	eq(t, req["params"], `{"context":{"contextID":"w1","generation":2},"id":"endpoints","title":"Endpoints","function":"search.endpoints","icon":"services","includeInAll":true}`)
+	s.reply(req, map[string]any{"subscriptionID": "sp-1"})
+	result := done(t, registering)
+	must(t, result.err)
+	disposing := background(func() (struct{}, error) {
+		return struct{}{}, result.value.Dispose()
+	})
+	dispose := s.take("lithe/host/subscriptions/dispose")
+	eq(t, dispose["params"], `{"subscriptionID":"sp-1"}`)
+	s.reply(dispose, nil)
+	must(t, done(t, disposing).err)
 	s.close()
 }

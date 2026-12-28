@@ -1,0 +1,18 @@
+{
+  "displayName": "Local service",
+  "icon": {
+    "path": "icons/service.svg"
+  },
+  "entrypointTitle": "Entry class",
+  "runtimeArgumentsTitle": "Runtime options",
+  "configurationTab": "Server",
+  "hideProgramArguments": true,
+  "configurationOptions": ["port"],
+  "optionsTab": "Deployment",
+  "environmentFields": [
+    {
+      "variable": "APP_PROFILES",
+      "displayName": "Active profiles"
+    }
+  ]
+}

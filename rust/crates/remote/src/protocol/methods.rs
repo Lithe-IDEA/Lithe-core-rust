@@ -341,7 +341,7 @@ pub const PROCESS_DEBUG_PORT_READY: &str = "process.debugPortReady";
 
 /// Opens a pseudo-terminal running a program, see [`TerminalOpenParams`].
 pub const TERMINAL_OPEN: &str = "terminal.open";
-/// Opens a PTY confined to a host-selected workspace working directory.
+/// Opens a PTY after checking the directory beneath the client-supplied root.
 pub const TERMINAL_OPEN_SCOPED: &str = "terminal.openScoped";
 /// Writes Base64 input to a terminal; fails with `BUSY` when it is not read.
 pub const TERMINAL_WRITE: &str = "terminal.write";
@@ -597,6 +597,17 @@ pub struct HostCapabilities {
     /// Separator used by host paths. Always `/` for current hosts; carried so
     /// that clients do not hard-code it.
     pub path_separator: String,
+    /// Whether programs on this host can start Windows programs through WSL
+    /// interoperability. `Some(true)` when a `binfmt_misc` entry that WSL
+    /// registers is enabled: `WSLInterop`, or `WSLInterop-late`, the name some
+    /// WSL releases use on distributions that run systemd; either or both can
+    /// exist. `Some(false)` when such an entry exists but none is enabled.
+    /// `None` when there is no such entry: the host is not WSL, WSL did not
+    /// register one, a container does not see it, the host is macOS, or the
+    /// server predates the field. WSL is not a security boundary either way:
+    /// clients show this and never relax trust for it (S31).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_interop: Option<bool>,
     /// How spawned processes are kept from outliving the server.
     pub process: ProcessCapabilities,
     /// How file changes are watched.
@@ -665,6 +676,8 @@ pub enum WatchBackend {
 pub enum Feature {
     /// `fs.*` methods.
     Filesystem,
+    /// Scoped editor saves with precise revisions and directory-handle publication.
+    GuardedWrites,
     /// Bounded staged uploads with SHA-256 and atomic no-replace publication.
     Upload,
     /// Session-owned private run directories reclaimed when the session ends.
@@ -1021,6 +1034,9 @@ pub struct FileMetadata {
     /// stay exact in JavaScript numbers, which a future TypeScript client
     /// relies on.
     pub modified_ms: Option<i64>,
+    /// Opaque host file identity and nanosecond timestamps; absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// No write permission bit is set.
     pub readonly: bool,
     /// Permission bits (`0o755` style), for executable markers and
@@ -1094,10 +1110,14 @@ pub struct FileVersion {
     pub size: u64,
     /// Modification time in milliseconds the client last saw.
     pub modified_ms: Option<i64>,
+    /// Opaque revision returned with the content; compared exactly when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 /// Parameters of `fs.writeFile`. The file is replaced atomically through a
-/// temporary sibling, and writes go through symbolic links.
+/// temporary sibling. Scoped editor writes refuse symbolic links; explicit
+/// unscoped host writes retain leaf-link behavior.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteFileParams {
@@ -1116,6 +1136,10 @@ pub struct WriteFileParams {
     /// Create missing parent directories first.
     #[serde(default)]
     pub create_parents: bool,
+    /// Optional absolute workspace boundary. Descendant symlinks and `..` are refused.
+    /// Requires `guardedWrites`; clients must not silently retry without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 /// Parameters of `fs.createDir`.
@@ -1577,7 +1601,8 @@ pub struct ProcessExitEvent {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScopedWorkingDirectory {
-    /// Absolute workspace root selected by the host.
+    /// Absolute root chosen by the desktop client from the authorized workspace.
+    /// The server checks traversal beneath this root, not workspace membership.
     pub root: String,
     /// Workspace-relative directory, empty for the root itself.
     pub path: String,
@@ -1944,5 +1969,31 @@ mod tests {
                 path: "/var/run/docker.sock".into()
             }
         );
+    }
+
+    // Servers before the field, and hosts outside WSL, send no
+    // `windowsInterop`; a WSL host sends it either way.
+    #[test]
+    fn windows_interop_is_omitted_unless_the_host_is_wsl() {
+        let host = json!({"os": "linux", "arch": "x86_64", "hostName": "test-host",
+            "userName": "dev", "homeDirectory": "/home/dev", "defaultShell": "/bin/sh",
+            "pathSeparator": "/", "process": {"orphanProtection": "parentDeathSignal"},
+            "watch": {"backend": "inotify", "directoryLimit": 128}, "features": []});
+        let older: HostCapabilities = serde_json::from_value(host.clone()).unwrap();
+        assert_eq!(older.windows_interop, None);
+        assert!(serde_json::to_value(&older)
+            .unwrap()
+            .get("windowsInterop")
+            .is_none());
+        for interop in [true, false] {
+            let mut wsl = host.clone();
+            wsl["windowsInterop"] = json!(interop);
+            let parsed: HostCapabilities = serde_json::from_value(wsl).unwrap();
+            assert_eq!(parsed.windows_interop, Some(interop));
+            assert_eq!(
+                serde_json::to_value(&parsed).unwrap()["windowsInterop"],
+                json!(interop)
+            );
+        }
     }
 }

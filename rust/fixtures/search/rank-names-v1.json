@@ -66,6 +66,47 @@
       ]
     },
     {
+      "id": "dotted-filename-does-not-split-without-qualified-symbols",
+      "request": {
+        "query": "main.rs",
+        "candidates": [
+          {"name": "rs.go", "path": "main/rs.go"},
+          {"name": "main.rs", "path": "crates/app/src/main.rs"}
+        ]
+      },
+      "expected": [
+        {"index": 1, "tier": "other", "ranges": [{"start": 0, "length": 7}]}
+      ]
+    },
+    {
+      "id": "qualified-symbol-matches-container-and-member",
+      "request": {
+        "query": "UserService#getUser",
+        "qualifiedSymbols": true,
+        "candidates": [
+          {"name": "getUser", "path": "src/OrderService.java", "container": "OrderService"},
+          {"name": "getUser", "path": "src/UserService.java", "container": "UserService"}
+        ]
+      },
+      "expected": [
+        {"index": 1, "tier": "other", "ranges": [{"start": 0, "length": 7}]}
+      ]
+    },
+    {
+      "id": "dotted-qualified-symbol-matches-package-and-container",
+      "request": {
+        "query": "com.example.UserService.getUser",
+        "qualifiedSymbols": true,
+        "candidates": [
+          {"name": "getUser", "path": "src/org/other/UserService.java", "container": "UserService"},
+          {"name": "getUser", "path": "src/com/example/UserService.java", "container": "UserService"}
+        ]
+      },
+      "expected": [
+        {"index": 1, "tier": "other", "ranges": [{"start": 0, "length": 7}]}
+      ]
+    },
+    {
       "id": "blank-query-matches-nothing",
       "request": {"query": "  ", "candidates": [{"name": "a.ts"}]},
       "expected": []

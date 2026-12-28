@@ -91,7 +91,7 @@ pub mod sdk_codes {
 
 /// Stable `plugin.host.*` failure codes and their JSON-RPC numbers. A later
 /// host adds codes at numbers no code of the contract uses yet.
-pub const HOST_ERROR_CODES: [(&str, i64); 23] = [
+pub const HOST_ERROR_CODES: [(&str, i64); 25] = [
     ("plugin.host.unavailable", -32601),
     ("plugin.host.invalidParams", -32602),
     ("plugin.host.failed", -32603),
@@ -115,6 +115,8 @@ pub const HOST_ERROR_CODES: [(&str, i64); 23] = [
     ("plugin.host.foreignContribution", -32026),
     ("plugin.host.remoteDisconnected", -32078),
     ("plugin.host.platformUnavailable", -32079),
+    ("plugin.host.alreadyExists", -32080),
+    ("plugin.host.diskChanged", -32081),
 ];
 
 /// The `plugin.function.*` failures a relayed call from another plugin may
@@ -137,6 +139,16 @@ pub const RELAY_ERROR_CODES: [(&str, i64); 11] = [
     ("plugin.function.invalidResult", -32071),
 ];
 
+/// The `plugin.channel.*` failures of a channel to another plugin and their
+/// JSON-RPC numbers. A channel also ends with one of these codes.
+pub const CHANNEL_ERROR_CODES: [(&str, i64); 5] = [
+    ("plugin.channel.notDeclared", -32084),
+    ("plugin.channel.peerDisabled", -32085),
+    ("plugin.channel.versionMismatch", -32086),
+    ("plugin.channel.peerUnavailable", -32087),
+    ("plugin.channel.closed", -32088),
+];
+
 impl SdkError {
     pub(crate) fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -157,8 +169,9 @@ impl SdkError {
 
     /// The failure for a JSON-RPC error answer. A host method without a
     /// known code is a host failure: a number names one code (of
-    /// [`HOST_ERROR_CODES`] or [`RELAY_ERROR_CODES`]), and an unknown number
-    /// is `plugin.host.failed`.
+    /// [`HOST_ERROR_CODES`], [`RELAY_ERROR_CODES`] or
+    /// [`CHANNEL_ERROR_CODES`]), and an unknown number is
+    /// `plugin.host.failed`.
     pub(crate) fn from_response(method: &str, error: &Value) -> Self {
         let rpc_code = error["code"].as_i64();
         let code = match error["data"]["code"].as_str() {
@@ -166,6 +179,7 @@ impl SdkError {
             None if method.starts_with(methods::HOST_PREFIX) => HOST_ERROR_CODES
                 .iter()
                 .chain(RELAY_ERROR_CODES.iter())
+                .chain(CHANNEL_ERROR_CODES.iter())
                 .find(|(_, number)| Some(*number) == rpc_code)
                 .map_or("plugin.host.failed", |(code, _)| code),
             None => "sdk.host.error",
@@ -336,14 +350,16 @@ mod tests {
     }
 
     #[test]
-    fn the_host_and_relay_tables_hold_every_documented_code_once() {
-        assert_eq!(HOST_ERROR_CODES.len(), 23);
+    fn the_error_tables_hold_every_documented_code_once() {
+        assert_eq!(HOST_ERROR_CODES.len(), 25);
         assert_eq!(RELAY_ERROR_CODES.len(), 11);
+        assert_eq!(CHANNEL_ERROR_CODES.len(), 5);
         let mut codes = std::collections::BTreeSet::new();
         let mut numbers = std::collections::BTreeSet::new();
         for (prefix, table) in [
             ("plugin.host.", &HOST_ERROR_CODES[..]),
             ("plugin.function.", &RELAY_ERROR_CODES[..]),
+            ("plugin.channel.", &CHANNEL_ERROR_CODES[..]),
         ] {
             for (code, number) in table {
                 assert!(code.starts_with(prefix), "{code}");

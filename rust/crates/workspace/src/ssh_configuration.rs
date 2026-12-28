@@ -235,11 +235,16 @@ fn print_configuration(
         .expect("a configuration command always names the client");
     let mut process = Command::new(program);
     process.args(arguments);
-    TransportChain::new(vec![Hop::Ssh(hop.clone())]).restrict_environment(&mut process);
+    let chain = TransportChain::new(vec![Hop::Ssh(hop.clone())]);
+    chain.restrict_environment(&mut process);
     let mut stop = None;
-    let outcome = lithe_git_host::run(
+    let outcome = lithe_git_host::run_with_options(
         &mut process,
         None,
+        lithe_git_host::RunOptions {
+            stdout_mode: lithe_git_host::StdoutMode::Capture,
+            inherit_environment: !chain.starts_with_ssh(),
+        },
         || {
             if let Err(error) = lithe_protocol::cancellation::check() {
                 stop = Some(error);

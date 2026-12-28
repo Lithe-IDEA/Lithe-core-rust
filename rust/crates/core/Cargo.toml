@@ -9,12 +9,17 @@ description = "Cross-platform application core for Lithe"
 crate-type = ["rlib", "staticlib"]
 
 [features]
+default = ["builtin-ai"]
+# With --no-default-features, AI and agent commands return not_supported.
+builtin-ai = ["dep:lithe-ai", "dep:lithe-agent-runtime"]
+
 # Builds the plugin SDK end-to-end tests in shared/plugins/sdk/e2e; run them
 # with `node shared/plugins/scripts/sdk-e2e.mjs`, which builds the samples.
 plugin-sdk-e2e = []
 
 [dependencies]
-lithe-ai = { path = "../ai" }
+lithe-agent-runtime = { path = "../agent-runtime", optional = true }
+lithe-ai = { path = "../ai", optional = true }
 lithe-build = { path = "../build" }
 lithe-core-rules = { path = "../core-rules" }
 lithe-debug = { path = "../debug" }
@@ -40,7 +45,6 @@ lithe-plugin-manifest = { path = "../plugin-manifest" }
 lithe-plugin-lifecycle = { path = "../plugin-lifecycle" }
 lithe-plugin-marketplace = { path = "../plugin-marketplace" }
 lithe-plugin-model = { path = "../plugin-model" }
-lithe-plugin-ui = { path = "../plugin-ui" }
 lithe-plugin-output-links = { path = "../plugin-output-links" }
 lithe-plugin-rpc = { path = "../plugin-rpc" }
 lithe-plugin-web-content = { path = "../plugin-web-content" }
@@ -67,6 +71,8 @@ lithe-diagnostics = { path = "../diagnostics", features = ["test-support"] }
 lithe-execution = { path = "../execution", features = ["test-support"] }
 lithe-git = { path = "../git", features = ["test-support"] }
 lithe-lsp-transport = { path = "../lsp-transport", features = ["test-support"] }
+# The file-change tests create symbolic links the way the kernel does.
+lithe-platform = { path = "../platform" }
 lithe-project = { path = "../project", features = ["test-support"] }
 lithe-workspace = { path = "../workspace", features = ["test-support"] }
 serde_yaml_ng = "=0.10.0"

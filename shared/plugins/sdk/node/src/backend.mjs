@@ -16,11 +16,14 @@ import { HostError, PluginError, PluginSdkError, toResponseError } from './error
 import { createHost, HostChannel } from './host.mjs';
 import { killAllProcesses, runProcess } from './process.mjs';
 import {
+  AGENT_NOTIFICATIONS,
   BUILD_VERSION,
   boundedText,
+  CHANNEL_NOTIFICATIONS,
   ERROR_CODES,
   FUNCTIONS_VERSION,
   HOST_NOTIFICATIONS,
+  SETTINGS_DID_CHANGE,
   isContextReference,
   isFunctionId,
   isReservedMethod,
@@ -48,6 +51,12 @@ const BUILD_FORMATS = Object.freeze({
 
 /** Host notifications the SDK routes itself; see `onCommand`, `onContextsChanged`, and `host.subscribe`. */
 const ROUTED_NOTIFICATIONS = Object.freeze(Object.values(HOST_NOTIFICATIONS));
+
+/** Native agent session notifications, routed by `onAgentSessions`. */
+const AGENT_METHODS = Object.freeze(Object.values(AGENT_NOTIFICATIONS));
+
+/** Notifications of channels to other plugins, routed by `onChannel` and `onChannelPeersChanged`. */
+const CHANNEL_METHODS = Object.freeze(Object.values(CHANNEL_NOTIFICATIONS));
 
 /** VCS capabilities that describe the VCS rather than a request it answers. */
 const VCS_TRAITS = Object.freeze(['push', 'staging']);
@@ -88,13 +97,21 @@ class Backend {
   #commandHandlers = new Map();
   #contextsHandler = null;
   #hostNotificationHandlers = new Map();
+  /** `onAgentSessions`'s start function, or null. */
+  #agentStarter = null;
+  /** Live agent sessions by session ID: `{ handler, tail }`, where `tail` runs its notifications in order. */
+  #agentSessions = new Map();
+  #channelHandler = null;
+  #peersHandler = null;
   #channel;
   #initializeHooks = [];
+  #readyHooks = [];
   #shutdownHooks = [];
   /** `idle` → `listening` → `initializing` → `ready` → `shuttingDown` → `exited`. */
   #phase = 'idle';
   #negotiated = Object.freeze({ functions: false, build: false, vcs: false });
   #initializeParams = null;
+  #locale = null;
   /** Host requests being handled, by JSON-RPC ID. */
   #incoming = new Map();
   /** Requests this backend sent to the host, by JSON-RPC ID. */
@@ -164,6 +181,14 @@ class Backend {
   /** The host's `initialize` params, or null before it arrives. */
   get initializeParams() {
     return this.#initializeParams;
+  }
+
+  /**
+   * The host's UI language from the completed `initialize` request, or null
+   * before initialization commits, when omitted, or after the session ends.
+   */
+  get locale() {
+    return this.#locale;
   }
 
   /** IDs of the functions this backend currently serves, sorted. */
@@ -288,6 +313,11 @@ class Backend {
     return this;
   }
 
+  /** Receives {context, revision, values} after workspace.watchSettings. */
+  onSettingsChanged(handler) {
+    return this.onHostNotification(SETTINGS_DID_CHANGE, handler);
+  }
+
   /**
    * Handles `lithe/host/workspace/didChangeContexts` with
    * `{ revision }`; call `host.workspace.listContexts()` for the contexts.
@@ -299,8 +329,54 @@ class Backend {
   }
 
   /**
+   * Translates the native sessions of the plugin's agents (plan API-45). For
+   * each `lithe/host/agents/didStart`, `start({ session, agentID, cwd,
+   * resume, toolCommands }, handle)` makes the session's handler, which then gets the
+   * session's `didOutput`, `didPrompt`, `didCancel`, `didDecidePermission`,
+   * `didSetConfigOption` and `didExit` one at a time, in the order Core sent
+   * them: each call waits for the promise of the one before. The handler has
+   * `output(lines)`, `prompt(turn, text)` and `decidePermission(turn,
+   * permission, option)`, and may have `promptAttachments(turn, text,
+   * attachments)`, `cancel(turn)`, `setConfigOption(option, value)` and
+   * `exited(exitCode)`. A prompt with attachments, `[{ type, path, name, uri,
+   * mimeType? }]` in the user's order, reaches `promptAttachments`; a handler
+   * without it gets a prompt of file links in `prompt` as `textWithLinks(text,
+   * attachments)` and fails a turn with an image.
+   * `handle` has `id`, `host`, `write(lines)` and `report(events)`. When
+   * `start` fails, or a prompt fails, the SDK reports `turnEnded` with reason
+   * `failed` for the turn. A later registration replaces the earlier one.
+   */
+  onAgentSessions(start) {
+    if (typeof start !== 'function') throw new TypeError('An agent session start must be a function.');
+    this.#agentStarter = start;
+    return this;
+  }
+
+  /**
+   * Serves the channels other plugins open to this one (plan API-35). Each
+   * closes when the promise of `handler(channel)` settles. Without a handler
+   * the SDK closes every channel at once.
+   */
+  onChannel(handler) {
+    if (typeof handler !== 'function') throw new TypeError('A handler must be a function.');
+    this.#channelHandler = handler;
+    return this;
+  }
+
+  /**
+   * Runs `handler(point)` when the plugins at the other side of one of this
+   * plugin's extension points changed; `host.channels.peers(point)` lists them.
+   */
+  onChannelPeersChanged(handler) {
+    if (typeof handler !== 'function') throw new TypeError('A handler must be a function.');
+    this.#peersHandler = handler;
+    return this;
+  }
+
+  /**
    * Handles a `lithe/host/*` notification a later host adds. Commands,
-   * context changes, and subscription events have their own APIs.
+   * context changes, subscription events, agent sessions, and channels have
+   * their own APIs.
    */
   onHostNotification(method, handler) {
     if (typeof method !== 'string' || !method.startsWith('lithe/host/')) {
@@ -308,6 +384,12 @@ class Backend {
     }
     if (ROUTED_NOTIFICATIONS.includes(method)) {
       throw new PluginSdkError('sdk.method.reserved', `${method} is routed by the SDK; use onCommand, onContextsChanged, or host.subscribe.`);
+    }
+    if (AGENT_METHODS.includes(method)) {
+      throw new PluginSdkError('sdk.method.reserved', `${method} is routed by the SDK; use onAgentSessions.`);
+    }
+    if (CHANNEL_METHODS.includes(method)) {
+      throw new PluginSdkError('sdk.method.reserved', `${method} is routed by the SDK; use onChannel or onChannelPeersChanged.`);
     }
     if (typeof handler !== 'function') throw new TypeError('A handler must be a function.');
     this.#hostNotificationHandlers.set(method, handler);
@@ -317,6 +399,12 @@ class Backend {
   /** Runs before the `initialize` answer, with `{ params, negotiated }`. */
   onInitialize(hook) {
     this.#initializeHooks.push(hook);
+    return this;
+  }
+
+  /** Runs once after the initialize answer and early logs. May await host requests. */
+  onReady(hook) {
+    this.#readyHooks.push(hook);
     return this;
   }
 
@@ -422,14 +510,17 @@ class Backend {
       throw new PluginSdkError('sdk.listen.repeated', 'A backend listens once.');
     }
     this.#phase = 'listening';
+    this.#locale = null;
     this.#output = output;
     this.#errorOutput = errorOutput;
     if (output === process.stdout) redirectConsole(errorOutput);
 
     return new Promise((resolve) => {
+      const onOutputError = () => this.#finish(1);
       this.#finish = (code) => {
         if (this.#phase === 'exited') return;
         this.#phase = 'exited';
+        this.#locale = null;
         this.#abortAll();
         killAllProcesses();
         // Before the pending requests fail, so a freed slot starts nothing.
@@ -438,7 +529,11 @@ class Backend {
           pending.reject(new PluginSdkError('sdk.session.closed', 'The session ended.'));
         }
         this.#outgoing.clear();
+        // Sessions still open get no further notifications.
+        this.#agentSessions.clear();
         input.off?.('data', onData);
+        // A write can fail just before input EOF and emit its error on the next tick.
+        if (!output.errored) output.off?.('error', onOutputError);
         resolve(code);
         exit?.(code);
       };
@@ -458,6 +553,7 @@ class Backend {
       input.on('data', onData);
       input.once('end', () => this.#finish(this.#phase === 'shuttingDown' ? 0 : 1));
       input.once('error', () => this.#finish(1));
+      output.once?.('error', onOutputError);
     });
   }
 
@@ -557,13 +653,21 @@ class Backend {
       this.#channel.deliver(params);
       return;
     }
+    if (AGENT_METHODS.includes(method)) {
+      this.#agentNotification(method, params);
+      return;
+    }
+    if (CHANNEL_METHODS.includes(method)) {
+      this.#channelNotification(method, params);
+      return;
+    }
     let handler;
     let event = params;
     if (method === HOST_NOTIFICATIONS.commandDidRun) {
       handler = this.#commandHandlers.get(params.commandID);
       event = { commandID: params.commandID, workspaceContext: isContextReference(params.context) ? params.context : null };
       if (!handler) {
-        this.#diagnostics().degraded('notification', 'command_unhandled');
+        this.#diagnostics().terminal('notification', { code: 'command_unhandled' }, 0);
         return;
       }
     } else if (method === HOST_NOTIFICATIONS.didChangeContexts) {
@@ -572,9 +676,114 @@ class Backend {
       handler = this.#hostNotificationHandlers.get(method);
     }
     if (!handler) return;
-    Promise.resolve()
-      .then(() => handler(event))
+    this.#runNotificationHandler(() => handler(event));
+  }
+
+  #runNotificationHandler(run) {
+    return Promise.resolve()
+      .then(run)
       .catch((error) => this.#diagnostics().terminal('notification', { code: failureKind(error) }, 0));
+  }
+
+  /** Takes a channel's notifications in the order Core sent them. */
+  #channelNotification(method, params) {
+    const { channels } = this.#channel;
+    switch (method) {
+      case CHANNEL_NOTIFICATIONS.didReceive:
+        channels.receive(params.channelID, params.text);
+        return;
+      case CHANNEL_NOTIFICATIONS.didClose:
+        channels.end(params.channelID, params);
+        return;
+      case CHANNEL_NOTIFICATIONS.didChangePeers: {
+        const handler = this.#peersHandler;
+        if (handler) this.#runNotificationHandler(() => handler(params.point));
+        return;
+      }
+      default: {
+        const channel = channels.claim(params);
+        const handler = this.#channelHandler;
+        if (!handler) {
+          this.#diagnostics().terminal('notification', { code: 'channel_unhandled' }, 0);
+          channel.close();
+          return;
+        }
+        this.#runNotificationHandler(() => handler(channel)).finally(() => channel.close());
+      }
+    }
+  }
+
+  /**
+   * Hands one `lithe/host/agents/did*` notification to its session. Core
+   * checked its shape; a notification of a session the SDK did not start is
+   * dropped.
+   */
+  #agentNotification(method, params) {
+    const session = typeof params.session === 'string' ? params.session : '';
+    const failed = (code) => this.#diagnostics().terminal('notification', { code }, 0);
+    if (method === AGENT_NOTIFICATIONS.didStart) {
+      const start = this.#agentStarter;
+      if (!start) {
+        failed('agent_unhandled');
+        return;
+      }
+      const handle = agentSessionHandle(session, this.host);
+      const entry = { handler: null, tail: null };
+      entry.tail = Promise.resolve()
+        .then(() => start({
+          session,
+          agentID: typeof params.agentID === 'string' ? params.agentID : '',
+          cwd: typeof params.cwd === 'string' ? params.cwd : '',
+          resume: typeof params.resume === 'string' ? params.resume : null,
+          toolCommands: params.toolCommands === true,
+          composerItems: params.composerItems === true,
+        }, handle))
+        .then((handler) => {
+          if (!isObject(handler)) throw new TypeError('An agent session start returned no handler.');
+          entry.handler = handler;
+        })
+        .catch((error) => failed(failureKind(error)));
+      this.#agentSessions.set(session, entry);
+      return;
+    }
+    const entry = this.#agentSessions.get(session);
+    if (method === AGENT_NOTIFICATIONS.didExit) this.#agentSessions.delete(session);
+    if (!entry) {
+      if (this.#agentStarter) failed('agent_session_unknown');
+      return;
+    }
+    const prompt = method === AGENT_NOTIFICATIONS.didPrompt && params.mode !== 'steer';
+    const steering = method === AGENT_NOTIFICATIONS.didPrompt && params.mode === 'steer';
+    const turn = Number.isSafeInteger(params.turn) ? params.turn : 0;
+    entry.tail = entry.tail.then(async () => {
+      const { handler } = entry;
+      let ok = handler !== null;
+      let code = 'cancelled';
+      if (ok) {
+        try {
+          await deliverAgentNotification(handler, method, params, turn);
+        } catch (error) {
+          ok = false;
+          code = failureKind(error);
+          if (!steering) failed(code);
+        }
+      }
+      if (method === AGENT_NOTIFICATIONS.didAnswerQuestion) {
+        await this.host.agents.report(session, [{kind: 'questionAnswered', turn, request: params.request, accepted: ok}]).catch(error => {
+          if (!['plugin.host.notFound', 'plugin.host.preconditionFailed', 'sdk.session.closed'].includes(error?.code)) failed('agent_interaction_report_failed');
+        });
+      }
+      if (!ok && steering) {
+        await this.host.agents.report(session, [{kind: 'inputResolved', turn, input: params.input, accepted: false, code}]).catch(error => {
+          if (!['plugin.host.notFound', 'plugin.host.preconditionFailed', 'sdk.session.closed'].includes(error?.code)) failed('agent_interaction_report_failed');
+        });
+      }
+      if (!ok && prompt) {
+        // No handler runs the turn, so it ends here. The handler may have
+        // ended it already; Core then refuses the second end.
+        await this.host.agents.report(session, [{ kind: 'turnEnded', turn, reason: 'failed' }]).catch(() => {});
+      }
+    });
   }
 
   async #initialize(id, params) {
@@ -594,6 +803,7 @@ class Backend {
       this.#respond(id, undefined, { code: ERROR_CODES.invalidRequest, message: `The backend requires litheLogging version ${LOGGING_VERSION}.` });
       return;
     }
+    const locale = typeof params.locale === 'string' && params.locale.length > 0 ? params.locale : null;
     // The newest build protocol version the host offers; each one adds to the one before.
     let buildVersion = null;
     for (let version = BUILD_VERSION; version >= 0 && buildVersion === null; version -= 1) {
@@ -644,13 +854,30 @@ class Backend {
         functions: this.functionIDs.map((functionID) => ({ id: functionID })),
       };
     }
+    const early = this.#earlyDiagnostics.splice(0);
+    const ready = this.#readyHooks.length ? (error) => {
+      if (error) return;
+      for (const hook of this.#readyHooks) {
+        Promise.resolve().then(() => {
+          if (this.#phase === 'ready') return hook();
+        }).catch(failure => this.#diagnostics().terminal('notification', { code: failureKind(failure) }, 0));
+      }
+    } : undefined;
+    this.#locale = locale;
     this.#phase = 'ready';
-    this.#respond(id, {
+    const answered = this.#respond(id, {
       capabilities: { ...this.#capabilities, experimental },
       serverInfo: { name: this.#name, ...(this.#version ? { version: this.#version } : {}) },
-    });
+    }, undefined, early.length ? undefined : ready);
+    if (!answered) {
+      this.#locale = null;
+      return;
+    }
     this.#loggingReady = true;
-    for (const params of this.#earlyDiagnostics.splice(0)) this.#write({ jsonrpc: '2.0', method: 'lithe/log', params });
+    early.forEach((params, index) => {
+      this.#write({ jsonrpc: '2.0', method: 'lithe/log', params },
+        answered && index === early.length - 1 ? ready : undefined);
+    });
   }
 
   async #shutdown(id) {
@@ -927,10 +1154,11 @@ class Backend {
     for (const call of this.#incoming.values()) call.controller.abort();
   }
 
-  #respond(id, result, error) {
+  #respond(id, result, error, written) {
     if (this.#phase === 'exited') return;
     try {
-      this.#write(error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result: result ?? null });
+      this.#write(error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result: result ?? null }, written);
+      return true;
     } catch (failure) {
       // A result JSON cannot encode, such as a BigInt or a cycle, must not
       // become an unhandled rejection that ends the whole session.
@@ -939,9 +1167,9 @@ class Backend {
     }
   }
 
-  #write(message) {
+  #write(message, written) {
     if (!this.#output || this.#phase === 'exited') return;
-    this.#output.write(encodeFrame(message));
+    this.#output.write(encodeFrame(message), written);
   }
 }
 
@@ -1011,6 +1239,92 @@ function buildResult(method, result) {
     throw new PluginSdkError('sdk.build.invalidResult', `${method} exceeds the build-result size limit.`);
   }
   return document;
+}
+
+/** The host methods of one agent session. */
+function agentSessionHandle(session, host) {
+  return Object.freeze({
+    id: session,
+    host,
+    /** `lithe/host/agents/write`: 1-256 lines for the CLI's standard input, without line breaks. */
+    write: (lines, options) => host.agents.write(session, lines, options),
+    /** `lithe/host/agents/report`: 1-256 session events, applied together. */
+    report: (events, options) => host.agents.report(session, events, options),
+    /** Replace the session's composer catalog; requires `start.composerItems`. */
+    reportComposerItems: (items, options) => host.agents.report(session, [{ kind: 'composerItems', items }], options),
+  });
+}
+
+/**
+ * A prompt attachment as a link in prompt text, `[@name](uri)`, the way ACP
+ * agents name a linked file so the CLI reads it with its own tools.
+ */
+export function attachmentLink(attachment) {
+  return `[@${attachment.name}](${attachment.uri})`;
+}
+
+/**
+ * `text` followed by the link of every attachment, each on its own line,
+ * after a blank line when `text` is not blank. This is how a prompt whose
+ * attachments are all file links reaches `prompt` of a session handler
+ * without `promptAttachments`.
+ */
+export function textWithLinks(text, attachments) {
+  const links = attachments.map(attachmentLink).join('\n');
+  if (text.trim() === '') return links;
+  return links === '' ? text : `${text}\n\n${links}`;
+}
+
+/** One attachment of a `didPrompt`, as Core described it. */
+function promptAttachment(fields, text) {
+  const attachment = {
+    type: fields?.type === 'image' && typeof fields?.mimeType === 'string' ? 'image' : 'file',
+    path: text(fields?.path),
+    name: text(fields?.name),
+    uri: text(fields?.uri),
+  };
+  if (attachment.type === 'image') attachment.mimeType = fields.mimeType;
+  return attachment;
+}
+
+/** Calls the handler method one agent notification is for. */
+async function deliverAgentNotification(handler, method, params, turn) {
+  const text = (value) => (typeof value === 'string' ? value : '');
+  switch (method) {
+    case AGENT_NOTIFICATIONS.didOutput:
+      return handler.output(Array.isArray(params.lines) ? params.lines.map(text) : []);
+    case AGENT_NOTIFICATIONS.didPrompt: {
+      const references = Array.isArray(params.references) ? params.references.map((r) => ({ kind: text(r.kind), id: text(r.id), name: text(r.name) })) : [];
+      const attachments = Array.isArray(params.attachments)
+        ? params.attachments.map((fields) => promptAttachment(fields, text))
+        : [];
+      if (params.mode === 'steer') {
+        if (typeof handler.steerReferences === 'function') return handler.steerReferences(turn, text(params.input), text(params.text), attachments, references);
+        if (typeof handler.steer !== 'function') throw new Error('agent_steering_unsupported');
+        return handler.steer(turn, text(params.input), text(params.text), attachments);
+      }
+      if (typeof handler.promptReferences === 'function') return handler.promptReferences(turn, text(params.text), attachments, references);
+      if (attachments.length === 0) return handler.prompt(turn, text(params.text));
+      if (typeof handler.promptAttachments === 'function') {
+        return handler.promptAttachments(turn, text(params.text), attachments);
+      }
+      if (attachments.some((attachment) => attachment.type === 'image')) {
+        throw new Error('agent_images_unsupported');
+      }
+      return handler.prompt(turn, textWithLinks(text(params.text), attachments));
+    }
+    case AGENT_NOTIFICATIONS.didAnswerQuestion:
+      if (typeof handler.answerQuestion !== 'function') throw new Error('agent_questions_unsupported');
+      return handler.answerQuestion(turn, text(params.request), params.answers ?? [], params.cancelled === true);
+    case AGENT_NOTIFICATIONS.didCancel:
+      return handler.cancel?.(turn);
+    case AGENT_NOTIFICATIONS.didDecidePermission:
+      return handler.decidePermission(turn, text(params.permission), text(params.option));
+    case AGENT_NOTIFICATIONS.didSetConfigOption:
+      return handler.setConfigOption?.(text(params.option), text(params.value));
+    default:
+      return handler.exited?.(Number.isSafeInteger(params.exitCode) ? params.exitCode : null);
+  }
 }
 
 function isObject(value) {

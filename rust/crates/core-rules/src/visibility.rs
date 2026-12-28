@@ -218,13 +218,6 @@ impl VisibilityRules {
         }
     }
 
-    /// Whether `name` is one of the effective hidden folder names.
-    pub fn is_hidden_directory_name(&self, name: &str) -> bool {
-        self.hidden_directories
-            .iter()
-            .any(|hidden| hidden.eq_ignore_ascii_case(name))
-    }
-
     /// Whether a workspace-relative path is hidden. `path` uses `/` separators.
     pub fn is_hidden(&self, path: &str, is_directory: bool) -> bool {
         self.is_hidden_of_kind(path, Some(is_directory))

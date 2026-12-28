@@ -8,6 +8,11 @@
 //! start, so macOS and Windows present the same catalog and the same trust
 //! prompts. The contract lives in `shared/plugins/contract/v1/`.
 
+mod delta;
+mod dependencies;
+
+pub use delta::{apply_delta_command, select_delta_command};
+
 use lithe_plugin_manifest::{
     validate_manifest_value, validated_manifest_json, SUPPORTED_PLUGIN_API_VERSIONS,
 };
@@ -36,11 +41,11 @@ pub const MARKETPLACE_RECOMMENDATIONS_SCHEMA_VERSION: u64 = 0;
 pub const REPOSITORY_INDEX_FILE_NAME: &str = "lithe-plugin-index.json";
 /// Companion workspace-recommendation file resolved beside a marketplace index.
 pub const REPOSITORY_RECOMMENDATIONS_FILE_NAME: &str = "lithe-plugin-recommendations.json";
-/// Platforms with a Lithe host today. Other well-formed identifiers are
-/// accepted so an index can list future platforms without breaking older
-/// hosts; they simply never match.
-pub const KNOWN_PLATFORMS: &[&str] =
-    &["darwin-arm64", "darwin-x64", "windows-arm64", "windows-x64"];
+const DELTAS_FILE_NAME: &str = "lithe-plugin-deltas.json";
+/// Companion list of plugins nobody reviewed, resolved beside a marketplace index.
+const UNREVIEWED_FILE_NAME: &str = "lithe-plugin-unreviewed.json";
+/// Companion list of what each plugin depends on, resolved beside a marketplace index.
+const DEPENDENCIES_FILE_NAME: &str = "lithe-plugin-dependencies.json";
 
 /// Who maintains a marketplace source. Only the host's built-in default
 /// source is `official`; every user-added source is `thirdParty`.
@@ -49,6 +54,15 @@ pub const KNOWN_PLATFORMS: &[&str] =
 enum SourceKind {
     Official,
     ThirdParty,
+}
+
+/// Which of a source's two lists names an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    /// The index itself, whose entries the source's maintainers accepted.
+    Index,
+    /// The companion list, whose entries were collected without a review.
+    Unreviewed,
 }
 
 /// One plugin as listed by an index. Unknown fields are refused so an entry
@@ -128,13 +142,31 @@ impl GitHubRepository {
 
 /// Validates a whole index for one platform. Whole-index problems reject the
 /// index; a bad entry is reported in `rejected` without hiding the others.
+///
+/// `unreviewed` is the source's companion list in the same format. Its plugins
+/// follow the index's own and carry `unreviewed: true`. Nobody checked them, so
+/// they obey stricter rules: an ID the index names, even in an entry it had to
+/// reject, stays the index's, and an ID must belong to the repository's owner.
+/// A malformed companion is reported in `rejected` and never hides the index.
+///
+/// `dependencies` is the companion list of what the plugins depend on.
 fn validate_index(
     index: Value,
+    unreviewed: Option<Value>,
+    dependencies: Option<Value>,
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
 ) -> Validation<Value> {
-    validate_index_for_release(index, source, platform, host_capabilities, None)
+    validate_index_for_release(
+        index,
+        unreviewed,
+        dependencies,
+        source,
+        platform,
+        host_capabilities,
+        None,
+    )
 }
 
 /// Restricts archive selection to a release carrying the previously approved
@@ -147,6 +179,8 @@ struct ApprovedRelease<'a> {
 
 fn validate_index_for_release(
     index: Value,
+    unreviewed: Option<Value>,
+    dependencies: Option<Value>,
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
@@ -159,6 +193,62 @@ fn validate_index_for_release(
             "The host platform identifier is invalid.",
         ));
     }
+    let entries = index_entries(index)?;
+    let mut reserved: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    let mut rejected = Vec::new();
+    let mut plugins = validate_entries(
+        entries,
+        Listing::Index,
+        &mut BTreeSet::new(),
+        &mut rejected,
+        |entry, field| {
+            validate_entry(
+                entry,
+                Listing::Index,
+                source,
+                platform,
+                host_capabilities,
+                approved_release,
+                field,
+            )
+        },
+    );
+    match unreviewed.map(index_entries).transpose() {
+        Ok(entries) => plugins.extend(validate_entries(
+            entries.unwrap_or_default(),
+            Listing::Unreviewed,
+            &mut reserved,
+            &mut rejected,
+            |entry, field| {
+                validate_entry(
+                    entry,
+                    Listing::Unreviewed,
+                    SourceKind::ThirdParty,
+                    platform,
+                    host_capabilities,
+                    None,
+                    field,
+                )
+            },
+        )),
+        Err(mut error) => {
+            error.field = Some(match error.field.take() {
+                Some(field) => format!("unreviewed.{field}"),
+                None => "unreviewed".to_owned(),
+            });
+            rejected.push(json!({ "id": Value::Null, "error": error }));
+        }
+    }
+    dependencies::add_dependencies(&mut plugins, dependencies, &mut rejected);
+    Ok(json!({ "plugins": plugins, "rejected": rejected }))
+}
+
+/// Checks the root object of an index and returns its raw entries.
+fn index_entries(index: Value) -> Validation<Vec<Value>> {
     let Value::Object(mut root) = index else {
         return Err(PluginRejection::new(
             "plugin.index.invalid",
@@ -196,12 +286,27 @@ fn validate_index_for_release(
             format!("The plugin index has an unknown field: {unknown}."),
         ));
     }
+    Ok(entries)
+}
 
-    let mut seen = BTreeSet::new();
+/// Validates the entries of one list, sorted by ID, and reports the refused
+/// ones in list order. `taken` holds the IDs an entry may not claim: the first
+/// listing of an ID wins, so a later one cannot silently replace the download
+/// the user saw first.
+fn validate_entries(
+    entries: Vec<Value>,
+    listing: Listing,
+    taken: &mut BTreeSet<String>,
+    rejected: &mut Vec<Value>,
+    validate: impl Fn(IndexEntry, &str) -> Validation<Value>,
+) -> Vec<Value> {
+    let prefix = match listing {
+        Listing::Index => "",
+        Listing::Unreviewed => "unreviewed.",
+    };
     let mut plugins = Vec::new();
-    let mut rejected = Vec::new();
     for (position, raw) in entries.into_iter().enumerate() {
-        let field = format!("plugins[{position}]");
+        let field = format!("{prefix}plugins[{position}]");
         let raw_id = raw.get("id").and_then(Value::as_str).map(str::to_string);
         let result = serde_json::from_value::<IndexEntry>(raw)
             .map_err(|error| {
@@ -211,21 +316,10 @@ fn validate_index_for_release(
                     format!("The plugin entry is invalid: {error}"),
                 )
             })
-            .and_then(|entry| {
-                validate_entry(
-                    entry,
-                    source,
-                    platform,
-                    host_capabilities,
-                    approved_release,
-                    &field,
-                )
-            })
+            .and_then(|entry| validate(entry, &field))
             .and_then(|plugin| {
-                // The first listing of an ID wins; a later duplicate cannot
-                // silently replace the download the user saw first.
                 let id = plugin["id"].as_str().unwrap_or_default().to_string();
-                if seen.insert(id) {
+                if taken.insert(id) {
                     Ok(plugin)
                 } else {
                     Err(PluginRejection::at(
@@ -241,11 +335,12 @@ fn validate_index_for_release(
         }
     }
     plugins.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
-    Ok(json!({ "plugins": plugins, "rejected": rejected }))
+    plugins
 }
 
 fn validate_entry(
     entry: IndexEntry,
+    listing: Listing,
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
@@ -294,6 +389,13 @@ fn validate_entry(
             "The repository must be https://github.com/<owner>/<repo>.",
         )
     })?;
+    if listing == Listing::Unreviewed && !is_owner_namespace(&entry.id, &repository) {
+        return Err(PluginRejection::at(
+            "plugin.index.ownerNamespace",
+            format!("{field}.id"),
+            "An unreviewed plugin ID must start with io.github.<repository owner>.",
+        ));
+    }
     if let Some(homepage) = &entry.homepage {
         if parse_https(homepage).is_none() {
             return Err(index_invalid(
@@ -408,11 +510,14 @@ fn validate_entry(
 
     let latest = &versions[0];
     let availability = availability(&versions, platform, host_capabilities, approved_release);
+    let release_tag_prefix = release_tag_prefix(&versions, &repository);
     Ok(json!({
         "id": entry.id,
         "name": entry.name.trim(),
         "author": entry.author.trim(),
         "repository": repository.web_url(),
+        "releaseTagPrefix": release_tag_prefix,
+        "unreviewed": listing == Listing::Unreviewed,
         "homepage": entry.homepage,
         "description": entry.description.trim(),
         "localizedDescriptions": localized_descriptions,
@@ -433,6 +538,49 @@ fn validate_entry(
             })
         }).collect::<Vec<_>>(),
     }))
+}
+
+/// Whether `id` is `io.github.<owner>.<name>` for the repository's owner. An
+/// owner proves control of the repository, so nobody can claim another
+/// author's plugin ID, or one published later, without a review.
+fn is_owner_namespace(id: &str, repository: &GitHubRepository) -> bool {
+    id.strip_prefix("io.github.")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(owner, name)| {
+            owner.eq_ignore_ascii_case(&repository.owner) && !name.is_empty()
+        })
+}
+
+/// The release tag prefix an entry's plugin publishes under, derived from
+/// its download URLs because the index has no field for it (older hosts
+/// refuse unknown index fields): every download's tag must split (see
+/// [`lithe_github::split_release_tag`]) into one shared prefix and the
+/// version listing it. A host reads the plugin's changelog with this prefix,
+/// so plugins sharing one repository each see only their own releases. None
+/// when the index mixes conventions or a tag is percent-encoded; the host
+/// then lists every release of the repository.
+fn release_tag_prefix(versions: &[ListedVersion], repository: &GitHubRepository) -> Option<String> {
+    let mut prefix: Option<String> = None;
+    for listed in versions {
+        for download in &listed.version.downloads {
+            let tag = release_asset_tag(&download.download_url, repository, ".zip")?;
+            // The tag is a raw path segment; an escaped one would not equal
+            // the tag name GitHub reports for the release.
+            if tag.contains('%') {
+                return None;
+            }
+            let (own, version) = lithe_github::split_release_tag(&tag)?;
+            if version != listed.version.version {
+                return None;
+            }
+            match &prefix {
+                Some(known) if known != own => return None,
+                Some(_) => {}
+                None => prefix = Some(own.to_owned()),
+            }
+        }
+    }
+    prefix
 }
 
 /// One validated version of an entry.
@@ -530,7 +678,25 @@ fn availability(
 // MARK: Source resolution
 
 /// Resolves what a user pasted into the index URL Lithe will fetch.
-fn resolve_source(input: &str) -> Validation<Value> {
+///
+/// A GitHub-hosted index also reports `revision`, the repository and the ref
+/// its URL follows. raw.githubusercontent.com caches a branch URL for minutes,
+/// so a host that looks the ref's newest commit up passes it back as `commit`
+/// and fetches `pinned`, the same files at that commit, which no cache serves
+/// stale. `indexURL` stays the source's identity either way.
+fn resolve_source(input: &str, commit: Option<&str>) -> Validation<Value> {
+    let commit = commit
+        .map(|commit| {
+            is_object_name(commit)
+                .then(|| commit.to_ascii_lowercase())
+                .ok_or_else(|| {
+                    PluginRejection::new(
+                        "plugin.source.commitInvalid",
+                        "The commit must be a full hexadecimal object name.",
+                    )
+                })
+        })
+        .transpose()?;
     let url = parse_https(input.trim()).ok_or_else(|| {
         PluginRejection::new(
             "plugin.source.invalid",
@@ -543,7 +709,7 @@ fn resolve_source(input: &str) -> Validation<Value> {
         .map(|segments| segments.filter(|segment| !segment.is_empty()).collect())
         .unwrap_or_default();
 
-    if host == "github.com" || host == "www.github.com" {
+    let (mut source, file) = if host == "github.com" || host == "www.github.com" {
         let repository = segments
             .first()
             .zip(segments.get(1))
@@ -554,18 +720,24 @@ fn resolve_source(input: &str) -> Validation<Value> {
                     "The GitHub URL does not name a repository.",
                 )
             })?;
-        let index_url = match &segments[2..] {
-            [] => format!(
-                "https://raw.githubusercontent.com/{}/{}/HEAD/{REPOSITORY_INDEX_FILE_NAME}",
-                repository.owner, repository.name
+        let (index_url, file) = match &segments[2..] {
+            [] => (
+                format!(
+                    "https://raw.githubusercontent.com/{}/{}/HEAD/{REPOSITORY_INDEX_FILE_NAME}",
+                    repository.owner, repository.name
+                ),
+                github_file(&repository, &["HEAD", REPOSITORY_INDEX_FILE_NAME]),
             ),
             // A file page (`/blob/<ref>/<path>`) maps one-to-one to its raw
             // URL, whatever slashes the ref contains.
-            ["blob", rest @ ..] if rest.len() >= 2 => format!(
-                "https://raw.githubusercontent.com/{}/{}/{}",
-                repository.owner,
-                repository.name,
-                rest.join("/")
+            ["blob", rest @ ..] if rest.len() >= 2 => (
+                format!(
+                    "https://raw.githubusercontent.com/{}/{}/{}",
+                    repository.owner,
+                    repository.name,
+                    rest.join("/")
+                ),
+                github_file(&repository, rest),
             ),
             _ => {
                 return Err(PluginRejection::new(
@@ -574,34 +746,116 @@ fn resolve_source(input: &str) -> Validation<Value> {
                 ))
             }
         };
-        return Ok(json!({
-            "indexURL": index_url,
-            "recommendationsURL": sibling_recommendations_url(&index_url),
-            "repository": repository.web_url(),
-            "displayName": format!("{}/{}", repository.owner, repository.name),
-        }));
-    }
-
-    let mut index_url = url.clone();
-    index_url.set_fragment(None);
-    let repository = if host == "raw.githubusercontent.com" && segments.len() >= 4 {
-        repository_from_parts(segments[0], segments[1])
+        (
+            json!({
+                "indexURL": index_url,
+                "recommendationsURL": sibling_url(&index_url, REPOSITORY_RECOMMENDATIONS_FILE_NAME),
+                "deltasURL": sibling_url(&index_url, DELTAS_FILE_NAME),
+                "unreviewedURL": sibling_url(&index_url, UNREVIEWED_FILE_NAME),
+                "dependenciesURL": sibling_url(&index_url, DEPENDENCIES_FILE_NAME),
+                "repository": repository.web_url(),
+                "displayName": format!("{}/{}", repository.owner, repository.name),
+            }),
+            file,
+        )
     } else {
-        None
+        let mut index_url = url.clone();
+        index_url.set_fragment(None);
+        let repository = if host == "raw.githubusercontent.com" && segments.len() >= 4 {
+            repository_from_parts(segments[0], segments[1])
+        } else {
+            None
+        };
+        // A query (such as a private file's token) would be lost by pinning.
+        let file = repository
+            .as_ref()
+            .filter(|_| url.query().is_none())
+            .and_then(|repository| github_file(repository, &segments[2..]));
+        // The query of a private index is not sent for these companions.
+        let companion = |name| match index_url.query() {
+            None => sibling_url(index_url.as_str(), name),
+            Some(_) => String::new(),
+        };
+        (
+            json!({
+                "indexURL": index_url.as_str(),
+                "recommendationsURL": sibling_url(index_url.as_str(), REPOSITORY_RECOMMENDATIONS_FILE_NAME),
+                "deltasURL": companion(DELTAS_FILE_NAME),
+                "unreviewedURL": companion(UNREVIEWED_FILE_NAME),
+                "dependenciesURL": companion(DEPENDENCIES_FILE_NAME),
+                "repository": repository.as_ref().map(GitHubRepository::web_url),
+                "displayName": repository
+                    .map(|repository| format!("{}/{}", repository.owner, repository.name))
+                    .unwrap_or(host),
+            }),
+            file,
+        )
     };
-    Ok(json!({
-        "indexURL": index_url.as_str(),
-        "recommendationsURL": sibling_recommendations_url(index_url.as_str()),
-        "repository": repository.as_ref().map(GitHubRepository::web_url),
-        "displayName": repository
-            .map(|repository| format!("{}/{}", repository.owner, repository.name))
-            .unwrap_or(host),
-    }))
+    source["revision"] = file.as_ref().map_or(Value::Null, |file| {
+        json!({
+            "repository": { "owner": file.repository.owner, "name": file.repository.name },
+            "ref": file.git_ref,
+        })
+    });
+    if let Some(commit) = commit {
+        source["pinned"] = file.as_ref().map_or(Value::Null, |file| {
+            let index_url = format!(
+                "https://raw.githubusercontent.com/{}/{}/{commit}/{}",
+                file.repository.owner, file.repository.name, file.path
+            );
+            json!({
+                "commit": commit,
+                "recommendationsURL": sibling_url(&index_url, REPOSITORY_RECOMMENDATIONS_FILE_NAME),
+                "deltasURL": sibling_url(&index_url, DELTAS_FILE_NAME),
+                "unreviewedURL": sibling_url(&index_url, UNREVIEWED_FILE_NAME),
+                "dependenciesURL": sibling_url(&index_url, DEPENDENCIES_FILE_NAME),
+                "indexURL": index_url,
+            })
+        });
+    }
+    Ok(source)
 }
 
-/// Derives the companion `lithe-plugin-recommendations.json` URL in the same
-/// directory as a validated `indexURL`, dropping any query or fragment.
-fn sibling_recommendations_url(index_url: &str) -> String {
+/// One file of a GitHub repository as a branch or tag URL names it.
+struct GitHubFile {
+    repository: GitHubRepository,
+    /// `HEAD`, a branch or tag name, or `refs/heads/<name>` / `refs/tags/<name>`.
+    git_ref: String,
+    /// Repository-relative path, still percent-encoded as in the URL.
+    path: String,
+}
+
+/// Splits `<ref>/<path>` of a raw URL. A short ref is its first segment: a
+/// branch whose name contains `/` is only found when written as
+/// `refs/heads/<name>`; otherwise the commit lookup or the pinned fetch fails
+/// and the host keeps the unpinned URL. A URL already at a commit, or a ref
+/// spelled with escapes, has nothing to pin.
+fn github_file(repository: &GitHubRepository, rest: &[&str]) -> Option<GitHubFile> {
+    let ref_len = match rest {
+        ["refs", "heads" | "tags", ..] => 3,
+        _ => 1,
+    };
+    if rest.len() <= ref_len {
+        return None;
+    }
+    let git_ref = rest[..ref_len].join("/");
+    if is_object_name(&git_ref) || git_ref.contains('%') {
+        return None;
+    }
+    Some(GitHubFile {
+        repository: repository.clone(),
+        git_ref,
+        path: rest[ref_len..].join("/"),
+    })
+}
+
+/// A full SHA-1 or SHA-256 Git object name.
+fn is_object_name(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Resolves a companion in a validated index's directory, without the index query or fragment.
+fn sibling_url(index_url: &str, name: &str) -> String {
     let Ok(mut url) = Url::parse(index_url) else {
         return String::new();
     };
@@ -610,7 +864,7 @@ fn sibling_recommendations_url(index_url: &str) -> String {
     if let Ok(mut segments) = url.path_segments_mut() {
         segments.pop_if_empty();
         segments.pop();
-        segments.push(REPOSITORY_RECOMMENDATIONS_FILE_NAME);
+        segments.push(name);
     }
     url.to_string()
 }
@@ -753,29 +1007,28 @@ fn parse_repository(value: &str) -> Option<GitHubRepository> {
 /// of exactly the entry's repository, so an index cannot point a plugin at
 /// another project's release.
 fn is_release_asset(value: &str, repository: &GitHubRepository) -> bool {
-    let Some(url) = parse_https(value) else {
-        return false;
-    };
+    release_asset_tag(value, repository, ".zip").is_some()
+}
+
+fn release_asset_tag(value: &str, repository: &GitHubRepository, suffix: &str) -> Option<String> {
+    let url = parse_https(value)?;
     if !url
         .host_str()
         .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return false;
+        return None;
     }
-    let Some(segments) = url.path_segments().map(Iterator::collect::<Vec<_>>) else {
-        return false;
-    };
+    let segments: Vec<_> = url.path_segments()?.collect();
     match segments.as_slice() {
-        [owner, name, "releases", "download", tag, asset] => {
-            repository_from_parts(owner, name)
-                .is_some_and(|candidate| candidate.same_as(repository))
-                && is_path_component(tag)
-                && is_path_component(asset)
-                && asset.to_ascii_lowercase().ends_with(".zip")
-        }
-        _ => false,
+        [owner, name, "releases", "download", tag, asset] => (repository_from_parts(owner, name)
+            .is_some_and(|candidate| candidate.same_as(repository))
+            && is_path_component(tag)
+            && is_path_component(asset)
+            && asset.to_ascii_lowercase().ends_with(suffix))
+        .then(|| (*tag).to_owned()),
+        _ => None,
     }
 }
 
@@ -810,6 +1063,12 @@ fn is_path_component(value: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 struct ValidateIndexPayload {
     index: Value,
+    /// The source's companion list of plugins nobody reviewed.
+    #[serde(default)]
+    unreviewed: Option<Value>,
+    /// The source's companion list of what its plugins depend on.
+    #[serde(default)]
+    dependencies: Option<Value>,
     source_kind: SourceKind,
     platform: String,
     /// Capability versions the host runs; without them no version is
@@ -822,6 +1081,9 @@ struct ValidateIndexPayload {
 #[serde(rename_all = "camelCase")]
 struct ResolveSourcePayload {
     url: String,
+    /// Newest commit of `source.revision`, looked up by the host.
+    #[serde(default)]
+    commit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1041,6 +1303,8 @@ fn recommend_for_workspace(payload: RecommendForWorkspacePayload) -> Validation<
         let catalog_prefix = format!("catalogs[{catalog_pos}].recommendations");
         let index_result = validate_index(
             catalog.index,
+            None,
+            None,
             catalog.source_kind,
             &payload.platform,
             payload.host_capabilities.as_ref(),
@@ -1226,6 +1490,8 @@ pub fn validate_index_command(payload: Value) -> Result<Value, CoreError> {
         "index",
         validate_index(
             payload.index,
+            payload.unreviewed,
+            payload.dependencies,
             payload.source_kind,
             &payload.platform,
             payload.host_capabilities.as_ref(),
@@ -1234,11 +1500,15 @@ pub fn validate_index_command(payload: Value) -> Result<Value, CoreError> {
 }
 
 /// `plugins.marketplace.resolveSource`: returns `{status: "ok", source:
-/// {indexURL, repository?, displayName}}`.
+/// {indexURL, recommendationsURL, deltasURL, unreviewedURL, dependenciesURL,
+/// repository, displayName, revision}}`, plus `pinned` when the payload carries a `commit`.
 pub fn resolve_source_command(payload: Value) -> Result<Value, CoreError> {
     let payload: ResolveSourcePayload =
         decode_payload(payload, "plugins.marketplace.resolveSource")?;
-    Ok(outcome("source", resolve_source(&payload.url)))
+    Ok(outcome(
+        "source",
+        resolve_source(&payload.url, payload.commit.as_deref()),
+    ))
 }
 
 /// `plugins.marketplace.installReview`: returns `{status: "ok", review:

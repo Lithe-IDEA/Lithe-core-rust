@@ -44,9 +44,12 @@ impl Sandbox {
     fn new(label: &str) -> Self {
         let root = temporary_root(label);
         fs::create_dir_all(&root).unwrap();
-        // Detection reports resolved paths, and the temporary directory is
-        // itself behind a link on macOS.
-        Self(root.canonicalize().unwrap())
+        // Detection reports resolved paths without safe Windows verbatim
+        // prefixes, and the temporary directory is itself behind a link on macOS.
+        Self(lithe_platform::paths::simplify_verbatim_path(
+            root.canonicalize().unwrap(),
+            lithe_platform::Platform::HOST,
+        ))
     }
 
     fn directory(&self, relative: &str) -> PathBuf {
@@ -429,4 +432,38 @@ fn plugin_replies_match_the_validation_cases() {
     }))
     .expect_err("push has no reply shape");
     assert!(matches!(error.code, ErrorCode::InvalidRequest), "{error:?}");
+}
+
+#[test]
+fn root_detection_returns_ordinary_native_root_paths() {
+    let raw_root = temporary_root("vcs-ordinary-root");
+    fs::create_dir_all(&raw_root).unwrap();
+    let sandbox = Sandbox(lithe_platform::paths::simplify_verbatim_path(
+        raw_root.canonicalize().unwrap(),
+        lithe_platform::Platform::HOST,
+    ));
+    let nested = sandbox.directory("services/legacy");
+    fs::create_dir_all(nested.join(".svn")).unwrap();
+    fs::write(nested.join(".svn/wc.db"), "").unwrap();
+
+    // Pass the uncanonicalized path so Windows exercises canonicalization and
+    // verbatim stripping while macOS exercises link resolution across /var.
+    let outcome = vcs_detect_roots_command::<Manifest>(json!({
+        "workspaceRoot": raw_root.to_string_lossy(),
+        "plugins": [{ "manifest": svn_provider() }],
+    }))
+    .unwrap();
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    let roots = outcome["detection"]["roots"].as_array().unwrap();
+    let svn_root = roots
+        .iter()
+        .find(|root| root["vcs"] == "svn")
+        .expect("nested svn root should be detected");
+    assert_eq!(svn_root["id"], "services/legacy");
+    let reported = svn_root["path"].as_str().unwrap();
+    assert!(
+        !reported.starts_with(r"\\?\"),
+        "root path must not retain a Windows verbatim prefix: {reported}"
+    );
+    assert_eq!(Path::new(reported), nested);
 }

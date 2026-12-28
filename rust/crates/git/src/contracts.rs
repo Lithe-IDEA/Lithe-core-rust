@@ -39,6 +39,13 @@ pub enum WorkspaceRepositoryRole {
 /// Deterministically ordered Git repositories discovered below a workspace root.
 pub struct WorkspaceRepositoriesResponse {
     pub(crate) repositories: Vec<WorkspaceRepositoryResponse>,
+    /// True when traversal stopped at `maxDirectories` or `maxDepth` while
+    /// eligible directories remained unexplored.
+    pub(crate) truncated: bool,
+    /// Effective directory-visit budget applied to this scan.
+    pub(crate) max_directories: usize,
+    /// Effective traversal depth limit applied to this scan.
+    pub(crate) max_depth: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +64,10 @@ pub struct GitChange {
     pub(crate) submodule: Option<GitSubmoduleStatus>,
     /// False for parent gitlinks with only uncommitted child content.
     pub can_toggle_staging: bool,
+    /// True for an unmerged path (`DD`, `AU`, `UD`, `UA`, `DU`, `AA`, `UU`).
+    /// Such a path also reports `staged` and `worktree`; platforms show it as a
+    /// conflict instead of reading `status`.
+    pub(crate) conflicted: bool,
     /// Present only on a summarized untracked directory (`path` ends with `/`):
     /// the number of non-ignored files below it. The directory contains no
     /// nested repository, so staging or cleaning `path` acts on exactly these files.
@@ -82,6 +93,10 @@ pub struct GitStatusResponse {
     pub(crate) ahead: usize,
     pub(crate) behind: usize,
     pub(crate) changes: Vec<GitChange>,
+    /// Repository-relative ignored paths requested with `includeIgnored`; directories keep
+    /// Git's trailing `/`. Omitted when the request did not ask for ignored paths.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ignored_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,6 +113,9 @@ pub struct GitWatchContextResponse {
     pub(crate) repository_root: String,
     pub(crate) git_directory: String,
     pub(crate) git_common_directory: String,
+    /// Effective Git case matching when the caller requests it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ignore_case: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +229,12 @@ pub struct GitHistoryPageResponse {
     /// Opaque cursor for the next page, or `None` when this page reaches the end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Opaque snapshot of the prefix served to an opted-in cursor, paired with `nextCursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
+    /// An expired cursor's replacement history no longer matches the loaded prefix.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_changed: bool,
     /// Deprecated offset emitted only for compatibility with offset-based requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
@@ -311,9 +335,22 @@ pub struct GitFileResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-/// Deterministically ordered changed paths.
+/// One changed path reported by Git for a commit.
+pub struct GitCommitFileResponse {
+    /// Git's name-status code, including similarity scores and combined statuses.
+    pub status: String,
+    /// The spelling Git uses in line-oriented output, including any C-style quoting.
+    pub path: String,
+    /// The exact repository-relative path when Git's bytes are valid UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub literal_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// Changed paths in Git's output order.
 pub struct GitFilesResponse {
-    pub(crate) files: Vec<GitFileResponse>,
+    pub(crate) files: Vec<GitCommitFileResponse>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -373,6 +410,23 @@ pub struct GitIntegrationPreflightResponse {
     pub(crate) blocks_entirely: bool,
 }
 
+/// The full identities and exact commits compared by a branch Update.
+/// Callers round-trip the entire value when confirming and writing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GitUpdateTarget {
+    pub(crate) branch: String,
+    pub(crate) head: String,
+    pub(crate) upstream: String,
+    pub(crate) upstream_head: String,
+    // Legacy planner inputs can omit both. Such a snapshot can never
+    // match a live target under the reviewed writer lease.
+    #[serde(default)]
+    pub(crate) upstream_remote: String,
+    #[serde(default)]
+    pub(crate) upstream_source_ref: String,
+}
+
 /// Whether a pull can fast-forward, and how far the two sides have drifted.
 ///
 /// `diverged` is the case the UI has to ask about: both sides have commits the
@@ -382,6 +436,9 @@ pub struct GitIntegrationPreflightResponse {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitPullPreflightResponse {
+    /// Absent when the current checkout has no fetched upstream commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) update_target: Option<GitUpdateTarget>,
     pub(crate) upstream: Option<String>,
     pub(crate) ahead: usize,
     pub(crate) behind: usize,
@@ -407,6 +464,70 @@ pub struct GitOperationStateResponse {
     pub(crate) step: Option<usize>,
     pub(crate) total: Option<usize>,
     pub(crate) conflicted_paths: Vec<String>,
+}
+
+/// Why the remote refused the ref a push sent, read from `git push --porcelain`.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GitPushRejectionReason {
+    /// The remote branch has commits that were never fetched (`fetch first`).
+    FetchFirst,
+    /// The fetched remote branch has commits the pushed commit does not contain
+    /// (`non-fast-forward`).
+    NonFastForward,
+    /// A `--force-with-lease` push found the remote branch somewhere other than
+    /// the commit it was reviewed against (`stale info`).
+    StaleInfo,
+    /// The remote's own checks refused the update, such as a hook or a branch
+    /// protection rule (`[remote rejected]`).
+    RemoteRejected,
+    /// Any other refusal, such as a tag that already exists.
+    Other,
+}
+
+/// The structured half of a `git_push_rejected` failure.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPushRejectionResponse {
+    /// Why the remote refused the pushed branch, or the first refused ref.
+    pub reason: GitPushRejectionReason,
+    /// The branch can be updated with the remote commits and pushed again:
+    /// `fetchFirst` and `nonFastForward` only.
+    pub updatable: bool,
+    /// The explanation Git printed in parentheses, such as
+    /// `pre-receive hook declined`; absent when it printed none. It comes from
+    /// Git or the remote, so hosts show it as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// How a `pushUpdate` ended when it did not fail.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GitPushUpdateOutcome {
+    /// The branch now contains the remote commits and was pushed.
+    Pushed,
+    /// The merge or rebase stopped on conflicts; nothing was pushed. After the
+    /// user resolves them and the operation completes, the same `pushUpdate`
+    /// pushes without integrating again.
+    Conflicts,
+    /// No merge or rebase is in progress, but paths are unmerged, so nothing was
+    /// pushed. Git leaves them when it completes the integration and then
+    /// cannot restore the autostash cleanly; `stashRestore` then names the stash
+    /// entry it kept. The same `pushUpdate` pushes once they are resolved.
+    UnresolvedConflicts,
+}
+
+/// Result of `git.write` `pushUpdate` beside the usual command fields.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPushUpdateResponse {
+    /// Whether the branch was pushed or conflicts stopped it first.
+    pub outcome: GitPushUpdateOutcome,
+    /// The repository state with the conflicted paths; for `conflicts` and
+    /// `unresolvedConflicts` (whose `kind` is empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<GitOperationStateResponse>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -435,6 +556,36 @@ pub struct GitLineHistoryUnmappedLine {
     /// `new` when the mapping proves the line was inserted; `unreliable` when a
     /// rewrite prevents a trustworthy correspondence to any committed line.
     pub kind: String,
+    /// Why an `unreliable` line has no counterpart: `ambiguous` when several
+    /// lines fit equally well, `dissimilar` when no replaced line resembles it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// One queried snapshot line with an uncommitted edit whose history is that of
+/// the committed line it replaced.
+pub struct GitLineHistoryRewrittenLine {
+    /// One-based line number in the submitted snapshot.
+    pub line: usize,
+    /// One-based line number of the replaced line in the pinned revision.
+    pub revision_line: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// A bounded list of changed lines, without context rows.
+pub struct GitLineHistoryChanges {
+    /// `changed`, `addition` and `removal` rows in file order; within one
+    /// replaced block of the local edits, removals come first.
+    pub rows: Vec<GitDiffRowResponse>,
+    /// True when rows beyond the fixed budget were left out.
+    pub truncated: bool,
+    /// Index of the row that holds the traced line, when a single line was
+    /// traced: Git widens the range to a whole block that was rewritten at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_row: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -472,6 +623,8 @@ pub struct GitLineHistoryCommit {
     pub compare_base: String,
     /// Hunks of this entry's comparison that intersect the traced lines.
     pub relevant_ranges: Vec<GitLineHistoryRange>,
+    /// The changed lines of those hunks.
+    pub changes: GitLineHistoryChanges,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -482,6 +635,12 @@ pub struct GitLineHistoryResponse {
     pub base_commit: String,
     /// Queried lines absent from the pinned revision, in snapshot order.
     pub unmapped_lines: Vec<GitLineHistoryUnmappedLine>,
+    /// Queried lines traced through the committed line they edit, in snapshot order.
+    pub rewritten_lines: Vec<GitLineHistoryRewrittenLine>,
+    /// Uncommitted changes of the queried lines: `oldLine` addresses the pinned
+    /// revision and `newLine` the snapshot. Beside an `unreliable` line, the
+    /// replaced lines without a counterpart are listed as removals.
+    pub local_changes: GitLineHistoryChanges,
     /// Touching entries, newest first, deduplicated across traced intervals.
     pub commits: Vec<GitLineHistoryCommit>,
     /// True when more entries exist beyond the effective limit.

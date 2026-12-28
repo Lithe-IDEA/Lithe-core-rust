@@ -1,0 +1,33 @@
+name: Node SDK state on Windows
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'shared/plugins/sdk/node/**'
+      - '.github/workflows/plugins-node-state-windows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'shared/plugins/sdk/node/**'
+      - '.github/workflows/plugins-node-state-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugins-node-state-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  state:
+    name: Windows state store
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - run: node --test shared/plugins/sdk/node/test/support.test.mjs

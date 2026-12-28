@@ -1,12 +1,12 @@
 //! The VCS-neutral model: capability IDs, file statuses, revisions, and the
-//! validation that turns a plugin provider's reply into a result both hosts
+//! validation that turns a plugin provider's reply into a result every host
 //! can render without trusting the provider.
 //!
 //! Replies are untrusted input. A value outside the contract fails the reply
 //! with `plugin.vcs.invalidOutput`; optional data Core does not know (a flag,
 //! a field) is dropped, so a newer provider can add it within version 1.
 //! Lists the host renders as sets are sorted here, and every list is capped,
-//! so both hosts show the same result for the same reply.
+//! so every host shows the same result for the same reply.
 
 use lithe_plugin_model::{PluginRejection, Validation};
 use serde_json::{json, Map, Value};

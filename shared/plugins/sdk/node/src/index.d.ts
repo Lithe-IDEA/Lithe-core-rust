@@ -99,14 +99,137 @@ export interface LocalFolder {
   path: string;
 }
 
+/**
+ * One dated local entry of an `upsert` operation: a local path on the machine
+ * that runs Lithe and when the source tool last opened it, in Unix milliseconds.
+ */
+export interface RecentProjectEntry {
+  path: string;
+  lastOpenedAt: number;
+}
+
+/** One entry of `workspace.recentProjectsList`. A remote project carries only
+ * its display name in `remote.name`, no connection route. */
+export interface RecentProject {
+  path: string;
+  lastOpenedAt: number;
+  pinned: boolean;
+  tags: string[];
+  remote?: { name: string };
+}
+
+/** The answer of `workspace.recentProjectsList`. */
+export interface RecentProjectsList {
+  capacity: number;
+  defaultCapacity: number;
+  entries: RecentProject[];
+}
+
+/** The answer of `workspace.recentProjectsEdit`: paths newly retained and
+ * paths no longer retained after the batch and the host's capacity. */
+export interface RecentProjectsChange {
+  added: string[];
+  removed: string[];
+}
+
+/** The answer of `workspace.recentProjectsSetCapacity`. */
+export interface RecentProjectsCapacity {
+  capacity: number;
+  removed: string[];
+}
+
+/** One operation of `workspace.recentProjectsEdit`. */
+export type RecentProjectsOperation =
+  | { op: 'upsert'; entries: RecentProjectEntry[] }
+  | { op: 'remove'; paths: string[] }
+  | { op: 'setPinned'; path: string; pinned: boolean }
+  | { op: 'setTags'; path: string; tags: string[] };
+
 /** One open workspace in one window. */
 export interface WorkspaceContext extends ContextReference {
   name: string;
   /** `platform` is present only for a remote authority. */
   authority: { kind: 'local' | 'remote'; id?: string; platform?: RemotePlatform };
   folders: WorkspaceFolder[];
+  /**
+   * Whether the user trusts the workspace, so its code may run. Absent means
+   * no. Read it again after `didChangeContexts`.
+   */
+  trusted?: boolean;
   /** Private to the plugin and the workspace; only `getContext` returns, and creates, it. */
   stateDirectory?: string;
+  [key: string]: unknown;
+}
+
+/** The Git repositories a workspace is in; none outside a repository. */
+export interface GitRepositories {
+  repositories: GitRepository[];
+}
+
+/** One repository of a workspace. */
+export interface GitRepository {
+  /** Absolute path of the checkout the workspace is in, which may lie above the workspace. */
+  root: string;
+  /** The checked-out branch; absent while `HEAD` is detached. */
+  branch?: string;
+  /** All checkouts of the repository, the main one first and this one among them. */
+  worktrees: GitWorktree[];
+}
+
+/** One checkout registered with a repository. Its directory may be gone. */
+export interface GitWorktree {
+  /** Absolute path of the checkout. */
+  root: string;
+  /** The checked-out branch; absent while `HEAD` is detached. */
+  branch?: string;
+}
+
+/** What the commit panel would commit now. */
+export interface StagedChanges {
+  repositories: StagedRepository[];
+  /**
+   * Stands for this state. Return it with a commit message, so the host does
+   * not put the message on other changes.
+   */
+  token: string;
+}
+
+/** One repository of the commit. */
+export interface StagedRepository {
+  /** Absolute path of the checkout. */
+  root: string;
+  /** The checked-out branch, when there is one. */
+  branch?: string;
+  files: StagedFile[];
+}
+
+/** One file of the commit. */
+export interface StagedFile {
+  /** Path relative to the repository. */
+  path: string;
+  /** Source of a rename or copy. */
+  originalPath?: string;
+  changeKind: 'added' | 'modified' | 'deleted' | 'renamed' | 'copied';
+  /** Git's patch of the file, cut to its share of the characters; absent when `omitted` says why. */
+  diff?: string;
+  /** Characters of the whole patch. */
+  originalCharacters?: number;
+  /** Whether `diff` is only the start of the patch. */
+  truncated?: boolean;
+  /** `sensitive` is a file that may hold credentials. */
+  omitted?: 'binary' | 'sensitive';
+}
+
+/** The installation of a tool the host would run. */
+export interface ResolvedTool {
+  /** Absolute path of the program to start. */
+  executable: string;
+  /** The installation's root directory, when it has one. */
+  home?: string;
+  /** The version, when the host knows it. */
+  version?: string;
+  /** What the tool needs on top of this backend's own environment. It may replace `PATH`. */
+  environment: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -209,6 +332,11 @@ export interface OpenParams {
   tab?: 'regular';
 }
 
+export interface SettingsSnapshot {
+  revision: number;
+  values: Record<string, string | number | boolean | string[]>;
+}
+
 export interface FindPage<T> {
   matches: T[];
   nextCursor: string | null;
@@ -282,6 +410,29 @@ export interface Host {
     dispose(subscriptionID: string): Promise<void>;
   };
   readonly workspace: {
+    requestTrust(context: ContextReference, options?: HostRequestOptions): Promise<{trusted: boolean}>;
+    openFolder: ScopedOptional<{path?: string}, {opened: boolean}>;
+    watchSettings(context: ContextReference, options?: HostRequestOptions): Promise<SettingsSnapshot>;
+    reveal: Scoped<{resource:WorkspaceResource},null>;
+    setDirectoryTypes: Scoped<{types:JsonObject[]},{count:number}>;
+    setDirectoryMarks: Scoped<{marks:JsonObject[]},{count:number}>;
+    /**
+     * Permission `workspace.searchProviders`; registers a custom Search Everywhere
+     * provider backed by one of this session's functions. Disposing the subscription
+     * unregisters it.
+     */
+    registerSearchProvider(
+      context: ContextReference,
+      params: {
+        id: string;
+        title: string;
+        function: string;
+        icon?: string;
+        includeInAll?: boolean;
+      },
+      options?: HostRequestOptions,
+    ): Promise<Subscription>;
+
     /** Permission `workspace.metadata`. Entries carry no `stateDirectory`. */
     listContexts(options?: HostRequestOptions): Promise<{ revision: number; contexts: WorkspaceContext[] }>;
     getContext(context: ContextReference, options?: HostRequestOptions): Promise<WorkspaceContext>;
@@ -297,6 +448,31 @@ export interface Host {
       options?: HostRequestOptions,
     ): Promise<{ folders: HostFolder[] }>;
     /**
+     * Reads the welcome screen's recent projects list and retention capacity.
+     * A remote entry carries only its display name. Permission
+     * `workspace.recentProjects.read`, a method grant of its own.
+     */
+    recentProjectsList(options?: HostRequestOptions): Promise<RecentProjectsList>;
+    /**
+     * Applies a non-empty batch of operations to the latest list, atomically;
+     * `dryRun` computes without saving or publishing. Permission
+     * `workspace.recentProjects.write`.
+     */
+    recentProjectsEdit(
+      operations: RecentProjectsOperation[],
+      dryRun?: boolean,
+      options?: HostRequestOptions,
+    ): Promise<RecentProjectsChange>;
+    /**
+     * Sets the unpinned retention capacity (1-200); `dryRun` computes without
+     * saving or publishing. Permission `workspace.recentProjects.write`.
+     */
+    recentProjectsSetCapacity(
+      capacity: number,
+      dryRun?: boolean,
+      options?: HostRequestOptions,
+    ): Promise<RecentProjectsCapacity>;
+    /**
      * The path a process uses for each root of a full context: `path` of a
      * `local` context, without asking the host, or `hostPath` from
      * `getHostPaths` for any other authority.
@@ -310,13 +486,14 @@ export interface Host {
       entries: { name: string; resource: WorkspaceResource; kind: string }[];
       nextCursor: string | null;
     }>;
-    stat: Scoped<{ resource: WorkspaceResource }, { resource: WorkspaceResource; kind: string; size: number; modifiedMilliseconds: number }>;
+    stat: Scoped<{ resource: WorkspaceResource }, { resource: WorkspaceResource; kind: string; size: number; modifiedMilliseconds: number | null }>;
     readFile: Scoped<{ resource: WorkspaceResource; maximumBytes?: number }, {
       resource: WorkspaceResource;
       source: 'disk';
       byteCount: number;
       isTruncated: boolean;
-      identity: JsonValue;
+      /** Identity of the returned byte prefix, including whether an unread suffix exists. */
+      identity: { sha256: string; byteCount: number; isTruncated: boolean };
       text?: string;
       encoding?: string;
       base64?: string;
@@ -340,13 +517,53 @@ export interface Host {
       cursor?: string;
       limit?: number;
     }, FindPage<{ resource: WorkspaceResource; line: number; preview: string; range: TextRange | null }>>;
+    /**
+     * Permission `workspace.files.write`. Never overwrites: an existing
+     * `resource` is `plugin.host.alreadyExists`. `text` is for a file only.
+     */
+    create: Scoped<
+      | { resource: WorkspaceResource; kind: 'file'; text?: string }
+      | { resource: WorkspaceResource; kind: 'directory' }
+      | { resource: WorkspaceResource; kind: 'symlink'; linkTarget: string },
+      { resource: WorkspaceResource; kind: 'file' | 'directory' | 'symlink' }>;
+    /**
+     * Permission `workspace.files.write`. `target` is the full new path. The
+     * host saves the open documents under `resource` first; they follow the file.
+     */
+    rename: Scoped<{ resource: WorkspaceResource; target: WorkspaceResource }, { resource: WorkspaceResource }>;
+    /** Permission `workspace.files.write`. `target` must not exist. */
+    copy: Scoped<{ resource: WorkspaceResource; target: WorkspaceResource }, { resource: WorkspaceResource }>;
+    /**
+     * Permission `workspace.files.write`. Saves and closes the open documents
+     * under `resource`, then moves it to the system trash; nothing is deleted permanently.
+     */
+    trash: Scoped<{ resource: WorkspaceResource }, null>;
   };
-  /** Permission `documents.read`. */
+  /** Permission `documents.read`, and `documents.save` for `save`, `saveAs` and `close`. */
   readonly documents: {
     list: ScopedOptional<JsonObject, { documents: DocumentSummary[] }>;
     getSnapshot: Scoped<{ documentID: string }, { document: DocumentSummary; text: string }>;
+    /**
+     * Writes the document's current text. A file changed on disk is
+     * `plugin.host.diskChanged`, and nothing is written.
+     */
+    save: Scoped<{ documentID: string; expectedVersion?: number }, { document: DocumentSummary }>;
+    /** Writes to `target`, which must not exist, and opens the new file. */
+    saveAs: Scoped<{ documentID: string; target: WorkspaceResource }, { document: DocumentSummary }>;
+    /** Saves the document, then closes its tab; never discards the user's edits. */
+    close: Scoped<{ documentID: string }, null>;
   };
   readonly editor: {
+    showWorkspaceChanges(context: ContextReference, options?: HostRequestOptions): Promise<{opened: true}>;
+    showDiff: Scoped<{original:string;modified:string;title?:string;originalTitle?:string;modifiedTitle?:string},{opened:true}>;
+    /**
+     * Permission `editor.open`. Opens one of this plugin's declared
+     * `ui.toolWindows` views in an editor tab of the window that owns the
+     * context; an undeclared or foreign `viewID` is refused before the host
+     * sees it. A `processView` has a tab for each `key`.
+     */
+    openView: Scoped<{viewID:string;title?:string;key?:string},{opened:true}>;
+
     getActive: ScopedOptional<JsonObject, DocumentSummary | null>;
     getSelections: Scoped<{ documentID: string }, { documentID: string; version: number; selections: TextSelection[]; primaryIndex: number }>;
     /** Permission `editor.edit`. Not replayed on cancellation or timeout: the edit may have committed. */
@@ -363,9 +580,45 @@ export interface Host {
       options?: HostRequestOptions,
     ): Promise<Subscription>;
   };
+  /** Permission `views.refresh`. */
+  readonly views: {
+    refresh: Scoped<{instance:string},{refreshed:true}>;
+    /** Broadcast a bounded topic notification to this plugin's open native views (plan API-13). Omit `context` to notify across all workspaces and settings regions. */
+    notify(
+      topic: string,
+      payload?: Exclude<JsonValue, null>,
+      context?: ContextReference | null,
+      options?: HostRequestOptions,
+    ): Promise<{ notified: number }>;
+  };
+  readonly output: {
+    create: Scoped<{name:string},{channelID:string}>;
+    append: Scoped<{channelID:string;text:string},null>;
+    clear: Scoped<{channelID:string},null>;
+    show: Scoped<{channelID:string},null>;
+    dispose: Scoped<{channelID:string},null>;
+  };
+  readonly progress: {
+    create(context: ContextReference, params: {title:string;cancellable?:boolean}, onEvent?: (event: {cancelled:true}, metadata: SubscriptionEventInfo) => void, options?: HostRequestOptions): Promise<Subscription>;
+    report: Scoped<{progressID:string;message?:string;percentage?:number},null>;
+    end: Scoped<{progressID:string},null>;
+  };
+  readonly statusBar: {
+    setItem: Scoped<{id:string;text:string;tooltip?:string;commandID?:string;priority?:number},{id:string}>;
+    removeItem: Scoped<{id:string},null>;
+  };
+  readonly clipboard: {
+    readText: Scoped<JsonObject,{text:string}>;
+    writeText: Scoped<{text:string},null>;
+  };
+  readonly network: {
+    request: Scoped<{url:string;method?:'GET'|'POST'|'PUT'|'PATCH'|'DELETE'|'HEAD'|'OPTIONS';headers?:Record<string,string>;body?:string;timeoutMilliseconds?:number;maximumResponseBytes?:number},{status:number;headers:Record<string,string[]>;body:string;encoding:'utf8'|'base64'}>;
+  };
   /** Permission `preview.open`. */
   readonly preview: {
-    openHTML: Scoped<{ resource: WorkspaceResource; presentation?: 'editorAndPreview' | 'previewOnly'; range?: TextRange }, JsonObject>;
+    openMarkdown: Scoped<PreviewParams,JsonObject>;
+
+    openHTML: Scoped<PreviewParams,JsonObject>;
   };
   /** Permission `browser.open`; exactly one of `url` or `resource`. */
   readonly browser: {
@@ -380,11 +633,76 @@ export interface Host {
    * `sdk.functions.invalidCall`, or `sdk.host.invalidContext` for the
    * context, before anything is sent.
    */
+  /**
+   * One-shot text generation with the AI provider the user configured (plan
+   * API-34). `generate` needs `ai.generate`: the prompt is at most 32000 UTF-8
+   * bytes and `system` 16000, and the host keeps the provider and credential.
+   */
+  readonly ai: {
+    /** `{ text }` for `{ prompt, system? }`: the answer, trimmed, one wrapping fence removed. */
+    generate: Scoped<{prompt:string;system?:string},{text:string}>;
+  };
+  /**
+   * Native agent sessions and usage totals (plan API-45). Core answers it;
+   * `write` and `report` need `agents.native`, `usage` `agents.usage.read`.
+   */
+  readonly agents: {
+    /** Writes 1-256 lines, without line breaks, to the standard input of `session`'s CLI. */
+    write(session: string, lines: string[], options?: HostRequestOptions): Promise<void>;
+    /** Reports 1-256 events of `session`; one refused event refuses them all. */
+    report(session: string, events: AgentSessionEvent[], options?: HostRequestOptions): Promise<void>;
+    /** Usage totals of the agents' sessions. */
+    usage(params: AgentUsageParams, options?: HostRequestOptions): Promise<AgentUsageResult>;
+  };
   readonly functions: {
     /** The enabled plugins other than this one that export `functionID`. */
     providers(functionID: string, options?: HostRequestOptions): Promise<FunctionProvidersResult>;
     /** Calls one provider's function in a workspace context. A provider's own failure is `plugin.function.failed`. */
     invoke(context: ContextReference, call: FunctionCall, options?: HostRequestOptions): Promise<FunctionInvokeResult>;
+  };
+  /** The host's built-in Git, read-only (plan API-42). */
+  readonly git: {
+    /**
+     * What the next commit in the workspace of the context contains.
+     * `maximumCharacters` bounds the diffs together, 1000 to 120000. Permission
+     * `git.staged.read`.
+     */
+    stagedChanges: Scoped<{maximumCharacters?:number},StagedChanges>;
+    /**
+     * The repositories the workspace of the context is in, with their branch and
+     * worktrees as Git has them now; none outside a repository. Permission
+     * `git.repositories.read`.
+     */
+    repositories(context: ContextReference, options?: HostRequestOptions): Promise<GitRepositories>;
+  };
+  /** The tools the manifest lists in `requiresTools` (plan API-23). */
+  readonly tools: {
+    /**
+     * The installation of a required tool: the one the user chose for the
+     * workspace of `context`, or for this machine without one. Fails with
+     * `plugin.host.toolUnresolved` when the tool is not installed. The answer
+     * holds for one start; resolve again before the next.
+     */
+    resolve(tool: string, context?: ContextReference | null, options?: HostRequestOptions): Promise<ResolvedTool>;
+  };
+  /**
+   * Channels to the plugins that an extension point connects this one with
+   * (plan API-35). Needs `pluginExtensions` in the manifest.
+   */
+  readonly channels: {
+    /**
+     * The enabled plugins at the other side of `point`, sorted by plugin ID:
+     * its extensions for the plugin that offers it, and the plugins that offer
+     * it for an extension. Their backends need not run.
+     */
+    peers(point: string, options?: HostRequestOptions): Promise<ChannelPeer[]>;
+    /**
+     * Opens a channel to the backend of `pluginID`, which Lithe starts if it
+     * does not run. Fails with a `plugin.channel.*` code when the point does
+     * not connect the two plugins or the backend does not start. The caller
+     * closes the channel, which outlives the call it was opened in.
+     */
+    open(pluginID: string, point: string, options?: HostRequestOptions): Promise<PluginChannel>;
   };
   /** Permission `terminal.create`; only terminals owned by this backend session and context. */
   readonly terminal: {
@@ -398,8 +716,24 @@ export interface Host {
       onEvent: (event: { type: 'exit'; terminalID: string; exitCode: number | null; reason: 'exited' | 'closed'; generation: number }, metadata: SubscriptionEventInfo) => void,
       options?: HostRequestOptions): Promise<Subscription>;
   };
+  /** Permission `tests.start`. Results are available during the completion callback. */
+  readonly tests: {
+    start: Scoped<(({buildSystemID: string; root: string} & ({project?: string; target?: never} | {project: string; target: string})) | {runner: string; project?: string; data?: unknown; filters?: ('suite'|'case')[]}) & {suite?: string; case?: string; onFinish: string}, {runID: string}>;
+    results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
+  };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
   readonly window: {
+    openSettings: Scoped<{target: 'settings' | 'marketplace'; pluginID?: never} | {target: 'plugin'; pluginID?: string}, {opened: true}>;
+    setViewBadge: Scoped<{viewID: string; visible: boolean} & ({target: 'toolWindow'; key?: never} | {target: 'editorTab'; key?: string}), null>;
+    showQuickPick: Scoped<{title?:string;placeholder?:string;items:QuickPickItem[];canPickMany?:boolean},{selectedIDs:string[]}|null>;
+    showInputBox: Scoped<{title?:string;prompt?:string;placeholder?:string;value?:string;password?:boolean},{value:string}|null>;
+    /**
+     * Opens or raises one of this plugin's own windows (plan API-13): a tool
+     * window of its manifest in the workspace of `context`, or an application
+     * window of `ui.windows` without a context. Permission `window.show`.
+     */
+    showView(viewID: string, context?: ContextReference | null, options?: HostRequestOptions): Promise<{ shown: true }>;
+
     showInformation: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
     showWarning: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
     showError: Scoped<{ text: string; actions?: string[] }, { selectedIndex: number | null }>;
@@ -512,7 +846,19 @@ export interface BuildTestParams extends BuildRequestParams {
   operationID: string;
 }
 
+/** Resolved provider options. The editor changes labels only. */
+export interface BuildLaunchOptions {
+  execution: 'application' | 'service' | 'task';
+  runtimeArguments: string[];
+  arguments: string[];
+  /** Includes fields promoted by run[].editor.environmentFields. */
+  environment: Record<string, string>;
+  workingDirectory?: string;
+  entrypoint?: string;
+  debug?: { adapterID: string; configurationType: string; target: { kind: 'connection'; host: string; port: number } };
+}
 export interface BuildRunParams extends BuildRequestParams {
+  launchOptions?: BuildLaunchOptions;
   run: string;
   project: BuildSelection;
   target: BuildSelection;
@@ -613,7 +959,7 @@ export interface VcsTraits {
 // the result it returns. contract/v1/plugin-ui.schema.json is the authority;
 // Core's plugins.ui.applyResult enforces the rules a type cannot express.
 
-export type ViewEventKind = 'open' | 'close' | 'click' | 'change' | 'select' | 'activate' | 'viewport' | 'resize' | 'settings';
+export type ViewEventKind = 'open' | 'close' | 'click' | 'change' | 'select' | 'activate' | 'viewport' | 'resize' | 'settings' | 'refresh' | 'expand' | 'loadMore';
 
 /** Params of one call to a view function. */
 export interface ViewEvent {
@@ -636,6 +982,8 @@ export interface ViewEvent {
   setting?: string;
   /** `select`, `activate`: the tree item ID. */
   item?: string;
+  /** Opaque continuation of a tree loadMore event. */
+  cursor?: string;
   /** `viewport`: the visible part of the canvas, in view-box coordinates. */
   viewport?: { x: number; y: number; width: number; height: number };
   /**
@@ -673,9 +1021,9 @@ export type ViewNode =
   /** settings only: the host's row for a declared setting. */
   | { type: 'setting'; id?: string; setting: string }
   /** settings only: the host's row for a tool the plugin defines or requires. */
-  | { type: 'tool'; id?: string; tool: string }
+  | { type: 'tool'; id?: string; tool: string; choose?: boolean }
   /** tool windows only. */
-  | { type: 'tree'; id: string; label?: string; items: ViewTreeItem[] }
+  | { type: 'tree'; id: string; label?: string; items: ViewTreeItem[]; cursor?: string }
   | ViewCanvas;
 
 /** A control shows its own `value` or edits a declared `setting` (settings only), never both. */
@@ -703,6 +1051,9 @@ export interface ViewTreeItem {
   icon?: string;
   detail?: string;
   expanded?: boolean;
+  hasChildren?: boolean;
+  /** Project leaf only. Opens read-only content from this plugin. */
+  contentURI?: string;
   children?: ViewTreeItem[];
 }
 
@@ -770,6 +1121,43 @@ export type ViewPatch = ViewPatchTarget & (
   | { op: 'insert'; parent?: string; index?: number; node: ViewNode | CanvasNode | ViewTreeItem }
 );
 
+/** A plugin at the other side of an extension point. */
+export interface ChannelPeer {
+  pluginID: string;
+  /** Version of the point's contract the two plugins share. */
+  version: number;
+  /** The `data` the peer declares for its extension of the point, if any. */
+  data?: JsonObject;
+}
+
+/** One open channel to another plugin's backend: ordered text in both directions. */
+export interface PluginChannel extends AsyncIterable<string> {
+  /** The other plugin. */
+  readonly pluginID: string;
+  /** The extension point that connects the two plugins. */
+  readonly point: string;
+  /** Version of the point's contract the two plugins share. */
+  readonly version: number;
+  /**
+   * Why the channel ended, or null while it is open: a `plugin.channel.*`
+   * code, or `sdk.session.closed` when this backend's own session ended.
+   */
+  readonly closed: { readonly code: string; readonly message: string } | null;
+  /**
+   * Sends one message of at most 16 MiB of text. It resolves once the other
+   * backend's input took it, so awaiting it paces a sender to its receiver.
+   * Messages arrive whole and in order.
+   */
+  send(text: string): Promise<void>;
+  /** The next message, or null once the channel ended and everything sent before that was read. */
+  receive(options?: { signal?: AbortSignal }): Promise<string | null>;
+  /**
+   * Ends the channel in both directions, without waiting. Messages already
+   * sent still arrive, here and at the other end.
+   */
+  close(): void;
+}
+
 export interface Negotiated {
   functions: boolean;
   build: boolean;
@@ -794,6 +1182,8 @@ export interface ListenOptions {
 export interface Backend {
   readonly negotiated: Negotiated;
   readonly initializeParams: JsonObject | null;
+  /** The host's UI language from the completed `initialize` request, or null. */
+  readonly locale: string | null;
   /** The build protocol version in use (0), or null before/without negotiation. */
   readonly buildVersion: number | null;
   /** The plugin-function protocol version in use (0), or null before/without negotiation. */
@@ -830,10 +1220,26 @@ export interface Backend {
   onNotification(method: string, handler: (params: unknown) => unknown): Backend;
   /** Handles `lithe/host/commands/didRun` for one of the plugin's commands. */
   onCommand(commandID: string, handler: (event: CommandEvent) => unknown): Backend;
+  onSettingsChanged(handler: (event: SettingsSnapshot & {context: ContextReference}) => unknown): Backend;
   /** Handles `lithe/host/workspace/didChangeContexts`. */
   onContextsChanged(handler: (event: { revision: number }) => unknown): Backend;
+  /**
+   * Translates the native sessions of the plugin's agents (plan API-45): one
+   * handler per session, called one notification at a time in Core's order.
+   */
+  onAgentSessions(start: (start: AgentSessionStart, session: AgentSessionHandle) => AgentSession | Promise<AgentSession>): Backend;
+  /**
+   * Serves the channels other plugins open to this one (plan API-35). Each
+   * closes when the handler's promise settles. Without a handler the SDK closes
+   * every channel at once.
+   */
+  onChannel(handler: (channel: PluginChannel) => unknown): Backend;
+  /** Runs when the plugins at the other side of one of this plugin's extension points changed. */
+  onChannelPeersChanged(handler: (point: string) => unknown): Backend;
   /** Handles a `lithe/host/*` notification a later host adds. */
   onHostNotification(method: string, handler: (params: JsonObject) => unknown): Backend;
+  /** Runs once after the initialize answer and early logs. May await host requests. */
+  onReady(hook: () => unknown): Backend;
   onInitialize(hook: (event: { params: JsonObject; negotiated: Negotiated }) => unknown): Backend;
   onShutdown(hook: () => unknown): Backend;
   sendRequest(method: string, params?: unknown): Promise<unknown>;
@@ -844,6 +1250,158 @@ export interface Backend {
 }
 
 export function createBackend(options?: BackendOptions): Backend;
+
+/** What `lithe/host/agents/didStart` says about a session Core started. */
+export interface AgentSessionStart {
+  /** Core's ID of the session, such as `agent-1`. */
+  session: string;
+  /** The `agents[].id` from the manifest. */
+  agentID: string;
+  /** The working directory the CLI runs in. */
+  cwd: string;
+  /** The CLI's own session ID to resume, or null. */
+  resume: string | null;
+  /**
+   * Whether Core takes a `command` on `execute` tool calls. A backend sends
+   * `command` (and a `title` saying what the command is for) only when this
+   * is true; older hosts reject the field.
+   */
+  toolCommands: boolean;
+  /** The host accepts composerItems reports and forwards prompt references. */
+  composerItems: boolean;
+}
+
+export type AgentComposerKind = 'command' | 'skill' | 'mcp';
+
+/** A selected composer token. IDs are opaque and must not be logged. */
+export interface AgentReference {
+  kind: AgentComposerKind;
+  id: string;
+  name: string;
+}
+
+/** A CLI-owned candidate. All string limits in the contract are UTF-8 bytes. */
+export interface AgentComposerItem extends AgentReference {
+  description?: string;
+  argumentHint?: string;
+  /** Opaque display label, not a trust assertion or an enum. */
+  source?: string;
+}
+
+/**
+ * One attachment of a prompt, the way an ACP client sends prompt content: an
+ * image of a type the agent declared in `native.imageTypes`, or a link to any
+ * other file or a directory, like ACP's `resource_link`. Core sets no size
+ * limit and hands paths, not bytes; the file may change or be gone by the
+ * time the backend or the CLI reads it.
+ */
+export type AgentAttachment =
+  | {
+      type: 'image';
+      /** The type Core read from the file's first bytes. */
+      mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+      /** The absolute path of the file. */
+      path: string;
+      /** The file name. */
+      name: string;
+      /** The `file:` URI of the path. */
+      uri: string;
+    }
+  | {
+      type: 'file';
+      /** The absolute path of the file or directory. */
+      path: string;
+      /** The file or directory name. */
+      name: string;
+      /** The `file:` URI of the path; a directory's ends in `/`. */
+      uri: string;
+    };
+
+/**
+ * A prompt attachment as a link in prompt text, `[@name](uri)`, the way ACP
+ * agents name a linked file so the CLI reads it with its own tools.
+ */
+export function attachmentLink(attachment: AgentAttachment): string;
+
+/**
+ * `text` followed by the link of every attachment, each on its own line,
+ * after a blank line when `text` is not blank: how a prompt whose
+ * attachments are all file links reaches `prompt` of a session handler
+ * without `promptAttachments`.
+ */
+export function textWithLinks(text: string, attachments: AgentAttachment[]): string;
+
+/**
+ * The plugin's translation of one native session. Each call waits for the
+ * one before; a rejected `prompt` or `promptAttachments` ends its turn as
+ * failed.
+ */
+export interface AgentQuestionAnswer { question: string; options: string[]; text: string; }
+
+export interface AgentSession {
+  /** Lines the CLI wrote to standard output, without line breaks. */
+  output(lines: string[]): unknown;
+  /** The user's prompt for `turn`; write what the CLI expects. */
+  prompt(turn: number, text: string): unknown;
+  /**
+   * The user's prompt for `turn` with the files and images the user
+   * attached, in the user's order; `text` may be empty. Hand each image to the
+   * CLI in its own form and name each file link in the text. Without it, a
+   * prompt whose attachments are all file links reaches `prompt` as
+   * `textWithLinks(text, attachments)`, and a prompt with an image fails its
+   * turn.
+   */
+  promptAttachments?(turn: number, text: string, attachments: AgentAttachment[]): unknown;
+  /** Receives selected tokens; without it, the existing prompt handlers run. */
+  promptReferences?(turn: number, text: string, attachments: AgentAttachment[], references: AgentReference[]): unknown;
+  /** Supplements the active turn; report inputResolved after the CLI acknowledges it. */
+  steer?(turn: number, input: string, text: string, attachments: AgentAttachment[]): unknown;
+  /** Receives selected tokens for steering; defaults to the existing steer handler. */
+  steerReferences?(turn: number, input: string, text: string, attachments: AgentAttachment[], references: AgentReference[]): unknown;
+  /** Answers or cancels a structured question. */
+  answerQuestion?(turn: number, request: string, answers: AgentQuestionAnswer[], cancelled: boolean): unknown;
+  /** The user cancelled `turn`. */
+  cancel?(turn: number): unknown;
+  /** The user answered permission request `permission` with `option`. */
+  decidePermission(turn: number, permission: string, option: string): unknown;
+  /**
+   * The user picked `value` for the session setting `option`, one the backend
+   * reported in a `configOptions` event. Apply it when the CLI can take it and
+   * report the settings again.
+   */
+  setConfigOption?(option: string, value: string): unknown;
+  /** The CLI ended; the session gets no further calls. */
+  exited?(exitCode: number | null): unknown;
+}
+
+/** The host methods of one agent session. */
+export interface AgentSessionHandle {
+  readonly id: string;
+  readonly host: Host;
+  write(lines: string[], options?: HostRequestOptions): Promise<void>;
+  report(events: AgentSessionEvent[], options?: HostRequestOptions): Promise<void>;
+  /** Requires start.composerItems; [] clears. Host errors use invalidParams/limitExceeded. */
+  reportComposerItems(items: AgentComposerItem[], options?: HostRequestOptions): Promise<void>;
+}
+
+/** A session event, as the contract README's Native sessions lists them, such as `{ kind: 'turnEnded', turn, reason }`. */
+export type AgentSessionEvent = JsonObject & { kind: string };
+
+export interface AgentUsageParams {
+  groupBy: 'hour' | 'day' | 'agent' | 'model';
+  /** For hour grouping, aligns 60-minute buckets to this Unix millisecond instant. */
+  hourAnchorMs?: number;
+  sinceMs?: number;
+  untilMs?: number;
+  utcOffsetSeconds?: number;
+}
+
+export interface AgentUsageResult extends JsonObject {
+  sinceMs: number;
+  untilMs: number;
+  summaries: JsonObject[];
+  rateLimits: JsonObject[];
+}
 
 export class PluginError extends Error {
   constructor(code: string, message: string, options?: { cause?: unknown });
@@ -880,7 +1438,8 @@ export function isFunctionId(value: unknown): boolean;
 
 /**
  * Host failure codes and the JSON-RPC number each has. The
- * `plugin.function.*` codes belong to the relay.
+ * `plugin.function.*` codes belong to the relay, the `plugin.channel.*` codes
+ * to channels.
  */
 export const HOST_ERRORS: Readonly<{
   'plugin.host.unavailable': -32601;
@@ -917,6 +1476,13 @@ export const HOST_ERRORS: Readonly<{
   'plugin.function.invalidResult': -32071;
   'plugin.host.remoteDisconnected': -32078;
   'plugin.host.platformUnavailable': -32079;
+  'plugin.host.alreadyExists': -32080;
+  'plugin.host.diskChanged': -32081;
+  'plugin.channel.notDeclared': -32084;
+  'plugin.channel.peerDisabled': -32085;
+  'plugin.channel.versionMismatch': -32086;
+  'plugin.channel.peerUnavailable': -32087;
+  'plugin.channel.closed': -32088;
 }>;
 
 /** Host request method names. */
@@ -924,13 +1490,20 @@ export const HOST_METHODS: Readonly<Record<
   | 'credentialsGet' | 'credentialsSet' | 'credentialsDelete' | 'getCapabilities' | 'subscriptionsDispose'
   | 'workspaceListContexts' | 'workspaceGetContext' | 'workspaceGetFolders' | 'workspaceGetHostPaths'
   | 'workspaceReadDirectory'
-  | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText'
-  | 'documentsList' | 'documentsGetSnapshot' | 'editorRegisterActions' | 'editorGetActive'
+  | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText' | 'workspaceRegisterSearchProvider'
+  | 'workspaceCreate' | 'workspaceRename' | 'workspaceCopy' | 'workspaceTrash'
+  | 'documentsList' | 'documentsGetSnapshot' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
+  | 'testsStart' | 'testsResults'
+  | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'
   | 'editorOpen' | 'editorReveal' | 'previewOpenHTML' | 'browserOpenExternal'
-  | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
+  | 'workspaceRequestTrust' | 'workspaceOpenFolder' | 'windowOpenSettings' | 'windowSetViewBadge' | 'editorShowWorkspaceChanges' | 'settingsWatch'
+  | 'windowShowView' | 'windowShowInformation' | 'windowShowWarning' | 'windowShowError'
+  | 'viewsRefresh' | 'viewsNotify'
   | 'terminalCreate' | 'terminalShow' | 'terminalClose' | 'terminalReopen' | 'terminalDispose' | 'terminalOnExit'
-  | 'functionsProviders' | 'functionsInvoke',
+  | 'functionsProviders' | 'functionsInvoke'
+  | 'agentsWrite' | 'agentsReport' | 'agentsUsage'
+  | 'gitStagedChanges' | 'gitRepositories' | 'toolsResolve' | 'channelsPeers' | 'channelsOpen' | 'channelsSend' | 'channelsClose',
   string
 >>;
 
@@ -961,7 +1534,127 @@ export const LIMITS: Readonly<{
   maxCredentialSecretBytes: number;
   maxPendingHostRequests: number;
   maxHostPathRoots: number;
+  maxRecentProjectCapacity: number;
+  maxRecentProjectPathBytes: number;
   relayDefaultTimeoutMilliseconds: number;
   relayMaxTimeoutMilliseconds: number;
   maxParentOperationIdBytes: number;
 }>;
+
+/** A stable item in a bounded searchable native picker. */
+export interface QuickPickItem {id:string;label:string;description?:string;detail?:string;picked?:boolean}
+/** Exactly one saved resource or an inline read-only document. */
+export type PreviewParams = ({resource:WorkspaceResource}|{id:string;title:string;text:string}) & {presentation?:'editorAndPreview'|'previewOnly';range?:TextRange};
+
+/** Data-only API-27 manifest authoring helpers. Requires ui 0 and ui.contribute. */
+export interface ThemeTokenStyle {
+  foreground?: string;
+  fontStyle?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+}
+export interface ThemeStyles {
+  extends?: string;
+  palette?: Record<string, string>;
+  colors?: Record<string, string>;
+  syntax?: Record<string, string>;
+  textMateRules?: { scope: string | string[]; settings: ThemeTokenStyle }[];
+  semanticTokenColors?: Record<string, string | ThemeTokenStyle>;
+}
+export interface ThemeDefinition extends ThemeStyles {
+  version: 1;
+  id: string;
+  name: string;
+  type: 'light' | 'dark';
+}
+export interface ThemeColor { id: string; description: string; light: string; dark: string }
+/** Manifest only; no host terminal methods or native load rights. */
+export const TERMINAL_PROVIDER_PERMISSION: 'terminal.provide';
+export interface TerminalVariant {
+  id: string;
+  session: 'stream' | 'managed';
+  surface: 'canvas' | 'bitmap' | 'texture' | 'child';
+  authority: ('local' | 'remote')[];
+  features: string[];
+}
+export interface TerminalProvider {
+  id: string;
+  title: string;
+  nativeView: { library: string; sha256: string; maxPending?: number };
+  variants: TerminalVariant[];
+}
+export function terminalProvider(id: string, title: string, nativeView: TerminalProvider['nativeView'], variants: TerminalVariant[]): TerminalProvider;
+export function terminalProviderEvent(provider: TerminalProvider): string;
+
+export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }
+export function themeDefinition(id: string, name: string, type: 'light' | 'dark', styles?: ThemeStyles): ThemeDefinition;
+export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[]): ThemeContributions;
+
+/** An API-29 picker suggestion for an application. */
+export interface ApplicationTarget {
+  title: string;
+  detail?: string;
+  values: Record<string, string>;
+}
+export type ApplicationFile = { name: string } & ({ contents: string } | { base64: string });
+export function applicationTargets(targets: readonly ApplicationTarget[]): { targets: ApplicationTarget[] };
+export function applicationLaunch(args: readonly string[], temporaryFiles?: readonly ApplicationFile[]):
+  { arguments: string[]; temporaryFiles?: ApplicationFile[] };
+
+/** Copy a run/start request and bind it to the current standalone test runner invocation. */
+export function testProcess<T extends Record<string, unknown>>(runID: string, start: T): Omit<T, 'testRunID'> & { testRunID: string };
+
+/** The rerun member of an API-23 run/start request. alternateData, if
+ * supplied, invokes the same target in the other mode (Run or Debug). */
+export interface RunRerun {
+  function: string;
+  data: Record<string, unknown>;
+  alternateData?: Record<string, unknown>;
+}
+export function rerun(functionID: string, data: Record<string, unknown>, alternateData?: Record<string, unknown>): RunRerun;
+
+/** API-33. Decode public service metadata without a workspace. */
+export interface GeneratorOptionRequest {
+  metadata: Record<string, unknown>;
+}
+
+export interface GeneratorOption {
+  value: string;
+  title: string;
+  group?: string;
+  description?: string;
+}
+
+export interface GeneratorOptions {
+  default: string;
+  selectors: GeneratorOption[];
+  items: GeneratorOption[];
+  /** Item ID to allowed selector IDs. Omit entries for unrestricted items. */
+  availableFor?: Record<string, string[]>;
+}
+
+export function generatorOptionRequest(params: unknown): GeneratorOptionRequest;
+export function generatorOptions(defaultValue: string, selectors: GeneratorOption[], items: GeneratorOption[],
+  availableFor?: Record<string, string[]>): GeneratorOptions;
+
+/** Parameters of a ui.newItems function. Paths are workspace-relative.
+ * An absent sourceRoot permits inference, an empty one marks the workspace. */
+export interface NewItemRequest {
+  actionID: string;
+  directory: string;
+  sourceRoot?: string;
+  variantID?: string;
+  name: string;
+  language: string;
+}
+/** The host creates one entry under the chosen folder or displays the localized error. */
+export type NewItemProposal =
+  | { path: string; text: string; error?: never }
+  | { path: string; text?: never; error?: never }
+  | { error: string; path?: never; text?: never };
+export function newItemRequest(value: unknown): NewItemRequest;
+export function newItemFile(path: string, text: string): { path: string; text: string };
+export function newItemDirectory(path: string): { path: string };
+export function newItemError(error: string): { error: string };

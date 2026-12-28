@@ -121,7 +121,7 @@ pub(crate) fn live_sessions(leaders: &[u32]) -> std::collections::HashSet<u32> {
         .filter(|leader| !live.contains(leader))
         .collect();
     if !remaining.is_empty() {
-        live.extend(super::host::sessions_with_members(&remaining));
+        live.extend(lithe_platform::processes::sessions_with_members(&remaining));
     }
     live
 }
@@ -132,7 +132,7 @@ pub(crate) fn live_sessions(leaders: &[u32]) -> std::collections::HashSet<u32> {
 /// server does it for them. Fails with `ESRCH` when nothing was signalled.
 pub(crate) fn signal_session(leader: u32, signal: libc::c_int) -> io::Result<()> {
     let mut signalled = signal_process_group(leader, signal).is_ok();
-    for pid in super::host::session_members(leader) {
+    for pid in lithe_platform::processes::session_members(leader) {
         // SAFETY: kill has no memory-safety preconditions.
         signalled |= unsafe { libc::kill(pid as libc::pid_t, signal) } == 0;
     }
@@ -185,17 +185,8 @@ fn swap_ascii_case(name: &OsStr) -> Vec<u8> {
         .collect()
 }
 
-/// Fallback for hosts or filesystems without an atomic no-replace rename.
-/// The check and the rename are separate calls, so a concurrent creation of
-/// `to` can still be overwritten.
-pub(crate) fn rename_if_absent(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(to) {
-        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
-        Err(error) => Err(error),
-    }
-}
-
+/// Only macOS asks a volume about case through a path-taking system call.
+#[cfg(target_os = "macos")]
 pub(crate) fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
     std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))

@@ -36,6 +36,12 @@ pub(super) fn dispatch(command: BuildCommand, id: Option<String>, payload: Value
         BuildCommand::EditIgnoredPaths => {
             plugin_response(id, payload, crate::build::edit_ignored_paths_command)
         }
+        BuildCommand::EditLinkedRoots => {
+            plugin_response(id, payload, crate::build::edit_linked_roots_command)
+        }
+        BuildCommand::RelocateLinkedRoots => {
+            plugin_response(id, payload, crate::build::relocate_linked_roots_command)
+        }
         BuildCommand::InvocationPlan => plugin_response(
             id,
             payload,
@@ -131,6 +137,11 @@ pub(super) fn dispatch(command: BuildCommand, id: Option<String>, payload: Value
             payload,
             crate::build::build_decode_test_discovery_command::<Manifest>,
         ),
+        BuildCommand::RunEntrypointCandidates => plugin_response(
+            id,
+            payload,
+            crate::build::build_run_entrypoint_candidates_command,
+        ),
         BuildCommand::RunEntrypointsPlan => plugin_response(
             id,
             payload,
@@ -150,6 +161,11 @@ pub(super) fn dispatch(command: BuildCommand, id: Option<String>, payload: Value
             id,
             payload,
             crate::build::build_decode_model_command::<Manifest>,
+        ),
+        BuildCommand::DecodeInlineTestResults => plugin_response(
+            id,
+            payload,
+            crate::build::build_decode_inline_test_results_command,
         ),
         BuildCommand::DecodeTestResults => plugin_response(
             id,

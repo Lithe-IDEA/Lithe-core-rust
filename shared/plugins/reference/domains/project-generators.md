@@ -51,6 +51,14 @@
 
 `tool` 字段没有 `default`，初始值由宿主选择：Core 在宿主列出的安装里，优先保留用户的选择（如果它仍在列表中），否则选最新版本（版本相同时取宿主列表里靠前的）。版本按发布版本比较，末尾的 0 不计：`3.11`、`3.11.0`、`3.11.0.0` 相等。低于 `minimumVersion` 的安装在字段的 `installations` 里被标出，宿主据此把它显示为禁用。所选安装低于 `minimumVersion` 时表单报 `toolTooOld`；但用户没设置的可选字段保持为空，不会去选一个过旧的安装。
 
+### 依赖选项与模板
+
+模板文件可以使用 `{{#field.libraries=charts}}…{{/field.libraries}}` 只输出选中的依赖所需的内容。字段必须是已声明的 `enum` 或 `multiSelect`，选项必须在声明中。单选时按值匹配，多选时按是否包含该值匹配。区域不能嵌套。未选中时也会检查变量是否合法。文件名和清单里的变量规则不变。
+
+### 服务提供的版本与选项
+
+单个归档步骤可以声明 `optionSource`。用户进入选项页后，宿主从当前服务器请求公开的 JSON，交给同一版本的插件后端解释。插件返回版本、分组选项、说明和适用版本。宿主把服务器地址和结果一起传给表单与生成计划。切换服务器后清除旧结果。加载失败可重试，也可以继续填写清单内的默认表单。详见[示例清单](../../contract/v1/fixtures/project-generators/project-generator-options.plugin.json)和 [API-33](../../contract/v1/README.md#project-generators)。
+
 ### 表单、计划与命令
 
 - `form` 是 `{projectName, values, edited, tools}`。`values` 把字段 ID 映射到值；文本值只有 ID 在 `edited` 里才算用户填写，所以派生出来的默认值会继续跟随它读取的字段。`tools` 把每个 `tool` 字段 ID 映射到宿主为该工具找到的安装，按宿主偏好排序，形如 `[{home, executable, version}]`；字段的 `values` 项是用户所选安装的 `home`。
@@ -134,6 +142,14 @@ A `tool` field lets the user pick one installation of any tool that a plugin dec
 | `optional` | Optional. Without a usable installation an optional field stays empty and leaves no pin; otherwise the form reports `required`. An installation below `minimumVersion` is not usable |
 
 A tool field has no `default`; the host chooses the initial value. Core picks, among the installations the host listed, the user's choice if it is still listed and otherwise the newest version (the host's first among equal versions). Versions compare as releases, so trailing zeros do not count: `3.11`, `3.11.0`, and `3.11.0.0` are equal. An installation below `minimumVersion` is marked in the field's `installations`, so the host can show it disabled. When the selection is below `minimumVersion` the form reports `toolTooOld`, except that an optional field the user has not set stays empty rather than picking an installation that is too old.
+
+### Optional dependencies in files
+
+Use `{{#field.libraries=charts}}…{{/field.libraries}}` inside a template file to include a fragment when a declared `enum` is equal to an option or a `multiSelect` includes it. The field and option must both be declared. Regions cannot nest. Variables are checked even in omitted regions. Manifest values and file names retain their own syntax.
+
+### Service options
+
+An archive generator may provide `optionSource`. When the user enters the options page the host requests public JSON from the selected service. The installed plugin interprets it as a selector, grouped items, descriptions and availability. Both the form and plan use the same snapshot. Changing the server invalidates it. A failure allows retry or editing the packaged form. See the [example](../../contract/v1/fixtures/project-generators/project-generator-options.plugin.json) and [API-33](../../contract/v1/README.md#project-generators).
 
 ### Forms, plans, and commands
 

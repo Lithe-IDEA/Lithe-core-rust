@@ -163,6 +163,172 @@ test('host paths: root IDs Core refuses fail locally, and the answer holds HostP
   await host.close();
 });
 
+test('staged changes list the next commit', async () => {
+  const { backend, host } = await session();
+  const staged = {
+    token: 'token-1',
+    repositories: [{ root: '/work/orders', branch: 'main', files: [{ path: '.env', changeKind: 'added', omitted: 'sensitive' }] }],
+  };
+  const asking = backend.host.git.stagedChanges({ ...CONTEXT, name: 'orders' }, { maximumCharacters: 60000 });
+  const request = await nextRequest(host, 'lithe/host/git/stagedChanges', new Set());
+  assert.deepEqual(request.params, { context: CONTEXT, maximumCharacters: 60000 });
+  host.send({ id: request.id, result: staged });
+  assert.deepEqual(await asking, staged);
+  await host.close();
+});
+
+test('repositories list their branch and worktrees', async () => {
+  const { backend, host } = await session();
+  const found = { repositories: [{
+    root: '/work/orders', branch: 'main',
+    worktrees: [{ root: '/work/orders', branch: 'main' }, { root: '/work/orders-bisect' }],
+  }] };
+  const asking = backend.host.git.repositories({ ...CONTEXT, name: 'orders' });
+  const request = await nextRequest(host, 'lithe/host/git/repositories', new Set());
+  assert.deepEqual(request.params, { context: CONTEXT });
+  host.send({ id: request.id, result: found });
+  assert.deepEqual(await asking, found);
+  await host.close();
+});
+
+test('a required tool resolves for a workspace or the machine', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  const resolve = async (context, result) => {
+    const asking = backend.host.tools.resolve('interpreter', context);
+    asking.catch(() => {});
+    const request = await nextRequest(host, 'lithe/host/tools/resolve', taken);
+    host.send({ id: request.id, result });
+    return { params: request.params, asking };
+  };
+  const installed = {
+    executable: '/opt/interpreter/bin/interpreter', home: '/opt/interpreter', version: '3.2.1',
+    environment: { PATH: '/opt/interpreter/bin:/usr/bin' },
+  };
+  // A full context names its reference only.
+  const workspace = await resolve({ ...CONTEXT, name: 'orders', trusted: true }, installed);
+  assert.deepEqual(workspace.params, { tool: 'interpreter', context: CONTEXT });
+  assert.deepEqual(await workspace.asking, installed);
+
+  // Without a workspace the machine's choice counts.
+  const machine = await resolve(undefined, { executable: '/usr/bin/interpreter' });
+  assert.deepEqual(machine.params, { tool: 'interpreter' });
+  assert.deepEqual(await machine.asking, { executable: '/usr/bin/interpreter', environment: {} });
+
+  const malformed = await resolve(undefined, {});
+  await assert.rejects(malformed.asking, (error) => error.code === 'sdk.host.invalidResult');
+  await host.close();
+});
+
+test('workspace actions send the reference only and preserve cancellation results', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  const { workspace, window, editor } = backend.host;
+  const context = { ...CONTEXT, trusted: true };
+  for (const [method, call, params, result] of [
+    ['workspace/requestTrust', workspace.requestTrust, {}, { trusted: false }],
+    ['workspace/openFolder', workspace.openFolder, { path: '/projects/notes' }, { opened: false }],
+    ['window/openSettings', window.openSettings, { target: 'plugin', pluginID: 'dev.lithe.test.notes' }, { opened: true }],
+    ['editor/showWorkspaceChanges', editor.showWorkspaceChanges, {}, { opened: true }],
+    ['window/setViewBadge', window.setViewBadge, { viewID: 'notes', target: 'editorTab', key: 'one', visible: false }, null],
+    ['settings/watch', workspace.watchSettings, {}, { revision: 1, values: {} }],
+  ]) {
+    const pending = method === 'workspace/requestTrust'
+      ? call(context, { trusted: true, prompt: 'Example' })
+      : call(context, params);
+    const request = await nextRequest(host, `lithe/host/${method}`, taken);
+    assert.deepEqual(request.params, { context: CONTEXT, ...params });
+    host.send({ id: request.id, result });
+    assert.deepEqual(await pending, result);
+  }
+  await host.close();
+});
+
+test('showView names a context only for a tool window', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  for (const [viewID, context, params] of [
+    ['dev.example.notes.panel', { ...CONTEXT, name: 'orders' }, { viewID: 'dev.example.notes.panel', context: CONTEXT }],
+    ['dev.example.notes.manager', undefined, { viewID: 'dev.example.notes.manager' }],
+  ]) {
+    const showing = backend.host.window.showView(viewID, context);
+    const request = await nextRequest(host, 'lithe/host/window/showView', taken);
+    assert.deepEqual(request.params, params);
+    host.send({ id: request.id, result: { shown: true } });
+    assert.deepEqual(await showing, { shown: true });
+  }
+  await host.close();
+});
+
+test('views.notify broadcasts with optional payload and optional context', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+  for (const [topic, payload, context, params, notified] of [
+    ['account.changed', { revision: 2 }, undefined, { topic: 'account.changed', payload: { revision: 2 } }, 2],
+    ['preferences', undefined, { ...CONTEXT, name: 'orders' }, { topic: 'preferences', context: CONTEXT }, 1],
+    ['auth.revoked', undefined, null, { topic: 'auth.revoked' }, 0],
+  ]) {
+    const notifying = backend.host.views.notify(topic, payload, context);
+    const request = await nextRequest(host, 'lithe/host/views/notify', taken);
+    assert.deepEqual(request.params, params);
+    host.send({ id: request.id, result: { notified } });
+    assert.deepEqual(await notifying, { notified });
+  }
+  await host.close();
+});
+
+test('recent projects methods round-trip and keep their bounds', async () => {
+  const { backend, host } = await session();
+  const taken = new Set();
+
+  // list: a remote entry carries only its display name.
+  const askingList = backend.host.workspace.recentProjectsList();
+  const listRequest = await nextRequest(host, 'lithe/host/workspace/recentProjects.list', taken);
+  assert.deepEqual(listRequest.params, {});
+  host.send({ id: listRequest.id, result: {
+    capacity: 20, defaultCapacity: 20,
+    entries: [
+      { path: '/projects/atlas', lastOpenedAt: 3, pinned: true, tags: ['work'] },
+      { path: 'remote:ssh:1:abc', lastOpenedAt: 2, remote: { name: 'dev-box', connectionId: 'secret' } },
+    ],
+  } });
+  const list = await askingList;
+  assert.equal(list.capacity, 20);
+  assert.deepEqual(list.entries[1].remote, { name: 'dev-box' });
+
+  // edit: operations and dryRun reach the host.
+  const operations = [{ op: 'upsert', entries: [{ path: '/projects/atlas', lastOpenedAt: 3 }] }];
+  const askingEdit = backend.host.workspace.recentProjectsEdit(operations, true);
+  const editRequest = await nextRequest(host, 'lithe/host/workspace/recentProjects.edit', taken);
+  assert.deepEqual(editRequest.params, { operations, dryRun: true });
+  host.send({ id: editRequest.id, result: { added: ['/projects/atlas'], removed: [] } });
+  assert.deepEqual(await askingEdit, { added: ['/projects/atlas'], removed: [] });
+
+  // An empty batch and out-of-range capacity fail locally.
+  for (const bad of [
+    () => backend.host.workspace.recentProjectsEdit([], false),
+    () => backend.host.workspace.recentProjectsSetCapacity(0, false),
+    () => backend.host.workspace.recentProjectsSetCapacity(201, false),
+  ]) {
+    const before = host.messages.length;
+    await assert.rejects(bad(), (error) => error.code === 'sdk.host.invalidParams');
+    assert.equal(host.messages.length, before);
+  }
+
+  // setCapacity: capacity and removed round-trip.
+  const askingCap = backend.host.workspace.recentProjectsSetCapacity(5, true);
+  const capRequest = await nextRequest(host, 'lithe/host/workspace/recentProjects.setCapacity', taken);
+  assert.deepEqual(capRequest.params, { capacity: 5, dryRun: true });
+  host.send({ id: capRequest.id, result: { capacity: 5, removed: ['/projects/gone'] } });
+  assert.deepEqual(await askingCap, { capacity: 5, removed: ['/projects/gone'] });
+
+  // A malformed list answer is refused.
+  const askingBad = backend.host.workspace.recentProjectsList();
+  host.send({ id: (await nextRequest(host, 'lithe/host/workspace/recentProjects.list', taken)).id, result: {} });
+  await assert.rejects(askingBad, (error) => error.code === 'sdk.host.invalidResult');
+  await host.close();
+});
+
 test('processRoots reads a local context and asks the host only for a remote one', async () => {
   const { backend, host } = await session();
   const before = host.messages.length;
@@ -395,6 +561,10 @@ test('commands, context changes, and later host notifications reach their handle
   // A method gets one generic handler, however many fixture cases use it.
   for (const method of new Set(delivered.map((entry) => entry.method))) {
     if (method === COMMAND_DID_RUN || method === CONTEXTS_DID_CHANGE) continue;
+    if (method === 'lithe/host/settings/didChange') {
+      backend.onSettingsChanged((params) => record([method, params]));
+      continue;
+    }
     backend.onHostNotification(method, (params) => record([method, params]));
   }
   assert.throws(() => backend.onHostNotification('lithe/host/commands/didRun', () => {}), (error) => error.code === 'sdk.method.reserved');
@@ -441,6 +611,30 @@ test('native terminal wrappers keep argv and context, and subscribe to one owned
     const dispose = await nextRequest(host, 'lithe/host/subscriptions/dispose');
     host.send({ id: dispose.id, result: null });
     await disposing;
+  } finally { await host.close(); }
+});
+
+test('save and file-change wrappers send their params with the context', { timeout: 5000 }, async () => {
+  const { backend, host } = await session();
+  try {
+    const resource = { rootID: 'r1', path: 'src/a.txt' };
+    const target = { rootID: 'r1', path: 'src/b.txt' };
+    const calls = [
+      ['documents/save', backend.host.documents.save, { documentID: 'd1', expectedVersion: 3 }],
+      ['documents/saveAs', backend.host.documents.saveAs, { documentID: 'd1', target }],
+      ['documents/close', backend.host.documents.close, { documentID: 'd1' }],
+      ['workspace/create', backend.host.workspace.create, { resource, kind: 'file', text: 'x' }],
+      ['workspace/rename', backend.host.workspace.rename, { resource, target }],
+      ['workspace/copy', backend.host.workspace.copy, { resource, target }],
+      ['workspace/trash', backend.host.workspace.trash, { resource }],
+    ];
+    for (const [method, call, params] of calls) {
+      const answer = call(CONTEXT, params);
+      const sent = await nextRequest(host, `lithe/host/${method}`);
+      assert.deepEqual(sent.params, { ...params, context: CONTEXT }, method);
+      host.send({ id: sent.id, result: null });
+      assert.equal(await answer, null, method);
+    }
   } finally { await host.close(); }
 });
 
@@ -797,4 +991,64 @@ test('a relayed call holds one of the 16 host request slots until Core answers',
   const outcomes = await settled;
   assert.equal(outcomes[0].status, 'fulfilled');
   assert.ok(outcomes.slice(1).every((outcome) => outcome.status === 'rejected' && outcome.reason.code === 'sdk.session.closed'));
+});
+
+
+test('progress cancellation is delivered and ending releases its subscription', async () => {
+  const { backend, host } = await session();
+  try {
+    const cancelled = gate();
+    const creating = backend.host.progress.create(CONTEXT, { title: 'Index', cancellable: true }, (event) => {
+      assert.deepEqual(event, { cancelled: true });
+      cancelled.open();
+    });
+    const create = await nextRequest(host, 'lithe/host/progress/create');
+    assert.deepEqual(create.params, { context: CONTEXT, title: 'Index', cancellable: true });
+    host.send({ id: create.id, result: { progressID: 'p1', subscriptionID: 'p1' } });
+    const subscription = await creating;
+    host.notify('lithe/host/subscriptions/notify', { subscriptionID: 'p1', sequence: 1, event: { cancelled: true } });
+    await withTimeout(cancelled.opened, 'progress cancellation');
+    const ending = backend.host.progress.end(CONTEXT, { progressID: 'p1' });
+    const end = await nextRequest(host, 'lithe/host/progress/end');
+    assert.deepEqual(end.params, { context: CONTEXT, progressID: 'p1' });
+    host.send({ id: end.id, result: null });
+    const dispose = await nextRequest(host, 'lithe/host/subscriptions/dispose');
+    assert.deepEqual(dispose.params, { subscriptionID: 'p1' });
+    assert.equal(subscription.disposed, true);
+    host.send({ id: dispose.id, result: null });
+    await ending;
+  } finally {
+    await host.close();
+  }
+});
+
+test('workspace.registerSearchProvider registers a provider and disposes its subscription', async () => {
+  const { backend, host } = await session();
+  try {
+    const registering = backend.host.workspace.registerSearchProvider(CONTEXT, {
+      id: 'endpoints',
+      title: 'Endpoints',
+      function: 'search.endpoints',
+      icon: 'services',
+      includeInAll: true,
+    });
+    const req = await nextRequest(host, 'lithe/host/workspace/registerSearchProvider');
+    assert.deepEqual(req.params, {
+      context: CONTEXT,
+      id: 'endpoints',
+      title: 'Endpoints',
+      function: 'search.endpoints',
+      icon: 'services',
+      includeInAll: true,
+    });
+    host.send({ id: req.id, result: { subscriptionID: 'sp-1' } });
+    const subscription = await registering;
+    const disposing = subscription.dispose();
+    const dispose = await nextRequest(host, 'lithe/host/subscriptions/dispose');
+    assert.deepEqual(dispose.params, { subscriptionID: 'sp-1' });
+    host.send({ id: dispose.id, result: null });
+    await disposing;
+  } finally {
+    await host.close();
+  }
 });

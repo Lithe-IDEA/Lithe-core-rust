@@ -20,6 +20,15 @@ pub struct IndexingPolicy {
     pub included_directories: Vec<String>,
     /// Whether directories Git ignores are excluded too.
     pub git_ignore_enabled: bool,
+    /// Ordered directory-type patterns and whether the first matching type excludes.
+    #[serde(default)]
+    directory_globs: Vec<(String, bool)>,
+    /// Exact directories with an explicit presentation or opt-in ahead of glob matching.
+    #[serde(default)]
+    glob_overrides: Vec<String>,
+    /// Same comparison mode used to resolve directory presentation.
+    #[serde(default)]
+    glob_case_insensitive: bool,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +79,8 @@ pub struct IndexingContext {
     fallback_policy: Option<IndexingPolicy>,
     published: AtomicBool,
     decisions: Mutex<HashMap<String, bool>>,
+    /// Per-generation directory matches, shared by walkers and provider root projection.
+    glob_decisions: Mutex<HashMap<String, bool>>,
     /// Git answers fetched a directory level at a time before a walk. A parent's answers
     /// reach `decisions` only when the walk asks about it, so prefetching never changes
     /// which directories providers see as excluded.
@@ -182,6 +193,38 @@ pub fn configure(
     let root = existing_root(&request.root)?;
     validate_paths(&mut request.policy.manual_excluded_directories)?;
     validate_paths(&mut request.policy.included_directories)?;
+    for key in &mut request.policy.glob_overrides {
+        if invalid_relative_path(key, Platform::HOST) {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Invalid glob override",
+            ));
+        }
+        *key = super::directory_actions::directory_key(key);
+    }
+    request.policy.glob_overrides.sort();
+    request.policy.glob_overrides.dedup();
+    if request.policy.directory_globs.len() > 384
+        || request
+            .policy
+            .directory_globs
+            .iter()
+            .any(|(pattern, _)| pattern.len() > 256)
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid directory glob policy",
+        ));
+    }
+    if !request
+        .policy
+        .directory_globs
+        .iter()
+        .any(|(_, excluded)| *excluded)
+    {
+        request.policy.directory_globs.clear();
+        request.policy.glob_overrides.clear();
+    }
     validate_paths(&mut request.paths)?;
     let mut changed = false;
     let (context, lease_revision, installed_lease) = {
@@ -227,6 +270,7 @@ pub fn configure(
                 fallback_policy,
                 published: AtomicBool::new(false),
                 decisions: Mutex::default(),
+                glob_decisions: Mutex::default(),
                 prefetched: Mutex::default(),
                 prefetched_scopes: Mutex::default(),
                 retired: AtomicBool::new(false),
@@ -406,6 +450,7 @@ fn rollback_failed_policy(root: &Path, failed: &Arc<IndexingContext>) -> Result<
         fallback_policy: Some(policy),
         published: AtomicBool::new(true),
         decisions: Mutex::default(),
+        glob_decisions: Mutex::default(),
         prefetched: Mutex::default(),
         prefetched_scopes: Mutex::default(),
         retired: AtomicBool::new(false),
@@ -573,6 +618,12 @@ fn release_lease(
         .map_err(|_| CoreError::new(ErrorCode::Unknown, "Indexing decision lock was poisoned"))?
         .clear();
     // The retired record stays installed to cancel late readers; free its walk-sized caches.
+    *context.glob_decisions.lock().map_err(|_| {
+        CoreError::new(
+            ErrorCode::Unknown,
+            "Indexing glob decisions lock was poisoned",
+        )
+    })? = HashMap::new();
     context
         .prefetched
         .lock()
@@ -593,6 +644,38 @@ pub fn context(root: &Path) -> Option<Arc<IndexingContext>> {
 /// Retired records still cancel late inventory readers through `context`.
 pub fn active_provider_context(root: &Path) -> Option<Arc<IndexingContext>> {
     context(root).filter(|context| !context.retired.load(Ordering::Acquire))
+}
+
+/// Active workspace indexing preferences applied to `workspace.repositories`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryDiscoveryPolicy {
+    /// Workspace-relative directories manually excluded by the user or project rules.
+    pub excluded_directories: Vec<String>,
+    /// Workspace-relative directories explicitly opted back in despite `.gitignore`.
+    pub included_directories: Vec<String>,
+    /// Whether `.gitignore` rules exclude directories by default.
+    pub respect_git_ignore: bool,
+}
+
+/// Returns the active indexing policy for `root` (canonicalized the same way
+/// [`configure`] stores policies), if a non-retired lease exists.
+pub fn repository_discovery_policy(root: &str) -> Option<RepositoryDiscoveryPolicy> {
+    if lithe_workspace::is_remote() {
+        return None;
+    }
+    {
+        let entries = policies().lock().ok()?;
+        if entries.is_empty() {
+            return None;
+        }
+    }
+    let canonical = existing_root(root).ok()?;
+    let context = active_provider_context(&canonical)?;
+    Some(RepositoryDiscoveryPolicy {
+        excluded_directories: context.policy.manual_excluded_directories.clone(),
+        included_directories: context.policy.included_directories.clone(),
+        respect_git_ignore: context.policy.git_ignore_enabled,
+    })
 }
 
 pub(crate) fn refresh(root: &Path) -> Result<(), CoreError> {
@@ -625,6 +708,7 @@ fn refreshed_context(old: &IndexingContext) -> Arc<IndexingContext> {
         fallback_policy: old.fallback_policy.clone(),
         published: AtomicBool::new(old.published.load(Ordering::Acquire)),
         decisions: Mutex::default(),
+        glob_decisions: Mutex::default(),
         prefetched: Mutex::default(),
         prefetched_scopes: Mutex::default(),
         retired: AtomicBool::new(false),
@@ -640,17 +724,13 @@ pub fn prepare_provider_exclusions(root: &Path) -> Result<Option<Arc<IndexingCon
         return Ok(None);
     };
     context.check()?;
-    if context.policy.git_ignore_enabled && !context.git_resolved.load(Ordering::Acquire) {
-        // The same built-in rules as the snapshot below, which then reuses this prefetch.
-        context.prefetch_git_answers(&VisibilityRules::new(Vec::new(), Vec::new()))?;
-        context.prepare_parent(root, "")?;
-        super::files::snapshot(super::files::WorkspaceSnapshotRequest {
-            root: root.to_string_lossy().into_owned(),
-            workspace_roots: Vec::new(),
-            hidden_directory_names: Vec::new(),
-            hidden_file_patterns: Vec::new(),
-            include_tree: false,
-        })?;
+    if context.provider_scan_pending() {
+        let rules = VisibilityRules::new(Vec::new(), Vec::new());
+        context.prefetch_git_answers(&rules)?;
+        if context.policy.git_ignore_enabled {
+            context.prepare_parent(root, "")?;
+        }
+        super::files::scan_snapshot(root.to_path_buf(), rules, false)?;
         context.check()?;
         context.git_resolved.store(true, Ordering::Release);
     }
@@ -669,8 +749,7 @@ pub fn provider_context_without_scan(
         return Ok((None, false));
     };
     context.check()?;
-    let pending =
-        context.policy.git_ignore_enabled && !context.git_resolved.load(Ordering::Acquire);
+    let pending = context.provider_scan_pending();
     Ok((Some(context), pending))
 }
 
@@ -678,7 +757,83 @@ fn contains(directory: &str, path: &str) -> bool {
     relative_path_contains(directory, path, Platform::HOST)
 }
 
+// A directory opened without version control has no ignore policy to repair.
+// Only reinterpret an unavailable Git answer when all ancestors are known to
+// lack repository metadata. An unreadable or broken worktree still reports a
+// failure. Nested repositories get their own check when the walk reaches them.
+fn indexing_ignored_paths(
+    directory: &Path,
+    paths: &[String],
+) -> Result<Option<HashSet<String>>, CoreError> {
+    let answer = lithe_git::ignored_paths(directory, paths)?;
+    if answer.is_none()
+        && directory.ancestors().all(|dir| {
+            dir.join(".git")
+                .symlink_metadata()
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        })
+    {
+        return Ok(Some(HashSet::new()));
+    }
+    Ok(answer)
+}
+
 impl IndexingContext {
+    fn provider_scan_pending(&self) -> bool {
+        (self.policy.git_ignore_enabled || !self.policy.directory_globs.is_empty())
+            && !self.git_resolved.load(Ordering::Acquire)
+    }
+
+    /// Check directory components, not the file basename. Watcher deltas may name
+    /// a single file without ever visiting its newly created parent.
+    fn glob_excludes(&self, relative: &str, is_directory: bool) -> Result<bool, CoreError> {
+        if self.policy.directory_globs.is_empty() {
+            return Ok(false);
+        }
+        let mut decisions = self.glob_decisions.lock().map_err(|_| {
+            CoreError::new(
+                ErrorCode::Unknown,
+                "Indexing glob decisions lock was poisoned",
+            )
+        })?;
+        let components = relative
+            .match_indices('/')
+            .map(|(offset, _)| offset)
+            .chain(is_directory.then_some(relative.len()))
+            .map(|end| &relative[..end])
+            .filter(|dir| !dir.is_empty() && *dir != ".");
+        for dir in std::iter::once(".").chain(components) {
+            if let Some(&excluded) = decisions.get(dir) {
+                if excluded {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let key = if self.policy.glob_case_insensitive {
+                dir.to_lowercase()
+            } else {
+                dir.to_owned()
+            };
+            let excluded = self.policy.glob_overrides.binary_search(&key).is_err()
+                && self
+                    .policy
+                    .directory_globs
+                    .iter()
+                    .find(|(patterns, _)| {
+                        super::directory_actions::matches_directory_glob(
+                            patterns,
+                            dir,
+                            self.policy.glob_case_insensitive,
+                        )
+                    })
+                    .is_some_and(|(_, excluded)| *excluded);
+            decisions.insert(dir.to_owned(), excluded);
+            if excluded {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// Fails with `cancelled` when the request was cancelled or this policy was replaced.
     pub fn check(&self) -> Result<(), CoreError> {
         lithe_protocol::cancellation::check()?;
@@ -700,12 +855,13 @@ impl IndexingContext {
     ) -> Result<Option<&'static str>, CoreError> {
         if include_ignored {
             self.check()?;
-            return Ok(self
+            return Ok((self
                 .policy
                 .manual_excluded_directories
                 .iter()
                 .any(|dir| contains(dir, relative))
-                .then_some("manual"));
+                || self.glob_excludes(relative, is_directory)?)
+            .then_some("manual"));
         }
         self.reason(relative, is_directory)
     }
@@ -721,6 +877,7 @@ impl IndexingContext {
             .manual_excluded_directories
             .iter()
             .any(|dir| contains(dir, relative))
+            || self.glob_excludes(relative, is_directory)?
         {
             return Ok(Some("manual"));
         }
@@ -791,7 +948,7 @@ impl IndexingContext {
         if let Some(decisions) = self.prefetched_decisions(parent, &candidates)? {
             return self.store_decisions(decisions);
         }
-        let ignored = lithe_git::ignored_paths(parent, &candidates)?;
+        let ignored = indexing_ignored_paths(parent, &candidates)?;
         let mut decisions = HashMap::new();
         if let Some(ignored) = ignored {
             // The index is authoritative for tracked descendants; check-ignore on a directory
@@ -973,7 +1130,10 @@ impl IndexingContext {
                         None => continue,
                     },
                 };
-                if excluded || !self.walk_can_ask_below(&child, rules) {
+                if excluded
+                    || !self.walk_can_ask_below(&child, rules)
+                    || self.glob_excludes(&child.key, true)?
+                {
                     continue;
                 }
                 // A nested repository owns its ignore rules and tracked content.
@@ -1045,7 +1205,7 @@ impl IndexingContext {
             .iter()
             .map(|child| child.pathspec.clone())
             .collect::<Vec<_>>();
-        let Some(ignored) = lithe_git::ignored_paths(repository, &pathspecs)? else {
+        let Some(ignored) = indexing_ignored_paths(repository, &pathspecs)? else {
             return Ok(children
                 .iter()
                 .map(|child| (child.key.clone(), GitAnswer::Unavailable))
@@ -1105,6 +1265,14 @@ pub fn excluded_roots(root: &Path) -> Vec<String> {
         return Vec::new();
     };
     let mut roots = context.policy.manual_excluded_directories.clone();
+    if let Ok(matches) = context.glob_decisions.lock() {
+        roots.extend(
+            matches
+                .iter()
+                .filter(|(_, excluded)| **excluded)
+                .map(|(dir, _)| dir.clone()),
+        );
+    }
     if let Ok(decisions) = context.decisions.lock() {
         roots.extend(
             decisions
@@ -1380,6 +1548,147 @@ mod tests {
             files::DIRECTORY_VISITS.with_borrow_mut(|trace| *trace = None);
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn review_hidden_glob_preserves_ordinary_files() {
+        let w = Workspace::new();
+        fs::write(w.0.join("README.md"), "needle").unwrap();
+        fs::create_dir(w.0.join(".cache")).unwrap();
+        fs::write(w.0.join(".cache/probe"), "needle").unwrap();
+        let resolved = review_policy(&w, ".*", json!({}));
+        assert_eq!(resolved["entries"]["."]["excluded"], false);
+        let files = w.files();
+        assert!(files.contains(&"README.md".into()) && files.contains(&"src/Included.txt".into()));
+        assert!(!files.contains(&".cache/probe".into()));
+        let policy = context(&w.0).unwrap();
+        assert_eq!(
+            policy
+                .search_reason("src/Included.txt", false, true)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            policy.search_reason(".cache/probe", false, true).unwrap(),
+            Some("manual")
+        );
+    }
+
+    fn review_policy(w: &Workspace, pattern: &str, shared: serde_json::Value) -> serde_json::Value {
+        let resolved = crate::directory_actions::resolve_presentation_command(json!({
+            "rules":{}, "sharedRules":shared, "paths":[".", "src"],
+            "pluginTypes":[{"pluginId":"dev.lithe.test.policy","id":"plugin.cache","icon":"folder",
+            "name":"Cache","color":"#008844","matchGlob":pattern,"excludeIndexing":true}],
+            "indexingPolicy":true
+        }))
+        .unwrap();
+        let mut policy = resolved["indexingPolicy"].clone();
+        policy["root"] = json!(w.0);
+        policy["gitIgnoreEnabled"] = json!(false);
+        configure(serde_json::from_value(policy).unwrap(), |_| Ok(())).unwrap();
+        resolved
+    }
+
+    #[test]
+    fn review_shared_alias_beats_directory_glob() {
+        let w = Workspace::new();
+        for alias in ["./src", "src/", "./src/./"] {
+            let resolved = review_policy(&w, "src", json!({"marks":{alias:"sources"}}));
+            assert_eq!(resolved["entries"]["src"]["role"], "sources");
+            assert!(w.files().contains(&"src/Included.txt".into()));
+        }
+    }
+
+    #[test]
+    fn review_ancestor_color_does_not_cancel_git() {
+        let result = crate::directory_actions::resolve_presentation_command(json!({
+            "rules":{"colors":{"ignored":"#abcdef"}}, "paths":["ignored", "ignored/deep"],
+            "gitExcluded":["ignored"]
+        }))
+        .unwrap();
+        for path in ["ignored/deep", "ignored"] {
+            assert_eq!(result["entries"][path]["excluded"], true);
+        }
+    }
+
+    #[test]
+    fn review_provider_scan_preserves_warm_search_index() {
+        let w = Workspace::new();
+        review_policy(&w, "ignored", json!({}));
+        let rules = VisibilityRules::new(vec![], vec![]);
+        let before = search_index::get_or_build(&w.0, &rules).unwrap();
+        prepare_provider_exclusions(&w.0).unwrap();
+        let after = search_index::get_or_build(&w.0, &rules).unwrap();
+        assert!(Arc::ptr_eq(&before, &after));
+    }
+
+    #[test]
+    fn root_glob_and_exact_opt_in_agree_with_presentation() {
+        let workspace = Workspace::new();
+        for opt_in in [false, true] {
+            let resolved = crate::directory_actions::resolve_presentation_command(json!({
+                "rules":{"includedDirectories":if opt_in {vec!["."]} else {vec![]}},
+                "sharedRules":{"marks":{"./src":"sources"}},
+                "pluginTypes":[{"pluginId":"dev.lithe.test.policy","id":"plugin.root",
+                    "icon":"folder","name":"Root","color":"#008844","matchGlob":".","excludeIndexing":true}],
+                "paths":[".", "src"], "indexingPolicy":true
+            })).unwrap();
+            for path in [".", "src"] {
+                assert_eq!(resolved["entries"][path]["excluded"], !opt_in);
+            }
+            let mut policy = resolved["indexingPolicy"].clone();
+            policy["root"] = json!(workspace.0);
+            policy["gitIgnoreEnabled"] = json!(false);
+            configure(serde_json::from_value(policy).unwrap(), |_| Ok(())).unwrap();
+            assert_eq!(workspace.files().is_empty(), !opt_in);
+        }
+    }
+
+    #[test]
+    fn directory_globs_apply_to_new_and_renamed_folders_without_a_tree_refresh() {
+        let workspace = Workspace::new();
+        let mut policy = super::super::directory_actions::resolve_presentation_command(json!({
+            "rules":{"includedDirectories":["out/keep"], "marks":{"out/src":"sources"}},
+            "pluginTypes":[
+                {"pluginId":"dev.lithe.test.policy","id":"plugin.b-cache","icon":"folder",
+                 "name":"Cache","color":"#008844","matchGlob":"out/*,cache","excludeIndexing":true},
+                {"pluginId":"dev.lithe.test.policy","id":"plugin.a-public","icon":"folder",
+                 "name":"Public","color":"#008844","matchGlob":"public"}
+            ],"indexingPolicy":true
+        }))
+        .unwrap()["indexingPolicy"]
+            .take();
+        policy["root"] = json!(workspace.0);
+        policy["gitIgnoreEnabled"] = json!(false);
+        configure(serde_json::from_value(policy).unwrap(), |_| Ok(())).unwrap();
+        for dir in ["out/build", "out/public", "out/src", "out/keep", "src/new"] {
+            fs::create_dir_all(workspace.0.join(dir)).unwrap();
+            fs::write(workspace.0.join(dir).join("probe"), "needle").unwrap();
+        }
+        fs::rename(workspace.0.join("src/new"), workspace.0.join("src/cache")).unwrap();
+        let (context, pending) = provider_context_without_scan(&workspace.0).unwrap();
+        assert!(pending);
+        let context = context.unwrap();
+        assert_eq!(
+            context
+                .search_reason("src/cache/probe", false, true)
+                .unwrap(),
+            Some("manual")
+        );
+        assert_eq!(
+            context
+                .search_reason("src/file/cache", false, true)
+                .unwrap(),
+            None
+        );
+        prepare_provider_exclusions(&workspace.0).unwrap();
+        assert_eq!(excluded_roots(&workspace.0), ["out/build", "src/cache"]);
+        let files = workspace.files();
+        for dir in ["out/public", "out/src", "out/keep"] {
+            assert!(files.contains(&format!("{dir}/probe")));
+        }
+        assert!(!files.contains(&"out/build/probe".to_owned()));
+        assert!(!files.contains(&"src/cache/probe".to_owned()));
     }
 
     #[test]
@@ -2342,8 +2651,21 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_unversioned_project_needs_no_git_recovery() {
+        let workspace = Workspace::new();
+        let state = workspace.configure(&["ignored"], &[], true);
+        assert_eq!(state.excluded_directories["ignored"], "manual");
+        assert!(!state.git_ignore_failed);
+        assert_eq!(workspace.files(), ["src/Included.txt"]);
+        let current = context(&workspace.0).unwrap();
+        assert!(!current.git_failed.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn git_failure_does_not_drop_manual_exclusions() {
         let workspace = Workspace::new();
+        // A worktree whose backing repository is missing really is broken.
+        fs::write(workspace.0.join(".git"), "gitdir: ./missing-repository\n").unwrap();
         workspace.configure(&["ignored"], &[], true);
         assert_eq!(workspace.files(), ["src/Included.txt"]);
         let status = configure(serde_json::from_value(json!({"root":workspace.0,

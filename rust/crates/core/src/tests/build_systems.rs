@@ -9,8 +9,9 @@ use crate::build::{
     build_decode_test_discovery_command, build_decode_test_results_command,
     build_dependency_plan_command, build_detect_command, build_invocation_plan_command,
     build_model_plan_command, build_prepare_run_plan_command, build_resolve_options_command,
-    build_run_entrypoints_plan_command, build_sync_fingerprint_command, build_task_plan_command,
-    build_test_discovery_plan_command, build_test_plan_command,
+    build_run_entrypoint_candidates_command, build_run_entrypoints_plan_command,
+    build_sync_fingerprint_command, build_task_plan_command, build_test_discovery_plan_command,
+    build_test_plan_command,
 };
 use crate::protocol::ErrorCode;
 use lithe_plugin_manifest::DeclarativePluginManifest as Manifest;
@@ -868,6 +869,149 @@ fn detection_skips_the_ignored_paths_and_by_default_every_dot_directory() {
     assert_eq!(rejected["error"]["field"], "ignoredPaths[1]");
 }
 
+/// A plugin's rules filter only its own build system's candidates. An ignored
+/// directory also hides the markers below it, so `outermost` nesting does not
+/// promote them, and a plugin `!` keeps one directory its broader rule names.
+/// The workspace restores a directory a plugin ignores without editing the
+/// declaration. The fixture is the shared golden for these results.
+#[test]
+fn detection_follows_the_plugin_ignored_paths_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/build/detect-plugin-ignored-paths-v1.json"
+    ))
+    .unwrap();
+    let workspace = TemporaryWorkspace::new("build-plugin-ignore");
+    for file in fixture["files"].as_array().unwrap() {
+        workspace.write(file.as_str().unwrap(), "");
+    }
+    let detect = |manifest: &Value, paths: &Value| {
+        let outcome = build_detect_command::<Manifest>(json!({
+            "workspaceRoot": workspace.root(),
+            "plugins": [{"manifest": manifest}],
+            "ignoredPaths": paths,
+        }))
+        .expect("payload is well formed");
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+        outcome["detection"].clone()
+    };
+    for case in fixture["cases"].as_array().unwrap() {
+        let detection = detect(&fixture["manifest"], &case["ignoredPaths"]);
+        assert_eq!(
+            json!(instance_ids(&detection)),
+            case["expectedInstances"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            detection["pluginIgnoredPaths"], fixture["expectedPluginIgnoredPaths"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(detection["rejected"], json!([]), "{}", case["name"]);
+    }
+
+    let mut manifest = fixture["manifest"].clone();
+    manifest["buildSystems"][0]["detection"]["ignoredPaths"] = json!(["ok", "# comment"]);
+    let rejected = detect(&manifest, &Value::Null);
+    assert_eq!(
+        rejected["rejected"][0]["error"]["code"],
+        "plugin.manifest.invalid"
+    );
+    assert_eq!(
+        rejected["rejected"][0]["error"]["field"],
+        "buildSystems[0].detection.ignoredPaths[1]"
+    );
+    assert_eq!(rejected["instances"], json!([]));
+    assert_eq!(rejected["pluginIgnoredPaths"], json!([]));
+}
+
+/// Only the declaration that answers for a build-system ID filters with its
+/// rules; the rules of the one it shadows neither apply nor appear.
+#[test]
+fn detection_applies_only_the_winning_declaration_rules() {
+    let workspace = TemporaryWorkspace::new("build-plugin-ignore-shadowed");
+    workspace
+        .write("snapshots/a/Cargo.toml", "")
+        .write("vendor/b/Cargo.toml", "");
+    let shadowed = fixture("build-static-file.plugin.json");
+    let mut preferred = shadowed.clone();
+    preferred["id"] = json!("dev.lithe.fixture.cargo-preferred");
+    preferred["buildSystems"][0]["detection"]["priority"] = json!(80);
+    preferred["buildSystems"][0]["detection"]["ignoredPaths"] = json!(["vendor/"]);
+
+    let detection = detect(
+        &workspace,
+        vec![shadowed.clone(), preferred.clone()],
+        json!({}),
+    );
+    assert_eq!(instance_ids(&detection), ["cargo:snapshots/a"]);
+    assert_eq!(
+        detection["pluginIgnoredPaths"],
+        json!([{
+            "pluginID": "dev.lithe.fixture.cargo-preferred", "buildSystemID": "cargo",
+            "displayName": "Cargo", "patterns": ["vendor/"]
+        }])
+    );
+
+    preferred["buildSystems"][0]["detection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ignoredPaths");
+    let detection = detect(&workspace, vec![shadowed, preferred], json!({}));
+    assert_eq!(
+        instance_ids(&detection),
+        ["cargo:snapshots/a", "cargo:vendor/b"]
+    );
+    assert_eq!(detection["pluginIgnoredPaths"], json!([]));
+}
+
+/// Plugin rules are relative to the workspace root, so the root's own name
+/// never matches them: a workspace opened at a `snapshots` folder is detected.
+#[test]
+fn detection_never_matches_plugin_rules_against_the_workspace_root() {
+    let workspace = TemporaryWorkspace::new("build-plugin-ignore-root");
+    workspace
+        .write("snapshots/Cargo.toml", "")
+        .write("snapshots/crates/a/Cargo.toml", "")
+        .write("snapshots/snapshots/b/Cargo.toml", "");
+    let outcome = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.0.join("snapshots").to_string_lossy(),
+        "plugins": [{"manifest": fixture("build-static-file.plugin.json")}],
+    }))
+    .expect("payload is well formed");
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    assert_eq!(
+        instance_ids(&outcome["detection"]),
+        ["cargo:.", "cargo:crates/a"]
+    );
+}
+
+/// The manifest preflight counts the encoded bytes of a rule, including negation.
+#[test]
+fn detection_ignore_rule_preflight_validates_syntax_and_utf8_size() {
+    let mut manifest = fixture("build-static-file.plugin.json");
+    let limit = "é".repeat(512);
+    for (rule, valid) in [
+        ("# comment", false),
+        ("!", false),
+        ("! spaced", false),
+        ("!snapshots/", true),
+        (&limit, true),
+        (&format!("!{limit}"), false),
+    ] {
+        manifest["buildSystems"][0]["detection"]["ignoredPaths"] = json!([rule]);
+        let result = validate_command(json!({"manifest": manifest})).unwrap();
+        if valid {
+            assert_eq!(result["status"], "ok", "{result}");
+        } else {
+            assert_eq!(
+                result["error"]["field"], "buildSystems[0].detection.ignoredPaths[0]",
+                "{result}"
+            );
+        }
+    }
+}
+
 #[test]
 fn detection_returns_empty_for_non_directory_and_missing_workspace_roots() {
     let workspace = TemporaryWorkspace::new("build-detect-non-directory");
@@ -888,7 +1032,22 @@ fn detection_returns_empty_for_non_directory_and_missing_workspace_roots() {
         assert_eq!(outcome["status"], "ok", "{}: {outcome}", root.display());
         assert_eq!(
             outcome["detection"],
-            json!({"instances": [], "rejected": [], "shadowed": []}),
+            json!({
+                "instances": [],
+                "systems": [{
+                    "pluginID": "dev.lithe.fixture.build-static-file",
+                    "buildSystemID": "cargo",
+                    "displayName": "Cargo",
+                    "markers": ["Cargo.toml"],
+                }],
+                "rejected": [],
+                "shadowed": [],
+                "pluginIgnoredPaths": [{
+                    "pluginID": "dev.lithe.fixture.build-static-file", "buildSystemID": "cargo",
+                    "displayName": "Cargo", "patterns": ["snapshots/"]
+                }],
+                "backendActivations": []
+            }),
             "{}",
             root.display(),
         );
@@ -2607,6 +2766,94 @@ fn command_test_discovery_refuses_malformed_files_and_unrunnable_selectors() {
     );
 }
 
+fn entrypoint_selection_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../fixtures/build/run-entrypoint-selection-v1.json"
+    ))
+    .unwrap()
+}
+
+/// Input positions are stable even for duplicate, normalized and one-letter roots.
+#[test]
+fn run_entrypoint_candidates_follow_enclosing_roots_and_debug_capability() {
+    let fixture = entrypoint_selection_fixture();
+    let candidates = |file: &Value, instances: &Value, debug: bool| {
+        build_run_entrypoint_candidates_command(json!({
+            "file": file, "instances": instances, "debug": debug
+        }))
+        .unwrap()
+    };
+    for (action, debug) in [("run", false), ("debug", true)] {
+        let result = candidates(&fixture["file"], &fixture["instances"], debug);
+        assert_eq!(
+            result["candidates"], fixture["candidates"][action],
+            "{result}"
+        );
+    }
+    for file in ["../Main.java", "/absolute", "a\\lib"] {
+        assert_eq!(
+            candidates(&json!(file), &fixture["instances"], false)["error"]["code"],
+            "plugin.build.invalidSelection"
+        );
+    }
+    let many = json!(vec![fixture["instances"][0].clone(); 4097]);
+    assert_eq!(
+        candidates(&fixture["file"], &many, false)["status"],
+        "rejected"
+    );
+}
+
+/// Matching never accepts a provider's index or hides a malformed trailing row.
+#[test]
+fn run_entrypoint_selection_matches_model_projects_after_full_validation() {
+    let mut manifest: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-run-entrypoints.plugin.json"
+    ))
+    .unwrap();
+    manifest["requires"]["buildSystems"] = json!(2);
+    let mut attach = manifest["buildSystems"][0]["run"][1].clone();
+    attach["id"] = json!("debuggable");
+    attach["debug"] = json!({"configurationType":"java"});
+    manifest["buildSystems"][0]["run"]
+        .as_array_mut()
+        .unwrap()
+        .push(attach);
+
+    let fixture = entrypoint_selection_fixture();
+    let decode = |result: &Value, paths: &Value, debug: bool| {
+        build_decode_run_entrypoints_command::<Manifest>(json!({
+            "manifest":manifest, "buildSystemID":"gradle",
+            "request":{"root":fixture["root"],"result":result,
+                "selection":{"projectPaths":paths,"debug":debug}}
+        }))
+        .unwrap()
+    };
+    for (action, debug) in [("run", false), ("debug", true)] {
+        let decoded = decode(&fixture["result"], &fixture["projectPaths"], debug);
+        let entries = &decoded["entrypoints"]["entrypoints"];
+        assert_eq!(entries.as_array().map(Vec::len), Some(1), "{decoded}");
+        assert_eq!(entries[0]["entrypoint"], fixture["selected"][action]);
+        assert_eq!(
+            entries[0]["projectIndex"],
+            fixture["selected"]["projectIndex"]
+        );
+    }
+    let none = decode(&fixture["result"], &json!([]), false);
+    assert_eq!(none["entrypoints"]["entrypoints"], json!([]));
+    for paths in [json!(["../lib"]), json!(vec!["a"; 2001])] {
+        assert_eq!(
+            decode(&fixture["result"], &paths, false)["error"]["code"],
+            "plugin.build.invalidSelection"
+        );
+    }
+    let mut invalid = fixture["result"].clone();
+    invalid["entrypoints"][3]["project"]["path"] = json!("outside");
+    assert_eq!(
+        decode(&invalid, &fixture["projectPaths"], false)["error"]["code"],
+        "plugin.build.invalidOutput"
+    );
+}
+
 /// buildProviders 1: a provider names the entrypoints of a file, each of which an
 /// entrypoint run starts in its project without a target. Malformed answers are
 /// refused whole, and a manifest needs buildProviders 1 to declare such a run.
@@ -3144,6 +3391,74 @@ fn model_inputs_reject_invalid_manifests_models_and_snapshot_smuggling() {
         }
         let plan = build_task_plan_command::<Manifest>(super::support::trusted_payload(json!({"manifest":consumer,"buildSystemID":"gradle","request":{"root":"app","task":"build","modelInputs":snapshot}}))).unwrap();
         assert_eq!(plan["status"], "rejected", "{change}: {plan}");
+    }
+}
+
+#[test]
+fn provider_run_editor_limits_presentation_to_declared_launch_fields() {
+    use crate::build::build_localize_options_command;
+    let mut manifest: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-run-options.plugin.json"
+    ))
+    .unwrap();
+    let editor: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-editor.json"
+    ))
+    .unwrap();
+    manifest["buildSystems"][0]["options"]
+        .as_array_mut().unwrap()
+        .push(json!({"id":"port","displayName":"Port","kind":"text","environment":{"APP_PORT":"${value}"}}));
+    manifest["buildSystems"][0]["run"][0]["editor"] = editor.clone();
+    let accepted = validate(manifest.clone());
+    assert_eq!(accepted["status"], "ok", "{accepted}");
+
+    let localize = |record: Value| {
+        let file = json!({"buildRunEditors":{"gradle":{"service":record}}});
+        build_localize_options_command::<Manifest>(json!({"language":"fr","plugins":[{"manifest":manifest,"localizations":{"l10n/fr.json":file.to_string()}}]})).unwrap()
+    };
+    let translated = localize(
+        json!({"displayName":"Serveur", "configurationTab":"Serveur local", "entrypointTitle":"Classe", "environmentFields":{"APP_PROFILES":"Profils actifs"}}),
+    );
+    let localized = &translated["manifests"][0]["buildSystems"][0]["run"][0]["editor"];
+    assert_eq!(localized["displayName"], "Serveur", "{translated}");
+    assert_eq!(localized["entrypointTitle"], "Classe");
+    assert_eq!(localized["configurationTab"], "Serveur local");
+    assert_eq!(localized["hideProgramArguments"], true);
+    assert_eq!(localized["configurationOptions"], json!(["port"]));
+    assert_eq!(
+        localized["environmentFields"][0],
+        json!({"variable":"APP_PROFILES","displayName":"Profils actifs"})
+    );
+    assert_eq!(localized["optionsTab"], "Deployment");
+    assert_eq!(validate(translated["manifests"][0].clone())["status"], "ok");
+    for invalid in [
+        json!({"environmentFields":{"OTHER":"Profils"}}),
+        json!({"environmentFields":{"APP_PROFILES":""}}),
+        json!({"displayName":"Serveur","arguments":["-x"]}),
+        json!({"displayName":"Service", "optionsTab":null}),
+    ] {
+        let result = localize(invalid);
+        assert_eq!(result["manifests"][0], manifest, "{result}");
+        assert!(result["localizations"][0]["applied"].is_null());
+    }
+    for invalid in [
+        json!({"displayName":""}),
+        json!({"displayName":"Run","icon":{"path":"../app.svg"}}),
+        json!({"displayName":"Run","entrypointTitle":"a\nb"}),
+        json!({"displayName":"Run","environmentFields":[{"variable":"A=B","displayName":"A"}]}),
+        json!({"displayName":"Run","environmentFields":[{"variable":"A","displayName":"A"},{"variable":"a","displayName":"B"}]}),
+        json!({"displayName":"Run","configurationTab":"Server"}),
+        json!({"displayName":"Run","configurationOptions":["port"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationTab":""}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationOptions":["unknown"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationOptions":["port","port"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","configurationOptions":["port","offline"]}),
+        json!({"displayName":"Run","optionsTab":"Tab","command":"start"}),
+    ] {
+        let mut empty = manifest.clone();
+        empty["buildSystems"][0]["run"][0]["editor"] = invalid;
+        let result = validate(empty);
+        assert_eq!(result["status"], "rejected", "{result}");
     }
 }
 
@@ -3891,6 +4206,10 @@ fn observed_model_choices_apply_only_to_the_matching_build_options() {
     .unwrap();
     let model = &result["model"];
     assert_eq!(
+        model["optionSelection"]["invocationChoices"]["profiles"],
+        json!(["prod"])
+    );
+    assert_eq!(
         model["optionSelection"]["activeChoices"]["profiles"],
         json!(["dev", "prod"]),
         "{result}"
@@ -3930,5 +4249,342 @@ fn observed_model_choices_apply_only_to_the_matching_build_options() {
     assert_eq!(
         tree["tree"]["nodes"][0]["children"][1]["checked"], true,
         "{tree}"
+    );
+}
+
+#[test]
+fn editing_observed_choices_keeps_implicit_activation_with_the_tool() {
+    use crate::build::build_edit_stored_option_command;
+    let fixture = option_edit_fixture();
+    let manifest = &fixture["manifest"];
+    let fingerprint = |profiles: Value| {
+        build_resolve_options_command::<Manifest>(json!({
+            "manifest":manifest,"buildSystemID":"fixture","request":{"options":profiles}
+        }))
+        .unwrap()["options"]["fingerprint"]
+            .clone()
+    };
+    let blank = json!({"version":1,"systems":{}});
+    let baseline = json!({
+        "root":".", "optionID":"profiles", "document":blank, "local":{"version":1,"document":blank},
+        "modelValues":{"profiles":["dev","local","nexus","prod"]},
+        "modelDefaults":{"profiles":["local","nexus"]},"modelExcludePrefixes":{"profiles":"-"},
+        "modelSelection":{"fingerprint":fingerprint(json!({})),"activeChoices":{"profiles":["local","nexus"]}}
+    });
+    let edit = |req: &mut Value, checked: Value| {
+        req["selectedChoices"] = checked;
+        let outcome = build_edit_stored_option_command::<Manifest>(json!({
+            "manifest":manifest, "buildSystemID":"fixture","request":req
+        }))
+        .unwrap();
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+        req["local"] = outcome["edit"]["local"].clone();
+        req["local"]["document"]["systems"]["fixture"]["options"]["profiles"].clone()
+    };
+    let mut request = baseline.clone();
+    assert_eq!(
+        edit(&mut request, json!(["local", "nexus", "prod"])),
+        json!(["prod"])
+    );
+    assert_eq!(
+        edit(&mut request, json!(["nexus", "prod"])),
+        json!(["-local", "prod"])
+    );
+    // A workspace with an older exclusion must preserve it on the next click.
+    let mut request = baseline.clone();
+    assert_eq!(edit(&mut request, json!(["nexus"])), json!(["-local"]));
+    assert_eq!(
+        edit(&mut request, json!(["nexus", "prod"])),
+        json!(["-local", "prod"])
+    );
+    // A reloaded model can suppress a baseline default when prod is active.
+    assert_eq!(
+        edit(&mut request, json!(["local", "nexus", "prod"])),
+        json!(["prod"])
+    );
+    // local was explicitly enabled alongside prod, which would suppress its
+    // POM default. Uncheck/recheck must retain that enable across other edits.
+    let mut request = baseline.clone();
+    let stored = json!({"profiles":["local","prod"]});
+    request["local"]["document"]["systems"]["fixture"] = json!({"options":stored});
+    request["modelSelection"] = json!({"fingerprint":fingerprint(stored.clone()),
+        "activeChoices":{"profiles":["local","nexus","prod"]}, "invocationChoices":stored});
+    assert_eq!(
+        edit(&mut request, json!(["nexus", "prod"])),
+        json!(["-local", "prod"])
+    );
+    assert_eq!(
+        edit(&mut request, json!(["dev", "nexus", "prod"])),
+        json!(["-local", "dev", "prod"])
+    );
+    assert_eq!(
+        edit(&mut request, json!(["dev", "local", "nexus", "prod"])),
+        json!(["dev", "local", "prod"])
+    );
+    let mut request = baseline;
+    request["local"]["document"]["systems"]["fixture"] = json!({"options":{"profiles":["prod"]}});
+    request["modelSelection"] = json!({"fingerprint":fingerprint(json!({"profiles":["prod"]})),
+        "activeChoices":{"profiles":["nexus","prod"]}});
+    assert_eq!(
+        edit(&mut request, json!(["nexus", "dev", "prod"])),
+        json!(["dev", "prod"])
+    );
+}
+
+#[test]
+fn observed_edits_preserve_manifest_arguments_and_explicit_clears() {
+    let mut manifest = option_edit_fixture()["manifest"].clone();
+    let option = &mut manifest["buildSystems"][0]["options"][0];
+    option["allowCustom"] = json!(true);
+    option["default"] = json!(["dev"]);
+    let resolve = |request| {
+        build_resolve_options_command::<Manifest>(json!({
+            "manifest":manifest, "buildSystemID":"fixture", "request":request
+        }))
+        .unwrap()
+    };
+    let edit = |stored: Value, active: Value, selected: Value| {
+        let baseline = resolve(json!({"options": stored}));
+        assert_eq!(baseline["status"], "ok", "{baseline}");
+        let result = resolve(json!({
+            "options":stored, "modelValues":{"profiles":["dev","prod","extra"]},
+            "modelExcludePrefixes":{"profiles":"-"},
+            "modelSelection":{"fingerprint":baseline["options"]["fingerprint"],"activeChoices":{"profiles":active}},
+            "selectedChoices":{"profiles":selected}
+        }));
+        assert_eq!(result["status"], "ok", "{result}");
+        result["options"]["options"][0].clone()
+    };
+    assert_eq!(
+        edit(
+            json!({}),
+            json!(["dev", "extra"]),
+            json!(["dev", "extra", "prod"])
+        )["value"],
+        json!(["dev", "prod"])
+    );
+    let cleared = edit(json!({"profiles":["prod"]}), json!(["prod"]), json!([]));
+    assert_eq!(cleared["source"], "user");
+    assert_eq!(cleared["value"], json!([]));
+}
+
+#[test]
+fn detection_merges_linked_roots_across_outermost_depth_and_ignored_paths() {
+    let workspace = TemporaryWorkspace::new("build-detect-linked-roots");
+    workspace
+        .write("settings.gradle.kts", "rootProject.name = \"outer\"\n")
+        .write(
+            "nested/sub/settings.gradle.kts",
+            "rootProject.name = \"sub\"\n",
+        )
+        .write(
+            "a/b/c/d/e/f/g/h/settings.gradle.kts",
+            "rootProject.name = \"deep\"\n",
+        )
+        .write(
+            ".hidden/sub/settings.gradle.kts",
+            "rootProject.name = \"hidden\"\n",
+        )
+        .write("no-marker/readme.txt", "nothing here\n");
+
+    let manifest = fixture("build-command-output-file.plugin.json");
+    let baseline = detect(&workspace, vec![manifest.clone()], json!({}));
+    assert_eq!(instance_ids(&baseline), ["gradle:."]);
+    assert_eq!(instance(&baseline, "gradle:.")["linked"], json!(false));
+    assert_eq!(
+        baseline["systems"],
+        json!([{
+            "pluginID": "dev.lithe.fixture.build-command-output-file",
+            "buildSystemID": "gradle",
+            "displayName": "Gradle",
+            "markers": ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
+        }])
+    );
+
+    let detect_linked = |roots: Value| {
+        let outcome = build_detect_command::<Manifest>(json!({
+            "workspaceRoot": workspace.root(),
+            "plugins": [{"manifest": manifest.clone()}],
+            "linkedRoots": roots,
+        }))
+        .expect("payload is well formed");
+        assert_eq!(outcome["status"], "ok", "{outcome}");
+        outcome["detection"].clone()
+    };
+
+    let linked = detect_linked(json!({
+        "gradle": [
+            "nested/sub",
+            "a/b/c/d/e/f/g/h",
+            ".hidden/sub",
+            "missing/dir",
+            "no-marker"
+        ]
+    }));
+    assert_eq!(
+        instance_ids(&linked),
+        [
+            "gradle:.",
+            "gradle:.hidden/sub",
+            "gradle:a/b/c/d/e/f/g/h",
+            "gradle:nested/sub",
+        ]
+    );
+    assert_eq!(instance(&linked, "gradle:.")["linked"], json!(false));
+    assert_eq!(
+        instance(&linked, "gradle:nested/sub")["linked"],
+        json!(true)
+    );
+    assert_eq!(
+        instance(&linked, "gradle:nested/sub")["markers"],
+        json!(["nested/sub/settings.gradle.kts"])
+    );
+    assert_eq!(
+        instance(&linked, "gradle:a/b/c/d/e/f/g/h")["linked"],
+        json!(true)
+    );
+    assert_eq!(
+        instance(&linked, "gradle:.hidden/sub")["linked"],
+        json!(true)
+    );
+
+    // Linking an already auto-detected root keeps it marked as linked without duplicating it.
+    let relinked = detect_linked(json!({ "gradle": ["."] }));
+    assert_eq!(instance_ids(&relinked), ["gradle:."]);
+    assert_eq!(instance(&relinked, "gradle:.")["linked"], json!(true));
+
+    // Invalid linkedRoots entries reject cleanly.
+    let invalid = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": [{"manifest": manifest}],
+        "linkedRoots": {"gradle": ["../outside"]},
+    }))
+    .unwrap();
+    assert_eq!(invalid["status"], "rejected");
+    assert_eq!(invalid["error"]["code"], "plugin.build.invalidRoot");
+}
+
+#[cfg(unix)]
+#[test]
+fn detection_drops_linked_roots_that_escape_workspace_through_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = TemporaryWorkspace::new("build-detect-linked-symlink");
+    let outside = TemporaryWorkspace::new("build-detect-linked-outside");
+    outside.write("settings.gradle.kts", "rootProject.name = \"outside\"\n");
+    symlink(&outside.0, workspace.0.join("escaped")).unwrap();
+
+    let outcome = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": [{"manifest": fixture("build-command-output-file.plugin.json")}],
+        "linkedRoots": { "gradle": ["escaped"] },
+    }))
+    .expect("payload is well formed");
+    assert_eq!(outcome["status"], "ok", "{outcome}");
+    assert_eq!(instance_ids(&outcome["detection"]), Vec::<String>::new());
+}
+
+/// `build.detect` projects deduplicated backend activation targets from the
+/// winning instances it actually detected: plugins without a backend, plugins
+/// with no matching markers, and shadowed plugins are omitted, while multiple
+/// roots or multiple build systems of one plugin collapse into a single entry.
+#[test]
+fn detection_projects_deduplicated_backend_activations_from_winning_instances() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/build/detect-backend-activations-v1.json"
+    ))
+    .unwrap();
+    let plugins: Vec<Value> = fixture["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|manifest| json!({ "manifest": manifest }))
+        .collect();
+
+    // Empty workspace: no markers matched, so no backend activates.
+    let empty_ws = TemporaryWorkspace::new("build-backend-empty");
+    let empty_outcome = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": empty_ws.root(),
+        "plugins": plugins,
+    }))
+    .expect("payload is well formed");
+    assert_eq!(empty_outcome["status"], "ok", "{empty_outcome}");
+    assert_eq!(empty_outcome["detection"]["instances"], json!([]));
+    assert_eq!(empty_outcome["detection"]["backendActivations"], json!([]));
+
+    // No build plugins at all still emits an empty backendActivations list.
+    let no_owners = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": empty_ws.root(),
+        "plugins": [],
+    }))
+    .expect("payload is well formed");
+    assert_eq!(no_owners["status"], "ok", "{no_owners}");
+    assert_eq!(no_owners["detection"]["backendActivations"], json!([]));
+
+    // Workspace with multiple roots and multiple build systems deduplicates per plugin.
+    let workspace = TemporaryWorkspace::new("build-backend-populated");
+    for file in fixture["files"].as_array().unwrap() {
+        workspace.write(file.as_str().unwrap(), "");
+    }
+    let populated = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": plugins,
+    }))
+    .expect("payload is well formed");
+    assert_eq!(populated["status"], "ok", "{populated}");
+    assert_eq!(populated["detection"]["rejected"], json!([]));
+    assert_eq!(
+        populated["detection"]["backendActivations"],
+        fixture["expectedDetectedActivations"]
+    );
+
+    // Shadowed plugin with a backend must not appear when a higher-priority winner takes over.
+    let shadowed = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": [
+            { "manifest": fixture["plugins"][0] },
+            { "manifest": fixture["shadowingWinner"] },
+        ],
+    }))
+    .expect("payload is well formed");
+    assert_eq!(shadowed["status"], "ok", "{shadowed}");
+    assert_eq!(shadowed["detection"]["backendActivations"], json!([]));
+
+    // A manually linked root under an ignored directory activates its plugin's backend.
+    let linked_ws = TemporaryWorkspace::new("build-backend-linked");
+    linked_ws.write(".hidden/pom.xml", "");
+    let linked = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": linked_ws.root(),
+        "plugins": [{ "manifest": fixture["plugins"][0] }],
+        "linkedRoots": { "maven": [".hidden"] },
+    }))
+    .expect("payload is well formed");
+    assert_eq!(linked["status"], "ok", "{linked}");
+    assert_eq!(
+        linked["detection"]["backendActivations"],
+        json!([{
+            "index": 0,
+            "pluginID": "dev.lithe.fixture.build-backend-maven",
+            "buildSystemIDs": ["maven"]
+        }])
+    );
+
+    // Distinct request entries sharing a pluginID that win disjoint build systems
+    // preserve their own request index rather than merging into the first winner.
+    let dup_plugins: Vec<Value> = fixture["duplicatePluginVersions"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|manifest| json!({ "manifest": manifest }))
+        .collect();
+    let duplicates = build_detect_command::<Manifest>(json!({
+        "workspaceRoot": workspace.root(),
+        "plugins": dup_plugins,
+    }))
+    .expect("payload is well formed");
+    assert_eq!(duplicates["status"], "ok", "{duplicates}");
+    assert_eq!(
+        duplicates["detection"]["backendActivations"],
+        fixture["duplicatePluginVersions"]["expectedActivations"]
     );
 }

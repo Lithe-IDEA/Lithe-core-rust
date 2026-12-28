@@ -9,7 +9,9 @@ const PERMISSION_RUN: &str = "process.run";
 
 const PERMISSION_TEST: &str = "process.test";
 
-const PERMISSION_UI: &str = "ui.contribute";
+pub(crate) const PERMISSION_TERMINAL_PROVIDE: &str = "terminal.provide";
+
+pub(crate) const PERMISSION_UI: &str = "ui.contribute";
 
 /// Running the plugin's own scripts in a host-managed web view.
 const PERMISSION_UI_WEB: &str = "ui.web";
@@ -64,6 +66,9 @@ const PERMISSION_COMMAND_INSTALL: &str = "commands.install";
 const PERMISSION_RUNTIME_INSTALL: &str = "runtimes.install";
 
 const KNOWN_PERMISSIONS: &[&str] = &[
+    lithe_plugin_agents::PERMISSION_AGENTS_CONFIGURATION,
+    lithe_plugin_agents::PERMISSION_AGENTS_RUN,
+    lithe_plugin_agents::PERMISSION_AGENTS_SESSIONS,
     PERMISSION_BACKEND,
     PERMISSION_BUILD,
     PERMISSION_COMMAND_INSTALL,
@@ -78,6 +83,7 @@ const KNOWN_PERMISSIONS: &[&str] = &[
     PERMISSION_RUNTIME_INSTALL,
     PERMISSION_TEST,
     PERMISSION_TOOLCHAINS,
+    PERMISSION_TERMINAL_PROVIDE,
     PERMISSION_UI,
     PERMISSION_UI_WEB,
     PERMISSION_VCS,
@@ -105,12 +111,24 @@ impl DeclarativePluginManifest {
                 required.insert(PERMISSION_UI_WEB);
             }
         }
-        // A settings region that draws a view contributes UI like a window.
         if self
-            .setting_regions
-            .iter()
-            .any(|region| region.view.is_some())
+            .ui
+            .as_ref()
+            .is_some_and(|ui| !ui.terminal_providers.is_empty())
         {
+            required.insert(PERMISSION_TERMINAL_PROVIDE);
+        } else if self
+            .permissions
+            .iter()
+            .any(|p| p == PERMISSION_TERMINAL_PROVIDE)
+        {
+            return Err(invalid(
+                "permissions",
+                "terminal.provide requires a terminal provider.",
+            ));
+        }
+        // A settings region that draws a view contributes UI like a window.
+        if self.contributes.is_some() || self.setting_regions.iter().any(SettingRegion::has_view) {
             required.insert(PERMISSION_UI);
         }
         // A provider process of its own is a server process like a language
@@ -175,6 +193,21 @@ impl DeclarativePluginManifest {
                 "permissions",
                 "debug.attach is used by an adapter that serves attach; declare one or remove the permission.",
             ));
+        }
+        if !self.run_configuration_types.is_empty() {
+            required.insert("run.start");
+            required.insert(PERMISSION_WORKSPACE_METADATA);
+            if self
+                .run_configuration_types
+                .iter()
+                .any(|kind| kind.supports_debug())
+            {
+                required.insert(PERMISSION_DEBUG_START);
+            }
+        }
+        if self.ui.as_ref().is_some_and(|ui| !ui.new_items.is_empty()) {
+            required.insert(PERMISSION_PROJECT_GENERATE);
+            required.insert(PERMISSION_WORKSPACE_METADATA);
         }
         if !self.project_generators.is_empty() {
             required.insert(PERMISSION_PROJECT_GENERATE);
@@ -265,6 +298,7 @@ impl DeclarativePluginManifest {
                 "debug.start starts the plugin's own debug adapters; declare one or remove the permission.",
             ));
         }
+        self.require_agent_permissions(&mut required)?;
         // The backend reaches only the servers whose session fields expose
         // them; the grant without one would show the user a capability
         // nothing exercises.
@@ -295,6 +329,43 @@ impl DeclarativePluginManifest {
                     "plugin.permission.undeclared",
                     "permissions",
                     format!("The plugin uses {permission} without declaring the permission."),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Ties `agents[]` to its permissions: running the agents' tools, reading
+    /// their session files, translating native sessions and changing their
+    /// configuration. A permission nothing exercises is refused.
+    fn require_agent_permissions(&self, required: &mut BTreeSet<&'static str>) -> Validation<()> {
+        let needs = [
+            (
+                lithe_plugin_agents::PERMISSION_AGENTS_RUN,
+                !self.agents.is_empty(),
+            ),
+            (
+                lithe_plugin_agents::PERMISSION_AGENTS_SESSIONS,
+                self.agents
+                    .iter()
+                    .any(|agent| !agent.session_sources.is_empty()),
+            ),
+            (
+                lithe_plugin_rpc::PERMISSION_AGENTS_NATIVE,
+                lithe_plugin_agents::has_native(&self.agents),
+            ),
+            (
+                lithe_plugin_agents::PERMISSION_AGENTS_CONFIGURATION,
+                lithe_plugin_agents::has_configuration(&self.agents),
+            ),
+        ];
+        for (permission, used) in needs {
+            if used {
+                required.insert(permission);
+            } else if self.permissions.iter().any(|p| p == permission) {
+                return Err(invalid(
+                    "permissions",
+                    format!("{permission} is declared, but no agent needs it."),
                 ));
             }
         }

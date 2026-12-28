@@ -12,9 +12,12 @@
 
 pub mod action_search;
 pub mod cli;
+pub mod credential_files;
+pub mod diff_budget;
 mod dispatch;
 pub mod editor;
 mod error;
+pub mod file_associations;
 pub mod file_names;
 pub mod keymap;
 pub mod visibility;

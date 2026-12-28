@@ -4,6 +4,9 @@ use super::provider_request::{
     encode_body, endpoint_url, response_text, ChatTokenField, EndpointError, PromptRequest,
     ResponseError, WireProtocol,
 };
+use lithe_core_rules::credential_files::may_hold_credentials;
+pub use lithe_core_rules::diff_budget::commit_input_budget;
+use lithe_core_rules::diff_budget::DiffBudget;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -133,68 +136,6 @@ pub(crate) fn plan_commit_bounded(
     plan_commit_with_truncation(provider, options, files, &truncated)
 }
 
-/// The diff prefix one file may send, in characters, and whether that cuts the diff.
-#[derive(Serialize)]
-pub struct InputBudget {
-    /// Characters of the file's diff that fit in its share of the total budget.
-    pub characters: usize,
-    /// Whether the prefix is shorter than the whole diff.
-    pub truncated: bool,
-}
-
-// The JSON boundary and the typed planner use the same allocation state.
-struct DiffBudget {
-    remaining: usize,
-    files_remaining: usize,
-}
-
-impl DiffBudget {
-    fn new(maximum: usize, files: usize) -> Self {
-        Self {
-            remaining: maximum,
-            files_remaining: files,
-        }
-    }
-
-    fn available(&self) -> usize {
-        self.remaining / self.files_remaining
-    }
-
-    fn consume(&mut self, characters: usize) {
-        self.remaining -= characters;
-        self.files_remaining -= 1;
-    }
-}
-
-/// Splits `maximum` diff characters across files of the given `lengths`.
-///
-/// Keeps large editor-owned diffs on the host: only the Core-selected prefixes cross the
-/// boundary. Fails with `AI_COMMIT_INVALID_OPTIONS` outside 8,000–120,000 characters or above
-/// 1,000 files.
-pub fn commit_input_budget(
-    maximum: usize,
-    lengths: &[usize],
-) -> Result<Vec<InputBudget>, &'static str> {
-    if !(8_000..=120_000).contains(&maximum) || lengths.len() > 1_000 {
-        return Err("AI_COMMIT_INVALID_OPTIONS");
-    }
-    if lengths.is_empty() {
-        return Err("AI_COMMIT_EMPTY_DIFF");
-    }
-    let mut budget = DiffBudget::new(maximum, lengths.len());
-    Ok(lengths
-        .iter()
-        .map(|length| {
-            let characters = (*length).min(budget.available());
-            budget.consume(characters);
-            InputBudget {
-                characters,
-                truncated: characters < *length,
-            }
-        })
-        .collect())
-}
-
 pub(crate) fn plan_commit_with_truncation(
     provider: &Provider,
     options: &CommitOptions,
@@ -242,7 +183,7 @@ pub(crate) fn plan_commit_with_truncation(
     if files.is_empty() || files.len() > 1_000 || !files.iter().any(|f| !f.diff.trim().is_empty()) {
         return Err("AI_COMMIT_EMPTY_DIFF");
     }
-    if files.iter().any(|file| sensitive_path(&file.path)) {
+    if files.iter().any(|file| may_hold_credentials(&file.path)) {
         return Err("AI_COMMIT_SENSITIVE_FILE");
     }
     let body_rule = if options.include_body {
@@ -315,24 +256,6 @@ pub(crate) fn chat_token_field(field: &ChatTokenLimitField) -> ChatTokenField {
         ChatTokenLimitField::MaxCompletionTokens => ChatTokenField::MaxCompletionTokens,
         ChatTokenLimitField::MaxTokens => ChatTokenField::MaxTokens,
     }
-}
-
-/// Reports whether `path` names a file that commonly holds credentials (`.env`, private keys,
-/// `auth.json` and similar). Commit generation refuses to send such files to a provider.
-pub fn sensitive_path(path: &str) -> bool {
-    let path = path.replace('\\', "/").to_lowercase();
-    let name = path.rsplit('/').next().unwrap_or("");
-    name == ".env"
-        || name.starts_with(".env.")
-        || name == "credentials.json"
-        || name == ".credentials.json"
-        || name == "auth.json"
-        || name == "id_rsa"
-        || name == "id_ed25519"
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.ends_with(".p12")
-        || name.ends_with(".pfx")
 }
 
 /// Extracts text from supported wire responses, removing common Markdown wrappers.

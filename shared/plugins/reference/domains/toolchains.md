@@ -4,18 +4,20 @@
 
 ## 中文
 
+通过 [managedRuntimes.toolDownloads](../../contract/v1/README.md#optional-tool-downloads) 可为本插件声明和引用的工具提供按平台锁定的可选版本。同一版本的不同发行版使用不同 ID，重叠平台的归档摘要也必须不同。可选的 `vendor`（发行商，如 `Eclipse Temurin`）和 `release`（版本线，如 `21`）供宿主按“版本 → 供应商”分组展示，不影响缓存键。须有 `runtimes.install` 权限。宿主经用户确认后安装单一归档，结果只作为手选候选；不自动写入项目或全局选择，也不参与服务依赖解析。
+
 插件可以告诉 Lithe 一个工具（JDK、Maven、Node、Go 等）长什么样、去哪里找、怎么判断版本，也可以用后端回答“这台机器装了哪些版本、这个项目要哪个版本”。宿主没有内置任何工具定义、别名表或按工具名的分支：工具定义只来自已启用的插件，Core 负责校验和选择，宿主只做文件系统观察、运行版本探针和启动后端这些本机 I/O。
 
 | 项目 | 内容 |
 | --- | --- |
 | 清单字段 | `toolDefinitions[]`（工具定义）、`toolchainProviders[]`（工具链提供者）、顶层 `requiresTools`（启动时引用的工具定义 ID） |
-| 能力 | `toolDefinitions` 0（用到 `category`、`audience` 时为 1）；`toolchainProviders` 0（还需要 `backend` 0） |
-| 协议 | 工具链提供者协议 `litheToolchains`，版本 `0`：宿主通过 `toolchains/query` 向提供者的后端查询。协商见[契约](../../contract/v1/toolchains/README.md#provider-backend-negotiation) |
+| 能力 | `toolDefinitions` 0（用到 `category`、`audience` 时为 1）；`toolchainProviders` 0 或 1（还需要 `backend` 0） |
+| 协议 | 工具链提供者协议 `litheToolchains`，版本 `0` 或 `1`：宿主通过 `toolchains/query` 向提供者的后端查询。协商见[契约](../../contract/v1/toolchains/README.md#provider-backend-negotiation) |
 | API 编号 | [API-23](../api-catalog.md#现在能用的-api)：工具链与受管进程（部分完成） |
 | 权限 | 工具定义不需要权限；提供者需要 `backend.launch` 和 `toolchains.provide` |
 | 激活事件 | 不需要。提供者由宿主的第一次查询唤起，不需要页面或启动事件 |
 | 后端启动 | 提供者的后端只能是包内可执行文件（`packaged`），或包内运行时（`runtime` 加 `packagedRuntime`），不能依赖需要发现的运行时 |
-| 桌面端 | 声明 `toolDefinitions`；未声明 `toolchainProviders`，见“桌面端现状” |
+| 桌面端 | 声明 `toolDefinitions` 和 `toolchainProviders` 0；后者的版本 1 尚未声明，见“桌面端现状” |
 | 官方 SDK | [Rust SDK](../../sdk/rust/README.md#toolchain-providers) 提供类型化的 `toolchains/query`、能力协商和取消处理。Go、Node 和 Java 后端自行处理该协议 |
 
 ### 两条安装来源
@@ -32,6 +34,8 @@
 版本探针 `version.arguments` 的第一个参数可以是选项（`-version`、`--version`），也可以是子命令（Go 这类只用 `go version` 打印版本的工具写 `version`）；之后的参数只能是选项，选项不带 `=值`。第一个参数之后出现不带 `-` 的词就拒绝，所以探针不会把脚本、文件之类的操作数交给工具。
 
 外部安装报告的可执行文件是解析掉链接后的规范路径。例外是 `executableLayouts` 里的文件链接到另一个文件名：这时报告规范主目录下的布局路径。rustup 把 `cargo`、`rust-analyzer` 链接到自身，按启动时的名字决定运行哪个工具，从链接目标启动只会运行 rustup；版本探针和启动都用布局路径。
+
+外部安装的程序解析后默认必须在主目录内。虚拟环境的 `bin/python3` 链接到环境外的基础解释器，Homebrew 的 `libexec/bin/python3` 链接到 `libexec` 外的 framework，这类工具的定义写 `executableLinksOutsideHome: true`（`toolDefinitions` 0 内的补充，不升版本）。写了以后，程序可以经过一次或多次链接指向主目录外的普通可执行文件，但主目录到程序之间的各级目录（例如 `bin`）解析后必须仍在主目录内，主目录和链接目标都不能在工作区内。这类程序的版本探针和启动都用规范主目录下的布局路径，不用链接目标，所以 Python 仍能按启动路径找到环境的 `pyvenv.cfg` 和包。固定、`homeVariable`、发现规则和提供者报告都按这条规则检查；项目里的候选按 `projectKind` 的规则，不受这个字段影响。Core 早于这个字段的宿主会拒绝写了它的清单，所以用它的插件要求包含它的宿主版本。
 
 ### 选择顺序
 
@@ -84,15 +88,15 @@
 | 身份 | JSON-RPC `id`、`operationID`、`generation`、`providerID` 必须和请求一致；数字 `1` 和字符串 `"1"` 是不同的 ID；远程 authority 一律拒绝 |
 | 版本要求 | `request` 的写法对 Core 不透明（例如 `lts`），宿主不解释；`installation: null` 表示要求没有被满足 |
 
-提供者可以在 JSON-RPC 错误里使用下面的错误码，`decodeReply` 按这张表校验（一个数字只对应一个语义）：
+下面是版本 1 的 JSON-RPC 错误码。`decodeReply` 从重新校验的清单读取 `requires.toolchainProviders`，再校验数字与稳定字符串码。版本 0 继续使用 `-32070`（permissionDenied）、`-32071`（authorityUnsupported），其余号码相同；两个版本不能混用这两组号码。原样转发的 `plugin.function.*` 错误在两个版本里都被拒绝为 `plugin.toolchain.invalidReply`。
 
-| JSON-RPC | 语义码 | 含义 |
+| JSON-RPC（版本 1） | 语义码 | 含义 |
 | --- | --- | --- |
 | `-32601` | `plugin.toolchain.methodUnavailable` | 查询方法或能力没有协商 |
 | `-32602` | `plugin.toolchain.invalidParams` | 请求格式错误或声明的输入无效 |
 | `-32800` | `plugin.toolchain.cancelled` | 调用方取消了请求 |
-| `-32070` | `plugin.toolchain.permissionDenied` | 缺少权限、审查或启用状态 |
-| `-32071` | `plugin.toolchain.authorityUnsupported` | 没有这个 authority 的适配器 |
+| `-32082` | `plugin.toolchain.permissionDenied` | 缺少权限、审查或启用状态 |
+| `-32083` | `plugin.toolchain.authorityUnsupported` | 没有这个 authority 的适配器 |
 | `-32072` | `plugin.toolchain.timeout` | 超过本地截止时间 |
 | `-32073` | `plugin.toolchain.providerUnavailable` | 后端启动失败、断开或上游查询失败 |
 | `-32074` | `plugin.toolchain.invalidReply` | 应答格式错误，或安装引用了别的工具 |
@@ -112,21 +116,24 @@
 | `run/start` | `process.executable` 可以是 `{kind: "tool", tool}`（`tool` 必须在清单 `requiresTools` 里，否则是 `plugin.run.invalidStart`，`field` 为 `process.executable.tool`），或 `{kind: "packaged", path}`（插件包内文件）；见[插件后端](backend.md) |
 | 宿主做什么 | 按四层选择解析每个工具，用 `toolchains.checkVersion` 检查 `minimumVersion`，再用 `toolchains.instantiateLaunch` 展开，然后启动 |
 | 解析不到 | 工具解析不到可执行文件是 `plugin.host.toolUnresolved`（JSON-RPC `-32025`）；`details` 是 `{tool, reason}`，`reason` 为 `notFound`（四层里没有候选满足定义和最低版本）或 `unusable`（选中的可执行文件不能用） |
+| 后端自己启动 | 后端用 `tools/resolve {tool, context?}` 查询 `requiresTools` 里某个工具的安装：`{executable, home?, version?, environment}`。没有清单权限；没列出的工具是 `plugin.host.permissionDenied`；远程上下文是 `plugin.host.authorityUnsupported`。每次启动前重新查询，见契约 [Resolving a tool](../../contract/v1/README.md#resolving-a-tool) |
 
 `toolchains.instantiateLaunch` 的 `executable` 必填；`home` 是解析出的工具主目录，`entry` 是绝对文件路径，`runtimeArguments` 和 `arguments` 是字符串列表。文本最多 4096 字节，列表最多 1024 项、每项最多 64 KiB，都不含 NUL。模板里的 `${executable}`、`${home}`、`${entry}`、`${runtimeArguments}`、`${arguments}` 被对应的值替换，列表原位展开；其他占位符原样保留。调用方给了模板带不动的值（给不启动入口的工具一个 `entry`，或给不接受参数的工具参数），或漏了模板需要的 `${home}`、`${entry}`，是 `plugin.toolchain.launchMismatch`；未知或已停用的 `tool` 是 `plugin.toolchain.invalidParams`，`field` 为 `tool`。这个命令不做任何本机 I/O：选可执行文件、探测版本、启动进程都由宿主完成。
 
 ### 安装缺失的命令
 
-`systemCommand` 启动只写裸命令名（如 `dlv`、`gopls`、`codelldb`），机器上没有时启动失败。清单顶层 `commandInstallers[]` 告诉宿主怎样安装它，用户在插件管理里点安装即可，不用开终端。安装有两种：**工具安装**用插件已经依赖的工具（`requiresTools` 里的工具定义）运行安装命令；**下载安装**（能力 `commandInstallers` 1）下载上游发布的固定归档，插件包里不用带这个命令。需要能力 `commandInstallers` 0（有下载安装时为 1）和权限 `commands.install`。
+`systemCommand` 启动只写裸命令名（如 `dlv`、`gopls`、`codelldb`），机器上没有时启动失败。清单顶层 `commandInstallers[]` 告诉宿主怎样安装它，用户在插件管理里点安装即可，不用开终端。安装有两种：**工具安装**用插件已经依赖的工具（`requiresTools` 里的工具定义）运行安装命令；**下载安装**（能力 `commandInstallers` 1）下载上游发布的固定归档，插件包里不用带这个命令。需要能力 `commandInstallers` 0（有下载安装或 `buildProvider: true` 时为 1）和权限 `commands.install`。
 
 | 项目 | 规则 |
 | --- | --- |
-| 声明 | `id`、`commands`（1–8 个本清单 `systemCommand` 启动用到的裸命令，一个命令只归一个安装）、`mayUseNetwork`、`timeoutSeconds?`（1–3600，默认 600）、`targets`；工具安装另有 `tool`、`minimumVersion?`、字面量 `arguments`，下载安装另有 `download` |
+| 声明 | `id`、`commands`（1–8 个本清单 `systemCommand` 启动、Agent 工具或打包的构建提供者需要的裸命令，一个命令只归一个安装）、`mayUseNetwork`、`timeoutSeconds?`（1–3600，默认 600）、`targets`；工具安装另有 `tool`、`minimumVersion?`、字面量 `arguments`，下载安装另有 `download` |
 | 下载安装 | `download.version` 是上游版本；`download.artifacts` 1–6 个归档，每个 `os`/`arch` 最多一个，各有 HTTPS `url`、可选 `mirrors`（最多 8 个）、完整 `sha256`、`archive`（`zip` 或 `tar.gz`）、可选 `stripPrefix`。只能用 `managed` 目标，不带 `arguments`、`environment`；`commandDirectory` 相对解压根目录。`mayUseNetwork` 必须为 `true`。没有当前平台归档时不提供这个安装 |
 | `managed` 目标 | 装进宿主为插件管理的目录（应用数据目录，不在应用包、安装目录或插件包里，卸载插件时删除）。`arguments`（替换安装的参数）或 `environment` 必须用唯一的模板变量 `${installDirectory}`；`commandDirectory` 是命令所在的子目录 |
 | `toolDefault` 目标 | 装到工具默认位置，值都是字面量。`directory` 最多 4 个探针，按顺序用同一工具运行，第一个输出绝对目录的探针决定位置；`pathList` 取路径列表第一项，`append` 拼接子目录 |
 | 宿主做什么 | `plugins.commandInstallers.requirements` 带上本机 `platform`，列出每个启动缺哪些命令、由哪个安装提供；`toolDefault` 先运行探针，把输出交给 `defaultDirectory`；向用户展示工具和完整命令行（下载安装展示版本和下载地址）、是否联网和每个目标的目录，用户选定后用 `plan` 展开并运行，显示输出、可取消、超时停止，结束后确认命令确实在目录里。下载安装的 `plan` 带 `platform`，返回 `download`（选中平台的归档和 `cacheKey`）；宿主依次尝试 `url` 和镜像下载，解压前校验 SHA-256，安全解压到受管目录下自己的子目录，保留文件权限 |
-| 之后的启动 | 宿主查找这个插件的 `systemCommand` 时，除 `PATH` 外还查插件的受管命令目录和记录下来的默认目录 |
+| 之后的启动 | 宿主查找这个插件的 `systemCommand`、解析它的 Agent 工具的 `kind: "command"` 候选时，除 `PATH` 外还查插件的受管命令目录和记录下来的默认目录 |
+| 构建提供者 | `commandInstallers` 1 的可选 `buildProvider: true` 要求同插件至少有一个 `packaged` 构建提供者。每个此类提供者按命令独立检查缺失项，宿主只将对应的受管命令目录追加到该进程的 `PATH`。省略或 `false` 保持原行为。 |
+| Agent 命令行工具 | `commandInstallers` 0 内的补充：Agent 的 `tool` 是本插件定义的工具时，`requirements` 在 `systemCommand` 启动之后列出 `kind: "agent"`、`id` 为 Agent ID 的使用方，例如用 npm 安装 Agent 的命令行工具；旧 Core 以 `plugin.manifest.invalid` 拒绝只有 Agent 工具用到的安装，需要它的插件同时要求 `agents` 0 |
 | 不覆盖 | 构建系统和执行提供者通过 `invocation.executables` 解析的可执行文件 |
 | 安装审查 | 每个安装都是审查里的程序（`kind: "commandInstaller"`），改了要运行的内容需要重新批准；下载安装的程序列出全部归档，改地址、镜像、摘要或版本也要重新批准 |
 
@@ -147,7 +154,7 @@ Core 的 `plugins.managedRuntimes.plan` 选择准确平台并生成缓存键，`
 | 用途 | Lithe 桌面端 |
 | --- | --- |
 | 工具定义（`toolDefinitions`） | 已声明（macOS、Windows、Linux）。设置页发现、项目环境信任、目录固定保存，以及构建、运行、调试、语言服务器和新建项目选择工具，都通过共享 Core 解析器完成 |
-| 工具链提供者（`toolchainProviders`） | 未声明。提供者查询路线不可用，需要它的插件不会被提供安装 |
+| 工具链提供者（`toolchainProviders`） | 已声明 `0`，按需通过共享插件后端查询，并由 Core 校验原始应答与本机文件系统事实；版本 `1` 尚未声明 |
 | 安装缺失的命令（`commandInstallers`） | 已声明 `0`。插件管理页展示工具、命令行、网络与目标目录，用户确认后安装到受管目录或工具默认目录；下载安装（`1`）由配套宿主接入后声明 |
 | 语言服务器的 `{kind: "tool"}` 启动 | 按工作区工具链四层选择解析后启动（见[语言](languages.md)） |
 | `toolchainConsumers`、提供者热激活 | 契约尚未提供 |
@@ -194,18 +201,20 @@ Core 的验收测试在主仓库的 [`toolchain_definitions.rs`](https://github.
 
 ## English
 
+[managedRuntimes.toolDownloads](../../contract/v1/README.md#optional-tool-downloads) offers pinned platform archives for tools this plugin declares and requires. Same-version distributions need distinct IDs and archive digests on overlapping targets. Optional `vendor` (e.g. `Eclipse Temurin`) and `release` (e.g. `21`) labels let the host group choices by release line, then vendor, without changing cache keys. With `runtimes.install`, the host installs one reviewed version as a manual candidate. Installation neither changes project or global pins nor participates in service dependency resolution.
+
 A plugin can tell Lithe what a tool (a JDK, Maven, Node, Go and so on) looks like, where to find it, and how to read its version. A backend can also answer which versions this machine has and which version a project asks for. The host has no built-in tool definitions, alias table, or tool-name branches. Definitions come only from enabled plugins; Core validates and selects; the host performs only native I/O such as filesystem observation, version probes, and backend launches.
 
 | Item | Value |
 | --- | --- |
 | Manifest fields | `toolDefinitions[]`, `toolchainProviders[]`, and the top-level `requiresTools` (tool-definition IDs that launches reference) |
-| Capabilities | `toolDefinitions` 0; `toolchainProviders` 0 (also needs `backend` 0) |
-| Protocol | The toolchain provider protocol `litheToolchains`, version `0`: the host queries the provider's backend with `toolchains/query`. Negotiation is in the [contract](../../contract/v1/toolchains/README.md#provider-backend-negotiation) |
+| Capabilities | `toolDefinitions` 0; `toolchainProviders` 0 or 1 (also needs `backend` 0) |
+| Protocol | The toolchain provider protocol `litheToolchains`, version `0` or `1`: the host queries the provider's backend with `toolchains/query`. Negotiation is in the [contract](../../contract/v1/toolchains/README.md#provider-backend-negotiation) |
 | API IDs | [API-23](../api-catalog.md#apis-usable-now): toolchains and managed processes (partly complete) |
 | Permissions | None for definitions; a provider needs `backend.launch` and `toolchains.provide` |
 | Activation | None needed. The host's first query starts a provider; no page or startup event is needed |
 | Backend launch | The provider's backend must be `packaged`, or `runtime` with `packagedRuntime`, and must not depend on a discovered runtime |
-| Desktop | Declares `toolDefinitions`; does not declare `toolchainProviders`. See "Desktop status" |
+| Desktop | Declares `toolDefinitions` and `toolchainProviders` 0; version 1 of the latter is not declared yet. See "Desktop status" |
 | Official SDKs | The [Rust SDK](../../sdk/rust/README.md#toolchain-providers) handles typed `toolchains/query`, negotiation, and cancellation. Go, Node, and Java backends handle the protocol directly |
 
 ### Two installation routes
@@ -222,6 +231,8 @@ The declarative primitives are frozen: root kinds are `home`, `environment`, and
 The first argument of the version probe `version.arguments` is a flag (`-version`, `--version`) or a subcommand (`version`, for a tool such as Go that prints its version only with `go version`); every later argument is a flag, and flags carry no `=value`. A bare word after the first argument is refused, so a probe never hands the tool an operand such as a script or a file.
 
 An external installation reports its canonical executable, with links resolved. The exception is a file in `executableLayouts` that links to a file with another name: Core then reports the layout path beneath the canonical home. rustup links `cargo` and `rust-analyzer` to itself and picks the tool from the name it starts with; started by the link target's name it runs rustup. Version probes and launches use the layout path.
+
+By default an external installation's program must resolve inside its home. A virtual environment's `bin/python3` links to its base interpreter outside the environment, and Homebrew's `libexec/bin/python3` links to the framework outside `libexec`; a definition for such a tool sets `executableLinksOutsideHome: true` (an addition within `toolDefinitions` 0, with no version bump). The program may then be a single-hop or multi-hop link to a regular executable file outside the home, but every directory between the home and the program (such as `bin`) must still resolve inside the home, and neither the home nor the link target may lie in a workspace. Version probes and launches use the layout path beneath the canonical home, not the link target, so Python still finds the environment's `pyvenv.cfg` and packages from the path it starts with. Pins, `homeVariable`, discovery and provider reports all go through this check; project candidates follow their `projectKind` rules and ignore the field. A host whose Core predates the field rejects manifests that set it, so a plugin that uses it requires a host release that has it.
 
 ### Selection order
 
@@ -274,15 +285,15 @@ Every command accepts UTF-8 JSON, has a 4 MiB input budget, and performs no nati
 | Identity | The JSON-RPC `id`, `operationID`, `generation`, and `providerID` must match the request. The number `1` and the string `"1"` are different IDs. Remote authorities are always refused |
 | Version requirements | `request` is opaque to Core (for example `lts`) and the host does not interpret it. `installation: null` means the requirement is unmet |
 
-A provider may use these codes in its JSON-RPC errors; `decodeReply` validates against this table, and each number has one meaning:
+These are the version 1 JSON-RPC error numbers. `decodeReply` reads `requires.toolchainProviders` from the revalidated manifest before checking the number and stable code. Version 0 retains `-32070` (permissionDenied) and `-32071` (authorityUnsupported); the other numbers are identical. A provider cannot mix the two versions' numbers. Forwarded `plugin.function.*` errors are rejected as `plugin.toolchain.invalidReply` in both versions.
 
-| JSON-RPC | Semantic code | Meaning |
+| JSON-RPC (version 1) | Semantic code | Meaning |
 | --- | --- | --- |
 | `-32601` | `plugin.toolchain.methodUnavailable` | The query method or capability was not negotiated |
 | `-32602` | `plugin.toolchain.invalidParams` | Malformed request or invalid declared input |
 | `-32800` | `plugin.toolchain.cancelled` | The caller cancelled the request |
-| `-32070` | `plugin.toolchain.permissionDenied` | A permission, review, or enabled-state prerequisite is missing |
-| `-32071` | `plugin.toolchain.authorityUnsupported` | The provider has no adapter for this authority |
+| `-32082` | `plugin.toolchain.permissionDenied` | A permission, review, or enabled-state prerequisite is missing |
+| `-32083` | `plugin.toolchain.authorityUnsupported` | The provider has no adapter for this authority |
 | `-32072` | `plugin.toolchain.timeout` | The local deadline passed |
 | `-32073` | `plugin.toolchain.providerUnavailable` | The backend failed to start or disconnected, or its upstream query failed |
 | `-32074` | `plugin.toolchain.invalidReply` | Malformed reply, or an installation refers to another tool |
@@ -302,21 +313,23 @@ When a plugin starts a process by tool-definition ID (a launch plan with `launch
 | `run/start` | `process.executable` may be `{kind: "tool", tool}` (`tool` must be in `requiresTools`, or the result is `plugin.run.invalidStart` with `field` `process.executable.tool`) or `{kind: "packaged", path}` (a file in the plugin package); see [Plugin backend](backend.md) |
 | Host steps | Resolve each tool through the four layers, check `minimumVersion` with `toolchains.checkVersion`, expand the start with `toolchains.instantiateLaunch`, then start |
 | Unresolved | A tool with no executable is `plugin.host.toolUnresolved` (JSON-RPC `-32025`); `details` is `{tool, reason}`, where `reason` is `notFound` (no candidate in the four layers meets the definition and minimum version) or `unusable` (the selected executable cannot be used) |
+| Started by the backend itself | A backend asks `tools/resolve {tool, context?}` for the installation of a tool in `requiresTools`: `{executable, home?, version?, environment}`. No manifest permission; a tool the list does not name is `plugin.host.permissionDenied`; a remote context is `plugin.host.authorityUnsupported`. It asks again before each start; see [Resolving a tool](../../contract/v1/README.md#resolving-a-tool) in the contract |
 
 `toolchains.instantiateLaunch` requires `executable`. `home` is the resolved tool home, `entry` an absolute file path, and `runtimeArguments` and `arguments` string lists. A text is at most 4096 bytes; a list has at most 1024 items of 64 KiB each; none may hold a NUL. `${executable}`, `${home}`, `${entry}`, `${runtimeArguments}`, and `${arguments}` are replaced by their values, lists expanding in place; other tokens are kept as written. A value the template cannot carry (an `entry` for a tool that launches none, or arguments for one that takes none), or a missing `${home}` or `${entry}`, is `plugin.toolchain.launchMismatch`. An unknown or disabled `tool` is `plugin.toolchain.invalidParams` with `field` `tool`. The command performs no native I/O: selecting the executable, probing its version, and starting the process are the host's work.
 
 ### Installing missing commands
 
-A `systemCommand` launch names only a bare command (such as `dlv`, `gopls` or `codelldb`), and fails when the machine lacks it. The top-level `commandInstallers[]` tells the host how to install it, so the user installs it from plugin management instead of a terminal. A **tool installer** runs a tool the plugin already requires (a tool definition in `requiresTools`); a **download installer** (capability `commandInstallers` 1) downloads a pinned archive its upstream publishes, so the plugin package does not carry the command. It requires the `commandInstallers` 0 capability (1 with a download installer) and the `commands.install` permission.
+A `systemCommand` launch names only a bare command (such as `dlv`, `gopls` or `codelldb`), and fails when the machine lacks it. The top-level `commandInstallers[]` tells the host how to install it, so the user installs it from plugin management instead of a terminal. A **tool installer** runs a tool the plugin already requires (a tool definition in `requiresTools`); a **download installer** (capability `commandInstallers` 1) downloads a pinned archive its upstream publishes, so the plugin package does not carry the command. It requires the `commandInstallers` 0 capability (1 with a download installer or `buildProvider: true`) and the `commands.install` permission.
 
 | Item | Rule |
 | --- | --- |
-| Declaration | `id`, `commands` (1 to 8 bare commands that `systemCommand` launches of this manifest name; one installer per command), `mayUseNetwork`, `timeoutSeconds?` (1 to 3600, 600 by default), `targets`; a tool installer adds `tool`, `minimumVersion?` and literal `arguments`, a download installer adds `download` |
+| Declaration | `id`, `commands` (1 to 8 bare commands for system launches, agent tools or packaged build providers; one installer per command), `mayUseNetwork`, `timeoutSeconds?` (1 to 3600, 600 by default), `targets`; a tool installer adds `tool`, `minimumVersion?` and literal `arguments`, a download installer adds `download` |
 | Download installer | `download.version` is the upstream version; `download.artifacts` holds 1 to 6 archives, at most one per `os`/`arch`, each with an HTTPS `url`, optional `mirrors` (up to 8), the full `sha256`, `archive` (`zip` or `tar.gz`) and optional `stripPrefix`. Only the `managed` target, without `arguments` or `environment`; `commandDirectory` is relative to the extracted root. `mayUseNetwork` is `true`. The installer is not offered on a platform without an archive |
 | `managed` target | Installs into a directory the host manages for the plugin (in application data, never in the app bundle, installation directory or plugin package; removed with the plugin). `arguments` (replacing the installer's) or `environment` must use `${installDirectory}`, the only template variable; `commandDirectory` is the subdirectory the commands land in |
 | `toolDefault` target | Installs wherever the tool installs by default; every value is literal. `directory` holds up to 4 probes run in order with the same tool; the first to print an absolute directory decides; `pathList` takes the first entry of a path list and `append` adds a subdirectory |
 | Host steps | `plugins.commandInstallers.requirements`, sent with the host `platform`, lists which commands each launch lacks and which installer provides them; for `toolDefault` the host runs the probes and sends their output to `defaultDirectory`; it shows the tool and the full command line (for a download installer the version and download URL), the network use and the directory of each target, then expands the chosen one with `plan` and runs it, showing the output, allowing cancel and stopping it at the timeout, and finally checks the commands are in the directory. A download installer's `plan` takes `platform` and returns `download` (the platform's archive and its `cacheKey`); the host tries `url` and then the mirrors, checks the SHA-256 before extracting, and extracts safely into a directory of its own below the managed directory, keeping file modes |
 | Later launches | The host looks for the plugin's `systemCommand` launches in its managed command directory and the recorded default directories as well as on `PATH` |
+| Build providers | With `commandInstallers` 1, `buildProvider: true` requires a `packaged` build provider in this plugin. Check each helper separately for each such provider and append only its matching managed directories to the process `PATH`. Omission or `false` preserves existing behavior. |
 | Not covered | Executables of build systems and execution providers resolved through `invocation.executables` |
 | Install review | Every installer is a reviewed program (`kind: "commandInstaller"`); a change to what it runs needs approval again. A download installer's program lists every archive, so a new URL, mirror, digest or version needs approval again too |
 
@@ -337,7 +350,7 @@ Core's `plugins.managedRuntimes.plan` selects the exact platform and generates c
 | Use | Lithe desktop |
 | --- | --- |
 | Tool definitions (`toolDefinitions`) | Declared (macOS, Windows, and Linux). Settings discovery, workspace project-environment trust, saving pins, and Build, Run, Debug, language-server, and project-generator tool selection all go through the shared Core resolver |
-| Toolchain providers (`toolchainProviders`) | Not declared. The provider query route is unavailable, and a plugin that needs it is not offered for installation |
+| Toolchain providers (`toolchainProviders`) | Declares `0`: queries the shared plugin backend on demand and passes raw replies and native filesystem facts to Core for validation; version `1` is not declared yet |
 | Installing missing commands (`commandInstallers`) | `0` declared. Plugin management displays the tool, command line, network use, and target directory, and installs into the managed directory or tool default directory after user confirmation; download installers (`1`) are declared with companion host integration |
 | Language server `{kind: "tool"}` launch | Resolved through the workspace's four toolchain layers and started (see [Languages](languages.md)) |
 | `toolchainConsumers`, live provider activation | Not provided by the contract yet |

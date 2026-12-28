@@ -230,6 +230,346 @@ fn git_comparison_can_include_untracked_worktree_files() {
 }
 
 #[test]
+fn git_comparison_pathspecs_limit_tracked_and_untracked_files() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = temporary_root("comparison-pathspecs");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let run = |arguments: &[&str]| {
+        let result = Command::new("git")
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{:?}: {}",
+            arguments,
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["init", "--template=", "-q"]);
+    run(&["config", "core.autocrlf", "false"]);
+    run(&["config", "user.name", "Lithe Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    fs::write(root.join("a-first.txt"), "before\n").unwrap();
+    fs::write(root.join("z-target.txt"), "before\n").unwrap();
+    run(&["add", "a-first.txt", "z-target.txt"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "initial"]);
+    fs::write(root.join("a-first.txt"), "committed\n").unwrap();
+    fs::write(root.join("z-target.txt"), "committed\n").unwrap();
+    run(&["add", "a-first.txt", "z-target.txt"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "committed"]);
+    fs::write(root.join("a-first.txt"), "after\n").unwrap();
+    fs::write(root.join("z-target.txt"), "after\n").unwrap();
+    fs::write(root.join("a-untracked.txt"), "new\n").unwrap();
+    fs::create_dir(root.join("subdirectory")).unwrap();
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/comparison-pathspecs-v1.json"
+    ))
+    .unwrap();
+    let mut payload = fixture["request"].clone();
+    payload["root"] = serde_json::json!(root);
+    let response: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-pathspecs", "command": "git.comparison", "payload": payload
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["data"]["files"], fixture["expected"]);
+
+    let compare_paths = |command_root: std::path::PathBuf, pathspecs: &[&str]| {
+        let response: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({
+                "id": "comparison-pathspecs-normalized",
+                "command": "git.comparison",
+                "payload": {
+                    "root": command_root,
+                    "reference": "HEAD",
+                    "includeUntracked": true,
+                    "pathspecs": pathspecs,
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        response["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        compare_paths(root.clone(), &["."]),
+        vec!["a-first.txt", "a-untracked.txt", "z-target.txt"]
+    );
+    assert_eq!(
+        compare_paths(root.clone(), &["./z-target.txt"]),
+        vec!["z-target.txt"]
+    );
+    assert_eq!(
+        compare_paths(root.clone(), &["a-untracked.txt/."]),
+        vec!["a-untracked.txt"]
+    );
+    assert_eq!(
+        compare_paths(root.join("subdirectory"), &["."]),
+        vec!["a-first.txt", "a-untracked.txt", "z-target.txt"]
+    );
+
+    run(&["clone", "--bare", ".", "bare"]);
+    let bare_response: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-pathspecs-bare",
+            "command": "git.comparison",
+            "payload": {
+                "root": root.join("bare"),
+                "reference": "HEAD~1..HEAD",
+                "pathspecs": ["z-target.txt"],
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(bare_response["ok"], true, "{bare_response}");
+    assert_eq!(
+        bare_response["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        vec!["z-target.txt"]
+    );
+}
+
+#[test]
+fn git_comparison_exact_paths_exclude_same_named_directory_contents() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = temporary_root("comparison-exact-paths");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    let run = |arguments: &[&str]| {
+        let result = Command::new("git")
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{:?}: {}",
+            arguments,
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["init", "--template=", "-q"]);
+    run(&["config", "core.autocrlf", "false"]);
+    run(&["config", "user.name", "Lithe Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    fs::create_dir_all(root.join("z-target.txt")).unwrap();
+    fs::write(root.join("z-target.txt/nested.txt"), "nested\n").unwrap();
+    fs::create_dir_all(root.join("u-target.txt")).unwrap();
+    fs::write(root.join("u-target.txt/nested.txt"), "nested\n").unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/other.txt"), "before\n").unwrap();
+    run(&["add", "."]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "directories"]);
+    run(&["branch", "dir-branch"]);
+
+    // Replace both directories with regular files (one tracked, one untracked).
+    fs::remove_dir_all(root.join("z-target.txt")).unwrap();
+    fs::remove_dir_all(root.join("u-target.txt")).unwrap();
+    fs::write(root.join("z-target.txt"), "tracked\n").unwrap();
+    run(&["add", "z-target.txt"]);
+    run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "tracked file",
+    ]);
+    fs::write(root.join("z-target.txt"), "tracked-edit\n").unwrap();
+    fs::write(root.join("u-target.txt"), "untracked\n").unwrap();
+    fs::write(root.join("sub/other.txt"), "after\n").unwrap();
+
+    // Without exactPaths, pathspecs include the former directory's nested entry.
+    let broad: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-broad",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "dir-branch",
+                "includeUntracked": true,
+                "pathspecs": ["z-target.txt"],
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(broad["ok"], true, "{broad}");
+    assert_eq!(broad["data"]["files"].as_array().unwrap().len(), 2);
+
+    // With exactPaths, tracked and untracked files match while z-target.txt/nested.txt is excluded,
+    // even when combined with a deeper pathspec (sub/other.txt).
+    let exact: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "dir-branch",
+                "includeUntracked": true,
+                "pathspecs": ["z-target.txt", "u-target.txt", "sub/other.txt"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(exact["ok"], true, "{exact}");
+    let files = exact["data"]["files"].as_array().unwrap();
+    let paths: Vec<_> = files
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["sub/other.txt", "u-target.txt", "z-target.txt"]);
+    assert_eq!(files[1]["isUntracked"], true);
+
+    for invalid_pathspecs in [serde_json::json!([]), serde_json::json!(["."])] {
+        let invalid: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({
+                "id": "comparison-exact-invalid",
+                "command": "git.comparison",
+                "payload": {
+                    "root": root,
+                    "reference": "dir-branch",
+                    "pathspecs": invalid_pathspecs,
+                    "exactPaths": true,
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(invalid["ok"], false, "{invalid}");
+        assert_eq!(invalid["error"]["code"], "invalid_request");
+    }
+
+    // Selecting both endpoints of a rename with exactPaths keeps the rename pairing.
+    fs::write(root.join("old.txt"), "same content\n").unwrap();
+    run(&["add", "old.txt"]);
+    run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "before rename",
+    ]);
+    run(&["mv", "old.txt", "new.txt"]);
+    let rename: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-rename",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "HEAD",
+                "pathspecs": ["old.txt", "new.txt"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(rename["ok"], true, "{rename}");
+    let rename_files = rename["data"]["files"].as_array().unwrap();
+    assert_eq!(rename_files.len(), 1);
+    assert!(rename_files[0]["status"].as_str().unwrap().starts_with('R'));
+    assert_eq!(rename_files[0]["path"], "new.txt");
+
+    // With core.ignorecase=2 (nonstandard Git bool), differently cased exact pathspecs match.
+    run(&["config", "core.ignorecase", "2"]);
+    fs::write(root.join("Readme.md"), "before\n").unwrap();
+    run(&["add", "Readme.md"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "case file"]);
+    fs::write(root.join("Readme.md"), "after\n").unwrap();
+    fs::write(root.join("OtherCase.txt"), "untracked\n").unwrap();
+    let icase: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-icase",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "HEAD",
+                "includeUntracked": true,
+                "pathspecs": ["README.md", "OTHERCASE.TXT"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(icase["ok"], true, "{icase}");
+    let icase_paths: Vec<_> = icase["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(icase_paths, vec!["OtherCase.txt", "Readme.md"]);
+
+    // Moving a selected file under another selected path emits a deletion when destination is unselected.
+    run(&["config", "core.ignorecase", "false"]);
+    fs::write(root.join("docs-slot"), "slot\n").unwrap();
+    fs::write(
+        root.join("notes.md"),
+        "note body to keep rename detection high\n",
+    )
+    .unwrap();
+    run(&["add", "docs-slot", "notes.md"]);
+    run(&["-c", "commit.gpgsign=false", "commit", "-qm", "move source"]);
+    run(&["branch", "before-move"]);
+    fs::remove_file(root.join("docs-slot")).unwrap();
+    fs::create_dir_all(root.join("docs-slot")).unwrap();
+    run(&["mv", "notes.md", "docs-slot/index.md"]);
+    let moved: Value = serde_json::from_str(&execute_json(
+        &serde_json::json!({
+            "id": "comparison-exact-moved-source",
+            "command": "git.comparison",
+            "payload": {
+                "root": root,
+                "reference": "before-move",
+                "pathspecs": ["docs-slot", "notes.md"],
+                "exactPaths": true,
+            }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(
+        moved["data"]["files"],
+        serde_json::json!([
+            { "path": "docs-slot", "status": "D" },
+            { "path": "notes.md", "status": "D" },
+        ])
+    );
+}
+
+#[test]
 fn git_status_returns_contract_shape() {
     let root = temporary_root("git");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");
@@ -316,6 +656,21 @@ fn workspace_repositories_discovers_multiple_child_repositories() {
         .status
         .success());
 
+    let first_json = serde_json::json!({
+        "path": reported_repository_path(&first),
+        "id": "service-a", "name": "service-a", "role": "nested"
+    });
+    let second_json = serde_json::json!({
+        "path": reported_repository_path(&second),
+        "id": "service-b", "name": "service-b", "role": "nested"
+    });
+    let nested_id = format!("service-a/vendor{}", "/d".repeat(40));
+    let nested_json = serde_json::json!({
+        "path": reported_repository_path(&nested),
+        "id": nested_id, "name": nested_id, "role": "nested"
+    });
+
+    // Default bounded scan stops at the default depth limit (16) and reports truncation.
     let request = serde_json::json!({
         "id": "workspace-repositories",
         "command": "workspace.repositories",
@@ -327,25 +682,37 @@ fn workspace_repositories_discovers_multiple_child_repositories() {
     .expect("workspace repositories response should be JSON");
 
     assert_eq!(response["ok"], true, "{response:?}");
-    // The opened folder is no repository itself, so every entry is nested and keyed
-    // by its path below the folder.
-    let nested_id = format!("service-a/vendor{}", "/d".repeat(40));
+    assert_eq!(response["data"]["truncated"], true, "{response:?}");
+    assert_eq!(response["data"]["maxDepth"], 16, "{response:?}");
+    assert_eq!(response["data"]["maxDirectories"], 4096, "{response:?}");
     assert_eq!(
         response["data"]["repositories"],
-        serde_json::json!([
-            {
-                "path": reported_repository_path(&first),
-                "id": "service-a", "name": "service-a", "role": "nested"
-            },
-            {
-                "path": reported_repository_path(&second),
-                "id": "service-b", "name": "service-b", "role": "nested"
-            },
-            {
-                "path": reported_repository_path(&nested),
-                "id": nested_id, "name": nested_id, "role": "nested"
-            }
-        ])
+        serde_json::json!([first_json, second_json])
+    );
+
+    // Explicit maxDepth allows discovering deep nested worktree markers below dependency folders.
+    let deep_request = serde_json::json!({
+        "id": "workspace-repositories-deep",
+        "command": "workspace.repositories",
+        "payload": {"root": root, "maxDepth": 64}
+    });
+    let deep_response: Value = serde_json::from_str(&execute_json(
+        &serde_json::to_string(&deep_request)
+            .expect("workspace repositories request should encode"),
+    ))
+    .expect("workspace repositories response should be JSON");
+
+    assert_eq!(deep_response["ok"], true, "{deep_response:?}");
+    assert_eq!(
+        deep_response["data"]["truncated"], false,
+        "{deep_response:?}"
+    );
+    assert_eq!(deep_response["data"]["maxDepth"], 64, "{deep_response:?}");
+    // The opened folder is no repository itself, so every entry is nested and keyed
+    // by its path below the folder.
+    assert_eq!(
+        deep_response["data"]["repositories"],
+        serde_json::json!([first_json, second_json, nested_json])
     );
 
     fs::remove_dir_all(root).expect("temporary workspace should be removable");
@@ -533,7 +900,7 @@ fn git_diff_worktree_snapshot_matches_selected_path_commit_semantics() {
 }
 
 #[test]
-fn git_status_does_not_refresh_the_index() {
+fn git_status_keeps_optional_locks_disabled_and_bounds_index_refresh() {
     let root = temporary_root("git-status-index");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");
     let run = |arguments: &[&str]| {
@@ -581,28 +948,52 @@ fn git_status_does_not_refresh_the_index() {
         "the fixture should require an index refresh"
     );
 
+    // While `.git/index.lock` is held, `git.status` must still succeed via
+    // `GIT_OPTIONAL_LOCKS=0` without contending on the lock or rewriting `.git/index`.
     make_cached_stat_stale(978_307_200);
-    let before = fs::metadata(&index)
-        .and_then(|metadata| metadata.modified())
-        .expect("index timestamp should be readable");
-    let request = serde_json::json!({
-        "id": "git-status-readonly",
-        "command": "git.status",
-        "payload": {"root": root}
-    });
-    let response: Value = serde_json::from_str(&execute_json(
-        &serde_json::to_string(&request).expect("Git request should encode"),
-    ))
-    .expect("Git response should be JSON");
-    let after = fs::metadata(&index)
-        .and_then(|metadata| metadata.modified())
-        .expect("index timestamp should be readable");
-
-    assert_eq!(response["ok"], true, "{response:?}");
-    assert_eq!(response["data"]["changes"], serde_json::json!([]));
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, b"user-git-lock").expect("lock file should be writable");
+    let locked_before = fs::read(&index).expect("index should be readable");
+    let send_status = |id: &str| -> Value {
+        let request = serde_json::json!({
+            "id": id,
+            "command": "git.status",
+            "payload": {"root": root}
+        });
+        serde_json::from_str(&execute_json(
+            &serde_json::to_string(&request).expect("Git request should encode"),
+        ))
+        .expect("Git response should be JSON")
+    };
+    let locked_response = send_status("git-status-locked");
+    assert_eq!(locked_response["ok"], true, "{locked_response:?}");
+    assert_eq!(locked_response["data"]["changes"], serde_json::json!([]));
     assert_eq!(
-        before, after,
-        "a read-only status query must not rewrite the index"
+        fs::read(&index).expect("index should be readable"),
+        locked_before,
+        "a read-only status query must not contend on or rewrite a locked index"
+    );
+    fs::remove_file(&lock).expect("lock file should be removable");
+
+    // Once unlocked, one bounded silent refresh updates the stale stat cache,
+    // and rapid subsequent status reads within cooldown do not rewrite `.git/index`.
+    let unlocked_response = send_status("git-status-refresh");
+    assert_eq!(unlocked_response["ok"], true, "{unlocked_response:?}");
+    assert_eq!(unlocked_response["data"]["changes"], serde_json::json!([]));
+    let refreshed_index = fs::read(&index).expect("index should be readable");
+    assert_ne!(
+        refreshed_index, locked_before,
+        "an unlocked status read should refresh stale stat entries once"
+    );
+
+    make_cached_stat_stale(1_009_843_200);
+    let cooldown_response = send_status("git-status-cooldown");
+    assert_eq!(cooldown_response["ok"], true, "{cooldown_response:?}");
+    assert_eq!(cooldown_response["data"]["changes"], serde_json::json!([]));
+    assert_eq!(
+        fs::read(&index).expect("index should be readable"),
+        refreshed_index,
+        "rapid status reads within cooldown must not rewrite the index"
     );
 
     fs::remove_dir_all(root).expect("temporary repository should be removable");
@@ -1044,6 +1435,186 @@ fn git_write_checks_selected_worktree_conflict_markers_before_committing() {
     assert!(run(&["diff", "--cached", "--name-only"]).stdout.is_empty());
     assert_eq!(run(&["rev-parse", "HEAD"]).stdout, head_before);
 
+    fs::remove_dir_all(root).expect("temporary workspace should be removable");
+}
+
+#[test]
+fn git_auto_fetch_plan_is_dispatched_with_the_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/auto-fetch-plan-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let response: Value = serde_json::from_str(&execute_json(
+            &serde_json::json!({"id": "auto-fetch", "command": "git.autoFetchPlan", "payload": case["request"]})
+                .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+        assert_eq!(response["data"], case["response"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn git_local_exclude_plan_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/git/local-exclude-plan-v1.json"
+    ))
+    .unwrap();
+    let plan = |payload: &Value| -> Value {
+        serde_json::from_str(&execute_json(
+            &serde_json::json!({"id": "exclude", "command": "git.localExcludePlan", "payload": payload})
+                .to_string(),
+        ))
+        .unwrap()
+    };
+    for case in fixture["cases"].as_array().unwrap() {
+        let response = plan(&case["request"]);
+        assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+        assert_eq!(
+            response["data"]["addition"], case["addition"],
+            "{}",
+            case["name"]
+        );
+    }
+    for case in fixture["invalid"].as_array().unwrap() {
+        let response = plan(&case["request"]);
+        assert_eq!(
+            response["error"]["code"], "invalid_request",
+            "{}: {response}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn git_local_exclude_plan_restores_ignored_status_after_a_later_negation() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let root = temporary_root("git-local-exclude-order");
+    fs::create_dir_all(&root).expect("temporary repository should be creatable");
+    let run = |arguments: &[&str]| {
+        Command::new("git")
+            .args(arguments)
+            .current_dir(&root)
+            .output()
+            .expect("git should be available")
+    };
+    assert!(run(&["init", "-q"]).status.success());
+    assert!(
+        run(&["config", "core.excludesFile", ".git/no-global-excludes"])
+            .status
+            .success()
+    );
+    let exclude = root.join(".git/info/exclude");
+    let untracked = |path| {
+        let output = run(&[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            path,
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let plan = |path: &str, existing: &[u8], ignore_case: bool| -> Value {
+        serde_json::from_str(&execute_json(
+            &serde_json::json!({
+                "id": "exclude-order",
+                "command": "git.localExcludePlan",
+                "payload": {
+                    "path": path,
+                    "existingBase64": STANDARD.encode(existing),
+                    "ignoreCase": ignore_case,
+                },
+            })
+            .to_string(),
+        ))
+        .expect("exclude plan should be JSON")
+    };
+    for (ignore_case, path, exact, later, append) in [
+        (
+            false,
+            "build output.log",
+            "/build\\ output.log",
+            "!/build*.log",
+            true,
+        ),
+        (
+            true,
+            "build output.log",
+            "/build\\ output.log",
+            "!/BUILD*.LOG",
+            true,
+        ),
+        (
+            false,
+            "build output.log",
+            "/build\\ output.log",
+            "!/BUILD*.LOG",
+            false,
+        ),
+        (
+            true,
+            "build output.log",
+            "/build\\ output.log",
+            "!/build*.log\n/BUILD*.LOG",
+            false,
+        ),
+        (
+            true,
+            "builda.log",
+            "/builda.log",
+            "!/build*.log\n/build[AB].log",
+            true,
+        ),
+        (true, "build_.log", "/build_.log", "!/build[A-z].log", true),
+        (
+            true,
+            "buildb.log",
+            "/buildb.log",
+            "!/build*.log\n/build[A-C].log",
+            false,
+        ),
+        (
+            true,
+            "builda.log",
+            "/builda.log",
+            "!/build*.log\n/build[[:upper:]].log",
+            false,
+        ),
+    ] {
+        assert!(run(&[
+            "config",
+            "core.ignoreCase",
+            if ignore_case { "true" } else { "false" },
+        ])
+        .status
+        .success());
+        let existing = format!("{exact}\n{later}\n");
+        fs::write(&exclude, &existing).expect("local exclude file should be writable");
+        fs::write(root.join(path), "build log\n").expect("untracked file should be writable");
+        let before = untracked(path);
+        assert_eq!(!before.is_empty(), append, "{existing:?}");
+
+        let response = plan(path, existing.as_bytes(), ignore_case);
+        assert_eq!(response["ok"], true, "{response}");
+        let addition = response["data"]["addition"].as_str().expect("append text");
+        let expected = if append {
+            format!("{exact}\n")
+        } else {
+            String::new()
+        };
+        assert_eq!(addition, expected, "{existing:?}");
+        let updated = [existing.as_bytes(), addition.as_bytes()].concat();
+        fs::write(&exclude, &updated).expect("local exclude file should be writable");
+        let remaining = untracked(path);
+        let second_plan = plan(path, &updated, ignore_case);
+        assert!(remaining.is_empty(), "Git still reports {remaining:?}");
+        assert_eq!(second_plan["data"]["addition"], "", "{second_plan}");
+    }
     fs::remove_dir_all(root).expect("temporary workspace should be removable");
 }
 
@@ -2346,6 +2917,81 @@ fn git_write_cherry_picks_reverts_and_resets_a_revision() {
 }
 
 #[test]
+fn git_write_adds_renames_repoints_and_removes_remotes() {
+    let root = temporary_root("git-remotes");
+    fs::create_dir_all(&root).expect("temporary repository should be creatable");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .expect("git should be available")
+        .success());
+    let call = |command: &str, payload: Value| -> Value {
+        let mut payload = payload;
+        payload["root"] = Value::from(root.to_string_lossy().into_owned());
+        let request = serde_json::json!({"id": command, "command": command, "payload": payload});
+        serde_json::from_str(&execute_json(
+            &serde_json::to_string(&request).expect("request should encode"),
+        ))
+        .expect("response should be JSON")
+    };
+    let write = |operation: &str, payload: Value| {
+        let mut payload = payload;
+        payload["operation"] = Value::from(operation);
+        call("git.write", payload)
+    };
+    let remotes = || call("git.remotes", serde_json::json!({}))["data"]["remotes"].clone();
+
+    let added = write(
+        "addRemote",
+        serde_json::json!({"name": "upstream", "url": "https://example.com/a.git"}),
+    );
+    assert_eq!(added["data"]["exitCode"], 0, "{added}");
+    assert_eq!(
+        remotes(),
+        serde_json::json!([{"name": "upstream", "url": "https://example.com/a.git",
+            "urls": ["https://example.com/a.git"], "pushUrls": [], "editable": true}])
+    );
+
+    // Git refuses a second remote of the same name; the refusal is its exit code.
+    let duplicate = write(
+        "addRemote",
+        serde_json::json!({"name": "upstream", "url": "https://example.com/b.git"}),
+    );
+    assert_ne!(duplicate["data"]["exitCode"], 0, "{duplicate}");
+
+    let renamed = write(
+        "renameRemote",
+        serde_json::json!({"remote": "upstream", "name": "mirror"}),
+    );
+    assert_eq!(renamed["data"]["exitCode"], 0, "{renamed}");
+    let repointed = write(
+        "setRemoteUrl",
+        serde_json::json!({"remote": "mirror", "url": "git@example.com:b.git"}),
+    );
+    assert_eq!(repointed["data"]["exitCode"], 0, "{repointed}");
+    assert_eq!(
+        remotes(),
+        serde_json::json!([{"name": "mirror", "url": "git@example.com:b.git",
+            "urls": ["git@example.com:b.git"], "pushUrls": [], "editable": true}])
+    );
+
+    // A URL that reads as an option never reaches Git.
+    let option = write(
+        "setRemoteUrl",
+        serde_json::json!({"remote": "mirror", "url": "--upload-pack=touch"}),
+    );
+    assert_eq!(option["ok"], false, "{option}");
+    assert_eq!(option["error"]["code"], "invalid_request");
+
+    let removed = write("removeRemote", serde_json::json!({"remote": "mirror"}));
+    assert_eq!(removed["data"]["exitCode"], 0, "{removed}");
+    assert_eq!(remotes(), serde_json::json!([]));
+
+    fs::remove_dir_all(root).expect("temporary repository should be removable");
+}
+
+#[test]
 fn git_write_creates_deletes_and_records_tags() {
     let root = temporary_root("git-tags");
     fs::create_dir_all(&root).expect("temporary repository should be creatable");
@@ -3240,6 +3886,28 @@ fn git_operation_state_reports_and_resolves_a_merge_conflict() {
         "{conflicted:?}"
     );
 
+    // git.status flags the unmerged path, which Git also reports as staged
+    // and changed in the worktree, so platforms need not read `status`.
+    let status = |id: &str| -> Value {
+        let value = execute_json(
+            &serde_json::to_string(&serde_json::json!({
+                "id": id,
+                "command": "git.status",
+                "payload": {"root": root, "includeIndexOnlyChanges": true}
+            }))
+            .expect("request should encode"),
+        );
+        serde_json::from_str(&value).expect("response should decode")
+    };
+    let unmerged = status("status-conflicted");
+    assert_eq!(unmerged["ok"], true, "{unmerged:?}");
+    let change = &unmerged["data"]["changes"][0];
+    assert_eq!(change["path"], "shared.txt", "{unmerged:?}");
+    assert_eq!(change["status"], "UU", "{unmerged:?}");
+    assert_eq!(change["staged"], true, "{unmerged:?}");
+    assert_eq!(change["worktree"], true, "{unmerged:?}");
+    assert_eq!(change["conflicted"], true, "{unmerged:?}");
+
     // Continuing with the conflict unresolved is refused, so the user cannot
     // commit conflict markers by clicking through the banner.
     let premature = write("operationContinue");
@@ -3260,6 +3928,15 @@ fn git_operation_state_reports_and_resolves_a_merge_conflict() {
     // Resolving the file and continuing completes the merge without opening an editor.
     fs::write(root.join("shared.txt"), "resolved\n").expect("file should be writable");
     assert!(run(&["add", "shared.txt"]).status.success());
+    let resolved = status("status-resolved");
+    assert_eq!(
+        resolved["data"]["changes"][0]["status"], "M ",
+        "{resolved:?}"
+    );
+    assert_eq!(
+        resolved["data"]["changes"][0]["conflicted"], false,
+        "{resolved:?}"
+    );
     let finished = write("operationContinue");
     assert_eq!(finished["ok"], true, "{finished:?}");
     assert_eq!(finished["data"]["exitCode"], 0, "{finished:?}");
@@ -5690,7 +6367,7 @@ fn git_line_history_classifies_unmapped_lines_as_new_or_unreliable() {
     assert_eq!(rewritten["ok"], true, "{rewritten:?}");
     assert_eq!(
         rewritten["data"]["unmappedLines"],
-        serde_json::json!([{ "line": 2, "kind": "unreliable" }]),
+        serde_json::json!([{ "line": 2, "kind": "unreliable", "reason": "dissimilar" }]),
         "{rewritten:?}"
     );
 
@@ -5709,6 +6386,228 @@ fn git_line_history_classifies_unmapped_lines_as_new_or_unreliable() {
         Some(0)
     );
     assert_eq!(line_history_subjects(&mapped["data"]), vec!["initial"]);
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+/// A file whose line 3 was committed as 10, 15 and 30, beside a neighbour that
+/// has a commit of its own and must never show up in the answer.
+fn line_history_timeout_repository(label: &str) -> std::path::PathBuf {
+    let root = line_history_repository(label);
+    for (timeout, open, message) in [
+        (10, "open", "add timeout"),
+        (15, "open", "raise timeout"),
+        (15, "openAll", "reword neighbour"),
+        (30, "openAll", "raise timeout again"),
+    ] {
+        fs::write(
+            root.join("Client.java"),
+            format!(
+                "class Client {{\n  void connect() {{\n    int timeout = {timeout};\n    client.{open}(timeout);\n  }}\n}}\n"
+            ),
+        )
+        .expect("line-history file should be writable");
+        line_history_commit(&root, message);
+    }
+    root
+}
+
+const TIMEOUT_SUBJECTS: [&str; 3] = ["raise timeout again", "raise timeout", "add timeout"];
+
+#[test]
+fn git_line_history_traces_an_uncommitted_edit_through_the_line_it_replaced() {
+    let root = line_history_timeout_repository("line-history-local-edit");
+    let committed =
+        fs::read_to_string(root.join("Client.java")).expect("committed file should be readable");
+    let edited = committed.replace("= 30;", "= 31;");
+
+    let clean = line_history_query(&root, "Client.java", &committed, 3, 3);
+    assert_eq!(line_history_subjects(&clean["data"]), TIMEOUT_SUBJECTS);
+    assert_eq!(clean["data"]["rewrittenLines"], serde_json::json!([]));
+    assert_eq!(
+        clean["data"]["localChanges"],
+        serde_json::json!({ "rows": [], "truncated": false })
+    );
+
+    // Unsaved, then saved without a commit: the snapshot decides, so both agree.
+    for saved in [false, true] {
+        if saved {
+            fs::write(root.join("Client.java"), &edited).expect("edit should be saved");
+        }
+        let response = line_history_query(&root, "Client.java", &edited, 3, 3);
+        let data = &response["data"];
+        assert_eq!(data["commits"], clean["data"]["commits"], "{response:?}");
+        assert_eq!(data["unmappedLines"], serde_json::json!([]));
+        assert_eq!(
+            data["rewrittenLines"],
+            serde_json::json!([{ "line": 3, "revisionLine": 3 }])
+        );
+        let rows = data["localChanges"]["rows"].as_array().expect("local rows");
+        assert_eq!(rows.len(), 1, "{response:?}");
+        assert_eq!(rows[0]["kind"], "changed");
+        assert_eq!(rows[0]["left"], "    int timeout = 30;");
+        assert_eq!(rows[0]["right"], "    int timeout = 31;");
+        assert_eq!(rows[0]["leftChanges"], serde_json::json!([[18, 20]]));
+        assert_eq!(rows[0]["rightChanges"], serde_json::json!([[18, 20]]));
+    }
+
+    // Lines inserted above move the edit, both apart from it and touching it.
+    for (snapshot, line) in [
+        (format!("// header\n{edited}"), 4),
+        (
+            edited.replace("    int timeout", "    // seconds\n    int timeout"),
+            4,
+        ),
+    ] {
+        let response = line_history_query(&root, "Client.java", &snapshot, line, line);
+        assert_eq!(
+            line_history_subjects(&response["data"]),
+            TIMEOUT_SUBJECTS,
+            "{response:?}"
+        );
+        assert_eq!(
+            response["data"]["rewrittenLines"],
+            serde_json::json!([{ "line": line, "revisionLine": 3 }])
+        );
+    }
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_reports_the_changed_lines_of_every_commit() {
+    let root = line_history_timeout_repository("line-history-changes");
+    let committed =
+        fs::read_to_string(root.join("Client.java")).expect("committed file should be readable");
+    let response = line_history_query(&root, "Client.java", &committed, 3, 3);
+    let commits = response["data"]["commits"].as_array().expect("commits");
+    let row = |index: usize| {
+        let rows = commits[index]["changes"]["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{response:?}");
+        rows[0].clone()
+    };
+    assert_eq!(row(0)["left"], "    int timeout = 15;");
+    assert_eq!(row(0)["right"], "    int timeout = 30;");
+    assert_eq!(row(2)["kind"], "addition");
+    assert_eq!(row(2)["newLine"], 3);
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_names_the_traced_line_inside_a_block_rewritten_at_once() {
+    let root = line_history_repository("line-history-primary-row");
+    let body = |value: usize| {
+        (b'a'..=b'z')
+            .cycle()
+            .take(60)
+            .enumerate()
+            .map(|(index, name)| format!("int {}{index} = {value};\n", name as char))
+            .collect::<String>()
+    };
+    for value in [1, 2, 3] {
+        fs::write(root.join("doc.txt"), body(value)).expect("file should be writable");
+        line_history_commit(&root, &format!("set all to {value}"));
+    }
+    // Line 50 lies past the row budget of the block.
+    for line in [2, 50] {
+        let response = line_history_query(&root, "doc.txt", &body(3), line, line);
+        let commits = response["data"]["commits"].as_array().expect("commits");
+        assert_eq!(commits.len(), 3, "{response:?}");
+        let name = body(3)
+            .lines()
+            .nth(line - 1)
+            .and_then(|text| text.split(" =").next().map(str::to_string))
+            .expect("the traced line should exist");
+        for commit in commits {
+            let changes = &commit["changes"];
+            let primary = changes["primaryRow"].as_u64().expect("primary row") as usize;
+            let row = &changes["rows"][primary];
+            assert!(
+                row["right"].as_str().unwrap_or_default().starts_with(&name),
+                "{name}: {commit:?}"
+            );
+        }
+    }
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_keeps_reliable_lines_of_a_mixed_selection() {
+    let root = line_history_timeout_repository("line-history-mixed");
+    // Line 3 is edited, line 4 rewritten beyond recognition, line 5 inserted
+    // after an unchanged brace.
+    let snapshot = "class Client {\n  void connect() {\n    int timeout = 31;\n    while (pending) {\n  }\n  // done\n}\n";
+    let response = line_history_query(&root, "Client.java", snapshot, 3, 6);
+    let data = &response["data"];
+    assert_eq!(
+        data["rewrittenLines"],
+        serde_json::json!([{ "line": 3, "revisionLine": 3 }]),
+        "{response:?}"
+    );
+    assert_eq!(
+        data["unmappedLines"],
+        serde_json::json!([
+            { "line": 4, "kind": "unreliable", "reason": "dissimilar" },
+            { "line": 6, "kind": "new" }
+        ])
+    );
+    // The neighbour's own commit belongs to the line that was not matched.
+    assert_eq!(line_history_subjects(data), TIMEOUT_SUBJECTS);
+    // The replaced line stays readable beside the one nothing matched.
+    let removal = data["localChanges"]["rows"]
+        .as_array()
+        .expect("local rows")
+        .iter()
+        .find(|row| row["kind"] == "removal")
+        .expect("the unmatched original should be listed");
+    assert_eq!(removal["left"], "    client.openAll(timeout);");
+    assert_eq!(removal["oldLine"], 4);
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_does_not_guess_for_split_or_duplicate_lines() {
+    let root = line_history_repository("line-history-ambiguous");
+    fs::write(
+        root.join("doc.txt"),
+        "connect(primary, port);\nx = 1;\nx = 1;\n",
+    )
+    .expect("line-history file should be writable");
+    line_history_commit(&root, "initial");
+
+    let split = "connect(primary,\n    port);\nx = 1;\nx = 1;\n";
+    let duplicates = "connect(primary, port);\nx = 2;\nx = 2;\n";
+    for (snapshot, start) in [(split, 1), (duplicates, 2)] {
+        let response = line_history_query(&root, "doc.txt", snapshot, start, start + 1);
+        let data = &response["data"];
+        assert_eq!(
+            data["unmappedLines"],
+            serde_json::json!([
+                { "line": start, "kind": "unreliable", "reason": "ambiguous" },
+                { "line": start + 1, "kind": "unreliable", "reason": "ambiguous" }
+            ]),
+            "{response:?}"
+        );
+        assert_eq!(data["commits"], serde_json::json!([]));
+        assert_eq!(data["localChanges"]["rows"][0]["kind"], "removal");
+    }
+
+    fs::remove_dir_all(&root).expect("line-history repository should be removable");
+}
+
+#[test]
+fn git_line_history_bounds_the_changed_lines_of_an_entry() {
+    let root = line_history_repository("line-history-change-budget");
+    write_numbered_lines(&root.join("doc.txt"), 1, 60);
+    line_history_commit(&root, "initial");
+    let content = fs::read_to_string(root.join("doc.txt")).expect("file should be readable");
+    let response = line_history_query(&root, "doc.txt", &content, 1, 60);
+    let changes = &response["data"]["commits"][0]["changes"];
+    assert_eq!(changes["rows"].as_array().map(Vec::len), Some(40));
+    assert_eq!(changes["truncated"], true);
 
     fs::remove_dir_all(&root).expect("line-history repository should be removable");
 }

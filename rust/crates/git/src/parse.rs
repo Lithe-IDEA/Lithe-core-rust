@@ -97,21 +97,147 @@ fn split_commit_date_offset(value: &str) -> (&str, Option<i32>) {
     (date, Some(sign * (hours * 60 + minutes)))
 }
 
-pub(crate) fn parse_name_status(output: &str) -> Vec<GitFileResponse> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let columns = line.split('\t').collect::<Vec<_>>();
-            if columns.len() < 2 || columns.last().is_some_and(|path| path.is_empty()) {
-                return None;
+/// Reads NUL name-status fields without decoding path bytes before their boundaries are known.
+pub(crate) fn parse_commit_name_status(
+    output: &[u8],
+    scope: GitRepositoryScope,
+    exact: Option<&str>,
+) -> Vec<GitCommitFileResponse> {
+    let mut files = Vec::new();
+    let mut fields = output.split_inclusive(|&byte| byte == 0);
+    while let Some(field) = fields.next() {
+        let Some(status) = field.strip_suffix(b"\0").and_then(name_status_code) else {
+            // Git can write line-oriented text before a diff (for example an
+            // annotated tag message). Preserve any old display rows without
+            // treating text outside the NUL records as a path identity.
+            if exact.is_none() {
+                let text = String::from_utf8_lossy(field.strip_suffix(b"\0").unwrap_or(field));
+                files.extend(text.lines().filter_map(legacy_name_status_row));
             }
-            Some(GitFileResponse {
-                status: columns[0].to_string(),
-                path: columns.last().unwrap_or(&"").to_string(),
-                is_untracked: false,
-            })
+            continue;
+        };
+        // A scored rename or copy carries two paths. A combined merge status
+        // is one letter per parent and has only one path, even if it starts R or C.
+        let has_source = matches!(
+            status.as_bytes(),
+            [b'R' | b'C'] | [b'R' | b'C', b'0'..=b'9', ..]
+        );
+        let source = if has_source {
+            let Some(source) = fields.next().and_then(|field| field.strip_suffix(b"\0")) else {
+                break;
+            };
+            Some(source)
+        } else {
+            None
+        };
+        let Some(path) = fields.next().and_then(|path| path.strip_suffix(b"\0")) else {
+            break;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let trusted_scope = scope == GitRepositoryScope::RepositoryRoot;
+        let literal_path = trusted_scope.then(|| trusted_commit_path(path)).flatten();
+        if let Some(exact) = exact {
+            // A copy leaves the source in place. Only single-record renames
+            // make a commit part of both source and destination histories.
+            let rename_source = if trusted_scope && status.starts_with('R') {
+                source.and_then(trusted_commit_path)
+            } else {
+                None
+            };
+            if literal_path != Some(exact) && rename_source != Some(exact) {
+                continue;
+            }
+        }
+        files.push(GitCommitFileResponse {
+            status: status.to_string(),
+            path: commit_path_display(path),
+            literal_path: literal_path.map(str::to_owned),
+        });
+    }
+    files
+}
+
+/// Reads a complete repository-relative path without normalizing its spelling.
+pub(super) fn trusted_commit_path(bytes: &[u8]) -> Option<&str> {
+    let path = std::str::from_utf8(bytes).ok()?;
+    (!path.contains('\0')
+        && !path
+            .split('/')
+            .any(|component| matches!(component, "" | "." | "..")))
+    .then_some(path)
+}
+
+fn name_status_code(field: &[u8]) -> Option<&str> {
+    let status = std::str::from_utf8(field).ok()?;
+    let letters = status.trim_end_matches(|character: char| character.is_ascii_digit());
+    let score = &status[letters.len()..];
+    if letters.is_empty()
+        || !letters.bytes().all(|byte| {
+            matches!(
+                byte,
+                b'A' | b'C' | b'D' | b'M' | b'R' | b'T' | b'U' | b'X' | b'B'
+            )
         })
-        .collect()
+        || !(score.is_empty() || (matches!(letters, "C" | "M" | "R") && score.len() == 3))
+    {
+        return None;
+    }
+    Some(status)
+}
+
+fn legacy_name_status_row(line: &str) -> Option<GitCommitFileResponse> {
+    let (status, paths) = line.split_once('\t')?;
+    let path = paths.rsplit('\t').next()?;
+    (!path.is_empty()).then(|| GitCommitFileResponse {
+        status: status.to_owned(),
+        path: path.to_owned(),
+        literal_path: None,
+    })
+}
+
+fn commit_path_display(path: &[u8]) -> String {
+    // Match Git's C-style quoting with core.quotepath=false. Quote on bytes
+    // before lossily decoding the display value, since Git leaves high bytes
+    // alone even when it must quote an ASCII control, quote or backslash.
+    let Some(first) = path
+        .iter()
+        .position(|byte| byte.is_ascii_control() || matches!(byte, b'"' | b'\\'))
+    else {
+        return String::from_utf8_lossy(path).into_owned();
+    };
+    let mut quoted = Vec::with_capacity(path.len() + 2);
+    quoted.push(b'"');
+    quoted.extend_from_slice(&path[..first]);
+    for &byte in &path[first..] {
+        let escape = match byte {
+            b'"' | b'\\' => byte,
+            0x07 => b'a',
+            0x08 => b'b',
+            b'\t' => b't',
+            b'\n' => b'n',
+            0x0b => b'v',
+            0x0c => b'f',
+            b'\r' => b'r',
+            _ if byte.is_ascii_control() => {
+                quoted.extend_from_slice(&[
+                    b'\\',
+                    b'0' + (byte >> 6),
+                    b'0' + ((byte >> 3) & 7),
+                    b'0' + (byte & 7),
+                ]);
+                continue;
+            }
+            _ => {
+                quoted.push(byte);
+                continue;
+            }
+        };
+        quoted.extend_from_slice(&[b'\\', escape]);
+    }
+    quoted.push(b'"');
+    String::from_utf8_lossy(&quoted).into_owned()
 }
 
 pub(crate) fn parse_stash(line: &str) -> Option<GitStashResponse> {
@@ -155,4 +281,37 @@ pub(crate) fn parse_stash(line: &str) -> Option<GitStashResponse> {
         branch,
         date: columns[2].trim().to_string(),
     })
+}
+
+#[cfg(test)]
+mod commit_name_status_tests {
+    use super::*;
+
+    #[test]
+    fn copies_and_combined_statuses_take_the_destination_path() {
+        let files = parse_commit_name_status(
+            b"C100\0source\0copy\\\0RM\0merge\0",
+            GitRepositoryScope::RepositoryRoot,
+            None,
+        );
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].status, "C100");
+        assert_eq!(files[0].path, "\"copy\\\\\"");
+        assert_eq!(files[0].literal_path.as_deref(), Some("copy\\"));
+        assert_eq!(files[1].status, "RM");
+        assert_eq!(files[1].literal_path.as_deref(), Some("merge"));
+    }
+
+    #[test]
+    fn exact_commit_name_status_uses_independently_valid_rename_fields() {
+        let data = b"C100\0copy-source\0copy\0RM\0merge\0R100\0from\0invalid-\xff\0R100\0invalid-\xff\0to\0";
+        let paths =
+            |path| parse_commit_name_status(data, GitRepositoryScope::RepositoryRoot, Some(path));
+        assert!(paths("copy-source").is_empty());
+        assert_eq!(paths("copy")[0].status, "C100");
+        assert_eq!(paths("merge")[0].status, "RM");
+        assert_eq!(paths("from")[0].literal_path, None);
+        assert_eq!(paths("to")[0].literal_path.as_deref(), Some("to"));
+        assert!(paths("invalid-�").is_empty());
+    }
 }

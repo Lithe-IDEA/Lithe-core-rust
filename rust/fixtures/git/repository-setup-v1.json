@@ -1,5 +1,10 @@
 {
   "schemaVersion": 1,
+  "setupRequest": {
+    "root": "/repo",
+    "scope": "local",
+    "includeSigningKeys": true
+  },
   "uninitialized": {
     "isRepository": false, "hasCommits": false, "branch": null, "scope": "local",
     "configuredName": null, "configuredEmail": null,
@@ -14,5 +19,43 @@
     "isRepository": true, "hasCommits": true, "branch": "fixture-branch", "scope": "local",
     "configuredName": "Local User", "configuredEmail": "local@example.invalid",
     "effectiveName": "Local User", "effectiveEmail": "local@example.invalid"
+  },
+  "configuredWithSigning": {
+    "isRepository": true,
+    "hasCommits": true,
+    "branch": "fixture-branch",
+    "scope": "local",
+    "configuredName": "Local User",
+    "configuredEmail": "local@example.invalid",
+    "effectiveName": "Local User",
+    "effectiveEmail": "local@example.invalid",
+    "effectiveNameOrigin": {"scope": "local", "file": "/repo/.git/config"},
+    "effectiveEmailOrigin": {"scope": "local", "file": "/repo/.git/config"},
+    "configuredGpgSign": "true",
+    "effectiveGpgSign": "true",
+    "effectiveGpgSignOrigin": {"scope": "local", "file": "/repo/.git/config"},
+    "configuredGpgFormat": "ssh",
+    "effectiveGpgFormat": "ssh",
+    "effectiveGpgFormatOrigin": {"scope": "local", "file": "/repo/.git/config"},
+    "configuredSigningKey": "~/.ssh/id_ed25519.pub",
+    "effectiveSigningKey": "~/.ssh/id_ed25519.pub",
+    "effectiveSigningKeyOrigin": {"scope": "local", "file": "/repo/.git/config"},
+    "availableSigningKeys": [
+      {"format": "ssh", "keyId": "~/.ssh/id_ed25519.pub", "label": "id_ed25519.pub · fixture@example.invalid"}
+    ],
+    "targetFile": "/repo/.git/config"
+  },
+  "configureIdentityRequests": {
+    "setSigningKey": {
+      "root": "/repo",
+      "scope": "local",
+      "key": "signingKey",
+      "value": "~/.ssh/id_ed25519.pub",
+      "expected": {"value": null},
+      "includeSigningKeys": false
+    }
+  },
+  "errorCodes": {
+    "identityChanged": "git_identity_changed"
   }
 }

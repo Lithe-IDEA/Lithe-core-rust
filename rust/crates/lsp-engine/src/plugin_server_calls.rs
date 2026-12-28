@@ -91,7 +91,7 @@ pub(crate) fn register_plugin_server_request(
             document_version: None,
             hover: None,
             created_at,
-            deadline,
+            deadline: Some(deadline),
         },
     );
     state
@@ -112,7 +112,11 @@ pub(crate) fn observe_plugin_server_notification(
     let (Some(method), Some(server)) = (method, state.plugin_server.as_mut()) else {
         return Vec::new();
     };
+    let waiting = !server.gates_open();
     let observation = server.observe(method, params.unwrap_or(&Value::Null));
+    if waiting && server.gates_open() && state.lifecycle == LspLifecycleState::Ready {
+        push_plugin_server_readiness(session, state, false);
+    }
     if let Some(forwarded) = observation.forward {
         push_negotiated_provider_event(session, state, forwarded, "pluginServerNotification");
     }
@@ -121,6 +125,21 @@ pub(crate) fn observe_plugin_server_notification(
         .into_iter()
         .flat_map(|held| release_held_plugin_server_request(session, state, held))
         .collect()
+}
+
+/// Gives the host a progress signal without forwarding private notification
+/// parameters or changing the protocol lifecycle seen by backend clients.
+pub(crate) fn push_plugin_server_readiness(
+    session: &RuntimeSession,
+    state: &mut SessionState,
+    waiting: bool,
+) {
+    push_negotiated_provider_event(
+        session,
+        state,
+        json!({"waiting": waiting}),
+        "pluginServerReadinessChanged",
+    );
 }
 
 /// Sends a request whose gates opened. It keeps the deadline it was

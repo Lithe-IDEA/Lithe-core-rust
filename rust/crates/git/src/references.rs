@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Guards names combined into refspecs independently of filesystem path rules.
+/// Git forbids colons and backslashes in ref names on every platform; complete
+/// reference syntax is still checked by the existing `check-ref-format` calls.
+pub(crate) fn is_safe_refspec_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.split('/').any(|component| component == "..")
+        && !name.contains([':', '\\', '\0'])
+}
+
 #[derive(Clone)]
 pub(crate) struct ValidatedGitReference {
     pub(crate) full_name: String,
@@ -218,7 +228,15 @@ pub(crate) fn validated_stash_reference(value: Option<&str>) -> Result<String, C
 
 pub(crate) fn validated_branch_name(root: &str, value: Option<&str>) -> Result<String, CoreError> {
     let value = required_text(value, "branch name")?;
-    let validation = execute_git(
+    // Reject leading dashes before spawning `git check-ref-format`, which does
+    // not accept `--` after `--branch` and would otherwise parse options.
+    if value.starts_with('-') {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid Git branch name",
+        ));
+    }
+    let validation = execute_git_readonly(
         root,
         &["check-ref-format".into(), "--branch".into(), value.clone()],
         None,
@@ -237,7 +255,7 @@ pub(crate) fn validated_branch_name(root: &str, value: Option<&str>) -> Result<S
 /// message instead of depending on localized `git tag` output.
 pub(crate) fn validated_tag_name(value: Option<&str>) -> Result<String, CoreError> {
     let value = required_text(value, "tag name")?;
-    if is_invalid_tag_name(&value) {
+    if is_invalid_ref_name(&value) {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Invalid Git tag name",
@@ -248,7 +266,7 @@ pub(crate) fn validated_tag_name(value: Option<&str>) -> Result<String, CoreErro
 
 /// Refname rules from `git check-ref-format` plus command-line safety guards
 /// (no leading dash) shared by every Git mutation argument.
-fn is_invalid_tag_name(value: &str) -> bool {
+pub(super) fn is_invalid_ref_name(value: &str) -> bool {
     if value.starts_with('-')
         || value == "@"
         || value.starts_with('/')

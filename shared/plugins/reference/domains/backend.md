@@ -8,7 +8,7 @@
 
 > **宿主支持。** Lithe 桌面端声明 `backend` 和 `pluginFunctions`（版本都是 `0`）。一次会话能调用哪些宿主方法，以运行时 `lithe/host/getCapabilities` 返回的 `services` 为准，不要按本页假定。
 > 桌面端的 `Declared()` 注释列出了已注册的后端宿主服务：工作区上下文（`workspace/listContexts`、`getContext`、`getFolders` 和 `workspace/didChangeContexts`）、`subscriptions/dispose`、`languageServer/*`、跨插件调用中转、`credentials/*`、`documents/list` 与 `getSnapshot`、`editor/getActive`、`getSelections`、`open`、`reveal`、`insertText`、`replaceSelections`、`applyEdits`、`window/*`、`browser/openExternal`（只接受 HTTP(S) 地址）、`terminal/*` 和 `documents/registerContentProvider`；与窗口绑定的方法在窗口附着后才注册。
-> 工作区文件与搜索（`workspace/readDirectory`、`stat`、`readFile`、`watch`、`findFiles`、`findText`）、`preview/openHTML`、`editor/registerActions` 和 `editor/registerProviders` 没有注册，申请对应权限的插件会被拒绝。Run 与调试会话方法（`run/start`、`run/stop`、`debug/start`）是否可用，同样以 `getCapabilities` 为准。
+> 包含 API-06–08 Core 与桌面改动的构建在窗口附着后提供本地 `workspace/readDirectory`、`stat`、`readFile`、`watch`、`findFiles`、`findText`；Core 负责有界分页、磁盘读取、搜索和监听事件过滤，Viva 提供原生事件流。关闭工作区会取消请求并释放监听，远程工作区返回 `authorityUnsupported`。旧构建不提供这些方法。`preview/openHTML` 没有注册，申请对应权限的插件会被拒绝。编辑器注册方法以运行时能力发现为准。Run 与调试会话方法（`run/start`、`run/stop`、`debug/start`）是否可用，同样以 `getCapabilities` 为准。
 > 说明见 [`pluginhost.go`](https://github.com/1lck/Lithe-IDEA/blob/main/desktop/internal/pluginhost/pluginhost.go) 中 `Declared()` 上方的注释；各能力的对照见[能力与协议版本对照](../capabilities-and-versions.md)。
 > 对契约有疑问，请到 [Lithe-core-rust 的 Issues](https://github.com/Lithe-IDEA/Lithe-core-rust/issues) 反馈。
 
@@ -17,25 +17,26 @@
 | 清单字段 | `backend`（与[启动进程](../../contract/v1/README.md#process-start)的字段相同，`launch` 加 `arguments` 等）；跨插件调用另有 `pluginFunctions` 段（`exports`、`calls`） |
 | 能力版本 | `backend` `0`；`ui` 的后端命令需要同时声明 `ui: 0` 和 `backend: 0`；跨插件调用需要 `pluginFunctions: 0` 和 `backend: 0`。`requires` 必须恰好列出清单用到的能力；启动进程是基础契约，不是能力，不写 `requires.serverProcess`。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | 协议 | `litheFunctions` `0`（版本就是 `backend` 的版本）、`litheLogging` `0`，见[进程协议版本](../capabilities-and-versions.md#进程协议版本) |
-| API 编号 | API-01、04、05、06、07、08、20、21、22、23、24、35、37、40、41，见 [API 总表](../api-catalog.md#现在能用的-api) |
-| 权限 | `backend.launch`；宿主服务按方法另加权限（`credentials.store`、`workspace.metadata`、`workspace.files.read`、`workspace.files.watch`、`workspace.search`、`terminal.create`、`run.start` 等），见[已公开的宿主方法](../api-catalog.md#已公开的宿主方法)。跨插件调用没有清单权限：调用方的 `calls` 和被调方的 `exports` 就是双方的同意 |
-| 激活事件 | 至少要有一种启动方式：网页工具窗口第一次调用 `functions.*`；`ui.commands[]` 的命令（`onCommand:<id>`）；可选的 `onWorkspaceOpen`；或宿主查询的提供者（工具链或快捷键导入提供者，以及 `launch.kind: "backend"` 的语言服务器）。都没有是 `plugin.manifest.invalid`。只导出函数的插件不需要网页、命令或 `onWorkspaceOpen`，被调用时启动后端；只调用的插件仍要有其中一种 |
-| 官方 SDK | [Node.js 0.5.0](../../sdk/node/README.md)、[Java 0.5.0](../../sdk/java/README.md)、[Rust 0.4.0](../../sdk/rust/README.md)、[Go](../../sdk/go/README.md)（未发布），发布标签 `sdk-node-v0.5.0`、`sdk-java-v0.5.0`、`sdk-rust-v0.4.0`，Go 用模块标签 `shared/plugins/sdk/go/v<版本>`（还没有推送），见[官方 SDK](../capabilities-and-versions.md#官方-sdk)。四个 SDK 都实现函数协议，封装凭据、工作区、文档与编辑器（含 `editor/registerActions`）、预览、浏览器、窗口消息、`functions/providers` 和 `functions/invoke`，被调函数能读到 `caller`，用法见各 SDK 的 README；`parentOperationID` 不传时，SDK 取正在处理的 `lithe/function/invoke` 的 `operationID`。`run/*`、`debug/start`、`languageServer/*`、`documents/registerContentProvider` 和 `editor/registerProviders` 没有专门的封装，用 SDK 的通用宿主请求（`request`，Go 是 `Request`）调用。原生终端有封装，见[从插件打开原生终端](../../guides/native-terminals.md) |
+| API 编号 | API-01、04、05、06、07、08、11、20、21、22、23、24、35、37、40、41，见 [API 总表](../api-catalog.md#现在能用的-api) |
+| 权限 | `backend.launch`；宿主服务按方法另加权限（`credentials.store`、`workspace.metadata`、`workspace.files.read`、`workspace.files.watch`、`workspace.files.write`、`workspace.search`、`terminal.create`、`run.start` 等），见[已公开的宿主方法](../api-catalog.md#已公开的宿主方法)。跨插件调用没有清单权限：调用方的 `calls` 和被调方的 `exports` 就是双方的同意 |
+| 激活事件 | 至少要有一种启动方式：网页工具窗口第一次调用 `functions.*`；`ui.commands[]` 的命令（`onCommand:<id>`）；可选的 `onWorkspaceOpen`；声明了构建系统时的 `onBuildSystem:<id>`（在受信任的本地非独立工作区检测到该构建系统胜出实例时按需启动；不支持此特性的旧版宿主会以 `plugin.manifest.invalid` 拒绝仅依赖该事件的 `backend`）；或宿主查询的提供者（工具链或快捷键导入提供者，以及 `launch.kind: "backend"` 的语言服务器）。都没有是 `plugin.manifest.invalid`。只导出函数的插件不需要网页、命令或 `onWorkspaceOpen`，被调用时启动后端；声明了 `pluginExtensions` 的插件也不需要，对方打开[通道](#插件间通道)时启动；只调用的插件仍要有其中一种 |
+| 官方 SDK | [Node.js 0.5.0](../../sdk/node/README.md)、[Java 0.5.0](../../sdk/java/README.md)、[Rust 0.4.0](../../sdk/rust/README.md)、[Go](../../sdk/go/README.md) v0.1.0，Node.js 和 Rust 的发布标签为 `sdk-node-v0.5.0`、`sdk-rust-v0.4.0`；Java 按[获取说明](../../sdk/java/README.md#getting-the-sdk)固定 Core commit 引入源码，Go 用模块标签 `shared/plugins/sdk/go/v<版本>`，见[官方 SDK](../capabilities-and-versions.md#官方-sdk)。四个 SDK 都实现函数协议，封装凭据、工作区、文档与编辑器（含 `editor/registerActions`）、预览、浏览器、窗口消息、`functions/providers` 和 `functions/invoke`，被调函数能读到 `caller`，用法见各 SDK 的 README；`parentOperationID` 不传时，SDK 取正在处理的 `lithe/function/invoke` 的 `operationID`。`run/*`、`debug/start`、`languageServer/*`、`documents/registerContentProvider` 和 `editor/registerProviders` 没有专门的封装，用 SDK 的通用宿主请求（`request`，Go 是 `Request`）调用。原生终端有封装，见[从插件打开原生终端](../../guides/native-terminals.md) |
 
 ### 后端的启动与工作区
 
 - 每个插件最多一个后端进程，由所有打开的工作区和窗口共享，运行在运行 Lithe 的机器上，远程工作区也一样。工作区不是进程状态：每次调用都显式带工作区上下文，所以 `${workspaceStateDir}` 被拒绝；可写状态是 `${stateDir}`，宿主以它为根目录和工作目录启动后端。
 - 宿主在上面“激活事件”一行的第一个触发点启动后端；插件被停用、更新、卸载，或宿主退出时结束它。同意来自安装审查，不需要按工作区弹确认；审查里它显示为 `packagedBackend`、`systemCommandBackend` 或 `runtimeBackend`。
-- `onWorkspaceOpen` 不会拖慢打开工作区。宿主在窗口显示后一次启动一个这样的后端；在初始化时限内没有完成 `initialize` 的后端被停止，按普通的服务器启动失败处理。失败或被停用的后端从不阻塞工作区。
+- 后端启动的程序随后端一起结束，不管是宿主结束后端，还是后端自己退出或崩溃。后端可以让一个程序自成进程组，以便单独停止它。在 macOS 和 Linux 上自己新开系统会话（`setsid`）的程序，以及在 Windows 上脱离后端作业的程序，不会被结束。
+- `onWorkspaceOpen` 与 `onBuildSystem:<id>` 都不会拖慢打开工作区。宿主在窗口显示后一次启动一个这样的后端；其中 `onBuildSystem:<id>` 的自动后端激活仅适用于受信任的本地非独立工作区，且只在工作区检测到该插件胜出构建系统的实例后按需拉起（安全模式、单文件独立窗口与远程工作区不会触发此路径），其他触发方式（`onWorkspaceOpen`、网页、命令与提供者）保持原有作用范围。在初始化时限内没有完成 `initialize` 的后端被停止，按普通的服务器启动失败处理。失败或被停用的后端从不阻塞工作区。
 - `workspace.metadata` 权限授予 `workspace` 宿主服务：开放工作区的名称、根目录和 ID、authority 以及插件在该工作区的状态目录；它不读任何文件内容。
-- 激活只取决于插件已安装、已启用且已审查。会运行项目代码的构建操作还要求用户信任这个工作区（见契约的 [Workspace trust](../../contract/v1/README.md#workspace-trust)）；其他会运行或修改内容的操作，像宿主自己的控件一样按操作询问用户。
+- 对 `onWorkspaceOpen`、网页、命令和提供者触发方式，激活只取决于插件已安装、已启用且已审查；`onBuildSystem:<id>` 的自动后端激活另要求受信任的本地非独立工作区。会运行项目代码的构建操作还要求用户信任这个工作区（见契约的 [Workspace trust](../../contract/v1/README.md#workspace-trust)）；其他会运行或修改内容的操作，像宿主自己的控件一样按操作询问用户。
 - 插件按平台发布一个包，所以包内路径不随 `${arch}` 变化；macOS 的包可以带通用二进制。
 
 ### 协议要点
 
 | 项目 | 规则 |
 | --- | --- |
-| 协商 | 对插件拥有的会话，宿主在 `initialize` 的 `capabilities.experimental.litheFunctions` 提供 `{"versions": [0]}`，与 `litheBuild` 互不依赖；后端回答 `{"version": 0, "functions": [{"id": "…"}]}`。回答了宿主没给出的版本，或函数 ID 格式错误、重复，整个协议不启用 |
+| 协商 | 对插件拥有的会话，宿主在 `initialize` 的 `capabilities.experimental.litheFunctions` 提供 `{"versions": [0]}`，与 `litheBuild` 互不依赖；后端回答 `{"version": 0, "functions": [{"id": "…"}]}`。回答了宿主没给出的版本，或函数 ID 格式错误、重复，整个协议不启用。启动时宿主还可通过标准 LSP `initialize.locale` 传入当前界面语言标签（未设置时省略），无需版本升版 |
 | 函数 ID | 以点分隔的小驼峰段（`snapshot.refresh`），不超过 128 字节，会话内唯一，每个会话最多 256 个函数 |
 | 注册与撤回 | 初始化之后 `lithe/function/register`、`unregister`，整个请求要么全成功要么全失败（`-32602`、`plugin.function.invalidRegistration`） |
 | 调用 | 宿主发 `lithe/function/invoke`，顶层有 `functionID`、`operationID`、`context`、`params`（JSON 对象，默认 `{}`）；`operationID` 由 Core 分配，进度通知必须原样带回 |
@@ -53,17 +54,22 @@
 | --- | --- | --- |
 | 能力发现 | `getCapabilities`、`subscriptions/dispose` | 每个插件会话都有 |
 | 凭据 | `credentials/get`、`set`、`delete` | `credentials.store` |
+| [工作区操作](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) | `workspace/requestTrust`、`workspace/openFolder`、`editor/showWorkspaceChanges`、`window/setViewBadge` | 依次为 `workspace.requestTrust`、`workspace.openFolder`、`editor.open`、`window.show` |
+| 设置 | `window/openSettings`、`settings/watch` 和 `settings/didChange` | `window.openSettings`、`settings.watch` |
 | 工作区上下文 | `workspace/listContexts`、`getContext`、`getFolders` | `workspace.metadata` |
 | 文件与搜索 | `workspace/readDirectory`、`stat`、`readFile`、`watch`、`findFiles`、`findText` | `workspace.files.read`、`workspace.files.watch`、`workspace.search` |
-| 文档与编辑器 | `documents/*`、`editor/*`，见[编辑器](editor.md) | `documents.read`、`editor.edit`、`editor.open`、`editor.actions`、`editor.providers` |
-| 预览、浏览器、窗口消息 | `preview/openHTML`、`browser/openExternal`、`window/*` | `preview.open`、`browser.open`、`window.messages` |
+| 文件变更 | `workspace/create`（文件、目录或符号链接）、`rename`、`copy`、`trash`：不覆盖已有项，删除只移到系统废纸篓，见[契约](../../contract/v1/README.md#saving-documents-and-changing-files) | `workspace.files.write` |
+| 文档与编辑器 | `documents/*`、`editor/*`，见[编辑器](editor.md) | `documents.read`、`documents.save`、`editor.edit`、`editor.open`、`editor.actions`、`editor.providers` |
+| 预览、浏览器、窗口消息 | `preview/openHTML`、`browser/openExternal`、`window/*` | `preview.open`、`browser.open`、`window.messages`；`window/showView` 打开插件自己的窗口，用 `window.show`，见[界面](ui.md) |
 | 原生终端 | `terminal/*` | `terminal.create` |
 | Run 与调试会话 | `run/start`、`run/stop`、`debug/start` | `run.start`、`debug.start` |
+| 要求的工具 | `tools/resolve` | 无清单权限，工具须列在 `requiresTools` 里，见[按工具定义 ID 启动进程](toolchains.md) |
 | 语言服务器 | `languageServer/request`、`notify`、`setStatus` | `languageServer.request` |
 | 内容提供者 | `documents/registerContentProvider` | `documents.contentProvider` |
 | 跨插件调用 | `functions/providers`、`functions/invoke` | 无清单权限，见下文 |
+| 插件间通道 | `channels/peers`、`open`、`send`、`close` | 无清单权限，见[插件间通道](#插件间通道) |
 
-- 每个会话最多 16 个未回答的宿主请求；超出的请求以 `plugin.host.failed` 拒绝。Core 按固定顺序拒绝：协议没有定义的方法（`-32601`、`plugin.host.unavailable`）、没有授予的服务（`-32010`、`plugin.host.permissionDenied`）、参数格式错误（`-32602`、`plugin.host.invalidParams`），错误码在 `error.data.code`。宿主自己的失败是 `-32603`、`plugin.host.failed`。
+- 每个会话最多 16 个未回答的宿主请求；超出的请求以 `plugin.host.failed` 拒绝；`channels/open`、`send`、`close` 不计。Core 按固定顺序拒绝：协议没有定义的方法（`-32601`、`plugin.host.unavailable`）、没有授予的服务（`-32010`、`plugin.host.permissionDenied`）、参数格式错误（`-32602`、`plugin.host.invalidParams`），错误码在 `error.data.code`。宿主自己的失败是 `-32603`、`plugin.host.failed`。
 - 新增宿主服务、方法、通知、可选的请求字段、结果或 `limits` 里的字段、失败码，都不需要新版本；只有现有后端会误读的改动才给 `backend` 版本 `1`，协议随之变化。
 - 为了在每个宿主上都能工作，后端要遵守四条：只调用 `getCapabilities.services` 列出的方法（其他返回 `-32601`、`plugin.host.unavailable`）；忽略不认识的结果、通知、`details`、`limits` 字段和不认识的 `lithe/host/*` 通知；Core 对方法没有定义的字段返回 `-32018`、`plugin.host.unsupportedOption`，`details.option` 指明字段名，后端可以去掉该选项重试；把不认识的 JSON-RPC 号当作宿主失败，认识 `error.data.code` 时按它分支。
 - 后端需要新的服务就声明新的权限；不认识这个权限的宿主在安装时拒绝这个包（`plugin.permission.unknown`），权限不会被悄悄授予或忽略。
@@ -132,6 +138,26 @@ Core 把中转的调用以 `lithe/function/invoke` 转给被调方。和任何�
 
 被调方自己的失败保留原意：函数回答了错误时是 `plugin.function.failed`（`-32070`），消息截到 1024 字节，`details.pluginErrorCode` 是被调方的 `error.data.code`；没有 `result`，或结果序列化后超过 1 MiB，是 `plugin.function.invalidResult`（`-32071`）。这两个号都不是 `-32603`，后者仍是 Core 内部失败 `plugin.host.failed`。工作区上下文被关闭或换代是 `plugin.host.contextExpired`，截止时间到了是 `plugin.host.timeout`；被调方在截止时间后 2 秒仍未回答时，中转自己以 `plugin.host.timeout` 结束调用并取消被调方的操作。Core 不重启后端，也不重试调用。
 
+### 插件间通道
+
+扩展点两侧的两个插件，后端可以互相打开通道：一条经 Core 的长连接，双向传文本，按发送顺序到达，两端想用多久就用多久。文本的含义由扩展点的契约决定，Core 只搬运、不解释。一问一答用[跨插件调用](#跨插件调用)，对话、流式内容和大消息用通道。完整规则见契约 [Plugin channels](../../contract/v1/README.md#plugin-channels)。
+
+- 一侧在 `points` 里提供扩展点，另一侧在 `extensions` 里以同一版本扩展它，双方的清单都已同意，所以不需要权限；声明了 `backend` 和 `pluginExtensions` 就有 `channels` 服务。扩展同一个扩展点的两个插件之间不连通。两侧都可以先打开。
+- `channels/peers` 列出另一侧的插件和扩展声明的 `data`，不启动它们；名单变化时收到 `channels/didChangePeers`。
+- `channels/open` 在对方后端拿到通道后回答；对方没运行时由宿主启动，30 秒内没有就绪是 `plugin.channel.peerUnavailable`。可以用 `$/cancelRequest` 放弃；如果当时已经接通，请求照常以通道回答，由打开方关闭它。
+- `channels/send` 在对方标准输入收下文本后回答，等回答再发下一条就不会超过对方的处理速度。
+- 两端各收到恰好一次 `channels/didClose`，包括主动关闭的一端，它是该通道的最后一条消息；关闭前已接受的文本先送达。
+- 通道属于两个后端，不属于某个工作区或某次调用；任一进程结束就结束，Core 不会自己重新打开。
+- 开着通道的后端算在使用中，宿主不会因闲置停掉它，所以用完要关闭通道。Core 用运行时事件 `pluginChannelsChanged` 告诉宿主每个后端开着几个通道。
+
+| 错误码 | 何时（同时是 `didClose` 的原因） |
+| --- | --- |
+| `plugin.channel.notDeclared` | 本插件没有声明该扩展点，或对方不在它的另一侧 |
+| `plugin.channel.peerDisabled` | 对方没有安装或未启用；作为原因时，两者之一被停用、移除，或不再声明该扩展点 |
+| `plugin.channel.versionMismatch` | 两个插件声明的扩展点版本不同 |
+| `plugin.channel.peerUnavailable` | 对方后端没有及时启动；作为原因时，对方进程已结束 |
+| `plugin.channel.closed` | 通道没有打开；作为原因时，有一端关闭了它 |
+
 ### Run 与调试会话
 
 后端可以启动宿主当作自己的会话呈现的运行或调试：后端决定启动什么，宿主拥有进程、控制台、停止按钮和会话的结束。Run 会话只增加宿主呈现（Run 窗口里的条目、控制台、退出状态），不授予其他能力。`run/start` 与 `debug/start` 带 `context: {contextID, generation}` 和对应权限；`run/stop` 不带 `context`，所以启动它的上下文关闭后仍能停止。
@@ -150,7 +176,8 @@ Core 把中转的调用以 `lithe/function/invoke` 转给被调方。和任何�
 - `process`：`{executable, arguments, workingDirectory, environment, outputEncoding?}`，前四个字段必填，未知字段被拒绝。`outputEncoding` 声明进程输出使用的字符编码（例如 `gbk`、`shift-jis`），宿主解码控制台的每一行时先试它，取值和别名同[运行准备](../../contract/v1/README.md#provider-run-preparation)；宿主不能按行解码的编码（例如 `utf-16`）在 `process.outputEncoding` 被拒绝。不确定时不写，宿主按 UTF-8 和系统代码页判断。`executable` 是 `{kind: "tool", tool}`（`tool` 是清单 `requiresTools` 列出的工具定义 ID，宿主按[工具链](toolchains.md)的分层解析）或 `{kind: "packaged", path}`（插件包内文件的规范化相对路径）。参数、工作目录（相对工作区根、且是其中已存在的目录）和环境的上限同[运行准备](../../contract/v1/README.md#provider-run-preparation)。
 - `temporaryFiles`：最多 4 个文件，每个最多 4 MiB。`{name, contents}` 是文本，宿主按 UTF-8 写入；`{name, base64}` 是标准 base64 字节，宿主原样写入，不转码，用于编码必须由插件决定的格式（例如按系统代码页读取参数文件的启动器）。两者都有或都没有时在 `temporaryFiles[<n>]` 被拒绝。宿主在自己的临时目录写入，运行结束时删除，并把 `process.arguments` 和 `process.environment` 里的 `${temporaryFile:<name>}` 替换成文件路径，插件不需要知道临时目录在哪。`name` 唯一，1–64 个字母、数字、`.`、`_`、`-`，以字母或数字开头。
 - `debug`：`{configurationType, target}`，让这次运行成为调试会话，见[调试适配器](debug-adapters.md#由插件后端发起调试会话)。`configurationType` 是公开的调试适配器别名；`target` 是 `{kind: "connection", port}`（进程在 `port`，1–65535，监听调试器，由后端写进参数，宿主等待并附加适配器）或 `{kind: "launch"}`（适配器自己启动进程，按 `targetBindings` 从 `process` 取程序、参数、目录和环境）。
-- `rerun`：`{function, data}`，插件已注册的函数和它的参数（最多 64 KiB 的 JSON 对象）。用户选“再次运行”时，宿主以 `data` 为参数、当前 `context` 调用该函数，后端再回答一次新的 `run/start`，所以重启由后端准备；没有 `rerun` 的条目不能再次运行。
+- `testRunID` 可选，填写独立测试执行器本次调用的 `runID`。宿主核对后端会话与工作区代次，将输出送到测试窗口，并在本次调用结束或取消时停止尚未退出的子进程。重新运行时使用新的 ID。
+- `rerun`：`{function, data, alternateData?}`，插件已注册的函数和它的参数（最多 64 KiB 的 JSON 对象）。用户选“再次运行”时，宿主以 `data` 为参数、当前 `context` 调用该函数，后端再回答一次新的 `run/start`，所以重启由后端准备；没有 `rerun` 的条目不能再次运行。同一目标需要在顶栏切换运行和调试时，给 `rerun.alternateData` 传入另一种模式的参数对象，最多 64 KiB。两种模式使用同一函数，重启前都须重新确认目标。省略可兼容只支持原模式重跑的旧宿主。
 
 `debug/start` 的参数：
 
@@ -203,7 +230,7 @@ Core 把中转的调用以 `lithe/function/invoke` 转给被调方。和任何�
 | [`backend/backend-workspace.plugin.json`](../../contract/v1/fixtures/backend/backend-workspace.plugin.json) | `onWorkspaceOpen` 启动，`workspace.metadata` |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | 后端加 `ui`：不打开工具窗口的命令，读文档并编辑 |
 | [`backend/terminal-backend.plugin.json`](../../contract/v1/fixtures/backend/terminal-backend.plugin.json) | 插件自有原生终端的最小清单 |
-| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | 插件函数协议的标准报文：协商、注册、调用、结果、进度、宿主请求（`hostRequests`）、调用上下文（`invocationContexts`）、被中转调用的 `caller`（`invocationCallers`）、宿主失败码（`hostFailures`）、中转失败码（`relayErrors`）和宿主通知（`hostNotifications`） |
+| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | 插件函数协议的标准报文：协商、注册、调用、结果、进度、宿主请求（`hostRequests`）、调用上下文（`invocationContexts`）、被中转调用的 `caller`（`invocationCallers`）、宿主失败码（`hostFailures`）、中转失败码（`relayErrors`）、通道失败码（`channelErrors`）和宿主通知（`hostNotifications`） |
 | [`backend/plugin-functions-exporter.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) | 只导出两个函数（`document.format` 版本 1、`symbols.list` 版本 2，`context` 为 `workspace`），没有网页、命令或 `onWorkspaceOpen` |
 | [`backend/plugin-functions-caller.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-caller.plugin.json) | 声明调用 `document.format` 版本 1，`onWorkspaceOpen` 启动 |
 | [`backend/plugin-logging.json`](../../contract/v1/fixtures/backend/plugin-logging.json) | `litheLogging`：提供与回答、通知、拒绝用例、级别 |
@@ -229,7 +256,7 @@ A plugin backend is the plugin's own long-lived process. It runs what a web page
 
 > **Host support.** The Lithe desktop declares `backend` and `pluginFunctions` (both version `0`). Which host methods a session may call is decided by `services` in the run-time `lithe/host/getCapabilities` answer; do not assume it from this page.
 > The comment above `Declared()` in the desktop lists the backend host services it registers: workspace contexts (`workspace/listContexts`, `getContext`, `getFolders`, and `workspace/didChangeContexts`), `subscriptions/dispose`, `languageServer/*`, the cross-plugin call relay, `credentials/*`, `documents/list` and `getSnapshot`, `editor/getActive`, `getSelections`, `open`, `reveal`, `insertText`, `replaceSelections`, `applyEdits`, `window/*`, `browser/openExternal` (HTTP(S) addresses only), `terminal/*`, and `documents/registerContentProvider`; methods bound to a window are registered once the window attaches.
-> Workspace files and search (`workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, `findText`), `preview/openHTML`, `editor/registerActions`, and `editor/registerProviders` are not registered, and a plugin that asks for those permissions is refused. Whether the Run and debug session methods (`run/start`, `run/stop`, `debug/start`) are available is likewise decided by `getCapabilities`.
+> Builds containing both API-06–08 Core and desktop changes provide local `workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, and `findText` once a window attaches. Core owns bounded paging, disk reads, search, and watch event projection; Viva supplies native events. Closing the workspace cancels requests and releases watches, and remote workspaces return `authorityUnsupported`. Older builds do not provide these methods. `preview/openHTML` is not registered. Use runtime discovery for editor registration methods. Whether the Run and debug session methods (`run/start`, `run/stop`, `debug/start`) are available is likewise decided by `getCapabilities`.
 > See the comment above `Declared()` in [`pluginhost.go`](https://github.com/1lck/Lithe-IDEA/blob/main/desktop/internal/pluginhost/pluginhost.go); for a per-capability comparison see the [capability and protocol versions](../capabilities-and-versions.md).
 > Questions about the contract go to [Lithe-core-rust Issues](https://github.com/Lithe-IDEA/Lithe-core-rust/issues).
 
@@ -238,25 +265,26 @@ A plugin backend is the plugin's own long-lived process. It runs what a web page
 | Manifest field | `backend` (the same fields as [process start](../../contract/v1/README.md#process-start): `launch`, `arguments`, and so on); cross-plugin calls add a `pluginFunctions` section (`exports`, `calls`) |
 | Capability versions | `backend` `0`; backend commands of `ui` need both `ui: 0` and `backend: 0`; cross-plugin calls need `pluginFunctions: 0` and `backend: 0`. `requires` must list exactly the capabilities the manifest uses; process start is base contract, not a capability, so do not write `requires.serverProcess`. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | Protocols | `litheFunctions` `0` (the version is the version of `backend`), `litheLogging` `0`; see [process protocol versions](../capabilities-and-versions.md#process-protocol-versions) |
-| API IDs | API-01, 04, 05, 06, 07, 08, 20, 21, 22, 23, 24, 35, 37, 40, 41; see the [API catalog](../api-catalog.md#apis-usable-now) |
-| Permissions | `backend.launch`; host services need their own permission per method (`credentials.store`, `workspace.metadata`, `workspace.files.read`, `workspace.files.watch`, `workspace.search`, `terminal.create`, `run.start`, …); see [public host methods](../api-catalog.md#public-host-methods). Cross-plugin calls have no manifest permission: the caller's `calls` and the provider's `exports` are the consent of the two sides |
-| Activation | At least one way to start is required: a web tool window's first `functions.*` call; a `ui.commands[]` command (`onCommand:<id>`); the optional `onWorkspaceOpen`; or a provider the host queries (a toolchain or keymap import provider, or a language server with `launch.kind: "backend"`). None of them is `plugin.manifest.invalid`. A plugin that only exports functions needs no page, command, or `onWorkspaceOpen`: a call starts its backend; a plugin that only calls still needs one of them |
-| Official SDKs | [Node.js 0.5.0](../../sdk/node/README.md), [Java 0.5.0](../../sdk/java/README.md), [Rust 0.4.0](../../sdk/rust/README.md), [Go](../../sdk/go/README.md) (unreleased), released as `sdk-node-v0.5.0`, `sdk-java-v0.5.0`, and `sdk-rust-v0.4.0`, with Go on module tags `shared/plugins/sdk/go/v<version>` (none pushed yet); see [official SDKs](../capabilities-and-versions.md#official-sdks). All four implement the function protocol and wrap credentials, workspaces, documents and editors (including `editor/registerActions`), preview, browser, window messages, `functions/providers`, and `functions/invoke`; a called function can read `caller`; see each SDK's README for usage. When `parentOperationID` is omitted, the SDK uses the `operationID` of the `lithe/function/invoke` being handled. `run/*`, `debug/start`, `languageServer/*`, `documents/registerContentProvider`, and `editor/registerProviders` have no dedicated wrappers; call them through the SDK's generic host request (`request`, `Request` in Go). Native terminals are wrapped; see [Open a native Lithe terminal from a plugin](../../guides/native-terminals.md) |
+| API IDs | API-01, 04, 05, 06, 07, 08, 11, 20, 21, 22, 23, 24, 35, 37, 40, 41; see the [API catalog](../api-catalog.md#apis-usable-now) |
+| Permissions | `backend.launch`; host services need their own permission per method (`credentials.store`, `workspace.metadata`, `workspace.files.read`, `workspace.files.watch`, `workspace.files.write`, `workspace.search`, `terminal.create`, `run.start`, …); see [public host methods](../api-catalog.md#public-host-methods). Cross-plugin calls have no manifest permission: the caller's `calls` and the provider's `exports` are the consent of the two sides |
+| Activation | At least one way to start is required: a web tool window's first `functions.*` call; a `ui.commands[]` command (`onCommand:<id>`); the optional `onWorkspaceOpen`; a declared build system's `onBuildSystem:<id>` (started on demand in a trusted local non-standalone workspace once detection matches a winning instance; pre-feature hosts reject a `backend` relying solely on this event with `plugin.manifest.invalid`); or a provider the host queries (a toolchain or keymap import provider, or a language server with `launch.kind: "backend"`). None of them is `plugin.manifest.invalid`. A plugin that only exports functions needs no page, command, or `onWorkspaceOpen`: a call starts its backend; neither does one that declares `pluginExtensions`: the other plugin starts it by opening a [channel](#plugin-channels); a plugin that only calls still needs one of them |
+| Official SDKs | [Node.js 0.5.0](../../sdk/node/README.md), [Java 0.5.0](../../sdk/java/README.md), [Rust 0.4.0](../../sdk/rust/README.md), [Go](../../sdk/go/README.md) v0.1.0. Node.js and Rust use release tags `sdk-node-v0.5.0` and `sdk-rust-v0.4.0`; Java uses [sources from a pinned Core commit](../../sdk/java/README.md#getting-the-sdk); Go uses module tags `shared/plugins/sdk/go/v<version>`; see [official SDKs](../capabilities-and-versions.md#official-sdks). All four implement the function protocol and wrap credentials, workspaces, documents and editors (including `editor/registerActions`), preview, browser, window messages, `functions/providers`, and `functions/invoke`; a called function can read `caller`; see each SDK's README for usage. When `parentOperationID` is omitted, the SDK uses the `operationID` of the `lithe/function/invoke` being handled. `run/*`, `debug/start`, `languageServer/*`, `documents/registerContentProvider`, and `editor/registerProviders` have no dedicated wrappers; call them through the SDK's generic host request (`request`, `Request` in Go). Native terminals are wrapped; see [Open a native Lithe terminal from a plugin](../../guides/native-terminals.md) |
 
 ### Backend start and workspaces
 
 - A plugin has at most one backend process, shared by every open workspace and window, on the machine that runs Lithe, also for remote workspaces. No workspace is process state: each call names its workspace context explicitly, so `${workspaceStateDir}` is refused; the writable state is `${stateDir}`, and the host starts the backend with it as root and working directory.
 - The host starts the backend on the first trigger in the "Activation" row above, and ends it when the plugin is disabled, updated, or uninstalled, and when the host quits. Consent is the install review, which lists it as `packagedBackend`, `systemCommandBackend`, or `runtimeBackend`; no per-workspace prompt is needed.
-- Starting on `onWorkspaceOpen` never delays opening the workspace. The host starts such backends after the window is shown, one at a time; a backend that does not finish `initialize` within its initialize timeout is stopped and reported like any failed server start. A failed or disabled backend never blocks the workspace.
+- The programs a backend starts end with it, whether the host ends the backend or the backend exits or crashes on its own. A backend may put a program in its own process group so that it can stop that program alone. A program that starts a new system session (`setsid`) on macOS or Linux, or that breaks away from the backend's job on Windows, is not ended.
+- Starting on `onWorkspaceOpen` or `onBuildSystem:<id>` never delays opening the workspace. The host starts such backends after the window is shown, one at a time; automatic `onBuildSystem:<id>` backend activation applies only in a trusted local non-standalone workspace once workspace detection matches a winning instance of the plugin's build system (not in safe mode, standalone files, or remote workspaces), while `onWorkspaceOpen`, pages, commands, and provider triggers retain their existing scope. A backend that does not finish `initialize` within its initialize timeout is stopped and reported like any failed server start. A failed or disabled backend never blocks the workspace.
 - The `workspace.metadata` permission grants the `workspace` host service: the open workspaces' names, root folders and IDs, their authority, and the plugin's per-workspace state directory; it reads no file content.
-- Activation is gated only by the plugin being installed, enabled, and reviewed. A build operation that runs project code also needs a trusted workspace (see [Workspace trust](../../contract/v1/README.md#workspace-trust) in the contract); any other operation that runs or changes something asks the user per operation, as the host's own controls do.
+- For `onWorkspaceOpen`, pages, commands, and provider triggers, activation is gated only by the plugin being installed, enabled, and reviewed; automatic `onBuildSystem:<id>` backend activation additionally requires a trusted local non-standalone workspace. A build operation that runs project code also needs a trusted workspace (see [Workspace trust](../../contract/v1/README.md#workspace-trust) in the contract); any other operation that runs or changes something asks the user per operation, as the host's own controls do.
 - A plugin publishes one archive per platform, so its packaged path does not vary by `${arch}`; a macOS archive may carry a universal binary.
 
 ### Protocol essentials
 
 | Item | Rule |
 | --- | --- |
-| Negotiation | For a plugin-owned session the host offers `{"versions": [0]}` as `capabilities.experimental.litheFunctions` in `initialize`, independent of `litheBuild`; the backend answers `{"version": 0, "functions": [{"id": "…"}]}`. An answer with a version the host did not offer, or a malformed or duplicate function ID, does not negotiate the protocol at all |
+| Negotiation | For a plugin-owned session the host offers `{"versions": [0]}` as `capabilities.experimental.litheFunctions` in `initialize`, independent of `litheBuild`; the backend answers `{"version": 0, "functions": [{"id": "…"}]}`. An answer with a version the host did not offer, or a malformed or duplicate function ID, does not negotiate the protocol at all. When configured, the host also sends the startup UI language tag in standard LSP `initialize.locale` (omitted when unset), with no version bump |
 | Function ID | Dot-separated lowerCamelCase segments (`snapshot.refresh`), at most 128 bytes, unique within the session; a session holds at most 256 functions |
 | Registration and withdrawal | After `initialize`, `lithe/function/register` and `unregister`; each request is all or nothing (`-32602`, `plugin.function.invalidRegistration`) |
 | Invocation | The host sends `lithe/function/invoke` with top-level `functionID`, `operationID`, `context`, and `params` (a JSON object, default `{}`); Core assigns `operationID`, and progress notifications must echo it unchanged |
@@ -274,17 +302,22 @@ A backend sends requests to the host with the prefix `lithe/host/`. Each service
 | --- | --- | --- |
 | Capability discovery | `getCapabilities`, `subscriptions/dispose` | Every plugin session has it |
 | Credentials | `credentials/get`, `set`, `delete` | `credentials.store` |
+| [Workspace actions](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) | `workspace/requestTrust`, `workspace/openFolder`, `editor/showWorkspaceChanges`, `window/setViewBadge` | `workspace.requestTrust`, `workspace.openFolder`, `editor.open`, `window.show` respectively |
+| Settings | `window/openSettings`, `settings/watch` and `settings/didChange` | `window.openSettings`, `settings.watch` |
 | Workspace contexts | `workspace/listContexts`, `getContext`, `getFolders` | `workspace.metadata` |
 | Files and search | `workspace/readDirectory`, `stat`, `readFile`, `watch`, `findFiles`, `findText` | `workspace.files.read`, `workspace.files.watch`, `workspace.search` |
-| Documents and editors | `documents/*`, `editor/*`; see [Editor](editor.md) | `documents.read`, `editor.edit`, `editor.open`, `editor.actions`, `editor.providers` |
-| Preview, browser, window messages | `preview/openHTML`, `browser/openExternal`, `window/*` | `preview.open`, `browser.open`, `window.messages` |
+| File changes | `workspace/create` (a file, directory or symbolic link), `rename`, `copy`, `trash`: never over an existing item, and a delete only moves to the system trash; see the [contract](../../contract/v1/README.md#saving-documents-and-changing-files) | `workspace.files.write` |
+| Documents and editors | `documents/*`, `editor/*`; see [Editor](editor.md) | `documents.read`, `documents.save`, `editor.edit`, `editor.open`, `editor.actions`, `editor.providers` |
+| Preview, browser, window messages | `preview/openHTML`, `browser/openExternal`, `window/*` | `preview.open`, `browser.open`, `window.messages`; `window/showView` opens the plugin's own windows and takes `window.show`, see [UI](ui.md) |
 | Native terminals | `terminal/*` | `terminal.create` |
 | Run and debug sessions | `run/start`, `run/stop`, `debug/start` | `run.start`, `debug.start` |
+| Required tools | `tools/resolve` | No manifest permission; `requiresTools` must list the tool; see [Toolchains](toolchains.md) |
 | Language servers | `languageServer/request`, `notify`, `setStatus` | `languageServer.request` |
 | Content providers | `documents/registerContentProvider` | `documents.contentProvider` |
 | Cross-plugin calls | `functions/providers`, `functions/invoke` | No manifest permission; see below |
+| Plugin channels | `channels/peers`, `open`, `send`, `close` | No manifest permission; see [Plugin channels](#plugin-channels) |
 
-- A session holds at most 16 unanswered host requests; a further one is refused with `plugin.host.failed`. Core refuses in this order: a method the protocol does not define (`-32601`, `plugin.host.unavailable`), a service the plugin is not granted (`-32010`, `plugin.host.permissionDenied`), and malformed params (`-32602`, `plugin.host.invalidParams`); the code is in `error.data.code`. A failure of the host itself is `-32603`, `plugin.host.failed`.
+- A session holds at most 16 unanswered host requests; a further one is refused with `plugin.host.failed`; `channels/open`, `send` and `close` do not count. Core refuses in this order: a method the protocol does not define (`-32601`, `plugin.host.unavailable`), a service the plugin is not granted (`-32010`, `plugin.host.permissionDenied`), and malformed params (`-32602`, `plugin.host.invalidParams`); the code is in `error.data.code`. A failure of the host itself is `-32603`, `plugin.host.failed`.
 - A later host adds a service, a method, a notification, an optional request field, a field of a result or of `limits`, or a failure code without a new version; only a change an existing backend would misread gives `backend` version `1`, and the protocol moves with it.
 - To work with every host, a backend follows four rules: it calls a method only when `getCapabilities.services` lists it (another is `-32601`, `plugin.host.unavailable`); it ignores result, notification, `details`, and `limits` fields it does not know, and any `lithe/host/*` notification it does not know; Core refuses a field the method does not define with `-32018`, `plugin.host.unsupportedOption`, and `details.option` names it, so the backend may retry without that option; and it treats a JSON-RPC number it does not know as a host failure, branching on `error.data.code` when it knows that code.
 - A backend that needs a new service declares the new permission; a host that does not know the permission refuses the package at install (`plugin.permission.unknown`), so a permission is never granted or ignored silently.
@@ -353,6 +386,26 @@ Core forwards a relayed call to the provider as `lithe/function/invoke`. As for 
 
 A provider's own failure keeps its meaning: when its function answered with an error, the code is `plugin.function.failed` (`-32070`), the message is cut to 1024 bytes, and `details.pluginErrorCode` is the provider's own `error.data.code`; a reply with no `result`, or a result over 1 MiB serialized, is `plugin.function.invalidResult` (`-32071`). Neither number is `-32603`, which stays `plugin.host.failed`, a failure inside Core. A workspace context that is closed or replaced by a newer generation is `plugin.host.contextExpired`, and the deadline passing is `plugin.host.timeout`; if the provider has still not answered 2 seconds after the deadline, the relay ends the call with `plugin.host.timeout` itself and cancels the provider's operation. Core never restarts a backend or retries a call.
 
+### Plugin channels
+
+The backends of two plugins at the two sides of an extension point can open channels to each other: a lasting connection through Core that carries text both ways, in the order it was sent, for as long as both ends want it. The point's contract says what the text means; Core carries it and never reads it. Use a [cross-plugin call](#cross-plugin-calls) for one question with one answer, and a channel for a conversation, a stream or a large message. The full rules are in the contract, [Plugin channels](../../contract/v1/README.md#plugin-channels).
+
+- One side offers the point in `points` and the other extends it in the same version in `extensions`, so both manifests have agreed and no permission is involved: a plugin with `backend` and `pluginExtensions` has the `channels` service. Two extensions of the same point are not connected with each other. Either side may open a channel.
+- `channels/peers` lists the plugins at the other side with the `data` an extension declares, without starting them; `channels/didChangePeers` says when the list changed.
+- `channels/open` is answered once the other backend has the channel. The host starts that backend when it does not run; one that is not ready within 30 seconds is `plugin.channel.peerUnavailable`. The opener can give up with `$/cancelRequest`; if the channel had connected by then, the request is answered with it, and the opener closes it.
+- `channels/send` is answered once the other backend's standard input took the text, so a sender that waits for the answer never outruns its receiver.
+- Each end receives exactly one `channels/didClose`, the end that closed the channel included, as the last message about the channel; text accepted before arrives first.
+- A channel belongs to the two backends, not to a workspace or a call. It ends with either process, and Core never opens it again on its own.
+- A backend with an open channel is in use: the host does not stop it for being idle, so close a channel both ends are done with. Core tells the host how many channels each backend has open with the runtime event `pluginChannelsChanged`.
+
+| Code | When (also the reason in `didClose`) |
+| --- | --- |
+| `plugin.channel.notDeclared` | This plugin does not declare the point, or the other plugin is not at its other side |
+| `plugin.channel.peerDisabled` | The other plugin is not installed or not enabled; as a reason, one of the two was disabled, removed, or stopped declaring the point |
+| `plugin.channel.versionMismatch` | The two plugins declare the point in different versions |
+| `plugin.channel.peerUnavailable` | The other backend did not start in time; as a reason, its process ended |
+| `plugin.channel.closed` | The channel is not open; as a reason, one of the ends closed it |
+
 ### Run and debug sessions
 
 A backend can start a run or a debug session that the host presents as its own: the backend decides what to start, and the host owns the process, the console, the Stop button, and the end of the session. A Run session adds host presentation (a Run window entry, the console, the exit status) and grants no other capability. `run/start` and `debug/start` take `context: {contextID, generation}` and the permission shown; `run/stop` takes no `context`, so a run can still be stopped after the context it started in has closed.
@@ -371,7 +424,8 @@ Notification (the backend does not reply): `lithe/host/run/didExit` with `{runID
 - `process`: `{executable, arguments, workingDirectory, environment, outputEncoding?}`, the first four required; an unknown field is refused. `outputEncoding` declares the character encoding the process writes (for example `gbk` or `shift-jis`), which the host tries first for every console line; its values and aliases are those of [run preparation](../../contract/v1/README.md#provider-run-preparation). An encoding the host cannot decode lines in (for example `utf-16`) is refused at `process.outputEncoding`. Leave it out when unsure; the host then uses UTF-8, with GBK fallback on Windows. `executable` is `{kind: "tool", tool}` (`tool` is a tool-definition ID that the manifest lists in `requiresTools`, which the host resolves through the layers described in [Toolchains](toolchains.md)) or `{kind: "packaged", path}` (a normalized relative path of a file inside the plugin package). Arguments, the working directory (relative to the workspace root and an existing directory inside it), and the environment have the bounds of [run preparation](../../contract/v1/README.md#provider-run-preparation).
 - `temporaryFiles`: at most four files of up to 4 MiB each. `{name, contents}` is text the host writes as UTF-8; `{name, base64}` is bytes in standard base64 the host writes unchanged, without transcoding, for a format whose encoding the plugin must choose (such as a launcher that reads its argument file in the system code page). A file with both or neither is refused at `temporaryFiles[<n>]`. The host writes them into its own temporary directory, removes them when the run ends, and replaces `${temporaryFile:<name>}` in `process.arguments` and `process.environment` with the file's path, so the plugin never needs to know where the host keeps temporary files. A `name` is unique, 1 to 64 letters, digits, `.`, `_`, or `-`, and starts with a letter or digit.
 - `debug`: `{configurationType, target}`, which makes the run a debug session; see [Debug adapters](debug-adapters.md#starting-a-debug-session-from-a-plugin-backend). `configurationType` is a public debug adapter alias; `target` is `{kind: "connection", port}` (the process listens for a debugger on `port`, 1 to 65535, which the backend puts into the arguments; the host waits for it and attaches the adapter) or `{kind: "launch"}` (the adapter starts the process itself, taking program, arguments, directory, and environment from `process` through its `targetBindings`).
-- `rerun`: `{function, data}`, one of the plugin's registered functions and its params (a JSON object of up to 64 KiB). When the user chooses Run again, the host invokes the function with `data` as the params and the current `context`, and the backend answers with a new `run/start`, so the backend prepares the restart; without `rerun` the entry cannot be rerun.
+- Optional `testRunID` binds a child process to the current standalone test runner invocation. Use its `runID`. The host verifies the session and workspace generation, delivers output to Tests and stops remaining children when the invocation ends. Each rerun gets a new ID.
+- `rerun`: `{function, data, alternateData?}`, one of the plugin's registered functions and its params (a JSON object of up to 64 KiB). When the user chooses Run again, the host invokes the function with `data` as the params and the current `context`, and the backend answers with a new `run/start`, so the backend prepares the restart; without `rerun` the entry cannot be rerun. To offer the same target in both modes, set `rerun.alternateData` to the other mode's argument object (up to 64 KiB). Revalidate both modes in the same function. Omit this field on older hosts, which only repeat the original mode.
 
 `debug/start` parameters:
 
@@ -424,7 +478,7 @@ Other rules:
 | [`backend/backend-workspace.plugin.json`](../../contract/v1/fixtures/backend/backend-workspace.plugin.json) | Starts on `onWorkspaceOpen`, uses `workspace.metadata` |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | A backend with `ui`: a command without a tool window that reads and edits documents |
 | [`backend/terminal-backend.plugin.json`](../../contract/v1/fixtures/backend/terminal-backend.plugin.json) | The smallest manifest for plugin-owned native terminals |
-| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | Canonical plugin-function messages: negotiation, registration, invocation, results, progress, host requests (`hostRequests`), call contexts (`invocationContexts`), the `caller` of a relayed call (`invocationCallers`), host failure codes (`hostFailures`), relay failure codes (`relayErrors`), and host notifications (`hostNotifications`) |
+| [`backend/function-protocol.json`](../../contract/v1/fixtures/backend/function-protocol.json) | Canonical plugin-function messages: negotiation, registration, invocation, results, progress, host requests (`hostRequests`), call contexts (`invocationContexts`), the `caller` of a relayed call (`invocationCallers`), host failure codes (`hostFailures`), relay failure codes (`relayErrors`), channel failure codes (`channelErrors`), and host notifications (`hostNotifications`) |
 | [`backend/plugin-functions-exporter.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-exporter.plugin.json) | Only exports two functions (`document.format` version 1, `symbols.list` version 2, `context` `workspace`), with no page, command, or `onWorkspaceOpen` |
 | [`backend/plugin-functions-caller.plugin.json`](../../contract/v1/fixtures/backend/plugin-functions-caller.plugin.json) | Declares a call to `document.format` version 1, starts on `onWorkspaceOpen` |
 | [`backend/plugin-logging.json`](../../contract/v1/fixtures/backend/plugin-logging.json) | `litheLogging`: offer and answer, notifications, rejections, levels |

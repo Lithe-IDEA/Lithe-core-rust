@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lithe Core 代码审查"
+  short_description: "面向 Lithe-core-rust 的高信号轻量 PR 与 diff 审查（6 项机械抓手 + 跨平台/四语 SDK/日志红线）"
+  default_prompt: "使用 $core-code-review 审查指定 PR 或当前分支改动，重点捞出协议与四语 SDK 漏接线、跨平台测试放置、并发/unsafe 安全与测试假绿。"

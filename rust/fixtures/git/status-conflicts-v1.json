@@ -1,0 +1,135 @@
+{
+  "description": "git.status reads `git status --porcelain=v2 -z`. Every unmerged record (`u`: DD, AU, UD, UA, DU, AA, UU) reports conflicted: true; Git also counts these paths as staged and changed in the worktree, so a platform that showed them by `staged` and `worktree` alone would call them partly staged. Every other record reports conflicted: false. Records were captured from Git 2.56 after conflicting merges; each case is one record without its terminating NUL.",
+  "cases": [
+    {
+      "name": "both modified",
+      "record": "u UU N... 100644 100644 100644 100644 df967b96a579e45a18b8251732d16804b2e56a55 ba2906d0666cf726c7eaadd2cd3db615dedfdf3a e45c9c2666d44e0327c1f9c239a74c508336053e both.txt",
+      "change": {
+        "path": "both.txt",
+        "status": "UU",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "both added",
+      "record": "u AA N... 000000 100644 100644 100644 0000000000000000000000000000000000000000 81532b1a85204c33becebe31e89afda76f527052 516cca4e92cb1f68431760929b76fc9c9e7e45b8 added.txt",
+      "change": {
+        "path": "added.txt",
+        "status": "AA",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "both deleted",
+      "record": "u DD N... 100644 000000 000000 000000 b5660615986901aceae1450e10650892e191f8dc 0000000000000000000000000000000000000000 0000000000000000000000000000000000000000 moved.txt",
+      "change": {
+        "path": "moved.txt",
+        "status": "DD",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "added by us",
+      "record": "u AU N... 000000 100644 000000 100644 0000000000000000000000000000000000000000 b5660615986901aceae1450e10650892e191f8dc 0000000000000000000000000000000000000000 moved-main.txt",
+      "change": {
+        "path": "moved-main.txt",
+        "status": "AU",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "added by them",
+      "record": "u UA N... 000000 000000 100644 100644 0000000000000000000000000000000000000000 0000000000000000000000000000000000000000 b5660615986901aceae1450e10650892e191f8dc moved-other.txt",
+      "change": {
+        "path": "moved-other.txt",
+        "status": "UA",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "deleted by us",
+      "record": "u DU N... 100644 000000 100644 100644 2fa992c0b8b5c6acd2bdd4fa31de29d29799bdd5 0000000000000000000000000000000000000000 fce5ca53e2c2d671c52e292c149d62fae6ee8b02 ours-deleted.txt",
+      "change": {
+        "path": "ours-deleted.txt",
+        "status": "DU",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "deleted by them",
+      "record": "u UD N... 100644 100644 000000 100644 2fa992c0b8b5c6acd2bdd4fa31de29d29799bdd5 164393b436e2de88d2b184a8e903afc13af7cab3 0000000000000000000000000000000000000000 theirs-deleted.txt",
+      "change": {
+        "path": "theirs-deleted.txt",
+        "status": "UD",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": true
+      }
+    },
+    {
+      "name": "partly staged",
+      "record": "1 MM N... 100644 100644 100644 1a9cc2b7fbfa834924f4c03780d767ccbecf0c9c d9cc3a757cbc04fae729d0c710193381ca714113 partly.txt",
+      "change": {
+        "path": "partly.txt",
+        "status": "MM",
+        "staged": true,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": false
+      }
+    },
+    {
+      "name": "staged",
+      "record": "1 M. N... 100644 100644 100644 b4785957bc986dc39c629de9fac9df46972c00fc 9434c9a56efddb2ef490b02a0a8a160afd9e8fc5 staged.txt",
+      "change": {
+        "path": "staged.txt",
+        "status": "M ",
+        "staged": true,
+        "worktree": false,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": false
+      }
+    },
+    {
+      "name": "worktree only",
+      "record": "1 .M N... 100644 100644 100644 e556b830cfd4d2bf3f4501b4ff7cf2ce00c052ef e556b830cfd4d2bf3f4501b4ff7cf2ce00c052ef worktree.txt",
+      "change": {
+        "path": "worktree.txt",
+        "status": " M",
+        "staged": false,
+        "worktree": true,
+        "untracked": false,
+        "canToggleStaging": true,
+        "conflicted": false
+      }
+    }
+  ]
+}

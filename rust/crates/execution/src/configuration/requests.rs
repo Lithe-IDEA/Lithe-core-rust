@@ -112,8 +112,11 @@ pub struct UpdateOptionsRequest {
     pub root: String,
     /// Persistence layer: `project` for shared configuration or `local` for this host.
     pub scope: String,
-    /// Merged configuration identity to patch.
+    /// Merged configuration identity to patch, or the source for a local copy.
     pub configuration_id: String,
+    /// With scope `localCopy`, edit a new provider configuration under this name.
+    #[serde(default)]
+    pub copy_name: Option<String>,
     /// Working directory relative to the workspace root; empty keeps the merged value.
     #[serde(default)]
     pub working_directory: String,

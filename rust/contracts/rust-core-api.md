@@ -248,6 +248,56 @@ tree, search, file events, Local History's default ignored folders, run discover
 repository discovery. Hosts send the full list at startup and whenever a plugin is enabled, disabled, installed or
 removed; `{plugins: []}` clears it. A malformed payload is `invalid_request`.
 
+## Terminal provider selection (internal)
+
+`terminal.resolveProvider` is a pure host command, not a plugin API. The trusted host supplies
+only enabled, platform-ready rows. Selection neither grants access nor loads code, opens a PTY,
+starts a shell or changes shell preferences. Runtime capabilities and grants must still be checked.
+
+- Request: `{authority, session?, surface?, requiredFeatures?, candidates, explicit?, workspace?, user?, distribution?}`.
+  Authority is `local` or `remote`; omitted session/surface are unconstrained and requiredFeatures defaults to [].
+- Each candidate is `{pluginID, providerID, variantID, session, surface, authority, features}`.
+  Session is `stream|managed`, surface is `canvas|bitmap|texture|child`, authority is a nonempty list
+  of supported authorities. A single row must match every constraint and contain every required feature.
+  `features` is a list of declarations only (`[]` for none), not an authorization grant. Unknown
+  well-formed extra names are preserved and do not block selection. Never combine variants;
+  the host must recheck actual runtime support and permissions before use.
+- Preferences are `{pluginID, providerID, variantID?}`. Explicit selection is binding; otherwise use
+  the first preference with eligible rows in workspace, user, distribution order, or all eligible rows.
+- Results: `{status:"selected", selected:row}`, `{status:"needsSelection", choices:[rows...]}` sorted
+  by pluginID, providerID, variantID (bytewise), or `{status:"unavailable", reason}` with reason
+  `explicitMissing`, `explicitIncompatible` or `noMatch`. Row contents retain their original list order.
+- At most 256 candidates and 64 features per list. IDs and feature names are case-sensitive,
+  1–128 ASCII bytes from `[A-Za-z0-9._-]`. Duplicate identities, repeated list entries, unknown
+  fields and malformed rows (even ineligible ones) fail with `invalid_request`.
+  See `rust/fixtures/terminal/provider-v1.json`.
+
+### Installed providers and authorization
+
+After validation with host capabilities and install review, use
+`plugins.installed.contributions` to discover candidates. Rebuild on install,
+update, disable and removal. Intersect with `plugins.installed.lifecycle` enablement,
+trust and platform/ABI support. Concatenate the remaining `candidates` lists unchanged
+(up to 256 total, never silently truncate), keeping package versions and pins beside them.
+Do not dispatch activation on discovery or selection. Resolve again if this snapshot changes.
+
+Immediately before each load call the host-only `terminal.authorizeProvider` with
+`{manifest, hostCapabilities, pluginID, version, enabled, grantedPermissions, authority,
+selected, nativeView, loadConsent}`. All fields required. Send the current installed
+manifest, host version map, installed owner and version, effective enablement, **actual**
+granted permission names (not the manifest wish list), current workspace authority,
+unchanged selected row, corresponding reviewed native declaration and explicit consent
+for this load. Never accept these facts from a plugin. Core revalidates the manifest,
+requires both `ui.contribute` and `terminal.provide` and checks identity, version,
+whole row, authority and pin. Success: `{status:"ok",plan:{activationEvent,nativeView,selected}}`.
+Malformed requests fail with `invalid_request`. Invalid packages or unsupported capabilities
+return normal plugin rejections; stale selections, mismatches and missing grants return
+`{status:"rejected",error:{code:"plugin.host.permissionDenied",field,message}}`, no plan.
+This pure check issues no reusable token. The host must still verify files, layout,
+runtime capability intersection, cancellation and separate execution consent. See the
+[native terminal contract](../../shared/plugins/contract/v1/README.md#native-terminal-providers)
+and `rust/fixtures/terminal/installed-provider-v1.json` for host facts and diagnostics.
+
 ## Terminal link targets
 
 `terminal.parseLinkTarget` accepts `{texts: string[], baseDirectory?, homeDirectory?, providerSchemes?: string[]}`
@@ -323,13 +373,14 @@ order, and every id a setting may choose, in menu order, so a settings page can 
 machine. It fails as `outputStyle.decode` does for an unsupported id or an unknown member. See
 `rust/fixtures/terminal/output-encoding-v1.json`.
 
-The Rust core is the shared application runtime for macOS SwiftUI and Windows
-React/Tauri. macOS calls the stable C ABI while the Tauri host links the Rust
-crate directly. The C ABI remains:
+The Rust core is the application runtime shared by every Lithe host. The Go
+desktop host links the `staticlib` through cgo and calls the stable C ABI:
 
 ```c
 const char *lithe_core_version(void);
+int32_t lithe_core_is_plain_text(const uint8_t *bytes, size_t length);
 char *lithe_core_execute_json(const char *request);
+char *lithe_core_execute_document_json(const char *request, const uint8_t *bytes, size_t length);
 char *lithe_core_execute_json_with_events(const char *request, void (*callback)(const char *, void *), void *context);
 int32_t lithe_core_git_askpass(const char *prompt);
 int32_t lithe_core_cancel(const char *operation_id);
@@ -338,10 +389,7 @@ void lithe_core_install_log_waker(void (*callback)(void *), void *context);
 int32_t lithe_core_remove_log_waker(void *context);
 ```
 
-The macOS package uses the small C bridge in `macos/Sources/LitheRustCore/`. The
-canonical C declarations are in `rust/crates/core/include/lithe_core.h`.
-Native clients link the `staticlib`; Rust hosts call
-`lithe_core::execute_json` and `lithe_core::cancel_operation` directly.
+The canonical C declarations are in `rust/crates/core/include/lithe_core.h`.
 Strings returned by the core are UTF-8 JSON allocated by Rust. The caller must
 release response strings with `lithe_core_free_string`.
 
@@ -398,9 +446,9 @@ configuration parsing, and response decoding. macOS uses `ai.commitInputBudget`,
 `ai.planCommit`, and `ai.decodeCommitMessage` over the existing JSON C ABI; Windows
 uses the typed API. The [AI commit contract](ai-commit.md) defines the bounded diff
 prefixes, payloads, errors and platform-owned I/O.
-`ai.pullRequest.plan` / `ai.pullRequest.decode` and `ai.inlineEdit.plan` /
-`ai.inlineEdit.decode` share that provider request model; see
-[AI generation requests](ai-generation-requests.md).
+`ai.pullRequest.plan` / `ai.pullRequest.decode`, `ai.completion.plan` /
+`ai.completion.decode` and `ai.inlineEdit.plan` / `ai.inlineEdit.decode` share
+that provider request model; see [AI generation requests](ai-generation-requests.md).
 
 Every request has this shape:
 
@@ -467,6 +515,15 @@ or removing a command fails until the table changes in the same commit.
 
 | Command | Purpose |
 | --- | --- |
+| `application.cli.planLaunch` | Route a literal path, link, window launch or theme subcommand |
+| `application.cli.openTarget` | Plan opening an observed file or directory |
+| `application.cli.editRegistration` | Plan a shell launcher registration edit |
+| `theme.planRead` | Select portable theme file candidates and read bounds |
+| `theme.resolve` | Resolve both slots, per-role sources, styles and diagnostics |
+| `theme.planEdit` | Plan checked theme queries, previews, edits and imports |
+| `theme.schema` | Return authoring schemas for theme and override documents |
+| `application.fileAssociations.catalog` | Project the built-in highlighted text suffixes into native package formats |
+| `application.fileAssociations.plan` | Validate an explicit selection against current native association revisions |
 | `core.ping` | Verify the ABI and protocol version |
 | `ideHost.control` | Control the native IDE capability broker |
 | `ai.commitInputBudget` | Budget diff prefixes before crossing the native boundary |
@@ -476,8 +533,91 @@ or removing a command fails until the table changes in the same commit.
 | `ai.configuration.parse` | Parse AI CLI configuration into credential-free metadata |
 | `ai.pullRequest.plan` | Plan a credential-free pull request description request |
 | `ai.pullRequest.decode` | Decode a strict pull request title and description |
+| `ai.completion.plan` | Plan a credential-free one-shot completion request |
+| `ai.completion.decode` | Extract the generated text of a completion response |
 | `ai.inlineEdit.plan` | Plan a credential-free inline edit request |
 | `ai.inlineEdit.decode` | Decode the replacement text of an inline edit response |
+| `ai.providerProbe.plan` | Plan one credential-free request to list models or test a model for one of the four wire protocols |
+| `ai.providerProbe.detect` | Plan one credential-free probe per wire protocol (with normalized `baseUrl` and optional per-protocol endpoint overrides) to detect which protocol an address speaks |
+| `ai.providerProbe.decode` | Decode a provider probe exchange into a closed category, short error code and listed models without echoing response text |
+| `ai.providerProbe.iconCandidates` | List bounded favicon/touch-icon URL candidates for a provider address, site host before API host |
+| `ai.providerModels.families` | Group model IDs by family, sorted newest first, for the latest-of-each-family filter |
+| `agents.configure` | Load the agents enabled plugins declare, with the permissions the user granted |
+| `agents.catalog` | List the configured agents, with whether each checks for a newer CLI and its `install` (`{installers, url?}`: the IDs of the command installers that provide its tool and the install page it declares) |
+| `agents.cliVersions` | Compare each named agent's installed CLI version with the newest one its plugin's `latestVersion` function reported, kept in memory per installation; `check` is `cached` (ask no plugin), `ifStale` (ask once an answer is six hours old, 15 minutes after a failure) or `now` (user requests only); answers each agent's `latest`, `comparison`, `updateAvailable` and `checkFailed`, and `updates`, the update commands of the agents behind, which the host runs in its terminal |
+| `agents.sessions` | List the live agent sessions |
+| `agents.start` | Start a native agent session the user asked for |
+| `agents.prompt` | Send, queue or steer the user's prompt, attachments and optional composer references, retaining queued or unconfirmed input until its outcome |
+| `agents.composerAnalyze` | Detect a command, resource or file trigger at a UTF-8 byte cursor and return its full replacement range |
+| `agents.composerSuggest` | Resolve live CLI candidates or enabled agent library fallback, with deterministic fuzzy ranking, highlights and insertion text |
+| `agents.composerReconcile` | Remove deleted composer selections and deduplicate references in their original order |
+| `agents.cancel` | Mark the current turn stopping and pause the queue until a real turn-end event |
+| `agents.updateQueue` | Remove, move or steer the active turn with one queued input, or resume the user's paused FIFO |
+| `agents.respondQuestion` | Validate and reserve an answer or cancellation to a pending structured question |
+| `agents.respondPermission` | Answer a pending agent permission request |
+| `agents.setConfigOption` | Pick a value of a session setting the agent backend reported |
+| `agents.close` | End a live agent session, or with `idleMilliseconds` only one that has been idle that long and loses nothing by it |
+| `agents.waitEvents` | Wait, bounded, for agent session events after a sequence |
+| `agents.projection` | Read a bounded conversation view or apply a loaded history page |
+| `agentSessions.configure` | Open the agent session record cache, and with `dataDirectory` the user's usage settings and rate-limit history in the platform's application data |
+| `agentSessions.sync` | Read one agent's changed session files through its plugin |
+| `agentSessions.forget` | Drop one agent's cached session records and archive marks |
+| `agentSessions.archive` | Mark one recorded session archived, or clear the mark, in `archived-sessions.json` in the `dataDirectory`; Lithe's own mark, the agent's files are not changed; user requests only |
+| `agentSessions.files` | User-only trash preflight returning `trashable` and the bounded list of session files with their scan metadata |
+| `agentSessions.list` | List a page of recorded agent sessions by directory and order, with their activity, whether each can be resumed, and the whole list's counts with each directory group's `category` (`root`, `temporary`, `hidden`), or find sessions by `sessionID` or batch `sessionIDs`; `archived` (`include`, `hide`, `only`) filters by the archive mark and archived sessions carry `archived: true`; resolved titles are cached in memory per file generation |
+| `agentSessions.search` | Search recorded agent session text with the same optional `archived` filter as `list` before limiting hits; with `snippets: true` each hit carries a `snippet` and the UTF-8 byte ranges of its matched words |
+| `agentSessions.read` | Read one recorded range as messages and where the next page starts |
+| `agentSessions.page` | Read a bounded whole-line window before or after a recorded byte cursor, growing only for a long source line |
+| `agentSessions.stats` | Sum recorded agent usage with the latest rate limits. Optional `overview` returns totals, breakdown and time series in one snapshot, and with `overview.speeds: true` also the speed ranking; `groupBy: "hour"` returns sparse `{kind: "hour", startMs}` keys aligned to the fixed UTC offset or optional `hourAnchorMs`; groups and splits by the plugin's `account` and `purpose` labels and filters by them, by `cancelled`, by whole working directories (`cwds`), and by batch `sessionIDs`; non-overview queries accept optional `orderBy` (`tokens`, `uncachedTokens`, `cost`, `costUncached`, `lastStartedAt`), `offset`, and `limit` (up to 500) and return `totalSummaries`; `sessions: {top?}` adds figures per session (nearest-rank p50, p90, p99, mean and max of calls, tokens, cost and duration, and the costliest sessions), `messages: true` the messages per hour or day, and a chosen currency `currency {code, perUSD, atMs}` |
+| `agentSessions.calls` | List a page of recorded agent calls, most recent first, filtered like `agentSessions.stats` (`cwds` included), with their cost, cache hit rate and speed, the `generation` and `size` that open the call with `agentSessions.page`, and `context {tokens, window?, share?}`, how full the call's context was against the model's listed window, where to page to each in its session and, when asked, the start of the prompt of its turn |
+| `agentSessions.resume` | Build the arguments, directory and copyable command line that continue a recorded session in the agent's terminal form, from the plugin's `terminal.resumeArguments`; needs `agents.run` |
+| `agentSessions.export` | Export a recorded session as Markdown of at most `maxBytes`: messages, replies, one line per tool call and their times, keeping the start or the end, in words the host passes in `labels` |
+| `agentSessions.subagents` | List a recorded session's subagents, as the plugin's scan reports them, with their calls and each one's usage; empty when the plugin reports none |
+| `agentUsage.read` | Read the user's usage settings: the chosen currency, the kept exchange rates, the providers marked as gateways and each installed agent's prices and alerts |
+| `agentUsage.setPrice` | Set or remove the price of one model of an agent whose plugin declares `usage.customPrices` (user requests only); its calls use it before the price table |
+| `agentUsage.setAlert` | Set or remove alert thresholds on a rate-limit window of an agent whose plugin declares `usage.rateLimitAlerts` (user requests only) |
+| `agentUsage.setCurrency` | Choose the currency costs are shown in, one with an exchange rate a plugin reported, or US dollars (user requests only) |
+| `agentUsage.setGateway` | Mark a provider as a gateway or unmark it; calls through a gateway count under the provider the model ID names before its first `/` (user requests only) |
+| `agentUsage.refreshRateLimits` | Ask the plugin's `usage.rateLimits` function for the agent's current rate limits and keep them as its latest snapshot (user requests only) |
+| `agentUsage.refreshExchangeRates` | Ask the plugin's `usage.exchangeRates` function for rates of currencies per US dollar and keep them (user requests only) |
+| `agentUsage.rateLimitHistory` | Read the kept readings of an agent's rate-limit windows in a range |
+| `agentLibrary.configure` | Open the agent library in the platform's application data |
+| `agentLibrary.read` | Read the library `directory`, the library, its skills with the `source` of each one copied in from a folder (`{path, installedAtMs}`), and what each configurable agent's instructions, skills, MCP servers, hooks, environment variables, subagents, slash commands and rules hold, with the agent's `backup: {savedAtMs, modifiedSince}` while Core keeps one its `mcpServerSupport` (the transports and server fields its plugin declares) and its `hookSupport` (what its plugin's `configuration.hooks` calls each portable hook event and matcher), and the `portableHookEvents` a library hook may name with their matchers; each agent hook read back as a declared portable event carries it as `portable`; MCP server variables and headers, and library and agent environment variables, are `{name, valueSet}`, never a value; each agent's subagents, commands and rules are `{path, fields, items}` for the directory its plugin declares, Core listing the directory and the plugin reading each file; each server's, hook's and variable's state per agent compares what a put writes, a subagent's, command's or rule's state compares the file with what Core recorded it wrote there (file, bytes digest and document digest in `state.json`), and `stateDetails` gives the reason an item cannot be put (for a hook `noTarget`, `hooksNotDeclared`, `unsupportedEvent` or `unsupportedMatcher`; for a document `noTarget`, `fieldUnsupported` or `fileTaken`; for a variable `noTarget` or `valueMissing`) and the server or document fields the agent does not keep; `found` groups the servers, hooks (under the portable event where a copy is one), skills, subagents, commands, rules and environment variables agents hold outside the library, marking distinct copies, differences from the library and whether and from which agent each group can be imported; an agent's `instructions` is `{path, state, ownLines?}`, `state` comparing Lithe's block in the file with the library (`absent`, `noBlock`, `current`, `stale`, `edited`, `tooLarge`, `unreadable`) and `ownLines` counting the user's own lines outside it; a library saved with `active` reads as that set `on`; optional `query`, `agent` with `presence`, and `sort` add the keys of the matching items as `matches` |
+| `agentLibrary.save` | Replace the library the user edited if it is still at the revision read (hooks with a `name` and `description` kept only in the library and a portable event or a CLI's own; instruction sets each with `on` and `agents`; `active` is refused; subagents, commands and rules as `{name, description?, body, fields?}`; environment variables with write-only values; a server or environment variable without a value keeps the value the library has, a renamed server or variable naming its old name in `renamedFrom`), writing `library.json` owner-only, then write Lithe's block in the instruction file of every agent that follows the library, never over a block edited outside Lithe, and answer each agent's `written`, `unchanged`, `skipped` or `failed` with its reason in `instructions` |
+| `agentLibrary.parseServers` | Read the MCP servers a pasted JSON text describes (common client shapes, comments and trailing commas allowed) into the shape `save` takes, values included, without saving; answer `{servers, problems}`, a syntax error with its line and character column and each unreadable entry with its JSON pointer and reason |
+| `agentLibrary.apply` | Apply one library change the user chose to one agent's configuration, backing up the configuration or instruction file it replaces first; a server `put` writes only the fields the agent's plugin declares, values included, and is refused for a transport, variables or a switched-off server the agent cannot keep; a hook `put` writes a portable event under the CLI's event and matcher its plugin declares, never the hook's name or description, and is refused for a hook the agent cannot run as given; a hook `remove` names the library hook `id` or the agent's own `hook`; a server `import` takes the agent's server with its values into the library at the revision read without changing the agent, answering `{changed, revision}`; a server or hook goes through the plugin's `edit` on a checked staged copy, and an edit that reports no change is checked against the file as it is (`editNotApplied` when the change is not there); an environment variable `put`, `remove` and `import` work like a server's on the file the plugin names in `targets.environment`; a subagent, command or rule `put` has the plugin write the document into a staged copy of the agent's own file of that name or of `<name>.<extension>` (refused with `fileTaken` when that holds something else), checks it reads back with its content and records what it wrote, `remove` deletes the agent's own files that hold it after backing them up, and `import` copies the agent's own document into the library and records its file, answering `{changed, revision}`; an instruction `write` changes only Lithe's block and needs `replace` over an edited one, and `import` moves the user's own text outside the block into a new or existing set at the library revision read, leaving only the block, and answers `{changed, revision, instructions}` |
+| `agentLibrary.createSkill` | Make a library skill whose `SKILL.md` holds front matter with the `name` and one-line `description` given, then `body` or a heading of the name; refuses, ignoring case, a name a library skill holds (`skillExists`) or another entry of the skills folder holds (`skillNameTaken`), and a full library; answers `{name, revision}` |
+| `agentLibrary.readSkill` | Read a library skill's `SKILL.md` whole (at most 64 KiB, UTF-8) with its `revision`, the SHA-256 of the file, and list the skill's other regular files by `path` and `size` without reading them |
+| `agentLibrary.writeSkill` | Replace a library skill's `SKILL.md` with the whole text the user edited if the file is still at the `revision` read, after checking its front matter (`name` the skill's, nonblank `description` of at most 1024 characters), backing the file up first; answers `{changed, revision}` |
+| `agentLibrary.importSkill` | Copy a skill from an agent or a folder the user chose into the library without following any link, leaving `.git` and `.DS_Store` behind and refusing special files, under the names `createSkill` takes; a folder is recorded as the skill's source with the time and the digest of what was copied |
+| `agentLibrary.checkSkillSources` | For each library skill copied in from a folder, or those `names` lists, compare the folder with what was copied (`unchanged`, `changed`, or `unavailable` with the refusal a reinstall would give) and say whether the library's copy was `edited` since; reads every file of each folder, never the network |
+| `agentLibrary.reinstallSkill` | Copy a library skill again from the folder it was installed from, keeping the version it replaces with the skill's backups and putting it back when the new one cannot take its place; a copy edited in the library since needs `discardEdits` |
+| `agentLibrary.removeSkill` | Remove a library skill and its links from agents, with its source record and backups |
+| `agentLibrary.checkServer` | For a user request, check one library MCP server with its values and timeouts (each at most 120 s, 30 s when unset) the way an agent connects: a `stdio` server started on this machine in the user's home with the host's `environment` beneath its own, its whole process tree always ended; an `http` or `sse` server only at a loopback address, any other answering `unsupported` without a request; answer the result category, step, exit code, HTTP status or JSON-RPC code, protocol version, `serverInfo`, the listed tools each marked `disabled` when the library leaves it out, and with `stderr: true` a short summary of its standard error with the values the check passed replaced; one check per server and four at once (`agentLibrary.checkBusy`) |
+| `agentLibrary.serverProcesses` | For a user request, list the processes of this machine whose command line starts a library `stdio` server, the topmost of each tree, read through the system's own interfaces: process ID, `startKey`, start time, servers, descendant count, parent and, when it can be told, the agent (a running session's CLI, or a process running a tool path the host sent in `agentTools`); running checks and Core's own process are left out, while the processes Core's own process started, such as agents' CLIs a host running Core in its own process started, are listed |
+| `agentLibrary.endServerProcess` | For a user request, end a process the list shows, named by `processID` and `startKey`, with its descendants (Unix: `SIGTERM`, then `SIGKILL` after 2 s; Windows: `TerminateProcess`), waiting at most 5 s |
+| `agentProviders.read` | Read each agent's model, model providers, profiles and account label through its plugin, with a key reported only as `keySet` and other secrets as variable names; adds the providers Lithe saved (`listKeptBy: "lithe"`) and the agent's `backup: {savedAtMs, modifiedSince}`; always answers `models`, the models the plugin lists (none when it lists none), each with `shown`, beside `activeGlobalModels` (the models of `aiProviders.*` activated for the agent, as `"<providerId>/<modelId>"`), optional `globalEntries` mapping renamed global IDs to retained agent IDs, `hideBuiltinModels` when the listed models are hidden as a whole, and the `efforts`, `speeds`, `effort` and `speed` it reports; always answers `presets`, the providers the plugin offers to add (each with an optional `wire` protocol mapping to `aiProviders.*`), `settings`, any plugin-declared agent-specific settings (`toggle`/`select`/`text`), and the manifest's `editsHeaders` and `probes`; a provider reported with `headers` (names with `valueSet`, never values) also has `headerNames` |
+| `agentProviders.apply` | Apply one model, provider, profile or agent-specific setting (`setSetting`) change the plugin declares, through a checked staged copy of the agent's file backed up first (an edit that reports no change is checked against the file as it is, `editNotApplied` when the change is not there); `addProvider`/`updateProvider` may carry a write-only `key` (or `clearKey`) and, for a plugin that declares `editsHeaders`, the provider's whole list of `headers` `{name, value?}` (a header without a value keeps the provider's), all handed only to the plugin's `edit`; `setModel` may include host-only `providerId` to stage `setProvider` and `setModel` together in one file (different targets fail with `unsupportedOperation`); `setModel` (which may carry `effort` and `speed`), `setEffort` and `setSpeed` are refused with `unknownModel`, `unknownEffort`, `unknownSpeed` or `unsupportedCombination` when the listed models do not take them, and `setModelMenu` and `setProviderModels` are Core's own; a separate `targets.modelCatalog` (default `targets.providers`) can require a checked follow-up to bind or refresh the selected catalog, including after combined switches; a `setModel` that leaves out an effort or speed the new model does not take carries the new model's default in its place (unless the value in use follows the CLI's default or an environment variable sets it) and answers `{changed, replaced: {effort?, speed?}}`, each `{from, to}` |
+| `agentProviders.useGlobalModel` | Write a model from Lithe's global custom provider list (`aiProviders.*`) into one agent's configuration (user requests only) by matching the provider/model's wire protocol against the agent's declared `presets[].wire` (`agentProviders.incompatibleProtocol` when none matches), then applying `addProvider`/`updateProvider` (with optional write-only `key`; the entry is the one under the global ID, or the retained ID and key of an explicit `previousId` rename, never inferred by endpoint), `setProviderModels` (where the CLI keeps the list of providers and the plugin declares it), `setProvider` and `setModel` through the plugin's `edit` function, and activating the model for the agent; every change is checked against the agent's read before the first is made (`agentProviders.overridden`, `agentProviders.unsupportedOperation` and the snapshot's own checks) and success is answered only once the agent reports the entry in use with the model (`agentProviders.editNotApplied`); answers `{changed, providerId, modelId, wire, protocol?, baseUrl, replaced?}` |
+| `agentProviders.restore` | Put every file of any configurable agent, with or without providers, back as it was before Lithe's first change since the last restore, whether `agentProviders.apply` or `agentLibrary.apply` changed it, and forget what Core last wrote to a restored instruction file and stop the agent following the library's instructions (`unfollowed`); refused when a file changed after Lithe's last write unless `discardLaterChanges`. If a later target changes after earlier files were restored, returns `agentProviders.restoreFailed` with the remaining backup available to retry. With `skipUnresolved` the command archives unresolved baselines locally and reports the skipped IDs and actual restored count. |
+| `agentProviders.activateGlobalModels` | Activate or deactivate models of one global provider (`aiProviders.*`) for one agent (`{agent, providerId, activate?, deactivate?, key?}`, user requests only), keeping them per agent in `models.json` in the library directory; activating needs an enabled provider that lists the models, deactivating works also once it is gone; where the CLI keeps the list of providers and the plugin declares `setProviderModels`, also adds or updates the CLI's entry of the provider over a wire protocol the agent has a preset for (with optional write-only `key`) and has it list the activated models that protocol reaches, with `listKeptBy: "lithe"` and the same operation declared, derive `provider.models` IDs on read and switch rather than caching them and sync an active endpoint via `updateProvider`; commit library state last and attempt guarded rollback of files and backup records on failure; activation and selection refuse overflow before writing (1024 per agent, 512 per CLI entry including a retained current model); answers `{changed}` |
+| `agentProviders.showModels` | Show or hide listed models (`show`, `hide`) and the listed models as a whole (`hideBuiltin`) of an agent in Lithe's pickers (user requests only), keeping the hidden ones in `models.json` in the library directory independently per agent; when the plugin declares `setModelMenu`, also has it write the shown listed models into the CLI's own model menu, putting the switches back when it fails; answers `{changed}` |
+| `agentProviders.readModelSettings` | Read an agent's model settings as one group, `{settings: {hidden, model?, effort?, speed?}}` |
+| `agentProviders.applyModelSettings` | Write a group from `agentProviders.readModelSettings` back (user requests only): checks every model, effort and speed change first and changes nothing when one is refused, then makes them, replaces the hidden models and has the CLI's menu follow; an effort or speed the group gives is never replaced, one it leaves out is replaced as for `setModel`; answers `{changed, replaced?}` |
+| `agentProviders.fetchModels` | List the models one provider serves (user requests only), through the plugin's declared `probe` function, which makes the request with its own HTTP client: Core checks the provider, fills in what the agent has, hands a key and headers the user typed only to the plugin with a 20-second budget and an 8 MiB answer limit, waits at most 30 seconds, and answers `{agent, result: {category, status?, code?, durationMs}, models?}` with a closed category and no text; nothing is kept |
+| `agentProviders.testConnection` | Send one provider the smallest request of its protocol (user requests only) through the plugin's declared `probe` function, as `agentProviders.fetchModels` does, with a 64 KiB answer limit; answers `{agent, result: {category, status?, code?, durationMs, model?}}`, a failed connection being a result and not a refusal |
+| `aiProviders.list` | List Lithe's own global model providers from `ai-providers.json` in the agent library directory, with each provider's `iconPath` when it has a saved image file |
+| `aiProviders.save` | Add, update or rename one provider in Lithe's global list (user requests only), keeping `ai-providers.json` owner-only and without any secret values |
+| `aiProviders.remove` | Remove one provider and its saved icon file from Lithe's global list (user requests only); the host removes its accounts' keys |
+| `aiProviders.reorder` | Reorder Lithe's global provider list by the exact list of provider IDs (user requests only) |
+| `aiProviders.setIcon` | Save a validated PNG, JPEG, ICO, WebP or GIF icon (at most 256 KiB, base64) in `ai-provider-icons/` for one provider in Lithe's global list, or remove it (user requests only) |
+| `agentPlans.list` | List the plans the user saved, each agent's model and library switches under a name, from `plans.json` in the library directory, with the file's revision |
+| `agentPlans.capture` | Keep what every configurable agent has now as a new plan or into an existing one, if the plans are still at the revision read (user requests only): only values the plugin declares and the user set, no text and no value the shared redaction rules would change; answers `{revision, plan, skipped}` |
+| `agentPlans.update` | Rename a plan and replace its icon, if the plans are still at the revision read (user requests only) |
+| `agentPlans.delete` | Delete a plan, if the plans are still at the revision read (user requests only) |
+| `agentPlans.preview` | Answer what applying a plan would change, per agent and in the library's instruction sets, what it would skip and why, and the token `agentPlans.apply` takes |
+| `agentPlans.apply` | Apply a plan as its token previewed it (user requests only), refusing and changing nothing when the agents changed since: one agent after another through `agentProviders.*` and `agentLibrary.apply` changes, backed up first, then the library's instruction switches and a sync; one failure never stops the others, and the answer reports each agent and item |
+| `agentPlans.current` | Answer which plans the agents and the library are as now, and which agents could not be read to tell |
 | `plugins.declarative.validate` | Validate and normalize a declarative plugin manifest |
 | `plugins.ui.applyResult` | Check a backend result for a plugin view and return the whole view to draw |
 | `plugins.web.open` | Register a plugin page for a web tool window |
@@ -499,6 +639,7 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.managedRuntimes.plan` | Validate pinned dependencies and select exact platform artifacts with plugin-version-independent cache identities |
 | `plugins.managedRuntimes.decodeResolution` | Validate a plugin resolver's complete partition of qualified native homes and missing dependency IDs |
 | `plugins.contentProviders.decode` | Bound the answer of a plugin content provider function and return the document text |
+| `plugins.searchProviders.decode` | Validate, deduplicate, and rank a plugin search provider's Search Everywhere items (API-08) |
 | `debug.adapters.startArguments` | Check one debug start against a plugin's `debugAdapters[]` entry and return its DAP launch arguments |
 | `debug.validateAdapterEndpoint` | Validate an IDE-to-DAP TCP endpoint and classify whether remote consent is required; performs no DNS or network I/O |
 | `debug.adapters.executablePlan` | Say where to look for the program a launch debugs: the user's setting and the adapter's candidate paths |
@@ -517,19 +658,25 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.declarative.settingsActionPlan` | Resolve an installed settings action and its native confirmation requirement |
 | `plugins.installed.select` | Select numeric installed versions from native facts without reading paths |
 | `plugins.installed.lifecycle` | Report installed plugins' enablement and plan confirming an install, enabling, disabling or uninstalling one |
+| `plugins.installed.contributions` | Project the contribution catalog of installed plugins from their manifests |
+| `plugins.nativeExecution.resolve` | Decide whether a plugin's native library runs in the host's process or in a helper process (internal) |
+| `plugins.nativeExecution.options` | List the modes a user can choose for a plugin's native libraries (internal) |
 | `plugins.declarative.editSettings` | Validate one atomic setting edit batch and return replacement text while preserving unrelated plugins and dormant values |
 | `plugins.declarative.workspaceConfiguration` | Expand a language server's `workspaceConfiguration` with the merged setting values |
 | `languages.matchFirstLine` | Select the first matching registered language for an extensionless document |
 | `plugins.declarative.decodeGrammar` | Validate independent static editor resources |
 | `plugins.editorActions.decode` | Validate independent action registration, collection or click results |
+| `plugins.newItems.decode` | Validate a plugin proposal for a single file or directory under the selected folder |
+| `plugins.commitActions.decode` | Read the commit message a plugin's commit action returned |
 | `plugins.hostApi.describe` | Describe backend host methods and their required grants from Core's method table |
 | `plugins.hostApi.authorize` | Check a method, service and current session grants using Core's capability rules; the host still checks session and resource ownership |
+| `plugins.workflow` | Validate workflow requests and project native preview, input, output, progress, status and network plans |
 | `plugins.editorProviders.decode` | Validate editor provider registrations and provider function results |
 | `keymap.decodeImport` | Validate a normalized shortcut import against the host's action catalog |
 | `keymap.planImportSources` | Plan the selected provider's declared shortcut source inputs |
 | `keymap.planImportBindings` | Plan conflicts and default-key displacement for a shortcut import |
 | `debug.startOrContinue` | Decide whether a combined debug shortcut starts, continues or does nothing |
-| `toolchains.registry` | Revalidate complete enabled plugin manifests, `{plugins:[{manifest}]}`, into a deterministic tool-definition/provider registry; the host supplies no origin evidence. A short tool ID defined by several enabled plugins belongs to none of them: none of those definitions is registered, the rest register as usual, and `conflicts: [{tool, pluginIDs}]` (sorted by tool, `pluginIDs` sorted) reports each contested tool. A repeated plugin ID rejects the batch. No native host capability claim |
+| `toolchains.registry` | Revalidate complete enabled plugin manifests, `{plugins:[{manifest}]}`, into a deterministic tool-definition/provider registry; the host supplies no origin evidence. A short tool ID defined by several enabled plugins belongs to none of them: none of those definitions is registered, the rest register as usual, and `conflicts: [{tool, pluginIDs}]` (sorted by tool, `pluginIDs` sorted) reports each contested tool. The registry also returns `identities`, in request order, with `{ id, displayName, version, hasManagedRuntimes }` from these same validated manifests. A repeated plugin ID rejects the batch. No native host capability claim |
 | `toolchains.decodeReply` | Validate an inert toolchain query/reply pair against bound provider identity, generation, declared tools and host-native filesystem evidence; no transport or native I/O |
 | `toolchains.failureReply` | Build the JSON-RPC error reply for a query that missed its deadline or found no backend, so the host passes it to `toolchains.decodeReply` like a provider's own error; cancellation has none |
 | `toolchains.resolvePins` | Validate a captured local document and find the nearest ancestor directory pin, retaining dormant and legacy entries without probing or writing |
@@ -548,6 +695,8 @@ or removing a command fails until the table changes in the same commit.
 | `toolchains.candidates` | List one tool's root project-file candidates, login-shell homes (declared `environment` variables and, from the optional `commandHomes`, declared commands found on the PATH) and host-scanned installations with checked executables, versions or skip reasons, and the automatic-layer choice; never starts a probe. A shell home that checks out is also an `installations` entry with provider `host:shell`, once per canonical home, so a picker can offer every home the resolver may run; `selected` remains the automatic layer's own choice |
 | `toolchains.instantiateLaunch` | Expand an enabled tool definition's `launch` template for a selected executable, entry, runtime arguments and arguments; a part the template cannot carry is `plugin.toolchain.launchMismatch`; performs no I/O |
 | `toolchains.settingsView` | Project the settings list of every enabled tool from host-held facts: classify each resolver reason as `error`, `warning` or `ok`, filter by text and by problems, pins or pending edits, group by definition category (plugin-only runtimes last), plugin or nothing, apply default and user folding, and return rows, the first issues and counts; performs no resolution or I/O |
+| `toolchains.executableLayoutHome` | Name the installation root a native executable path belongs to under a tool definition's declared executable layouts, with the path syntax and case rules of the platform the host observed; reads no file |
+| `run.decodeApplication` | Validate application picker targets or normalize tool arguments and temporary files for an installed plugin. |
 | `run.decodeStart` | Validate a plugin backend's `lithe/host/run/start` params against its manifest and the workspace, and return the normalized start with temporary-file paths substituted |
 | `debug.decodeBackendConfiguration` | Validate a plugin backend's `lithe/host/debug/start` params against its manifest and return the qualified adapter, request, label and configuration |
 | `outputLinks.match` | Find the links plugin `outputLinkMatchers` declare in Run or Test console lines, as UTF-16 ranges with candidate paths or a backend function to resolve them, and the web addresses the lines print, as `url` links the host opens in the browser |
@@ -559,6 +708,8 @@ or removing a command fails until the table changes in the same commit.
 | `build.resolveStoredInstanceOptions` | Resolve the accepted stored options for one declared build system and workspace-relative root without I/O |
 | `build.editStoredOption` | Edit one declared option in a machine-local Build document without I/O |
 | `build.editIgnoredPaths` | Replace or remove the machine-local ignored paths of build detection without I/O |
+| `build.editLinkedRoots` | Add or remove a manually linked workspace-relative build root in the machine-local Build preferences without I/O |
+| `build.relocateLinkedRoots` | Rewrite machine-local linked workspace-relative build roots after a directory rename or move without I/O |
 | `build.invocationPlan` | List a build system's executable candidates, runtime dependencies, and version probe for one platform |
 | `build.checkToolVersion` | Decide whether a build tool's or runtime's version output meets the declared minimum |
 | `build.resolveOptions` | Check stored build options against the declaration and return effective values, choices, and the fingerprint |
@@ -578,10 +729,12 @@ or removing a command fails until the table changes in the same commit.
 | `build.decodeRunPreparation` | Validate portable launch data before the native Run host starts a process |
 | `build.testDiscoveryPlan` | Plan opt-in command or Provider test discovery for an instance |
 | `build.decodeTestDiscovery` | Validate, deduplicate and order discovered test selectors |
+| `build.runEntrypointCandidates` | Order detected providers enclosing a source file for Run or Debug |
 | `build.runEntrypointsPlan` | Plan a Provider request for the run entrypoints of one source file (`buildProviders` 1) |
 | `build.decodeRunEntrypoints` | Validate and deduplicate the run entrypoints a Provider named |
 | `build.dependencyPlan` | Expand the command that prints a project's dependency tree, or the request a build provider answers |
 | `build.decodeModel` | Decode model output or a provider result into projects, targets, tasks, content roots, option values, and run entries |
+| `build.decodeInlineTestResults` | Decode an inline `litheTestResults` version 0 report from an independent test runner. Returns the same results envelope and workspace-relative locations as provider reports. |
 | `build.decodeTestResults` | Decode a test run's reports and output into per-case results and a summary |
 | `build.decodeDiagnostics` | Decode build output into workspace file diagnostics |
 | `build.decodeDependencies` | Decode dependency output or a provider result into one project's bounded tree |
@@ -592,13 +745,15 @@ or removing a command fails until the table changes in the same commit.
 | `vcs.detectRoots` | Find the VCS roots of a workspace from static markers, with registered providers, ambiguous directories, and applied mappings |
 | `vcs.ownerOf` | Assign workspace paths to the detected root that owns each |
 | `vcs.decodeReply` | Validate a VCS provider's reply and return the normalized result |
-| `project.generatorCatalog` | List the project generators of the given plugins, with the plugins that provide each requirement |
-| `project.generatorForm` | Evaluate a generator's form: derived defaults, visibility, problems, and active requirements |
+| `project.generatorCatalog` | List the project generators with providers and optional packaged labels (`language`, per-plugin `localizations`) |
+| `project.generatorForm` | Evaluate a generator's defaults, visibility, problems, requirements and version-filtered option lists. An optional `choices` snapshot is validated for the form and generation plan |
 | `project.generationPlan` | Expand a filled-in form into the files, commands, and archive downloads that create a project |
 | `project.checkName` | Check that a name can be a new project's directory name |
 | `project.extractArchive` | Extract a downloaded project archive into the staging directory, refusing unsafe entries |
 | `plugins.marketplace.validateIndex` | Validate a marketplace index and report each plugin's availability for one platform |
 | `plugins.marketplace.resolveSource` | Resolve a user-entered marketplace source to the index and companion recommendations URLs to fetch |
+| `plugins.marketplace.selectDelta` | Select an exact-base delta from a marketplace companion |
+| `plugins.marketplace.applyDelta` | Rebuild a marketplace ZIP in caller-owned private staging |
 | `plugins.marketplace.installReview` | List a package's permissions and programs, and those not yet approved |
 | `plugins.marketplace.selectRemoteVariant` | Select the compatible target archive for the approved installed release |
 | `plugins.marketplace.planRemoteDeployment` | Identify a deployment and select the process files from a verified inventory |
@@ -609,8 +764,15 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.configureIndexing` | Install a process-local, canonical-root indexing policy before workspace consumers run; returns a monotonic revision, effective directory reasons and Git failure state; see `rust/fixtures/workspace/indexing-policy-v1.json` |
 | `workspace.refreshIndexing` | Refresh external Git decisions for a live `root`, `ownerId`, `revision` lease without changing preferences or release tokens; returns lazy `IndexingStatus` |
 | `workspace.filterChanges` | Filter an array of workspace-relative paths, or `{ paths, hiddenFilePatterns }` whose `!` entries turn default exclusions off, against Core's default hidden folders and patterns, including the folders enabled plugins declare; preserve order, spelling, and the empty root path. Native event loss bypasses filtering. Hosts relativize to the most specific explicit watch root and retain explicitly watched files |
-| `workspace.listDirectories` | Return one visible level of children for each requested workspace-relative directory (`""` is the root); missing, hidden, external/cyclic symlink, or nested-worktree paths are omitted; workspace-internal aliases are browsable and each listing reports `linked: true` when reached through an alias, and each listing reports the nested worktrees it left out. Child directories have `children: []` only when a shallow probe proves them visibly empty; otherwise children remain omitted (unloaded), with no recursive tree allocation. Children list directories first, then names in IDEA's natural file-name order (digit runs compare by value, case-insensitive, `-` next to `_`; fixture `rust/fixtures/workspace/file-name-order-v1.json`) |
-| `workspace.pluginFile` | Read a plugin-authorized file resource from the request’s bound remote workspace. Accepts `{rootID,generation,path,operation}` with a workspace-relative `path` and an operation of `{kind:"readDirectory",cursor?,limit?}`, `{kind:"stat"}`, or `{kind:"readFile",maximumBytes?}`. The desktop validates the caller’s grant and root ID before dispatch. Core uses the bound workspace for host and root selection and returns the [plugin file result](../../shared/plugins/contract/v1/README.md#public-document-file-and-window-methods) |
+| `workspace.findFiles` | Bounded plugin disk file-name search with a query-bound cursor (API-08) |
+| `workspace.findText` | Bounded plugin disk text search, without dirty buffers (API-08) |
+| `workspace.watchPlan` | Validate a local watch target before native registration (API-07) |
+| `workspace.watchEvents` | Filter and bound one native root-relative event batch (API-07) |
+| `workspace.readDirectory` | Return one bounded no-follow disk directory page for API-06; see Workspace disk reads below |
+| `workspace.stat` | Stat a workspace leaf without following it or any ancestor link (API-06) |
+| `workspace.readFile` | Read at most 128 KiB of regular-file disk bytes without following links (API-06) |
+| `workspace.listDirectories` | Return one visible level of children for each requested workspace-relative directory (`""` is the root); missing, hidden, external/cyclic symlink, or nested-worktree paths are omitted; workspace-internal aliases are browsable and each listing reports `linked: true` when reached through an alias, and each listing reports the nested worktrees it left out. Child directories have `children: []` only when a shallow probe proves them visibly empty; otherwise children remain omitted (unloaded), with no recursive tree allocation. With `deferEmptyCheck: true`, every child directory is returned unloaded and its empty state is resolved when the host requests its own listing. Children list directories first, then names in IDEA's natural file-name order (digit runs compare by value, case-insensitive, `-` next to `_`; fixture `rust/fixtures/workspace/file-name-order-v1.json`) |
+| `workspace.pluginFile` | Access a plugin-authorized resource in the bound remote workspace. The desktop verifies the caller’s grant and root ID before dispatch. Accepts `{rootID,generation,attachment?,path,operation}` with a workspace-relative POSIX path. Operations include `{kind:"readDirectory",cursor?,limit?}`, `{kind:"stat"}`, and `{kind:"readFile",maximumBytes?}`. The `{kind:"watch"}` preflight checks visibility and file type and returns `{path,directory}`. The desktop owns the subscription. Searches require the root (`path:""`) and use `{kind:"findFiles",query,fileMask?,cursor?,limit?}` or `{kind:"findText",pattern,fileMask?,caseSensitive?,wholeWords?,regularExpression?,cursor?,limit?}`. Search cursors bind the query, root, generation, attachment and remote workspace. See the [plugin file results](../../shared/plugins/contract/v1/README.md#public-document-file-and-window-methods). Only internal editor navigation uses `{kind:"openDocument",maximumBytes}`, which also accepts an absolute path inside the bound root. |
 | `workspace.pluginWatchChanges` | Project one batch of host watch paths into an authorized plugin subscription. Accepts `{rootID,hostRoot,path,directory,recursive,hostPaths,requiresRescan}` and returns `null` or `{rootID,changedPaths,requiresRescan}`. The desktop owns the subscription and supplies its captured remote root. The operation does no I/O |
 | `workspace.readConfiguration` | Read a scoped project settings source on the workspace host. Accepts `{path,maximumBytes}` and returns `{text}` with the UTF-8 source or `null` for a missing source in an accessible workspace. Unavailable workspaces, invalid sources and oversized files return errors |
 | `workspace.readPluginSettings` | Read the bound remote workspace's `.lithe/plugin-settings.json`. Accepts `{}` and returns `{path,text,baseline:{workspaceIdentity,baseSha256}}`; missing content and its digest are null. The desktop retains the baseline privately. |
@@ -619,13 +781,19 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.orderEntries` | Order natively enumerated directory siblings |
 | `workspace.projectTree.rows` | Say which loaded project tree nodes show as rows, keep the selection on a row that shows, and find the row the top of the view was on, without reading the disk (from `lithe-project-tree`) |
 | `workspace.rowSelection.reduce` | Apply one plain, Cmd/Ctrl or Shift click, or the end of a batch, to the multi-selection of rows of workspace paths and return what a batch acts on (from `lithe-row-selection`) |
-| `workspace.rankNames` | Pure ranking of candidate names that the platform enumerates itself (`{ query, candidates: [{ name, path? }], context: { openPaths, recentPaths }, limitPerTier? }`). Use it only for lists Core cannot index: Windows remote/WSL roots, symbol lists, navigator lists. Roots Core indexes go through `workspace.searchEverywhere`, so an inventory is never sent back to Core. Returns `matches: [{ index, degree, tier, nameMatchRanges }]` ordered by degree, open/recent tier, recency, then file-name order (fixture `rust/fixtures/search/rank-names-v1.json`) |
+| `workspace.rankNames` | Pure ranking of candidate names that the platform enumerates itself (`{ query, candidates: [{ name, path?, container? }], context: { openPaths, recentPaths }, limitPerTier?, qualifiedSymbols? }`). Use it only for lists Core cannot index: Windows remote/WSL roots, symbol lists, navigator lists. Roots Core indexes go through `workspace.searchEverywhere`, so an inventory is never sent back to Core. When `qualifiedSymbols` is `true` and `query` is qualified (`Class.member`, `Class#member`, `ns::member`), matches `member` against `name` and `qualifier` against `container` or `path`. Returns `matches: [{ index, degree, tier, nameMatchRanges }]` ordered by degree, open/recent tier, recency, then file-name order (fixture `rust/fixtures/search/rank-names-v1.json`) |
+| `workspace.symbolQuery` | Split a symbol search query (`{ query }`) into `{ query, qualifier?, member }`, separating `Class.member`, `Class#member`, and `ns::member` at the last separator so hosts can ask LSP `workspace/symbol` for `member` and rank with the full `query` |
 | `workspace.planDuplicate` | Name the copy of one project item next to its source (`foo.txt` → `foo copy.txt`, then `foo copy 2.txt`) from the sibling names the host has seen to exist |
 | `workspace.planPaste` | Name pasted project items in one destination directory: a free name is kept, a taken one gets the copy suffix, and earlier items of the same paste count as taken |
-| `workspace.reduceDirectoryAction` | Apply "set role", "exclude" or "cancel exclusion" to a root's persisted directory rules and return the complete state to persist |
+| `workspace.createEntry` | Create one file, directory or symbolic link below a workspace root without replacing anything |
+| `workspace.renameEntry` | Rename one entry to a new path of the same root without replacing anything; a link is renamed as a link |
+| `workspace.copyEntry` | Copy one entry, a directory with everything in it, to a new path of the same root without replacing anything; links stay links |
+| `workspace.resolveEntry` | Name one existing entry below a workspace root without following it |
+| `workspace.reduceDirectoryAction` | Apply role, custom type, color override, exclusion, clear mark or cancel exclusion to a root's persisted directory rules and return the complete state to persist |
 | `workspace.relocateDirectoryRules` | Move (or drop, after a delete) the directory rule keys of a renamed, moved or deleted subtree, optionally into another workspace root's rules |
+| `workspace.resolveDirectoryPresentation` | Resolve deterministic per-path presentation (icon, color, background tint, tag, source, exclusion) and manual indexing exclusions across user rules, shared rules, plugin-contributed types and marks, glob matches and Git ignores |
 | `workspace.repositories` | Discover deterministic Git repository roots for an opened workspace |
-| `workspace.recentProjects.reduce` | Apply one record, remove, pin, import, or normalize action to the recent project list and return the retained order |
+| `workspace.recentProjects.reduce` | Apply one history mutation or compute a recent project filter projection |
 | `workspace.searchIndex.warm` | Build or reuses the workspace search index |
 | `workspace.searchIndex.update` | Apply changed paths to the search index |
 | `workspace.searchIndex.invalidate` | Drop a workspace's cached search index |
@@ -655,7 +823,11 @@ or removing a command fails until the table changes in the same commit.
 | `history.ignorePreview` | Validate local history ignore rules and report which rule skips a sample path |
 | `history.usage` | Report one project's allocated history size and the storage cap |
 | `history.clear` | Delete every snapshot of one project's history |
+| `history.snapshotBatch` | Snapshot, as one batch, the files a Git update, checkout, reset, rollback or a deletion may overwrite or remove |
+| `history.directoryEvents` | List a directory's history as change events, grouping each batch, and report which files no longer exist |
 | `diff.compareTexts` | Compare two host-supplied texts line by line into paired side-by-side rows and unified lines |
+| `diff.compareSelection` | Compare two host-supplied texts under LF-only line splitting, filter the diff to a 1-based line selection in `newText`, and return a minimal local-EOL restore edit plan |
+| `diff.mergeLayout` | Lay out a conflicted text against both merge sides: conflict blocks, side-to-result fragments, changes against the ancestor and automatic resolutions |
 | `execution.resolveEnvironment` | Merge native `inherited` string values and `overrides` into `{ environment }`; string overrides win. Core names no tool: a tool's runtime-home variable reaches a launch through the selected toolchain installation (`toolchains.*`), which the host applies before this merge, or as a literal override from the plugin that owns the toolchain. A structured `{ toolchain, property }` value the host could not resolve to text has no defined value and contributes nothing. `caseInsensitive: true` canonicalizes Windows keys to uppercase |
 | `execution.resolveSearchPath` | Preserve existing path precedence, sort platform candidates by priority and identity, and deduplicate using the requested case policy |
 | `processLifecycle.resolve` | Decide how each process or resource of one Lithe instance ends |
@@ -664,6 +836,7 @@ or removing a command fails until the table changes in the same commit.
 | `processMemory.summarize` | Sum a process table's memory, compressed memory, graphics memory and processor and graphics use by part of one Lithe instance: the host, language servers, plugin services, system helpers and other child processes |
 | `process.listeningPorts` | Filter, normalize, deduplicate, and format listening TCP ports for one run process tree |
 | `markdown.render` | Renders and sanitizes shared Markdown |
+| `markdown.editPlan` | Plan Markdown formatting and slash insertions for an editable source window |
 | `markdown.outline` | Outlines the headings of shared Markdown as a document-symbol tree |
 | `markdown.resolveReference` | Decides what a link or an image of a rendered Markdown document points at |
 | `htmlPreview.site` | Names the folder an HTML file is previewed from and the file's address in it |
@@ -678,8 +851,13 @@ or removing a command fails until the table changes in the same commit.
 | `workspace.classifyVisibility` | Classify a batch of workspace-relative paths as hidden or visible. The rule lives in `lithe-core-rules` so the Windows frontend can run it synchronously |
 | `workspace.visibilityDefaults` | Return the default hidden-path lists, Core's own and the folders enabled plugins declare (from `lithe-core-rules`) |
 | `workspace.configureVisibility` | Replace the folder names enabled plugins declare as hidden (build systems' `layout.hiddenDirectoryNames`, VCS providers' directory markers) and return them with the rejected manifests |
+| `workbench.preferences.resolve` | Resolve Git Log, terminal and Agent settings, defaults and bounds (from `lithe-core-rules`) |
 | `workbench.chromeLayout.reduce` | Apply one transition to the rearrangeable workbench chrome: stripe, title bar and status bar button placement, hidden stripe buttons and open tool panels (from `lithe-core-rules`) |
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
+| `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
+| `workbench.workspaceSession.planRestore` | Decide which saved project tabs to reopen at startup after checking launch overrides and existing directories (from `lithe-core-rules`) |
+| `terminal.authorizeProvider` | Recheck a selected installed row and current per-load grants (internal) |
+| `terminal.resolveProvider` | Select a complete terminal provider variant before authorization (internal) |
 | `terminal.parseLinkTarget` | Resolve terminal link candidates into file or external targets |
 | `outputStyle.decode` | Decode one chunk of console output with ANSI escapes into plain lines and styled ranges, carrying the console's state to the next chunk; bytes are decoded line by line with the encoding each line is valid in |
 | `outputEncoding.resolve` | List the encodings an output encoding policy tries, in order, and every encoding a setting may choose |
@@ -714,13 +892,25 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.documentIdentity` | Resolve a diagnostic URI or path strictly inside its workspace |
 | `lsp.classifyNavigationTarget` | Classify a language-server jump target as workspace, external read-only or rejected |
 | `lsp.declarationOrUsages` | Decide whether a go-to-declaration gesture opens the declaration or shows its usages |
+| `lsp.implementationOrDeclaration` | Decide whether a go-to-implementation gesture shows the implementations or falls back to the declaration |
+| `editor.canApplyLineEdit` | Check whether a shortcut would apply on a bounded line window |
 | `editor.lineEdit` | Apply a deterministic line-level text transform and return the replacement plus selection to restore |
 | `editor.copyReferenceLocation` | Format a one-based line reference from normalized document symbols; fall back to a file path when no containing symbol exists |
 | `editor.find` | Find text or plans bounded replacements in a borrowed document |
+| `editor.renderDocComment` | Parse one confirmed documentation comment slice (Javadoc-HTML, Markdown-HTML, or HTML) into bounded native document IR |
+| `editor.renderHoverDoc` | Parse one hover payload (`plaintext` or Markdown with embedded HTML) into bounded native document IR |
 | `editor.preferences.resolve` | Resolve persisted editor presentation preferences |
+| `editor.folding.defaultCollapsed` | Pick the server folding ranges a newly opened document collapses by default, from range kinds and the document symbol tree |
+| `editor.tabLimit.resolve` | Resolve the stored file tab limit and closing policy to their effective values and defaults |
+| `editor.tabLimit.plan` | Pick the documents to close so the open file tabs fit the tab limit |
+| `editor.fileTypeMappings.normalize` | Validate and normalize global and project file type mappings alongside built-in mappings |
+| `editor.fileTypeMappings.resolve` | Resolve the mapped language identifier for one file path across project, global, and built-in rules |
+| `editor.rainbowBrackets` | Match bounded structural bracket tokens and assign their nesting depths |
+| `editor.rainbowVariables` | Assign stable palette values to bounded variable tokens |
 | `editor.recent.reduce` | Reduce and queries bounded recent-file history |
 | `editor.recovery.decide` | Decide how a native checkpoint should recover |
 | `keymap.schemes.reduce` | Reduce named shortcut schemes (from `lithe-core-rules`) |
+| `keymap.workbenchActions` | Query navigation/debug defaults, IntelliJ action identities and session-dependent debug controls |
 | `editor.planTextEdits` | Validate and order a plugin document edit batch into UTF-16 offsets with the document's line ending |
 | `editor.parseNavigationInput` | Parse a bounded line or line:column input into zero-based editor coordinates |
 | `editor.navigationHistory.reduce` | Reduce one bounded back/forward navigation history event and return the next state plus the location to open |
@@ -735,9 +925,10 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.references.query` | Group Find Usages locations by file and lay out the References tool window's visible rows, selection, and previous/next usages |
 | `lsp.references.lines` | Show the lines of References tool-window usages with highlighted usage ranges, as search results show theirs |
 | `lsp.startServer` | Start one Rust-owned process/session and begin initialization |
-| `lsp.stopServer` | Gracefully shut down a session, with a bounded force-stop fallback |
+| `lsp.stopServer` | Gracefully shut down a session with an optional bounded terminal wait and return `{ state, disposable }` |
 | `lsp.updateWorkspaceConfiguration` | Replace the plugin configuration a running plugin-owned session answers `workspace/configuration` with, and announce it |
 | `lsp.documentUri` | Convert a native absolute path into a canonical file URI |
+| `lsp.documentPath` | Resolve `file:` URIs into the native paths a platform host opens |
 | `lsp.syncDocument` | Open a document or apply a full-text or incremental `didChange` with monotonic versions |
 | `lsp.saveDocument` | Report a confirmed disk save with its exact saved text, honoring server save options |
 | `lsp.workspaceFilesChanged` | Publish normalized created, changed, or deleted workspace files to one session |
@@ -749,7 +940,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.keymapImportRequest` | Send one shortcut import request to a negotiated plugin provider |
 | `lsp.functionRequest` | Invoke one registered plugin function on a session its plugin started |
 | `lsp.functionProvider` | Select a registered function provider strictly inside one workspace |
-| `lsp.configureFunctionRelay` | Replace the enabled plugins and live workspace contexts Core's plugin-to-plugin function relay checks calls against |
+| `lsp.configureFunctionRelay` | Replace the enabled plugins and live workspace contexts Core's plugin-to-plugin function relay and channels check requests against |
 | `lsp.hostResponse` | Answer one host-service request a plugin backend sent |
 | `lsp.applyEditResponse` | Answer one server-initiated `workspace/applyEdit` request with whether the host applied it |
 | `lsp.hostNotify` | Send one host notification to a plugin backend that negotiated it |
@@ -759,7 +950,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.pollEvents` | Drain ordered typed lifecycle/feature/diagnostic/result/log events |
 | `lsp.setDetailedDiagnostics` | Toggle upstream verbose trace for one session |
 | `lsp.waitEvents` | Block until queued events exist or a timeout elapses, then drain them |
-| `lsp.destroyServer` | Remove a terminal session handle from the registry |
+| `lsp.destroyServer` | Dispose of a terminal session, flush buffered stderr, atomically remove it, and return `{ destroyed, state, events }` |
 | `runConfig.inspect` | Inspect `.lithe` run documents, versions, and staleness without writing files |
 | `runConfig.projectToolchain` | Read saved project tool paths for one Provider root, with the nearest path override |
 | `runConfig.generate` | Regenerate the provider run configurations |
@@ -788,6 +979,8 @@ or removing a command fails until the table changes in the same commit.
 | `git.workspaceCommitPrepare` | Build a reviewed multi-repository plan |
 | `git.workspaceCommitStep` | Execute one guarded workspace commit/push |
 | `git.classifyMetadataChanges` | Classify a bounded page of coalesced watcher paths without filesystem access |
+| `git.classifyMetadataEffects` | Classify what observed Git metadata paths can change, without filesystem access |
+| `git.classifyWorkspacePaths` | Classify what watched workspace paths can change, without filesystem access |
 | `git.watchContext` | Resolve the repository and absolute Git metadata roots needed by native file watchers |
 | `git.worktrees` | Return deterministic registered-worktree metadata with each worktree's state and allowed writes; `countChanges` also counts each checkout's local changes |
 | `git.pullRequestContext` | Resolve worktree-aware PR branch defaults, publication state, and uncommitted-change state |
@@ -796,12 +989,18 @@ or removing a command fails until the table changes in the same commit.
 | `git.resolveFileContext` | Resolve a file to its owning Git checkout and relative path |
 | `git.workspaceStatusMerge` | Plan publication of fresh, retained, and unavailable repository snapshots |
 | `git.write` | Validate and execute shared Git mutations such as stage, commit, branch, checkout, remote sync, clone, and stash |
+| `git.localExcludePlan` | Plan an append to Git's checkout-local exclude file without file I/O |
+| `git.commitChecks` | Check a commit message against the subject, blank-line and body-line rules, and find the TODO and FIXME comments the staged changes add |
+| `git.commitMessageSources` | Read the configured `commit.template` and the messages of the user's recent commits on HEAD |
+| `git.autoFetchPlan` | Resolve the background fetch interval and backoff, and say whether a background fetch is due, without reading a repository |
 | `git.rollbackPlan` | Plan whole-file rollback from explicit Git status identities without reading or changing a repository |
 | `git.rollbackPrepare` | Recheck selected identities against the repository and return rollback steps |
+| `git.rollbackTargets` | Pick the active change list's changes a toolbar rollback asks about: staged changes, else the row selection, else the whole list |
 | `git.prepareCommitSelection` | Prepare and verify the real indexes for explicitly selected changes |
 | `git.reconcileDeletedSelection` | Clear missing selected staged additions after filesystem deletion |
 | `git.changelists` | Reduce local ChangeList metadata and project membership and commit scope |
 | `git.shelf` | Capture or applies one guarded Shelf layer |
+| `git.stagedChanges` | List the staged changes of one or more repositories with bounded diffs, and tell whether a listing is still current |
 | `git.commitMessageContext` | Capture bounded AI commit evidence and recheck its Git state |
 | `git.consolePresentation` | Pure IDEA-style configuration/progress/query folds, empty-output notices and search ranges over retained diagnostic snapshots, shaped by the console's display choices |
 | `git.remoteUrl` | Read a configured remote URL silently; a missing remote returns a null URL |
@@ -845,22 +1044,28 @@ or removing a command fails until the table changes in the same commit.
 | `remote.mottyHosts` | List the SSH hosts saved in Motty for an import |
 | `remote.listWslDistributions` | List the WSL distributions installed on this Windows machine |
 | `remote.listContainers` | List the running Docker or Podman containers on this machine or a connected host |
-| `remote.devcontainerConfigs` | List the `devcontainer.json` files of a local folder |
-| `remote.devcontainerUp` | Build or reuse and start a trusted local folder's dev container with the Dev Container CLI |
+| `remote.containerRuntimes` | Discover local Docker contexts and Windows WSL engines without switching the active context |
+| `remote.devcontainerPrepare` | Validate a basic form and render standard workspace-owned `devcontainer.json` without I/O |
+| `remote.devcontainerConfigs` | List the `devcontainer.json` files of a local or WSL folder |
+| `remote.devcontainerUp` | Build or reuse and start a trusted local or WSL folder's dev container with the Dev Container CLI |
 | `remote.preferences` | Read the remote workspace settings and what each automatic value resolves to |
 | `remote.editPreferences` | Set the SSH program, the reconnect limit, whether reverse forwards are allowed or what closing a connection does to its programs, or make one automatic again |
 | `remote.runningPrograms` | List the processes and terminals a connection's host session still runs |
 | `remote.endPrograms` | End every process and terminal a connection's host session runs, or the listed ones |
 | `git.historyRewritePreview` | Review undo, message edit, squash, or drop with complete messages, eligibility, and an immutable checkout expectation |
-| `git.remotes` | Return configured fetch remote names and URLs |
+| `git.remotes` | Return configured fetch remote names and URLs, with every raw fetch and push URL |
+| `git.testRemote` | Ask a remote URL for its branches to test the connection |
+| `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
+| `git.reflog` | Return where a reference has pointed, newest first, marking commits no branch, tag or remote-tracking branch reaches |
+| `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
 | `git.parseCheckoutMetadata` | Interpret bounded HEAD text without filesystem access |
 | `git.parseGitdirPointer` | Interpret a bounded gitdir pointer without filesystem access |
 | `git.historyActionCapabilities` | Read history menu hints from actual HEAD and the bounded first-parent chain |
 | `git.rebasePreview` | Resolve the complete local linear range strictly after a selected unchanged base |
-| `git.repositorySetup` | Inspect repository/unborn state and scoped/effective commit identity; see `git-repository-setup.md` |
+| `git.repositorySetup` | Inspect repository/unborn state, scoped/effective commit identity and signing config, origins, and optional signing keys; see `git-repository-setup.md` |
 | `git.initialize` | Initialize a directory outside existing repositories without staging or committing |
-| `git.configureIdentity` | Save or clear one local/global `user.name` or `user.email` override |
+| `git.configureIdentity` | Save or clear one local/global commit identity or signing override with optional conflict check |
 | `git.rebaseStart` | Start a reviewed native interactive rebase with persisted messages and recovery identity |
 | `git.rebaseSession` | Read the latest owned rebase session and distinguish edit/conflict pauses from completion |
 | `git.rebaseControl` | Continue, skip, or abort an identified session, optionally amending an edit pause |
@@ -901,7 +1106,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.comparison` | Return files changed between a reference and the working tree |
 | `git.stashes` | Return structured stash references and messages |
 | `git.checkoutPreflight` | Return local paths that would block switching to a reference |
-| `git.pullPreflight` | Report the configured upstream, ahead/behind counts, divergence, tracked local changes, and the strategy Git is configured for, without fetching |
+| `git.pullPreflight` | Report the configured upstream, exact update target, ahead/behind counts, divergence, tracked local changes, and the strategy Git is configured for, without fetching |
 | `git.integrationPreflight` | Return local paths that block a merge, rebase, cherry-pick, or revert |
 | `git.conflictMarkers` | Return staged text files that still contain conflict markers |
 | `git.operationState` | Report an interrupted merge, rebase, cherry-pick, or revert and its conflicted paths |
@@ -937,21 +1142,52 @@ opened workspace is a subdirectory of the repository; all Git change paths are
 relative to that repository root. `git.status.ahead` and `behind` report the
 current branch's tracking counts and are zero when no upstream is configured.
 `workspace.recentProjects.reduce` accepts `{ entries, action, capacity? }` and
-returns `{ entries, added, removed }`. Entries are `{ path, lastOpenedAt, pinned }`
-where `path` is the host's normalized root identity compared byte for byte and
-`lastOpenedAt` is non-negative Unix milliseconds from the host clock (missing
-means oldest). `action.kind` is `record { path, openedAt }` (moves the project
-first and keeps its pin), `remove { paths }`, `togglePinned { path }` (unknown
-paths are ignored), `import { paths, openedAt }` (adds only unlisted paths, the
-first stamped `openedAt` and each later one a millisecond older), or `normalize`.
-Core keeps the newest record of duplicated paths, orders pinned projects first
-and then by descending `lastOpenedAt` with ties in caller order, and keeps at
-most `capacity` unpinned projects (default 20, range 1–200); pins never count
-against it. `added` and `removed` list paths the reduction introduced or dropped
-so hosts attach or discard their own metadata (names, icons, branches). Empty,
-NUL-containing or over-4,096-byte paths, negative times and out-of-range
-capacities return `invalid_request`. Hosts own persistence and which roots are
-worth recording; menus may show fewer rows than are retained. See
+returns `{ entries, added, removed }`. A local entry has its normalized root
+`path`, `lastOpenedAt` in Unix milliseconds (missing means oldest) and
+`pinned`. Optional entry fields are `pinOrder`, `tags`, and `remote`.
+The host treats remote `path` as opaque. Core derives it from the full
+transport identity (up to 1024 UTF-8 bytes) and the absolute POSIX folder (up to
+4096 UTF-8 bytes). Both reject NUL. The derived key may be longer than a local
+path. A `remote` record includes
+`connectionId`, `name`, `folder`, and a combination of `sshConnectionId`, `wsl`
+(distribution and optional user), and `container` (engine, identifier,
+optional context and user). New SSH records include the saved connection's
+opaque `sshTargetFingerprint`, which is part of the history key. The host
+checks it against the current saved route before reopening the folder. Legacy
+SSH entries remain readable and removable. Reopening a legacy entry requires
+choosing the folder again through Remote Development so the host can record
+its current route. Authentication settings and session tokens stay in their
+existing stores.
+
+`action.kind` accepts `record { path, openedAt }`,
+`recordRemote { remote, openedAt }`, `remove { paths }`, `togglePinned { path }`,
+`setPinned { path, pinned }`,
+`setTags { path, tags, expectedTags? }`, `import { paths, openedAt }`,
+`importEntries { entries: [{ path, lastOpenedAt }] }`, `normalize`, or
+`filter { query, tag }`. Setting a pin to its current state preserves its rank. Explicit pins sort by descending pin order. Existing
+pins without one keep their recency order after explicit pins. Reopening
+preserves pin order and tags, and an older open event cannot replace a newer
+open time or its remote route. Setting tags trims and deduplicates labels
+case-insensitively and supports clearing them with an empty array. At most 16
+non-empty, comma-free labels of up to 64 UTF-8 bytes each are retained per
+entry. When `expectedTags` is supplied, it must match the current ordered
+labels exactly. A missing entry or changed labels returns
+`recent_project_tags_changed` without a write. Importing dated local entries
+preserves metadata already in the list.
+
+The filter is read-only and returns `visible` offsets into the supplied entries
+and the distinct `tags` across the entire list. It combines a case-insensitive
+substring of path, connection display name, or tags with an optional
+case-insensitive exact tag. If the requested tag exists, `selectedTag` returns
+its current display spelling even when the text query matches no rows. With a filter, `entries`, `added`, and `removed`
+are empty.
+
+Core keeps the newest record of duplicated paths, sorts unpinned projects by
+most recently opened with ties in caller order, and keeps at most `capacity`
+unpinned projects (default 20, range 1–200). Pins are exempt. `added` and
+`removed` name the paths introduced or dropped by a mutation. Invalid paths,
+timestamps, routes, labels, or capacities return `invalid_request`. Hosts own
+persistence and decide which successfully opened projects to record. See
 `rust/fixtures/workspace/recent-projects-v1.json`.
 
 `workspace.rowSelection.reduce` accepts `{ rows, selection?, action }` and returns
@@ -974,8 +1210,12 @@ marked folder, empty when nothing is marked. A marked or anchored root, more tha
 2^20 rows or marks, and unknown fields or actions return `invalid_request`. See
 `rust/fixtures/workspace/row-selection-v1.json`.
 
-`workspace.projectTree.rows` accepts `{ nodes, selection?, top? }` and returns
-`{ rows, selection, selectionMoved, topRow, targets }`. `nodes` are the project tree
+For `workspace.listDirectories`, `rust/fixtures/workspace/directory-listing-leaves-v1.json`
+shows the difference between an unloaded child in its parent's listing and the empty
+`children` array returned when that same directory is listed directly.
+
+`workspace.projectTree.rows` accepts `{ nodes, selection?, top?, compact?, within? }` and returns
+`{ rows, selection, selectionMoved, topRow, targets, heads?, depths? }`. `nodes` are the project tree
 nodes the host loaded with `workspace.listDirectories`, in preorder, each
 `{ path, depth, open? }`: the first is the root `{ path: "", depth: 0 }`, and every
 other node is one name inside the nearest node above it at one less depth; `open`
@@ -994,6 +1234,45 @@ first node that is not the root, a node that skips a depth or is not inside the 
 above it, a path listed twice, more than 2^20 nodes and the selection errors of
 `workspace.rowSelection.reduce` return `invalid_request`. See
 `rust/fixtures/workspace/project-tree-rows-v1.json`.
+
+With `compact: true`, nodes may also say `folder: true` (the node is a folder) and
+`listed: true` (the host listed its children), and a listed folder other than the
+root whose only loaded child is a folder shares that folder's row, as IntelliJ IDEA
+and VS Code compact folder chains. The chain's last folder is the row, and the
+response adds `heads`, one per row: the position of the chain's first folder (the
+row itself when it heads no chain), and `depths`, one per row: how deep the row is
+indented, its node's `depth` less the folders above it that share their row with
+the folder inside them, so a chain takes one level whatever its length. The head's
+`open` decides whether the row is open; the `open` of the folders after it is
+ignored. A selection or `top` on a
+folder of a chain goes to the chain's row, and `selectionMoved` says so. A folder
+not listed yet ends a chain, so hosts list the row's folder when its head opens.
+A folder with `alone: true` keeps a row of its own: it shares its row with no
+folder above or inside it, so hosts set it on folders whose row shows something
+of their own, such as a module root or a marked source root, as IntelliJ IDEA
+keeps them out of compact chains. Without `compact`, `folder`, `listed` and
+`alone` are ignored and `heads` and `depths` are absent.
+
+With `within: { level }`, `nodes` are one folder that shows and what is loaded
+below it, not the whole tree, and the answer is the rows of that folder and
+below. When a folder opens, closes or is listed, no row outside it changes, so a
+host sends what is below the folder and puts the rows it gets back in the place
+of the rows it had there; a request then costs what the folder holds, not what
+the tree holds. The first node is the folder, with the `depth` it has in the
+tree, and every other node is below it as in the whole tree; `rows` and `heads`
+are positions in these `nodes`. `level` is how deep the folder's row is indented,
+which a host reads from the `depths` of its last answer, or from the folder's
+`depth` without `compact`. With `compact`, the folder must be one the folder
+above does not share its row with, the head of its chain: what is below a folder
+never changes whether the folder above shares its row, so a host that sends the
+head of the changed folder's chain gets every row that changed. The selected
+path, the marks and the anchor that are neither the folder nor below it stay as
+sent, since nothing says whether they are loaded; `topRow` counts in the answer's
+rows and is `null` for a `top` outside the folder, whose row the host knows. A
+host asks for the whole tree when the changed folder does not show, when changes
+under more than one folder are pending, and when what makes a folder `alone`
+changed. A first node whose `depth` is 0 with a path or more with none, and a
+node that is not below the first one, return `invalid_request`.
 
 `workspace.repositories.repositories` is ordered with the containing workspace
 repository first when present, then repositories under the opened workspace by
@@ -1038,21 +1317,41 @@ becomes a listed repository when Git can open it: a `.git` directory needs
 the marker's directory) that exists and holds `HEAD`. A stale submodule or
 worktree pointer whose gitdir was removed is not listed, because status and
 reference loads for the whole workspace would otherwise fail for it. The default traversal
-skips dot-prefixed descendant directories and the folder names enabled plugins
-declare through `workspace.configureVisibility` (such as a build system's `target`).
-`.worktree` and `.worktrees` remain
-traversable checkout containers; the same exclusions apply inside them.
+skips dot-prefixed descendant directories, the folder names enabled plugins
+declare through `workspace.configureVisibility` (such as a build system's `target`),
+descendant directories ignored by `.gitignore` when `respectGitIgnore` is true
+(the default when omitted), and any workspace-relative directories (or path
+prefixes) listed in `excludedDirectories` or active via `workspace.configureIndexing`'s
+`manualExcludedDirectories`. `.worktree` and `.worktrees` remain
+traversable checkout containers; the same exclusions apply inside them (linked
+worktrees inside them remain discoverable unless manually excluded).
 Traversal continues below eligible discovered repositories, including ordinary
-`vendor` source checkouts. An explicitly opened root and its containing repository
-are never excluded by their names. These are automatic discovery rules, not Git
-tracking rules: `.gitignore` and file-tree visibility overrides do not configure
-repository ownership. The rules apply before repository status/reference
-aggregation on both hosts. Examples live in
+`vendor` source checkouts; nested discovered repositories evaluate their own
+`.gitignore` and submodule rules for their descendants. An explicitly opened root
+and its containing repository are never excluded by their names, `.gitignore`, or
+manual exclusions. Real tracked Git submodules (`git ls-files --stage` mode `160000`)
+of an enclosing repository remain discoverable even when matched by `.gitignore` or
+manual parent exclusions, while untracked independent repositories in those same
+directories are skipped. When an active `workspace.configureIndexing` policy is
+installed for the local workspace root, Core merges its `manualExcludedDirectories`
+into `excludedDirectories`, and when `respectGitIgnore` is omitted uses its
+`gitIgnoreEnabled` and `includedDirectories` opt-ins (manual exclusions still win
+over opt-ins). `excludedDirectories` uses `/` separators and component-prefix
+semantics (`"test"` excludes `"test"` and `"test/sub"`, not `"testing"`), matched
+case-insensitively on Windows and case-sensitively on Unix. Callers may pass
+`respectGitIgnore: false` to override `.gitignore` pruning. The rules apply before
+repository status/reference aggregation on both hosts. Examples live in
 `rust/fixtures/workspace/repository-visibility-v1.json`.
 Git metadata itself is not traversed.
 Symbolic directory links are not followed, preventing cycles and traversal
-outside the workspace. Callers may explicitly supply `maxDirectories` and
-`maxDepth` to request a bounded scan; product consumers omit these limits.
+outside the workspace. When `maxDirectories` or `maxDepth` is omitted, Core
+bounds the scan to `4096` visited directories and depth `16`; callers may
+explicitly supply `maxDirectories` and `maxDepth` to request another bound.
+Directory ignore checks are batched via `git check-ignore --stdin -z` per
+active repository rather than spawning one process per directory level. The
+response includes `{ repositories, truncated, maxDirectories, maxDepth }`, where
+`truncated` is `true` when traversal stopped at `maxDirectories` or `maxDepth`
+while eligible directories remained unexplored.
 Traversal checks cancellation between directories and entries.
 `git.worktrees.worktrees` is ordered with the primary worktree first and then
 by path. Each entry contains `path`, `head`, nullable `branch`, `isCurrent`,
@@ -1131,10 +1430,13 @@ GitHub command shapes, authorization behavior, and supported pull-request
 operations are documented in [`github.md`](github.md). Rust Core performs no
 network or credential I/O for these commands.
 
-`git.watchContext` accepts `{ "root": string }`. When `root` is not inside a
-Git repository, it returns `null`. Otherwise it returns
-`{ "repositoryRoot": string, "gitDirectory": string, "gitCommonDirectory": string }`;
-all three fields are absolute filesystem paths.
+`git.watchContext` accepts `{ "root": string, "includeIgnoreCase"?: boolean }`.
+When `root` is not inside a Git repository, it returns `null`. Otherwise it
+returns `{ "repositoryRoot": string, "gitDirectory": string, "gitCommonDirectory": string }`;
+all three fields are absolute filesystem paths. With `includeIgnoreCase: true`,
+the checkout's host reads the effective `core.ignoreCase` value through Git and
+returns it as `ignoreCase`. An unset Git key is false. Without the opt-in the
+response omits the field and the configuration query is skipped.
 
 `git.pullRequestContext` accepts `{ "root": string }` and returns
 `currentBranch`, `suggestedBaseBranch`, `suggestedPublishBranch`,
@@ -1186,9 +1488,84 @@ Errors are not treated as a reason to use the active repository. The command is
 read-only, observes the remote workspace IO boundary, and does not cache ownership.
 Windows `remote://` and `wsl://` URI adapters retain their existing host routing.
 
-`git.command` and typed Git writers share the repository's write lease, including
-linked worktrees. A competing request fails with `invalid_request` while a writer
-is active; it does not wait behind a mutex outside its cancellation deadline.
+With `forHistory: true`, the resolved checkout must be the selected repository
+root. The response includes `historyPath` alongside the original worktree path.
+An exact tracked index spelling wins. With `core.ignorecase` enabled, one
+case-insensitive spelling of the complete path can supply the identity. An
+absent or ambiguous index match keeps the validated worktree spelling.
+Directory descendants and repeated index stages do not add path identities.
+See [index identity vectors](../fixtures/git/file-history-path-v1.json).
+
+With `forMenu: true`, the request may also include `pendingStaging`, a bounded
+queue of up to 1024 `{ root, stage, all?, paths? }` operations. The response
+includes `menu`: `{ tracked, ignored, change?, actions }` where `actions` holds
+boolean flags `stageAndCommit`, `stage`, `unstage`, `showDiff`, `annotate`, and
+`rollback`. Core queries the single path in the resolved checkout, streams
+staged renames and exact index membership in bounded memory, replays matching
+`pendingStaging` entries onto toggleable changes, and computes `actions` from
+the resulting state. Setting both `forHistory` and `forMenu` to `true`, sending
+`pendingStaging` when `forMenu` is `false`, exceeding 1024 `pendingStaging`
+entries, passing an empty, NUL-containing, or invalid Windows `root`, passing
+an empty or NUL-containing path in `paths`, or combining `all: true` with
+non-empty `paths` fails with `invalid_request`.
+See [file menu context vectors](../fixtures/git/file-menu-context-v1.json).
+
+`git.commitFiles` accepts `{ root, commit, exactPath? }` and returns
+`{ files: [{ status, path, literalPath? }] }` in Git's name-status order.
+`status` is Git's full code and `path` keeps the line-oriented
+display spelling from `git -c core.quotepath=false show --pretty=format: --name-status --find-renames`,
+including C-style quotes and escapes. For renames and copies both path fields
+refer to the destination; for deletions they refer to the deleted entry.
+The query runs in the supplied directory and preserves Git's merge and diff
+scope, including `diff.relative`. It reads Git's setup and NUL name-status
+output from that same invocation. `literalPath` is present when Git proves
+the invocation has no repository subdirectory prefix and the target path can
+be decoded losslessly as UTF-8. Pass a repository root, linked worktree root,
+or bare repository to obtain the Git tree path without quoting or normalization.
+A subdirectory, missing or inconclusive setup, or non-UTF-8 path bytes leaves
+only the compatible display `path`. A display value can coincide with a different
+tree path.
+
+An `exactPath` request requires repository-root scope confirmed by that same
+Git invocation. It keeps records whose raw destination path matches byte for
+byte, and true rename records whose raw source matches. A copy matches by its
+destination. Each field must independently provide a valid UTF-8 repository
+path to participate in matching. Combined merge records match their one
+reported path. The row stays in Git's order and its display and literal fields
+still describe the destination, or the deleted path for a deletion. With no
+exact request, the existing display projection applies.
+See [exact commit paths](../fixtures/git/commit-files-exact-path-v1.json).
+
+The [repository scope](../fixtures/git/commit-files-literal-path-v1.json) and
+[response](../fixtures/git/commit-files-response-v1.json) fixtures record the
+shape and the presence or omission of the optional field.
+
+Every Git writer, `git.command` included, holds a write lease on the repository
+state it changes. Linked worktrees share the lease registry. Two writers are
+ordered only when their claims overlap:
+
+| Claim | Covers | Claimed by |
+| --- | --- | --- |
+| Checkout | this worktree's files, index, `HEAD`, in-progress operation and its current branch | staging, commit, discard, ignore, merge, rebase, cherry-pick, revert, reset, checkout, pull, stash push/apply/pop, operation continue/abort/skip, history rewrites, rebase sessions, patch and diff-block application, reviewed commit and deleted-file selections, `pullReviewed`, `pushUpdate`, pull request checkout |
+| Branch(name) | one local branch | branch create, rename, delete, upstream, update and push, checkout and worktree creation for that branch |
+| Remote(name) | that remote's tracking refs | fetch and pull of that remote, push, `pushUpdate`, `updateBranch` and remote branch deletion once Core resolved the remote, remote add, rename and remove |
+| Config / UserConfig | repository / global configuration | upstream changes, branch delete and rename, checkout, remotes, identity and settings writes |
+| Tags, Stash, FETCH_HEAD, worktrees, recovery refs, `info/exclude` | that state alone | tag writes and fetch; stash; fetch and pull; worktree operations; history rewrites; `exclude` |
+| Repository | everything | `git.command`, whose effect Core cannot name |
+
+A reviewed Update claims the checkout, the requested branch, the stash,
+configuration and all remotes. It also claims a local upstream branch when
+the checkout tracks one. A fetch with no remote claims every remote. Removing
+or repairing a worktree claims every checkout. A request whose branch Core
+cannot name before validation claims every branch. A writer whose claims overlap a running one
+waits for it, observing its cancellation and deadline and at most two minutes.
+Cancellation reports `cancelled`. When the deadline or the limit ends the wait,
+the request fails with `git_operation_conflict` and nothing changed; `details`
+names the running operation and the shared state, for example
+`fetch is using the remote origin`. Writes that share no claim run concurrently:
+deleting one branch does not wait for another branch's update, a fetch or a
+push. Leases only order Lithe's writers; Git's lock files and each reviewed
+mutation's expected-state check still guard against other programs.
 
 Git requests may include optional envelope metadata `gitExecution`:
 `{ executable?: string | null, interactive?: boolean, useCredentialHelper?: boolean,
@@ -1257,11 +1634,25 @@ and `details` the combined output; an existing message and details are kept.
 Other failures keep their codes, so hosts must not match stderr themselves.
 Samples: `rust/fixtures/git/authentication-failure-v1.json`.
 
+A push runs `git push --porcelain`. When it fails and its standard output
+reports a refused ref (`!\t<from>:<to>\t[<status>] (<reason>)`), the
+response gets `operationError.code = "git_push_rejected"` and
+`pushRejection: { reason, updatable, detail? }`. The pushed branch's line is
+read, or the first refused ref when only something else, such as a tag, was
+refused. `reason` is `fetchFirst` or `nonFastForward` (the remote branch has
+commits the pushed commit lacks), `staleInfo` (a `--force-with-lease` push
+found the remote branch elsewhere), `remoteRejected` (a hook or protection rule
+refused it), or `other`. `updatable` is true only for the pushed branch with
+`fetchFirst` or `nonFastForward`: the host may then offer `pushUpdate`.
+`detail` is Git's or the remote's parenthesized explanation, shown as it is.
+`message` is a safe English fallback and `details` the combined output.
+Samples: `rust/fixtures/git/push-rejection-v1.json`.
+
 `git.remoteUrl` accepts `{ root, remote }` and returns `{ url: string | null }`.
 It uses the internal configuration-read path: a missing key is successful and
 produces no command row. Invalid requests and real access/executable failures
-remain structured errors. The configured value is used for repository discovery;
-it is not console output. See `rust/fixtures/git/remote-url-v1.json`.
+remain structured errors. Repository discovery reads the first configured URL
+before rewriting, matching Git fetch order. The query stays out of the console. See `rust/fixtures/git/remote-url-v1.json`.
 
 `git.executionInspect` takes `{ root, scope?: "local" | "global" }`, default local.
 It returns `{ executable, version, scope, entries, fields, temporaryConfig,
@@ -1475,18 +1866,46 @@ repository-relative `path`, optional `originalPath`, and the two-character Git
 `status`) and optional `deleteAddedFiles` (default false). It returns ordered
 `steps` containing `operation` and literal `paths`. Added and copied destinations
 are unstaged while their disk contents remain by default; renames restore both
-paths. Adjacent compatible operations are batched. Unsafe, overlapping or
-ambiguous identities are rejected. `git.rollbackPrepare` also accepts `root`,
-checks selected identities using bounded literal-path Git status queries, and
-fails with `GIT_ROLLBACK_STALE_SELECTION` if any selected identity changed.
+paths. A `discardAll` step for staged renames also contains `renameSources`,
+the original paths of those renames. Adjacent compatible operations are
+batched, including their rename sources. Unsafe, overlapping or ambiguous
+identities are rejected. `git.rollbackPrepare` also accepts `root` and checks
+selected identities using bounded literal-path Git status queries. It returns
+`invalid_request` with message `GIT_ROLLBACK_STALE_SELECTION` if a selected
+identity changed or a staged rename's original path is occupied. This includes
+replacement directories with untracked or ignored children and different
+spellings that address the original path on the worktree filesystem. A
+case-only rename is allowed when both paths resolve to its staged destination
+entry.
 Untracked directories are expanded to the untracked files observed at prepare
 time; a file created later is not included in the resulting deletion steps.
 The 10,000-entry limit applies to the input selection, not the number of files
 inside a selected directory. Callers should prepare after confirmation and
-execute steps in order, stopping on failure and refreshing after any attempted
-write. This status check cannot detect content changes that preserve the same
-status or lock out external Git clients between preparation and writes; it is
-not a content snapshot or an atomic transaction.
+pass each step's `paths` and optional `renameSources` unchanged, stopping on
+failure and refreshing after any attempted write. This status check cannot
+detect content changes that preserve the same status or lock out external Git
+clients between the last check and a write.
+
+`git.rollbackTargets` accepts `changes`, the active change list's changes of one
+repository in the order the host shows them (each `{ path, staged? }`: a nonempty
+repository-relative path and whether the change has something staged in the real
+index; a path appears at most once staged and once unstaged, as a staged deletion
+with the untracked copy `git rm --cached` leaves on disk), and an optional `selection`, the change list's row selection as
+`workspace.rowSelection.reduce` returns it. It returns `{ indices }`, the
+ascending positions in `changes` of the changes a toolbar rollback asks about.
+Staged changes win. Without them, the scope is the changes the selection covers:
+its `targets` when rows are marked, else the selected row, where a selected or
+marked folder covers the changes inside it, also when it is an untracked directory
+summary that ends with `/` (`src/` covers `src/a.go` but not a change at `src`). A selection that covers none of
+`changes`, because its rows went away or belong to another list, counts as no
+selection, and the scope is every change; the result is empty only when
+`changes` is. Hosts present the changes at those positions for confirmation and
+plan the rollback with `git.rollbackPlan` or `git.rollbackPrepare`; nothing reads
+or changes a repository. Rows name changes by path alone, so a list that spans
+repositories is sent one repository at a time: an empty path, a path staged twice
+or unstaged twice, more than 2^20 changes, the selection
+errors of `workspace.rowSelection.reduce` and unknown fields return
+`invalid_request`. See `rust/fixtures/git/rollback-targets-v1.json`.
 
 `git.reconcileDeletedSelection` accepts a repository `root` and the selected
 pre-delete `changes` (`path`, two-character `status`). Under the repository
@@ -1516,18 +1935,149 @@ may already have succeeded, so hosts must refresh affected repositories. Git
 clients outside Lithe do not share the lease; content changes that preserve the
 same status and races after the last check are not an atomic snapshot guarantee.
 
+### Local Git exclude plan
+
+`git.localExcludePlan` takes a UTF-8 repository-relative Git `path` and optional
+`existingBase64` (the standard padded Base64 encoding of the raw `info/exclude`
+bytes, empty by default). Paths use Git's `/` separators regardless of the
+client operating system, and a final `/` marks a directory. The caller can
+supply `ignoreCase` from the target repository's effective `core.ignoreCase`
+setting (omit it for case-sensitive matching). Invalid inputs return
+`invalid_request`.
+
+The response is `{ "addition": "..." }`. The text is empty when an exact
+generated rule or its equivalent former desktop spelling is already present
+and the last matching rule in the same file does not negate it. Both LF and
+CRLF input lines are supported. Otherwise the response contains a root-anchored
+literal rule ending in LF, preceded by LF if the current file has an
+unterminated line.
+Existing bytes, including comments and unrelated ignore rules, stay as they
+are. The caller resolves the Git metadata location and owns reading, appending,
+and any file-version check. The command performs no file I/O.
+See the [shared fixture](../fixtures/git/local-exclude-plan-v1.json).
+
+### Commit checks and message sources
+
+`git.commitChecks` runs the checks IntelliJ IDEA runs before a commit that need
+no language server. The request is `{ root, message?, rules?, todo?, paths? }`:
+
+- `message`, when present, is checked against `rules`
+  (`{ subjectLimit?, bodyLimit?, blankLine? }`, defaults 72, 72 and `true`; a
+  limit of 0 turns its rule off). Lengths count Unicode scalar values. Body
+  lines that start with `#` or hold no space (a long URL) are not measured.
+- `todo: true` searches the added lines of the staged changes (`git diff
+  --cached`, deletions and binary changes skipped) for the words `todo` and
+  `fixme` in any case. Git detects renames across the full index before Core
+  matches up to 10,000 literal repository-relative destination paths. An empty
+  list selects all changes. A pure rename adds no findings. Names come from
+  NUL-delimited Git metadata, preserving spaces, tabs and quotes. Only added
+  lines count as findings, including lines starting with `++`. Context lines
+  advance the one-based destination line number. The limit applies after filtering.
+
+The response is `{ "findings": [...], "truncated": bool }`. Each finding has a
+`kind`: `subjectTooLong` and `bodyLineTooLong` with `line`, `length` and
+`limit`; `missingBlankLine` with `line`; `todo` with `path`, the new-file
+`line` and `text` (the trimmed line, at most 200 characters). Message findings
+come first, at most 20 body lines; at most 100 TODO findings are returned, and
+`truncated` says more were found. Invalid paths return `invalid_request`.
+
+`git.commitMessageSources` takes `{ root, limit? }` and returns `{ "template":
+string | null, "recent": [string] }`. `template` is the file `git config --path
+commit.template` names (relative to `root`, at most 64 KiB) without its `#`
+comment lines and surrounding blank space, or `null` when none is configured,
+readable or left. `recent` holds the messages of the latest non-merge commits
+on HEAD by the configured `user.email` (every author when none is set), newest
+first, trimmed and without repeats; `limit` defaults to 20 and is capped at 100.
+An unborn HEAD gives an empty list. See the shared fixtures for
+[checks](../fixtures/git/commit-checks-v1.json) and
+[message sources](../fixtures/git/commit-message-sources-v1.json).
+
+`git.stagedChanges` reads what the next commits contain, for readers outside
+Core such as a plugin's `git/stagedChanges`; it never changes the index. The
+request is `{ action, repositories: [{ root, paths? }], maximumCharacters?,
+token? }`. `paths` are repository-relative, both names of a rename; absent means
+every staged change and an empty list none. `action: "capture"` returns
+`{ repositories: [{ root, branch?, files }], token }` in request order, the
+files by path. A file is `{ path, originalPath?, changeKind, diff,
+originalCharacters, truncated }`, with `omitted` (`binary` or `sensitive`)
+instead of the last three when its contents are left out. `changeKind` is
+`added`, `modified`, `deleted`, `renamed` or `copied`, read from the patch. The
+diffs share `maximumCharacters` (Unicode scalars, 1,000–120,000, default
+32,000). `sensitive` files are those whose name commonly holds credentials, the
+rule of `lithe-core-rules` that commit generation also uses. `action: "check"`
+takes the same `repositories` and the `token` and returns `{ isCurrent }`; a
+repository that can no longer be read is not current. The token covers the
+requested repositories and paths, branch, HEAD, the semantic index with its
+flags, and the untruncated patch; it is a digest, not a lock. More than 1,000
+files, more than 32 MiB of patches, a duplicate root and an unsafe path are
+`invalid_request`. See the [shared fixture](../fixtures/git/staged-changes-v1.json).
+
+`git.autoFetchPlan` takes `{ intervalSeconds?, elapsedSeconds?,
+consecutiveFailures?, authenticationFailed? }` and reads no repository; the host
+owns timers, focus and the fetch itself. `intervalSeconds` 0 or absent means
+the default of 300; other values are clamped to 60–3600. `elapsedSeconds` is the
+time since the last background fetch started, or since background fetching
+began when none has run. Each consecutive failure doubles the wait, capped at
+3600. `authenticationFailed` pauses background fetching until a fetch the user
+starts succeeds, so refused credentials are never retried on a timer. The
+response is `{ "intervalSeconds", "defaultIntervalSeconds", "choices": [u64],
+"paused": bool, "due": bool, "delaySeconds": u64 | null }`: `choices` are the
+intervals a settings page offers, `delaySeconds` is the time until the next
+fetch is due (0 when `due`) and `null` while paused. Unknown fields return
+`invalid_request`. See the [shared fixture](../fixtures/git/auto-fetch-plan-v1.json).
+
+### Typed Git mutations
+
 `git.write` accepts a typed mutation request. Its required `operation` values are
 `stage`, `unstage`, `discard`, `discardAll`, `stageAll`, `commit`, `ignore`, `exclude`, `cherryPick`, `revert`,
 `reset`, `undoCommit`, `editCommitMessage`, `deleteCommit`, `squashCommits`, `createBranch`, `publishBranch`,
 `renameBranch`, `setUpstream`, `unsetUpstream`, `deleteBranch`, `updateBranch`, `merge`, `rebase`, `createWorktree`,
 `removeWorktree`, `lockWorktree`, `unlockWorktree`, `repairWorktrees`, `pruneWorktrees`,
-`fetch`, `pull`, `push`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
+`fetch`, `pull`, `pullReviewed`, `push`, `pushUpdate`, `checkout`, `checkoutAndRebase`, `checkoutRevision`, `clone`, `stashPush`,
 `stashApply`, `stashPop`, `stashDrop`, `deleteRemoteBranch`, `operationContinue`,
-`operationAbort`, `operationSkip`, `createTag`, and `deleteTag`. Optional fields are `paths`, `reference`, `referenceKind`,
-`gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `destination`, `mode`,
+`operationAbort`, `operationSkip`, `createTag`, `deleteTag`, `addRemote`, `renameRemote`, `removeRemote`,
+`setRemoteUrl`, `setRemoteUrls`, `setPushRemote`, and `setPushDefault`. Optional fields are `paths`, `reference`, `referenceKind`,
+`gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `urls`, `pushUrls`, `destination`, `mode`,
 `includeUntracked`, `checkout`, `amend`, `author`, `signOff`, `force`, `pushTags`, `expectedPush`, `autoStash`,
-`worktreeMode`, `noCheckout`, `expectedBranch`, and `expectedState`. The four history actions require the reviewed `expectedState`
-described below; earlier unreviewed history-write callers must migrate.
+`worktreeMode`, `noCheckout`, `expectedBranch`, `expectedUpdate`, `expectedState`, `keepLocalCommits`, and `renameSources`.
+The four history actions require the reviewed `expectedState` described below.
+The remote operations edit the repository's remote configuration without touching the network:
+`addRemote` takes the new `name` and `url`, `renameRemote` the existing `remote` and the new `name`,
+`removeRemote` the `remote`, and `setRemoteUrl` the `remote` and its new fetch `url`. A name must form a
+valid `refs/remotes/<name>/…` reference and a URL must be one line not starting with `-`; otherwise the
+request fails with `invalid_request` before Git runs. Git's own refusals, such as adding a remote that
+exists or renaming one that does not, come back as a non-zero `exitCode` with Git's output. Other
+operations ignore `url`.
+`setPushRemote` sets `branch.<name>.pushRemote` of the existing local branch `name`, and
+`setPushDefault` sets `remote.pushDefault`, each in the repository configuration to `remote`,
+which must be a configured remote; without `remote` they remove the repository-local value, and
+removing an absent value succeeds. A missing branch or remote is `invalid_request`.
+
+Remote names are exact identifiers, including leading and trailing Unicode whitespace.
+Under the repository write lease, `renameRemote` returns `invalid_request` before
+mutation if another configured remote has tracking refs beneath the old name.
+`setRemoteUrl` changes the first raw `remote.<name>.url` in place before URL rewriting.
+Later entries retain their order and all `pushurl` values remain intact. A first URL
+from an include or another configuration scope returns `invalid_request` without
+editing that file. See the [remote write fixture](../fixtures/git/remote-write-v1.json).
+`setRemoteUrls` takes the `remote`, its nonempty ordered fetch `urls` and its ordered
+`pushUrls`, and makes them the only raw `remote.<name>.url` and `remote.<name>.pushurl`
+values in the repository configuration; an empty `pushUrls` removes every push URL, so
+pushes go to the fetch URLs again. Each URL follows the `addRemote` rule, a list holds at
+most 32 URLs and none twice, and the remote must be configured; otherwise the request
+fails with `invalid_request` before Git runs. When any `url` or `pushurl` entry of the
+remote comes from an include, another scope or a key without a value, the remote is not
+`editable` and the request fails with `invalid_request` without editing any file. The
+values are written one `git config` call at a time and the first refusal stops the
+sequence and is returned. See the [remote URL fixture](../fixtures/git/remote-urls-v1.json).
+
+`renameSources` is a nonempty subset of `paths` accepted only with `discardAll`.
+Omission keeps the existing discard behavior. When supplied, the writer checks
+staged rename source occupancy under the repository write lease before any Git
+mutation. A conflicting entry aborts with `operationError.code: invalid_request`
+and message `GIT_ROLLBACK_STALE_SELECTION`, preserving read-only Git invocations
+in the response. A verified case-only alias is moved back before restoring the
+original file from HEAD.
 
 `pull` optionally accepts `expectedBranch` as a complete local `refs/heads/*`
 identity for a background update whose host has already fetched. Core pins that
@@ -1541,6 +2091,171 @@ existing clients. Hosts should also recheck the selected worktree after Fetch an
 before invoking the guarded update, reporting `state-changed` if the checkout changed while
 the request was waiting. The lease serializes Lithe writes, not external Git
 clients; the final check reduces the gap and is not an external checkout lock.
+
+The interactive current-branch Update uses `pullReviewed` after fetching
+the tracked remote and running `git.pullPreflight` and `git.updatePlan`.
+It requires `mode` (`ffOnly`, `merge` or `rebase`) and `expectedUpdate`,
+the unmodified `updateTarget` from that preflight. An explicit source,
+`expectedBranch` or auto-stash is invalid. Other operations reject
+`expectedUpdate`. Older kernels reject this new operation. A host with
+no target must stop instead of falling back to an unguarded pull.
+Before Fetch, the host records `upstreamRemote`, `upstreamSourceRef`
+and `upstreamRef` from the selected branch in `git.trackingOverview`.
+A local upstream needs no Fetch. Before planning an integration, the
+host compares all three fields with `updateTarget.upstreamRemote`,
+`updateTarget.upstreamSourceRef` and `updateTarget.upstream` from
+preflight. A changed source or destination requires a fresh Update.
+If the exact mapping is unavailable (including with older kernels),
+the host must not authorize integration by comparing display names.
+
+Core compares the source, both full ref names and both commit IDs
+under the write lease and again immediately before integration. The full
+upstream ref must still exist. A tag whose short name is that entire
+ref cannot stand in for a pruned upstream or select the fork point.
+A changed checkout or upstream, a pending operation or tracked edits produce
+`git_checkout_changed` (possibly in `operationError`). The host discards
+the old confirmation. Ignored files the integration would overwrite also
+block it, including file-to-directory and directory-to-file replacements.
+At initial checkout Git retains its own refusal for visible untracked
+files. A new base or an intermediate commit can change `.gitignore`.
+Rebase therefore protects **all untracked files** at replay destinations,
+including additions removed later. Git can relocate local additions
+after an upstream directory move or upstream additions during a local
+directory move, even if a later patch restores the original name.
+During a linear replay, only patches that both remove a directory and add a
+file or gitlink contribute possible local moves. A later patch that only
+restores a gitlink cannot supply a destination for a separate rename.
+Both directions share one bounded search for possible destinations.
+A move into the repository root can retain nested directory names.
+For example, moving `src/lib/file` to `lib/file` can also move `src/note`
+to `note`. Moving `src/file` to `dest/file` leaves a root `note` alone.
+The search includes files inside untracked nested repositories, which Git can
+report as a single directory. Unrelated untracked files remain allowed.
+Core checks existing entries against the index and verifies the identity
+of a tracked alias before permitting a case-only rename.
+The replay scan covers the entire repository, including root commits
+and requests from a subdirectory, regardless of Git log preferences.
+Git can skip a duplicate patch or replay parallel histories in sequence.
+Core checks possible directory moves against the inverse changes of
+earlier patches and the differences along each merge parent, even if
+the final trees agree. On a linear branch a skipped patch can affect a
+later addition, but not its own additions or those of an earlier patch.
+The merge itself counts as a write only when
+`rebase.rebaseMerges` asks Git to recreate it. These checks also
+apply to `pushUpdate`. An ambiguous collision or incomplete scan stops
+the operation.
+The scan respects the Git output budget, 100,000 commit records and
+a 32 MiB budget for comparisons of nested directory paths. The lease orders Lithe
+writes only. Other Git clients can still race Git's own checkout and
+index locks.
+
+The integration uses the reviewed commit ID without fetching the parent
+repository again. Merge honors `pull.ff`, including `false` on a linear
+history. Rebase uses the upstream reflog fork point to avoid replaying
+commits dropped upstream, and fast-forwards a linear history. Rebase
+temporarily overrides `rebase.updateRefs` to keep all other local
+branches at their existing commits. With `submodule.recurse` enabled,
+a successful integration updates populated submodules recursively with
+checkout or rebase. Even without recursion, a file, symlink or tree
+that would replace a gitlink or one of its parent directories requires
+an empty or absent checkout. Other gitlink updates and plain removals
+do not trigger this restriction. A nonrecursive replay may remove and
+restore a gitlink at the same path if no intermediate write replaces
+the checkout. This includes inferred directory moves to the checkout,
+its parent, or a path inside it. A pointer removed by the initial checkout
+or by a replayed patch can leave files behind even though the parent's
+untracked-file listing still omits them.
+
+When comparing the target tree with HEAD, Core requires
+UTF-8 names for writes and removed gitlinks. An ordinary file deletion
+alone needs no path decoding.
+
+Before moving the parent, Core rejects changed submodule checkouts. Each selected checkout is checked independently
+for staged and unstaged edits, including changes hidden by
+`submodule.*.ignore`. The same initial checkout and replay checks
+protect files in active, registered submodules and their nested checkouts. The checks use the merge result tree when Git
+can preview it faithfully and the checkout base for rebase. A replay
+that writes `.gitmodules` can restore local registrations, so the check
+includes both the base and the current mappings in that case. A changed
+module name cannot hide a difference between the current index gitlink
+and the child HEAD. A registration without a populated checkout needs
+no initialization. Core skips inactive and unregistered modules. Git on
+the execution host evaluates the complete `submodule.active` pathspec
+list, limited to 16 KiB including separators. Configuration keys, refs,
+index entries and tree paths retain their stored Unicode spelling during
+these queries, even on macOS. Worktree checks and writes keep Git's
+normal filesystem behavior. A first gitlink or a rule that depends on
+changing attributes can require a conservative check.
+Safety checks read settings in the same scope as the Git command they
+guard. On both local and SSH hosts, `GIT_CONFIG` remains in effect for
+ordinary queries. Only the relevant child process drops it for explicit
+`--local` and `--global` configuration reads and saves (including
+repository Fetch preferences), configuration blobs,
+named Fetch validation, and the settings Git uses during integration,
+including `pull.ff` and `submodule.recurse`. The SSH login environment is
+unchanged. A named Fetch still requires a configured, nonempty URL.
+If a needed submodule commit is unavailable locally, its destinations
+and registrations are unknown. Core checks every populated index gitlink
+below it even when its current registration is missing or inactive.
+Ignored files in these checkouts block the update until the commit is
+fetched. For submodule rebase any untracked file there can be at risk
+and blocks the update. A scan exceeding 10,000 submodules stops. Locally recorded submodule changes block recursive
+rebase. A failed submodule update is reported even though the parent
+may have advanced. See the
+[write fixture](../fixtures/git/write.json).
+
+`pushUpdate` updates the checked-out branch whose push was rejected as
+`updatable`, then pushes it again, all under one writer lease. It requires the
+local branch as `gitReference` and `mode` `merge` or `rebase`, and accepts
+`autoStash`, `pushTags`, `pushTarget`, `checkSubmodules`, and
+`keepLocalCommits`. Core fails with `invalid_request` before changing anything
+when `mode` is missing or another value, when `keepLocalCommits` is set with
+`rebase` (another repository's unpushed commit records the local commits, which
+a rebase would replace), when the branch is not checked out, when a merge,
+rebase, cherry-pick, or revert is in progress, or when a divergent destination
+has no `pushTarget`. It then resolves the push destination like `push` and
+fetches only that branch into its remote-tracking ref
+(`fetch --no-tags --no-prune --no-prune-tags --no-write-fetch-head <r> +refs/heads/<b>:refs/remotes/<r>/<b>`),
+so no tag is followed and `fetch.prune` or `fetch.pruneTags` cannot remove
+local refs. Unless the branch already contains the fetched commit, it runs
+`merge --no-edit --no-overwrite-ignore` (titled `Merge remote-tracking branch '<r>/<b>'`)
+or `rebase` onto that remote-tracking ref, which conflict markers then name.
+Before integrating it stops with `invalid_request`, changing nothing, when
+local tracked changes exist without `autoStash`; when the integration would
+write a path the checked-out branch does not track over an ignored file in the
+working tree (`details` lists the paths); or when the checked-out branch or the operation
+state changed after the request was checked, for example by Git in a terminal
+during the Fetch. Git would overwrite those ignored files without asking (a
+merge commit ignores `--no-overwrite-ignore`) and autostash never saves them.
+For `rebase` every path the remote branch tracks counts, because Git checks
+that branch out before replaying local commits. For `merge` only the paths the
+merge result adds count, computed with `merge-tree --write-tree`, so a file a
+local commit stopped tracking is kept unless the remote changed it too.
+The preview passes simple `-X` strategy options in
+`branch.<name>.mergeOptions` to `merge-tree` and includes the remote
+tree as an additional candidate when branch options are set.
+A custom `pull.twohead` strategy, options that cannot be interpreted
+safely, or an older Git may prevent a faithful preview. In that case
+an update over ignored files or with recursive submodules stops before
+integration. The same preview rules apply to `pullReviewed`.
+`autoStash` passes Git's `--autostash`, so Git keeps the stash
+through a conflict and restores it when the operation is continued or aborted.
+A failed Fetch or integration returns Git's own result and exit code, including
+an integration Git refuses before any conflict, such as one that would
+overwrite an untracked file. An integration stopped by conflicts
+returns `pushUpdate: { outcome: "conflicts", operation }` with the
+`git.operationState` shape, and nothing is pushed. The host lets the user
+resolve them and complete the operation with `operationContinue`, then sends the
+same `pushUpdate`, which finds the fetched commit already contained and only
+pushes. Nothing is pushed either while paths are unmerged outside an operation:
+Git completes a merge or rebase and then may fail to restore the autostash,
+exiting zero with the user's changes conflicted and the stash entry kept. That
+returns a nonzero `exitCode` with `pushUpdate: { outcome: "unresolvedConflicts",
+operation }` (an empty `kind`), plus `stashRestore` naming the kept entry when
+this request's autostash produced it; once the paths are resolved, the same
+`pushUpdate` pushes. A successful push returns `pushUpdate: { outcome: "pushed" }`; a push
+refused again returns `git_push_rejected`, and the host asks before trying
+again rather than looping.
 
 The core validates pathspecs, revisions, branch names, references, reset modes,
 stash references, and operation-specific required fields before invoking Git.
@@ -1586,7 +2301,7 @@ does not recursively delete an arbitrary directory.
 `updateBranch` requires a typed, non-current local `gitReference`. Core resolves
 that branch's configured remote upstream and performs an atomic Fetch that
 refreshes the remote-tracking ref and fast-forwards the local branch without
-switching HEAD. Git rejects diverged branches and branches checked out by any
+switching HEAD; it leaves `FETCH_HEAD` untouched. Git rejects diverged branches and branches checked out by any
 worktree, so the operation cannot discard local commits or mutate another active
 checkout.
 Successful process launch returns `{ "arguments": string[], "output": string,
@@ -1934,13 +2649,22 @@ HEAD and the target, plus untracked paths that the target reference tracks.
 
 `git.pullPreflight` accepts `{ "root": string }` and returns `upstream` as a
 string or `null`, numeric `ahead` and `behind` counts, `diverged`, and
-`hasLocalChanges`. It reads the existing tracking reference without fetching;
+`hasLocalChanges`. When the current branch has a fetched upstream, it
+also returns `updateTarget` with the full local `branch` and `upstream`
+reference names and their respective full `head` and `upstreamHead`
+commit IDs. The target's `upstreamRemote` and `upstreamSourceRef` identify
+the source Git resolves for that upstream in the same form as
+`git.trackingOverview`. Git reports these fields together with the
+current branch and tracking ref. Core refuses undecodable identities.
+The counts compare those exact commits without fetching.
 `diverged` is true only when both counts are non-zero. `hasLocalChanges` checks
 tracked changes and excludes untracked files. A branch with no configured
-upstream returns `null`, zero counts, and false for both booleans.
+upstream returns `null`, zero counts, and `diverged: false`, and still reports
+`hasLocalChanges` and `configuredStrategy`.
 `configuredStrategy` is `"rebase"` when `pull.rebase` is true, `"ffOnly"` when
 `pull.ff` is `only`, `"merge"` when `pull.ff` or `pull.rebase` is false, and
-`null` when Git is not configured for a strategy.
+`null` when Git is not configured for a strategy. `branch.<name>.rebase` of the
+checked-out branch replaces `pull.rebase` when set, as it does for `git pull`.
 
 `git.updatePlan` is a pure planner; it never starts Git. `{ "stage": "route",
 "branch": { "fullName", "upstream", "isCurrent" }, "worktrees": [{ "path",
@@ -1950,11 +2674,24 @@ upstream returns `null`, zero counts, and false for both booleans.
 "preflight", "interactive", "explicitSource"?, "strategy"?, "confirmation"? }`
 returns `blocked` (`noUpstream`, `localChanges`, `upToDate`, `notFastForward`,
 `stateChanged`), `chooseStrategy`, or `pull` with the mode for `git.write`.
+When either preflight includes `updateTarget`, confirmation requires identical
+targets even if a force-push or amend left both counts unchanged. Older
+hosts that omit the field on both sides retain the previous comparison.
+The planner also accepts older targets without source information.
+They cannot confirm a target with a source or authorize `pullReviewed`.
 The strategy is the user's choice, else the preflight's `configuredStrategy`,
 else `ffOnly`; a diverged history that would need `ffOnly` asks when
 `interactive` and is refused otherwise. `{ "stage": "defaultStrategy",
 "preflight", "fastForwardPossible" }` returns the strategy a Pull dialog
-preselects. `rust/fixtures/git/update-plan-v1.json` defines the rules.
+preselects. `{ "stage": "pushRejected", "preflight", "branchCheckedOut",
+"keepLocalCommits"?, "autoUpdate"? }` plans the Update after a push rejected as
+`updatable`: `blocked` (`notCheckedOut`), `confirmPushUpdate` with the
+`strategies` to offer (`merge` alone when `keepLocalCommits`), the
+`defaultStrategy` to preselect (the configured one when offered, else `merge`)
+and `autoStash` (tracked local changes will be stashed), or `pushUpdate` with
+the strategy to run at once. It asks unless `autoUpdate` is set, and even then
+when local changes would be stashed or a configured `rebase` is not offered.
+`rust/fixtures/git/update-plan-v1.json` defines the rules.
 
 `git.historyWindow` is a pure planner over commit identities in display order.
 `refreshPlan` returns the first-page `limit`: with `preserveLoaded` it is at
@@ -1991,7 +2728,12 @@ Each visible row carries `commitHash`, integer `lane` and `laneCount`, a signed
 `colorId`, `layoutIndex`, `incomingLaneColors`, `parentEdges` (`id`, `parentHash`,
 `targetLane`, `colorId`, `isMissing`, `isDotted`), typed `labels`, and
 `printElements` (the up and down half-edges with `position`, `adjacentPosition`,
-`colorId`, `isDotted`, `isMissing`, `hasArrow`, `isTerminal`, `targetHash`). Hosts own
+`colorId`, `isDotted`, `isMissing`, `hasArrow`, `isTerminal`, `targetHash`, and
+`hoverChain`). Every half-edge in a contiguous unbranched path has the same positive
+`hoverChain`, scoped to this projection. A row has that field when its commit has one
+visible child and its only parent route has a loaded visible endpoint. Branch
+points, merges, and endpoints split paths and omit the row field. A missing-parent
+route has its own ID. Hosts own
 pixels, curves, and the mapping from a color ID to a theme color; `colorId` `0` means
 an unreferenced fragment. Requests over 100,000 commits, the largest Git Log a
 `git.historyPage` stream reads, fail with `invalid_request`.
@@ -1999,7 +2741,7 @@ an unreferenced fragment. Requests over 100,000 commits, the largest Git Log a
 `rust/fixtures/git/graph-idea/` holds the pinned IntelliJ oracles.
 
 `git.changedFileGroups` groups the changed files of a commit, a stash or a shelf
-by folder; it never starts Git. The request is `{ "paths": string[] }`, the
+by folder; it never starts Git. The request is `{ "paths": string[], "nest"? }`, the
 repository-relative `/`-separated paths in the order Git listed them, at most
 200,000. The response is `{ "folders": [{ "path", "files" }] }`: every path lands
 in the folder it names before its last `/` (`""` for the top of the repository),
@@ -2009,6 +2751,15 @@ and file names compare by name, both in the project tree's natural order
 before the folders inside it and `v0.1.4.md` before `v0.1.12.md`; names the
 natural order cannot tell apart fall back to their raw text, then to request
 order. Hosts group once per loaded list and own expansion, rows and drawing.
+
+The optional `nest: { compact? }` asks for the folders as a tree: every folder
+above a changed file is listed too, with empty `files`, in the same order, and
+each folder adds `depth` (how many folder rows it is under, the top of the
+repository and the folders right under it being 0) and `label` (what its row
+shows, `""` for the top). With `compact: true`, a folder other than the top that
+holds no file and exactly one folder is left out and its row goes to that folder,
+whose `label` joins the chain's names with `/`, as IntelliJ IDEA and VS Code
+compact folder chains. Without `nest`, `depth` and `label` are absent.
 `rust/fixtures/git/changed-file-groups-v1.json` defines the rules.
 
 `git.worktreeCreationPreview` derives what the worktree creation dialog shows;
@@ -2090,12 +2841,23 @@ range comparisons.
 
 `git.comparison` accepts `root` plus the same `reference` or `gitReference` /
 `targetGitReference` forms and returns the deterministically ordered changed
-files. `includeUntracked: true` adds untracked worktree files with status `A`
-and `isUntracked: true`, deduplicated by path; omitted or false keeps the
-previous response. The flag is invalid for a two-reference range. If status
+files. Optional `pathspecs` limit both sides of the comparison as literal
+repository-relative paths; naming a directory covers the paths below it, `.`
+names the repository root, and empty or `.` path components are normalized as
+in Git. Optional `exactPaths: true` restricts each pathspec to exact entries at
+that pathspec's depth (excluding descendants when the compared reference has a
+directory at the same path) while preserving Git's repository path normalization
+(`core.precomposeUnicode`, `core.ignorecase`); it requires at least one non-root
+pathspec. They remain repository-relative when `root` is a subdirectory of the
+repository, and they also limit two-reference tree comparisons in bare
+repositories. Omitting the list keeps the whole-repository response. `includeUntracked: true`
+adds untracked worktree files with status `A` and `isUntracked: true`,
+deduplicated by path and limited by the same pathspecs; omitted or false keeps
+the previous response. The flag is invalid for a two-reference range. If status
 cannot be read, the request fails rather than returning an incomplete result.
-See `rust/fixtures/git/comparison-untracked-v1.json`. Platforms must not
-construct a two-ref range themselves.
+See `rust/fixtures/git/comparison-untracked-v1.json` and
+`rust/fixtures/git/comparison-pathspecs-v1.json`. Platforms must not construct
+a two-ref range themselves.
 `git.apply` accepts `root`, `patch`, and `mode`; supported modes are `stage`,
 `unstage`, `discard`, `restoreIndex`, `worktree`, `restoreIndexCheck`, and
 `worktreeCheck`. The two `*Check` modes only test whether the reverse patch
@@ -2131,11 +2893,73 @@ end-exclusive) and stages exactly that change from the original bytes, or fails
 with `GIT_GUTTER_CHANGE_STALE` when the index or saved file no longer shows the
 compared lines. See `rust/fixtures/git/diff-blocks-v1.json`.
 
-`git.remotes` returns `{remotes: [{name, url}]}` for fetch entries. `git.tags`
+`git.remotes` returns `{remotes: [{name, url, urls, pushUrls, editable}]}` for fetch
+entries. `url` is the fetch URL after `insteadOf` rewriting; `urls` and `pushUrls` are
+the raw configured values in order, and `editable` reports whether `setRemoteUrls` can
+replace them (see the `git.write` remote operations).
+
+`git.testRemote` accepts `{root, url}`, where `url` follows the `addRemote` rule and is
+resolved from `root`, and runs `git ls-remote --heads` against it with the request's
+authentication, as a fetch would. It returns `{reachable, branches, authenticationFailed,
+message}`: `branches` counts the branches of a reachable URL and is `null` otherwise, and
+a refusal is an answer, with `message` set to Git's first `fatal:` or `error:` line (else
+its last line) and `authenticationFailed` set when that refusal is a recognized
+credential failure. Only read access is tested, also for a push URL. `git.tags`
 returns `{tags: [{name, objectId, targetId, message, date, isAnnotated}]}`;
 names come from full `refs/tags/` identities even when a branch has the same
 name, and `targetId` is the dereferenced object when Git reports one. These
 commands own Git output parsing and return errors for malformed output.
+
+`git.trackingOverview` accepts `{root}` and returns `{remotes, pushDefault?,
+branches}`. `remotes` lists configured remote names and `pushDefault` is
+`remote.pushDefault`. Each branch is `{name, current, state, upstreamRemote?,
+upstreamBranch?, upstreamSourceRef?, upstreamRef?, upstream?, ahead, behind, pushRemote?,
+effectivePushRemote?, pushSource?, candidates}`. `upstreamRemote` and
+`upstreamSourceRef` preserve Git's `%(upstream:remotename)` and
+`%(upstream:remoteref)` exactly, including remote `.` for a local
+upstream. `upstreamBranch` omits `refs/heads/` for display. A branch
+named `refs/tags/release` and the tag `release` can have the same
+display value, so Update compares the exact source. This remains
+aligned with Git even when `GIT_CONFIG` selects another file for
+ordinary configuration reads. When Git cannot resolve the source,
+`upstreamSourceRef` is absent and the raw `branch.<name>.remote`
+and `branch.<name>.merge` remain the fallback for display.
+`upstreamRef` is Git's full local destination (`%(upstream)`), including
+for a local upstream such as `refs/heads/main`. It is present even when
+the mapped ref is missing. Core omits it when Git reports no destination
+or a name outside `refs/`.
+`upstream` is the display name. For example, both `refs/remotes/origin/main`
+and `refs/tags/origin/main` can appear as `origin/main` in the
+[tracking examples](../fixtures/git/tracking-overview-v1.json).
+`state` is `tracking`,
+`gone` (the remote exists but its tracking branch does not), `remoteMissing`
+(the configured remote is not defined), `local` (the branch tracks a local
+branch), or `none`. `pushRemote` is `branch.<name>.pushRemote`;
+`effectivePushRemote` is the remote a plain push uses, chosen in Git's order
+and named by `pushSource`: `branch` (`pushRemote`), `default`
+(`remote.pushDefault`), `upstream` (the upstream's remote), or `fallback`
+(`origin`, else the first remote). Both are absent without remotes.
+`candidates` lists the remotes that have a tracking branch named like the
+upstream branch, or like the branch without an upstream, so a host can offer
+`setUpstream` targets to repair a `gone` or `remoteMissing` upstream.
+
+`git.reflog` accepts `{root, reference?, limit?}` and returns `{reference,
+entries, truncated}`. `reference` defaults to `HEAD` and must not start with
+`-` or hold whitespace; `limit` defaults to 200 and must be 1 to 1000. Each
+entry is `{selector, oid, shortOid, action, description, subject, time,
+referenced}`, newest first: `selector` is `<reference>@{<n>}`, `action` and
+`description` are Git's reflog message split at its first `": "` (`commit
+(amend)`, `reset`, `checkout`, `rebase (pick)`…), `subject` is the commit's
+subject, `time` is when the reference moved in Unix seconds, and `referenced`
+is false for a commit that only the reflog still keeps. A reference without a
+reflog returns no entries; `truncated` is true when the reflog has more than
+`limit` entries.
+
+`git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
+path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and
+3. A side that deleted the file is absent, as is `base` when both sides added
+it. A path without unmerged entries, a stage larger than 16 MiB, and a stage
+that is not UTF-8 are `invalid_request`.
 `git.classifyMetadataChanges` accepts `{context, paths}` with at most 256 paths
 per call. The context contains `repositoryRoot`, `gitDirectory`,
 `gitCommonDirectory`, optional `workspaceRoot`, and optional `ruleDirectories`.
@@ -2147,6 +2971,45 @@ ownership of native loss flags, watch lifetimes, and workspace visibility; on
 classification failure they must conservatively rescan. Native Rust callers can
 use the same typed classifier without JSON. The shared fixture is
 `rust/fixtures/git/metadata-classification-v1.json`.
+
+`git.classifyMetadataEffects` accepts `{context, paths, platform}` and returns
+`{paths}`, one `{affectsRepositories, affectsIgnoreRules, matches}` per
+requested path in the same order. The context carries `gitDirectory` and the
+optional `gitCommonDirectory`, the administrative directories a checkout's
+metadata watches observe; `platform` is `posix` or `windows`, the path syntax
+and case sensitivity of the workspace that was observed rather than of the host
+that observes it. `affectsIgnoreRules` is `true` when the path lies below either
+administrative directory and its first entry is `HEAD`, `config`,
+`config.worktree` or `info` (with nothing below it, or `info/exclude`);
+`affectsRepositories` is also `true` for a first entry of `worktrees` or
+`modules`. Plain index writes, refs, objects and commit logs are `false` for
+both. `matches` names the entries a metadata watch observes directly, in
+`gitDirectory`, `gitCommonDirectory` order: `direct` for one such entry that
+changes ignore evaluation, `infoExclude` for `info/exclude`, and no entry for
+every other path. A request carries at most 1024 non-empty paths of at most
+131,068 bytes; more, an empty path, an empty `gitDirectory`, an unknown platform
+or an unknown field return `invalid_request`. Core performs no IO, and a host
+that fails to classify must conservatively rescan. Native Rust callers can use
+the same typed classifier without JSON. The shared fixture is
+`rust/fixtures/git/watch-path-classification-v1.json`.
+
+`git.classifyWorkspacePaths` accepts `{paths, repositories?, platform}` and
+returns `{paths}`, one `{path, effect}` per requested path in the same order.
+`path` is the workspace-relative `/`-separated text once `.` and `..` segments
+are resolved, and `effect` is the first rule that matches: `root` for the
+workspace root itself, `ignoreRule` for a `.gitignore` file, `gitStructural`
+for a `.git` entry with nothing below it or one whose first child is `HEAD`,
+`config`, `config.worktree`, `worktrees`, `modules` or `info` (with nothing
+below it, or `info/exclude`), `gitChurn` for every other entry below `.git`,
+`repository` for a discovered repository identifier or a folder that contains
+one, and `other` for everything else. `repositories` lists the identifiers Core
+discovered in the workspace; an
+empty, `.` or `..`-prefixed identifier is ignored. `platform` is `posix` or
+`windows` and decides both the separators and the case sensitivity. A request
+carries at most 1024 paths and 1024 repository identifiers of at most 131,068
+bytes each; more, an unknown platform or an unknown field return
+`invalid_request`. Core performs no IO. The shared fixture is
+`rust/fixtures/git/watch-path-classification-v1.json`.
 
 `git.parseCheckoutMetadata` and `git.parseGitdirPointer` each accept `{text}`
 of at most 4096 UTF-8 bytes and return `{branch}` or `{path}`, respectively;
@@ -2183,7 +3046,27 @@ a finished one and offer a larger bound; the field is omitted otherwise. Clients
 call `git.historyCursorClose` with `root` and `cursor` when abandoning an
 unfinished stream, and discard and close a late page when its repository,
 selected reference, or owning `operationId` is stale. Core also expires idle
-cursors and caps the number of live streams. Commit parents are explicit so
+cursors and caps the number of live streams.
+
+Set `trackResume: true` on the first cursor request to allow recovery after a
+cursor expires or leaves the registry. A tracked page with `nextCursor` also
+returns an opaque `resumeToken`. Save the pair from the same page and send it as
+`cursor` and `resumeToken` when requesting the next page. The token is scoped to
+the Core process, repository, reference, order, and remote workspace session.
+The first page's `maxCommits` applies after recovery. An invalid pair returns
+`invalid_request`.
+
+When the cursor is gone, Core starts one fresh walk and verifies the ordered
+commit hashes, parent links, and decorations already returned. A deleted or
+renamed qualified reference invalidates the prefix too. If the prefix still matches,
+Core returns the next page and issues a new cursor and token if more commits
+remain. If the prefix changed, Core closes the replacement stream and returns
+`commits: []`, `hasMore: false`, and `historyChanged: true`. Replace the loaded
+history with a fresh first page in that case. Recovery fields require cursor
+pagination. Example requests and the changed-history response are in
+[`history-page-resume-v1.json`](../fixtures/git/history-page-resume-v1.json).
+
+Commit parents are explicit so
 clients can render merge topology without re-parsing Git output. The optional
 effective `userName` and `userEmail` returned by `git.references` let clients
 implement a stable `me` filter without guessing from recent commits. Each
@@ -2208,7 +3091,8 @@ For compatibility, a request that explicitly contains the deprecated numeric
 between the two protocols.
 
 `git.historyLocate` accepts `root`, nullable `reference`, nullable opaque
-`cursor`, optional `order` (`"topo"` or `"date"`), a complete 40-character
+`cursor`, optional `resumeToken` paired with that cursor, optional `order`
+(`"topo"` or `"date"`), a complete 40-character
 `target` commit hash, `limit` (`1..=500`, default `300`), and `maxPages`
 (`1..=100`, default `20`). It reads pages from the platform's current window
 cursor until `target` is found, the page budget is spent, or the history ends,
@@ -2222,11 +3106,18 @@ cursor, and `hasMore: false`; a spent budget returns `found: false`, the last
 page's cursor, and `hasMore: true` so the host can continue later. A `limit`,
 `maxPages`, or `target` outside the contract fails with `invalid_request`
 before any Git process starts. Git read failures keep their stable error codes
-instead of becoming "not found". Core owns the intermediate stream and only
-returns a cursor the host can continue; a failed read releases it. Requests
+instead of becoming "not found". Core releases any intermediate continuation
+when a locate fails. A request rejected before the first page is read keeps
+an otherwise valid caller-held cursor available. Requests
 without a cursor start at the first page and continuations must repeat the same
 `root`, `reference`, and `order`. Portable request and response examples are in
 `rust/fixtures/git/history-locate-v1.json`.
+
+For a tracked stream, save the returned optional `resumeToken` with
+`nextCursor` whenever a cursor remains. Core uses the same prefix recovery as
+`git.historyPage` and carries the latest cursor and token through every page.
+If the prefix changed, the response contains `historyChanged: true`, zero
+pages, and no appended commits or continuation. The host reloads its window.
 
 `git.repositoryColorAssignments` accepts `{ offset, totalCount, repositoryIds }`.
 IDs are the host's already normalized, unique repository identities in the full
@@ -2417,13 +3308,24 @@ snapshot `content`, a one-based inclusive `startLine`/`endLine` range
 addressing that snapshot, and an optional `limit` (default 50, capped at 200;
 snapshots above 8 MiB are rejected). The snapshot is mapped onto the pinned
 `baseCommit` through an isolated platform-temp comparison, so unsaved edits
-stay answerable; the response echoes `baseCommit`, lists `unmappedLines`
-(`kind` `new` for provably inserted lines, `unreliable` for rewritten ones),
-and returns `commits` newest first with `hash`, `kind` (`commit` or
-`merge-first-parent`), `authorName`, `authorTime` (Unix seconds), `subject`,
+stay answerable. A line edited but not committed is traced through the committed
+line it replaced when each is clearly the other's best match; duplicates and
+split or joined statements are never matched by position. The response echoes
+`baseCommit`, lists these edits as `rewrittenLines` (`line` in the snapshot,
+`revisionLine` in `baseCommit`) and every line without a history as
+`unmappedLines` (`kind` `new` for provably inserted lines, `unreliable` for
+rewritten ones, whose `reason` is `ambiguous` or `dissimilar`). `localChanges`
+holds the uncommitted changes of the queried lines as `rows` (the `git.diff` row
+shape without context rows) and `truncated`; beside an `unreliable` line it also
+lists the replaced lines nothing matched, as removals. It then returns `commits`
+newest first with `hash`, `kind` (`commit` or `merge-first-parent`), `authorName`, `authorTime` (Unix seconds), `subject`,
 `pathAtCommit`, optional `previousPath` on renames, `compareBase` (the parent
 the metadata diff was taken against; empty for the root commit whose base is
-the empty tree), and `relevantRanges` hunks intersecting the traced lines.
+the empty tree), `relevantRanges` hunks intersecting the traced lines, and
+`changes`, the changed lines of those hunks in the shape of `localChanges`. Each
+`rows` list holds at most 40 rows. When one line was traced, `changes` also has
+`primaryRow`, the index of the row that holds it: Git traces a block that was
+rewritten at once as a whole, so the other rows may be its neighbours.
 Queries walk the first-parent chain only: branch-internal commits of a merge
 are not listed separately, pure renames are not listed as content changes,
 and `truncated` reports entries beyond the limit. Pure-deletion sides report
@@ -2756,6 +3658,29 @@ directly, lists several and reports none. Every gesture that goes to a
 declaration (Cmd/Ctrl+B, Cmd/Ctrl+click, F12, the editor menu) uses this
 decision. See `rust/fixtures/lsp/declaration-or-usages-v1.json`.
 
+`lsp.implementationOrDeclaration` accepts `{ uri, position, implementations }`:
+the document and zero-based `{ line, utf16Column }` of a go-to-implementation
+gesture (caret or clicked character) and the implementation answer received for
+it, each `{ uri, range }` (at most 100). It returns `{ action }`: `declaration`
+when the answer is empty, or when every location is the declaration whose header
+the gesture was made in; otherwise `implementations`. A location is that
+declaration when its `uri` equals `uri`, its range starts on the gesture's line
+and it does not contain the position (end included). This covers a class without
+subclasses and `class AA extends A` with the gesture on `A`, where presenting
+the answer would leave the caret on the same line and look like a dead shortcut.
+On `declaration` the host asks for `definition` at the same position and applies
+`lsp.declarationOrUsages` to that answer: `definitions` with at least one
+location opens the declaration (several are listed); `usages` or no location
+means the gesture is on the declaration itself, so the host presents the
+original implementation answer, reporting an empty one as no implementations.
+A location counts only when the host can open it, and a failed `definition`
+request presents the original answer as well. A host whose answer holds more
+than 100 locations presents it without asking. URIs are compared as given, so
+two spellings of one file are different places and the answer is presented.
+A header that puts the supertype on a later line than the declaration's name is
+not recognised, because a location carries only the name's range. See
+`rust/fixtures/lsp/implementation-or-declaration-v1.json`.
+
 `editor.parseNavigationInput` accepts `{ text }` and returns `{ target }`.
 `target` is null for invalid input, otherwise `{ line, column, selectsWholeLine }`
 contains zero-based line and UTF-16 column. One-based positive decimal line and
@@ -2796,6 +3721,21 @@ rejected with `invalid_request` otherwise. The response is
 to restore. `applied: false` with every other field omitted marks a legitimate
 no-op such as moving the first line up; callers must leave their text view
 unchanged and must not consume the keyboard shortcut.
+
+For a local edit the host may send a window of complete lines as `source`.
+Include the covered lines and one neighbor on each side when present,
+including the last neighbor's entire line separator. Dropping its separator
+can hide an empty neighbor at a false EOF. All offsets are relative to the
+window. Apply the replacement once as one undoable edit, adding the window
+origin to both output ranges only if the document revision is still current.
+
+`editor.canApplyLineEdit` accepts the same inputs for a window of at most
+1 MiB of UTF-8. Supply the text exactly once, either in `source` or through
+the borrowed document ABI with `source` omitted. It returns
+`{ "applicable": true | false }` using the same selection and line rules as
+`editor.lineEdit`, without constructing a replacement. If false, propagate
+the key. Otherwise dispatch the edit asynchronously on that same snapshot.
+The original command still accepts full documents.
 
 Core does not know which token a language uses: the host resolves
 `commentToken` from its language registry, where every language — bundled or
@@ -3176,6 +4116,19 @@ evaluations, and variable-mutation results include non-negative
 omits or reports an invalid negative value. The compatibility cases are in
 `rust/fixtures/debug/variable-paging-v1.json`.
 
+A `variables` row or the `variable` returned by `evaluate` includes `lazy: true`
+only when the adapter sets `presentationHint.lazy` to true. On first expansion,
+the client can request `variables` using the supplied `variablesReference` to
+resolve the value. Otherwise Core omits `lazy`.
+
+Only `variables` rows can include `editSuggestion`, a pair of strings
+`[prefix, suffix]` for previewing an edit. For example, when row `0` has
+`evaluateName` equal to `xs.get(0)`, the pair `["xs.set(0, ", ")"]` wraps
+the proposed value. Core offers this hint only for a simple identifier
+followed by `[index]` or `.get(index)` with a matching numeric row name.
+Generating the hint does not execute an assignment or guarantee that the
+value is writable. The debugger decides whether to accept a submitted edit.
+
 An `evaluate` inspection may carry `context` (`watch`, `hover`, `repl`,
 `clipboard`, or `variables`) and defaults to `watch`. Native consoles send
 `repl`, which adapters such as lldb-dap use to run their own debugger commands
@@ -3340,7 +4293,10 @@ The `lsp.*Server`, `lsp.*Document`, `lsp.request`, `lsp.pollEvents`, and
 `lsp.waitEvents`
 commands are the semantic LSP runtime boundary. `lsp.startServer` accepts the
 provider ID, selected executable/arguments/environment, root URI, working
-directory, initialization options, and the
+directory, initialization options, optional `locale` (a bounded well-formed RFC 5646
+§2.1 BCP 47 language tag of at most 64 ASCII bytes; omitted or `null` omits LSP
+`initialize.locale`, and an invalid value is rejected pre-spawn with `invalid_request`
+and `details: "locale"`, tested in `rust/fixtures/lsp/initialize-locale-v1.json`), and the
 optional `pluginId` of the plugin that owns the process, its optional
 `workspaceConfiguration` (an object, plugin-owned sessions only), its
 optional `hostServices` (the launch plan's `backend.hostServices`;
@@ -3377,6 +4333,39 @@ remains incomplete. The original startup error is preserved. Native owners
 using the in-process registration callback retain their registered identity
 even when startup returns an error and retry `lsp.destroyServer` themselves.
 
+`lsp.stopServer` accepts `{ sessionId, waitMilliseconds? }` (rejecting unknown
+fields) and returns `{ state, disposable }`, where `disposable` is `true` only
+when `state` is a terminal state (`stopped` or `failed`). Omitted, `null`, or
+`0` `waitMilliseconds` initiates shutdown and returns the current lifecycle
+receipt immediately without blocking. The shutdown frame is queued for the
+session's outbound writer instead of written on the caller's thread, and a
+session that has not initialized yet is terminated by a session-owned worker
+rather than on the caller's thread, so a stalled stdin or a slow remote
+PROCESS_KILL never extends the wait; the shutdown deadline still terminates
+the process. Positive `waitMilliseconds` values are
+clamped to 60000 milliseconds, block until the session reaches a disposable
+terminal state or the bound elapses, honor cooperative cancellation, and never
+drain the session's event queue. Lifecycle transitions are monotonic: `stopped`
+and `failed` are absorbing, `stopping` advances only to `stopped` or `failed`,
+early-exit broken stdin/stdout pipes during shutdown degrade to forced process
+termination and finish `stopped` rather than `failed`, and late `initialize`
+replies arriving during or after shutdown never resurrect `ready`.
+
+`lsp.destroyServer` accepts `{ sessionId }` and rejects non-disposable sessions
+with `invalid_request`. For a terminal session (`stopped` or `failed`), Core
+verifies process-tree disposal, flushes buffered `stderr` output within a
+bounded grace window, atomically removes the session from the registry, and
+returns `{ destroyed: true, state, events }` with all remaining queued runtime
+events drained before removal. When a child keeps the pipe open, the final
+drain includes the partial line already buffered at the end of the grace window.
+For remote processes the receipt means the forced kill was acknowledged, the
+resource was already gone, or the connection closed and the remote session
+assumed cleanup. A pending request or an error on a live connection leaves
+the session available for another destroy attempt. Committed `lsp.stopServer`, `lsp.destroyServer`,
+`lsp.waitEvents`, and `lsp.pollEvents` successes are preserved across late
+mid-flight cancellation so callers never lose drained events or a disposal
+receipt. See `rust/fixtures/lsp/session-stop-destroy-v1.json`.
+
 `lsp.documentIdentity` accepts `{ workspaceRoot, input, platform }` with the same
 `posix | windows | auto` path syntax. It returns `{ document: { path, relativePath } | null }`.
 `input` may be a file URI, native absolute path, or workspace-relative path.
@@ -3396,6 +4385,24 @@ NUL and fit within 131,068 UTF-8 bytes. Windows extended drive and UNC prefixes
 are accepted. Core resolves lexical dot segments, preserves a trailing directory
 separator, and percent-encodes reserved characters and UTF-8. Invalid paths
 return `invalid_request`. See `rust/fixtures/lsp/document-uri-v1.json`.
+
+`lsp.documentPath` accepts `{ uris, platform }` and returns `{ paths }`.
+`platform` is `posix` or `windows`, the path syntax of the host that opens the
+answers; unlike `lsp.documentUri` it takes no `auto`, because a URI does not
+say which machine will open it. `paths` has one entry per URI, in the same
+order: the native absolute path, or `null` when the URI names no local file
+there. A request carries at most 1024 URIs; more, an unknown platform or an
+unknown field return `invalid_request`. Only a `file:` URI with an empty or
+`localhost` authority, no userinfo and no port resolves. Percent escapes are
+decoded before the path is read, so `file:///D%3A/x` is `D:\x` on Windows; a
+malformed escape, bytes that are not UTF-8 and a NUL in the decoded host or path resolve
+to `null`. A `?query` or `#fragment` is not part of a path and is ignored.
+POSIX answers keep `/` and refuse every other authority. Windows answers write
+`\` for `/`: a drive path keeps its letter and loses the leading slash of
+`file:///D:/…`, and a remote authority must name a UNC share whose host
+carries no `:`, `/` or `\` and whose share is neither empty, `.`, `..` nor a
+drive. This is lexical: it reads no file and grants no access to one.
+See `rust/fixtures/lsp/document-path-v1.json`.
 
 The `rootUri` of `lsp.startServer` and the `uri` fields of `lsp.syncDocument`,
 `lsp.saveDocument`, `lsp.closeDocument`, `lsp.request`, and each
@@ -3483,10 +4490,11 @@ operation. See the [provider execution contract](../../shared/plugins/contract/v
 `lsp.toolchainRequest` accepts `{ sessionId, operationId?, params,
 timeoutMilliseconds? }` and returns `{ operationId }`. `lsp.startServer` takes
 `toolchainProviders`, the manifest's provider IDs; only a plugin-owned session
-with some offers `capabilities.experimental.litheToolchains: { versions: [0],
-providers }`. A backend that answers `{ version: 0, providers }` with a non-empty,
+with some offers `capabilities.experimental.litheToolchains: { versions: [0, 1],
+providers }`. A backend answers
+`{ version, providers }` with its manifest's `toolchainProviders` version. A non-empty,
 duplicate-free subset of the offer emits a `toolchainProviders` runtime event
-with `result: { providers }`; any other answer enables none. A request whose
+with `result: { providers }`; an unsupported version or invalid subset enables none. A request whose
 `params.providerID` was not negotiated is `not_supported` with details
 `plugin.toolchain.providerUnavailable`, and nothing is written. The
 `requestCompleted` event carries `result.value: { id, response }`: the JSON-RPC
@@ -3522,7 +4530,12 @@ and is announced at once when the client is initialized or with
 sessions refuse it with `invalid_request`.
 
 `lsp.functionRequest` accepts `{ sessionId, operationId?, function: { pluginID,
-functionID }, params?, timeoutMilliseconds? }` and returns `{ operationId }`.
+functionID }, params?, context?, timeoutMilliseconds?, nativeView? }` and returns `{ operationId }`.
+Only the desktop host sets `nativeView: true` for native view business calls.
+These have no deadline and reject a simultaneous `timeoutMilliseconds`. The host
+cancels on request cancellation or view disposal. Normal completion, revocation
+and session termination still retire the operation. The marker is not forwarded
+to the backend. Ordinary calls retain their session default or explicit timeout.
 It sends `lithe/function/invoke` to a session started with
 `lsp.startServer.pluginId` equal to `function.pluginID` that negotiated
 `capabilities.experimental.litheFunctions` and registered the function.
@@ -3614,6 +4627,14 @@ and `plugin.host.limitExceeded`. The
 [plugin contract](../../shared/plugins/contract/v1/README.md#language-server-host-methods) owns their
 meaning.
 
+When initialization completes with one or more gates closed, Core queues a
+host-only `pluginServerReadinessChanged` event with `result: { waiting: true }`
+after `stateChanged: ready`. The protocol is connected and ordinary requests
+remain available. The last gate opening emits `{ waiting: false }` once, even
+when no request is waiting. The host clears the progress on failure, stop or
+session replacement too. An ungated or already prepared session emits neither
+event. This signal contains no upstream notification parameters.
+
 `lsp.pluginServerNotify` accepts `{ sessionId, pluginId, serverID, method,
 params? }` and returns `{ delivered }`. It sends `workspace/didChangeConfiguration`
 and every declared `requestMethods` entry except `workspace/executeCommand`; a
@@ -3644,23 +4665,32 @@ accepts the host's complete view and returns `{}`; every call replaces the
 previous view, and a call in flight that the new view forbids ends with an
 explicit `plugin.function.*` error.
 
+The same view decides which plugins an extension point connects, and so which
+[channels](../../shared/plugins/contract/v1/README.md#plugin-channels) their
+backends may open. Core answers `lithe/host/channels/*` itself and carries the
+text; the host sees none of it. A channel the new view forbids ends with
+`plugin.channel.peerDisabled`, and a backend whose peers changed is told.
+
 ```json
 {
   "plugins": [
     {
       "pluginID": "dev.example.formatter",
       "exports": [{ "id": "document.format", "version": 1, "context": "workspace" }],
-      "calls": []
+      "calls": [],
+      "pluginExtensions": { "points": [{ "id": "formatter.styles", "version": 1 }] }
     }
   ],
   "contexts": [{ "contextID": "w-1", "generation": 1, "authority": "local" }]
 }
 ```
 
-- `plugins` lists the enabled plugins that declare `pluginFunctions`, and each
-  `exports` and `calls` is the normalized manifest's own list. The host
-  copies them and does not interpret them. A plugin that is disabled,
-  replaced, or removed is left out, which ends its calls.
+- `plugins` lists the enabled plugins that declare `pluginFunctions` or
+  `pluginExtensions`. `exports` and `calls` are the normalized manifest's own
+  lists and `pluginExtensions` its own section; what the manifest does not
+  declare is omitted. The host copies them and does not interpret them. A plugin
+  that is disabled, replaced, removed, or stopped for an unmet dependency is
+  left out, which ends its calls and channels.
 - `contexts` lists the live workspace contexts; `authority` is `local` or
   `remote`, and a call in a remote workspace is refused.
 - A malformed snapshot (an unknown field, a bad plugin or function ID, a
@@ -3670,16 +4700,41 @@ explicit `plugin.function.*` error.
   a callee whose backend is not running. The host starts that backend as plain
   I/O; Core ends the call with `plugin.function.providerUnavailable` if the
   callee does not register the function within 30 seconds.
+- Core publishes the runtime event `pluginChannelsChanged` with
+  `result: { open }` on a plugin session when a channel to another plugin opened
+  or ended there. `open` is how many it has open now. A host that stops idle
+  backends keeps a session whose last event says more than 0.
 
 `lsp.request` accepts a semantic `operation` plus
 the operation-specific URI, position, range, diagnostics, item, action, hint, or
 command fields, and returns `{ operationId }`. Supported operations include
 completion and resolve, hover, signature help (`signatureHelp`), definition/declaration/type-definition, references,
 implementation, rename, formatting, range formatting, document symbols, code actions and resolve, execute command,
-inlay hints and resolve (`inlayHints`, `resolveInlayHint`), full-document semantic tokens, folding ranges, document links
+inlay hints and resolve (`inlayHints`, `resolveInlayHint`), document highlights
+(`documentHighlight`, result `{ ranges: [{ start, end, kind? }], truncated }`),
+full-document semantic tokens, folding ranges, document links
 (`documentLinks`, result `{ links: [{ range, target, tooltip }] }`; `target` is null
 until a server supplies it, and entries without a range are dropped), workspace
 symbols (`workspaceSymbols`, see below), code lens, and provider virtual documents.
+Document highlight ranges preserve the optional LSP kind (`1` Text, `2` Read,
+`3` Write); an absent or invalid kind is omitted. Positions use zero-based
+`line` / `utf16Column`. Nonempty, valid ranges are retained in server order,
+with at most 4096 returned; `truncated` is true when another valid range was
+omitted. A null result returns `{ ranges: [], truncated: false }`.
+When a completion provider supports resolve, candidates with non-null data and
+no eager additional edits carry optional `resolvePayload`, the original LSP item.
+On acceptance pass it unchanged as `completionItem` to `resolveCompletion` with the
+same session and URI. Apply the returned `item`'s primary and additional text
+edits together, only at the original document revision and caret. Do not send
+normalized UTF-16 positions as wire positions. A changed document cancels resolve.
+
+Static and dynamic code action registrations contribute `codeActions` and, for
+explicitly listed kinds or their descendants, `codeAction.quickfix`,
+`codeAction.refactor`, `codeAction.source` and `codeAction.source.organizeImports`.
+No kind list means only the general chooser. Command actions must name a
+registered server command. Empty actions are omitted unless they carry data
+and can still be resolved. See `rust/fixtures/lsp/editor-intentions-v1.json`.
+
 For code actions, `diagnostics` contains the original `LspClientDiagnostic`
 objects returned by Core: nullable integer `severity`, `tags`, and
 `relatedInformation` remain intact, and every range uses zero-based `line` /
@@ -3739,8 +4794,17 @@ session, and versioned diagnostics must match the current document version.
 The client reducer, raw JSON-RPC message, frame, and parser functions are
 internal Rust implementation seams; they are not public application commands.
 Completion, hover, navigation, edit, hint, folding, and code-lens responses are
-normalized by Rust before they cross the application boundary. Unknown server
-requests receive JSON-RPC `Method not found` instead of being silently ignored.
+normalized by Rust before they cross the application boundary. Hover results are
+`{ hover: { contents, isMarkdown, range } | null }`. LSP `MarkedString` strings
+remain Markdown; `{ language, value }` entries become fenced code blocks retaining
+the language identifier, with a fence longer than any backtick run in the code.
+`MarkupContent` follows its explicit `kind`, so `plaintext` is not interpreted as
+Markdown. `MarkedString[]` entries retain their order and are joined with blank
+lines as Markdown. The host uses a block's language identifier to select an
+available syntax grammar, independently of the hovered document's language.
+See [hover content fixtures](../fixtures/lsp/hover-contents-v1.json).
+Unknown server requests receive JSON-RPC `Method not found` instead of being
+silently ignored.
 
 The `history.*` commands accept an adapter-selected `storageRoot`; history
 metadata never stores an absolute workspace or storage path. `history.record`
@@ -3788,6 +4852,58 @@ reports back as `limitBytes`; usage rescans the disk and returns `{ usedBytes, l
 allocated bytes, and clear removes every snapshot directory while keeping the
 storage root, returning `{ "cleared": true }`.
 
+`history.snapshotBatch` snapshots files before an operation that may overwrite or remove
+them. It accepts `workspaceRoot`, `storageRoot`, a `reason` (`beforeDelete`,
+`beforeVcsUpdate`, `beforeVcsCheckout`, `beforeVcsReset` or `beforeVcsRollback`), relative
+`paths` (files, or directories that contribute their visible regular files without following
+links), an optional `vcs: { repositoryRoot, target?, mergeBase?, workingChanges? }`, and the
+`history.record` visibility, `ignoreRules` and `storageLimitBytes` fields. `vcs` adds the
+files `git diff --no-renames --raw` reports: with `target`, between `HEAD...target`
+when `mergeBase` is true (an update brings in only the upstream's changes) or between `HEAD`
+and `target` otherwise (checkout, reset); with `workingChanges`, those with uncommitted
+changes against `HEAD`. A `target` that is empty or starts with `-` is `invalid_request`.
+An entry that only changes a submodule's commit (a gitlink on both sides, or on one side and
+nothing on the other) is left out, because these operations do not change the files of the
+submodule's working tree; a file that becomes a submodule, or the reverse, is kept.
+Because Git removes what stands in the way of the paths it writes, a directory at a reported
+path contributes its visible regular files, and a regular file at a parent directory of a
+reported path is snapshotted too. Links are not followed: a reported path that is a link, or
+is reached through a link at one of its parent directories, contributes nothing, because Git
+replaces the link and leaves the files it points to alone. Paths outside the workspace and files that do not exist are
+skipped. Above 1,000 files the batch keeps the first 1,000 in path order, whatever order the
+request and Git name them in. Expired snapshots are pruned first; then each file is read from
+disk and recorded like `history.record`, including de-duplication, so a file whose text
+matches its latest snapshot is not stored again; one unreadable file does not fail the batch.
+The storage cap runs once afterwards. The answer is `{ operationId, entries, truncated }`:
+`entries` lists only the snapshots still stored after the cap, and `truncated` is true when
+the 1,000-file limit left files out or the cap evicted a snapshot of the batch. Every entry it
+records carries the same `operationId`, which `history.entries` and `history.record` answers
+also include when set.
+
+`history.record` and `history.snapshotBatch` accept an optional `actor: { kind, id? }`, who
+caused the snapshot as the host knows it: `user` (the user's own action, such as Save, a Git
+operation or a delete), `autoSave` (the editor's auto-save), `plugin` (a plugin; `id` is its
+identifier, 1 to 256 characters without control characters), `externalProgram` (a program
+outside Lithe changed the file on disk) or `lithe` (Lithe itself, such as the project
+baseline). `id` is given exactly when `kind` is `plugin`; any other actor is
+`invalid_request`. Core keeps the actor with each snapshot, a batch's on every file of it, and
+`history.entries`, `history.record`, `history.snapshotBatch` and `history.directoryEvents`
+entries return it unchanged. Snapshots recorded without one, including those of earlier
+releases, have no `actor`.
+
+`history.directoryEvents` accepts `workspaceRoot`, `storageRoot`, an optional relative
+`directory` (absent means the whole workspace), `deletedOnly` and the visibility fields. It
+returns `{ events, deletedPaths, truncated }`: `events`, newest first, are
+`{ id, timestamp, reason, batch, entries }`, where a batch's snapshots form one event whose
+`id` is its `operationId` and every other snapshot is its own event whose `id` is the
+snapshot ID; each entry is a `history.entries` entry plus `exists`, whether the file is
+still in the workspace, and entries are in path order. `projectBaseline` snapshots of files
+that still exist are left out. `deletedOnly` keeps only entries whose file no longer exists.
+`deletedPaths` lists, sorted, the files under the directory that have snapshots but no longer
+exist. At most 500 events are returned; `truncated` reports that older ones were left out.
+Restoring a deleted file is the host's write: it creates the parent folders and writes the
+snapshot text.
+
 `diff.compareTexts` accepts `{ oldText, newText }` (each at most 16 MiB of
 UTF-8; larger input is `invalid_request`) and never reads files: hosts pass the
 snapshot, buffer, or proposal they already hold. `\r\n`, `\r`, and `\n` all end
@@ -3805,6 +4921,72 @@ newLineCount, additions, deletions }`. `rows` are side-by-side
 `{ kind, content, oldLine, newLine }` with `kind` of `context`, `removed`, or
 `added`, each changed block listing its removals before its additions. See
 `rust/fixtures/diff/compare-texts-v1.json`.
+
+`diff.compareSelection` accepts `{ oldText, newText, startLine, endLine }`
+(each text at most 16 MiB of UTF-8; `startLine` and `endLine` are 1-based
+inclusive line numbers in `newText` with `endLine >= startLine`; oversized
+texts, invalid ranges, and unknown fields are `invalid_request`) and never
+reads files. Unlike `diff.compareTexts`, both texts are split strictly at `\n`:
+a `\r` immediately before `\n` is stripped as part of a CRLF terminator, while
+lone `\r` bytes stay inside line content so line counts and byte offsets match
+rope-based editors. One trailing `\n` ends the last line without adding an
+empty line, and empty text has no lines. The full patience comparison,
+similarity pairing, and UTF-16 `leftChanges`/`rightChanges` highlights are
+projected onto the requested range: `context` lines stay when `newLine` is in
+`[startLine, endLine]`; pure `added` blocks are filtered line by line;
+replacement blocks (both `removed` and `added`) are kept atomically when any
+`added` line falls in `[startLine, endLine]`, expanding the effective range to
+cover the whole block; pure `removed` blocks stay when their neighboring
+context anchors lie within the selected range (including file-start when
+`startLine == 1` and file-end when `endLine == newLineCount`). The response is
+`{ rows, lines, oldLineCount, newLineCount, additions, deletions, restore }`.
+`rows` keeps every row whose `oldLine` or `newLine` was kept, preserving
+original 1-based line numbers and inline highlights. `restore` is
+`{ valid, changed, startLine, endLine, edit? }`: out-of-bounds selections
+(including empty `newText`) return empty `rows`/`lines`, zero counts, and
+`valid: false` with zeroed range and no `edit`. When valid and there are no
+kept additions or deletions, `changed` is `false` and `edit` is omitted (so
+mixed line endings are never rewritten solely to normalize terminators). When
+valid and restoring lines back to `oldText`, the replacement line ending is
+chosen locally from the effective range (strict CRLF majority uses `\r\n`,
+otherwise LF if present; when no line in the range has a terminator, it falls
+back to the preceding line, defaulting to `\n`). When restoring deletes only
+added lines, `edit` removes the line terminators (or the preceding terminator
+when deleting the final unterminated line, or the whole line when it is the
+only line). `edit` (`{ startByte, endByte, text }`, UTF-8 byte offsets in
+`newText`) is present only when `changed` is `true`. See
+`rust/fixtures/diff/compare-selection-v1.json`.
+
+`diff.mergeLayout` accepts `{ ours, theirs, base?, result, ignoreWhitespace? }`
+(each at most 16 MiB; larger input is `invalid_request`): the complete current
+and incoming texts, the common ancestor when there is one, and the result that
+holds the conflict markers, usually the editor buffer. Lines are split at `\n`
+with a preceding `\r` dropped, and the text after the last `\n` is a line even
+when empty, so line numbers match editor lines; all line ranges are zero-based
+and half-open. The response is `{ blocks, resultLineCount, ours, theirs }`.
+Each block is `{ whole, ours, base?, theirs, oursLabel, theirsLabel,
+resolution? }`; the ranges are `{ lines, bytes }` of the result (`whole` spans
+the opening through the closing marker line, the sections exclude markers and
+include their line terminators). Markers are seven characters at a line start
+(`<<<<<<<`, an optional diff3 `|||||||`, `=======`, `>>>>>>>`), each optionally
+followed by a space and a label; an opening marker without a complete block is
+ignored. `resolution` is `{ text, kind }`, the replacement for `whole.bytes`,
+present when the block does not really collide: `identical` (both sections
+equal), `whitespace` (equal without whitespace, only with `ignoreWhitespace`),
+`oneSided` (one section equals the ancestor), or `words` (the sides changed
+different words of the ancestor; edits that touch count as colliding). The
+ancestor of a block is its diff3 section, else the `base` lines both sides'
+sections map to when they map to the same lines.
+`ours` and `theirs` are `{ lineCount, fragments, changes, words }`. Fragments
+`{ side, result, block? }` pair a range of the side with the range of the result
+it corresponds to, ascending, for scroll synchronisation and connectors; a
+fragment with `block` shows that block (`result` covers its `whole`), one
+without is a difference the result already resolved. `changes` are
+`{ lines, kind }` runs of the side that differ from `base`: `added`,
+`modified`, or `removed` (an empty range marking where). `words` are
+`{ line, columns }` changed UTF-16 columns, against `base`, or without `base`
+between the two sides inside each block. `ignoreWhitespace` compares lines and
+sections with all whitespace removed.
 
 `runConfig.projectToolchain` reads `{root,path,localDocument?,configurationId?}` and returns
 `{toolchain:{runtimeExecutablePaths},toolPreferences?,definedTools?}`, even without
@@ -3870,6 +5052,7 @@ no model is loading and the configurations were resolved since). `configuration`
 describes the configuration the title bar shows, absent when the project has
 none: `{ kind: "unsupported" }` (it does not start through a build provider),
 `{ kind: "process" }` (a built-in process run, which the host starts itself),
+`{ kind: "application", debuggable }` (an installed launcher without a build model),
 `{ kind: "unavailable" }` (resolution gave it an `availability`),
 `{ kind: "instanceMissing" }`, `{ kind: "modelNotLoaded", failed }` or
 `{ kind: "modelLoaded", debuggable }` (its run declares a debug adapter). It
@@ -4100,6 +5283,11 @@ omits empty entries, and deduplicates exactly or with ASCII case folding when
 `caseInsensitive` is true. The host owns path splitting, joining, discovery, and
 filesystem trust. See `rust/fixtures/execution/search-path-v1.json`.
 
+In the editor request only, `providerRunOptions.runtimeArgumentText` is an
+alternative to `providerRunOptions.runtimeArguments`. Supply at most one of
+them. The text uses the same quoting and spacing rules as program arguments.
+Saved documents and provider launches still carry an exact argument vector.
+
 `runConfig.argumentText` accepts `{ "argumentLists": [["--name", "Alice Smith"], []] }`
 and returns one editor string per input vector in the same order. Quoting and escaping
 are reversible by the existing run-configuration option parser; there is no shell
@@ -4227,6 +5415,17 @@ extension namespaces the editor does not show are kept.
 `runConfig.deleteConfiguration` accepts `{root, configurationId, plugins?}` and
 returns `{changes}` that remove the saved `user:` configuration from every layer.
 Generated entries cannot be deleted.
+
+To create an editable variant of a build provider configuration in a single
+operation, use `runConfig.updateOptions` with `scope: "localCopy"`,
+`configurationId` set to the resolved source and a nonempty `copyName`.
+The remaining fields are the ordinary launch options. The response
+`{id, changes}` includes the new user ID. All changes are local, including
+preservation of a generated source that the new variant would otherwise hide.
+The Core validates options and steps against the staged copy before returning
+any changes. `localDocument` and `toolchain` are not accepted for this operation.
+Other scopes reject `copyName`. The separate scope also ensures that an older
+Core cannot silently apply this edit to the original.
 
 `runConfig.copyConfiguration` accepts `{root, configurationId, name, plugins?}`
 and replies `{id, changes}`: the copy's new `user:` ID and the changes that
@@ -4713,7 +5912,7 @@ invalid terms or a composed expression over 1024 bytes return -32060.
     "event":"app.failed", "op":"one", "msg":"failed", "fields":{},
     "foldKey":"c4d60ef213ff7102", "epochMs":1793664000000, "opOffsetMs":0}],
   "foldMinimumRun":3,
-  "channels":{"app":{"total":1,"warn":1,"error":0}},
+  "channels":{"app":{"total":1,"matched":1,"warn":1,"error":0}},
   "channelCounts":{"app":{"warn":1,"error":0}},
   "histogram":{"startEpochMs":1793664000000,"endEpochMs":1793664000001,
     "bucketMs":1,"buckets":[{"debug":0,"info":0,"warn":1,"error":0}]},
@@ -4742,7 +5941,11 @@ as a little-endian u64. This encoding is stable across versions/architectures.
 Hosts group adjacent equal keys and collapse only runs of at least 3.
 `epochMs` parses the record timestamp; submillisecond ordering still uses the full
 instant. `channels` counts all decoded records before filters, within supplied input
-and its byte budget. Existing `channelCounts` retains filtered-before-limit semantics.
+and its byte budget: `total`, `warn` and `error` see every decoded record. Its
+`matched` counts the records past `afterSequences` that pass every predicate
+**except `channelPrefixes`** (levels, op, fields, search, expression, time bounds),
+before output limiting, so a channel list can show what each channel, selected or not,
+would contribute. Existing `channelCounts` retains filtered-before-limit semantics.
 
 `histogramBuckets` must be 1..240 (else -32061). Histogram uses every predicate
 **except since/until**, before output limiting. `histogram` is null when absent or
@@ -4991,11 +6194,17 @@ They revalidate the manifest, read nothing and start nothing.
 arch } }` and returns `requirements: { consumers: [{ kind, id, commands: [{
 command, installer }] }], installers: [{ id, commands, tool, minimumVersion,
 download: null | { version }, mayUseNetwork, targets }] }`.
-`kind` is `languageServer`, `buildProvider`, `vcsProvider`, `debugAdapter` or
-`backend`; `id` is the language, build system, VCS or adapter ID, `null` for
+`kind` is `languageServer`, `buildProvider`, `vcsProvider`, `debugAdapter`,
+`agent` or `backend`. `id` is the language, build system, VCS, adapter or agent ID, `null` for
 the backend; `installer` is `null` for a command no installer provides. With
 `platform`, a download installer without an archive for it is left out of
 `installers` and its commands have a `null` installer.
+With `commandInstallers: 1`, an installer marked `buildProvider: true` adds
+one consumer per packaged build system and command after launches and agents,
+in installer ID, build system ID and declared command order. Each has
+`kind: "buildProvider"`, the build system ID and a singleton `commands`.
+Check each independently, even when its installer is unavailable. See
+[the process environment boundary](application-boundary.md#commands-for-packaged-build-providers).
 `plugins.commandInstallers.plan` accepts `{ manifest, installerID, target:
 "managed" | "toolDefault", installDirectory?, platform? }` and returns `plan: {
 installer, target, commands, tool, minimumVersion, mayUseNetwork,
@@ -5035,6 +6244,16 @@ sha256,archive,stripPrefix,home,executable,cacheKey}]}}`. The resolver is
 array without a resolver. Targets are exact (`macos|windows|linux`,
 `arm64|x86_64`); `cacheKey` is an opaque lowercase SHA-256 of the normalized
 selected dependency identity, excluding plugin version. A host uses it as given.
+Optional `plan.toolDownloads` contains matching user-installable choices in
+(tool, id) order, with the same artifact fields, `vendor` and `release` labels
+(defaulting to ID and version, outside `cacheKey`) and opaque `approval` bound to
+the supplied manifest and selected artifact. `plan.toolDownloadReleases` lists
+`{tool,release,downloads:[id]}` groups: tools by ID, release lines newest first
+in natural order, downloads by case-insensitive vendor then ID. Passing `confirmedDownload:approval`
+on a fresh plan request returns only `{dependencies:[],download}`, or
+`plugin.managedRuntime.unavailable`. Also pass `observedVersion` after staging
+for exact probe equality; mismatch or evidence without confirmation gives
+`plugin.managedRuntime.invalidResolution`. These choices are not resolver IDs.
 `decodeResolution` accepts `{manifest, platform:{os,arch}, result}` and returns
 `{status:"ok", resolution:{runtimes:[{id,home,version}],missing:[id]}}` with
 both arrays sorted by ID. The arrays must partition every declared ID exactly
@@ -5059,6 +6278,16 @@ function returned for a document of its content scheme, and returns
 `content: string`; anything else is `invalid_request`, and so is text of more
 than 1 MiB (1,048,576 UTF-8 bytes). The host opens `content` as a read-only
 document and never interprets it.
+
+`plugins.searchProviders.decode` accepts `{ query, limit?, result }`, validates
+the plugin search provider's `{ items }` reply (at most 100 items, safe
+workspace-relative `file` targets or same-plugin `function` targets with up to
+16 KiB opaque `data`), deduplicates by `id`, computes `matchingDegree` and UTF-16
+`nameMatchRanges` against `query` with the shared Search Everywhere matcher
+(retaining provider semantic hits at degree `1`), stable-sorts highest degree
+first, and truncates to `limit` (1–100, default 50). Malformed shapes, unsafe
+paths, control characters, and out-of-range limits fail with `invalid_request`
+(fixture `rust/fixtures/search/plugin-search-providers-v1.json`).
 
 A `debugAdapterID` selects a `debugAdapters[]` entry with an adapter process
 or a `tcpLanguageServer` transport (naming it together with another selector is
@@ -5222,11 +6451,12 @@ Success returns `{ status: "ok", state }`. The state contains:
   changes only the shown `title`. References are zero-based indices
   into `rows` and `actions`; declaration order is retained within each section.
 - `region`: present when the plugin placed a settings region on its own
-  Settings tab: `{ id, keywords, view? }`. `keywords` are the manifest
+  Settings tab: `{ id, keywords, view?, nativeView? }`. `keywords` are the manifest
   keywords followed by the translated ones that differ, so both languages
   find the page. `view` is `{ function }`; the host calls it and draws each
   result through `plugins.ui.applyResult`. Each entry of `pages` carries the
-  region placed on that page in the same shape.
+  region placed on that page in the same shape. Instead of `view`, a region
+  can carry `nativeView: { library, sha256, maxPending?, dependencies? }` unchanged. It is not a patch target.
 - `editors`: `{ global, project }`, each an array in exactly `rows` order.
   Every entry contains `value`, `resetValue`, `source`, `editable`, `overridden`
   and `invalidStored`, plus `input`/`resetInput` native-control projections.
@@ -5286,9 +6516,12 @@ not one of the candidates. Manifest failures retain existing
 rejection codes. Rejection never includes partial replacement text. Rust and
 desktop consumers share `rust/fixtures/plugins/settings-documents.json`.
 
-`plugins.installed.select` accepts `{ entries: [{ pluginID, version, enabled }],
+`plugins.installed.select` accepts
+`{ entries: [{ pluginID, version, enabled, pluginExtensions? }],
 includeDisabled?: bool }`, with at most 4096 native records. It returns
-`{ selected: number[], rejected: [{ index, code }], maximumEntries: 4096 }`.
+`{ selected: number[], rejected: [{ index, code }], unmetDependencies:
+[{ index, code, point, version, providerID, providerName, message }],
+maximumEntries: 4096 }`.
 Indices refer to the supplied native array; paths stay in the host. Core reuses
 its existing three-component `PluginVersion` comparator (numeric u32 components)
 and returns one newest valid version per opaque native identity, ordered by ID.
@@ -5296,6 +6529,16 @@ Equal numeric versions retain the first input record; an exact duplicate version
 is rejected rather than replacing that record. Enablement filters only after the
 newest version is chosen, so a disabled newer version cannot revive an older one.
 `includeDisabled: true` is for settings/inventory, not permission to execute.
+`pluginExtensions` is the section `plugins.installed.contributions` reports for
+the same package. An enabled plugin that extends an
+[extension point](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/shared/plugins/contract/v1/README.md#extension-points)
+no other enabled plugin offers in that version is not selected, unless
+`includeDisabled` lists it, and `unmetDependencies` says why, naming the plugin's
+record by `index`. `code` is `plugin.dependency.missing`, `disabled`,
+`versionMismatch` or `blocked` (the plugin that offers the point lacks a
+dependency itself). Only the newest version of each plugin offers points. The
+host starts nothing of such a plugin and shows the user `providerName`. A record
+without `pluginExtensions` depends on nothing and offers nothing.
 Invalid identity/version records and later exact duplicates use
 `plugin.installed.invalidIdentity`, `plugin.installed.invalidVersion`, and
 `plugin.installed.duplicateVersion` indexed diagnostics. Healthy selections remain
@@ -5351,6 +6594,179 @@ order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in
 `rust/fixtures/plugins/installed-lifecycle.json`.
 
+`plugins.nativeExecution.resolve` is a pure host command, not a plugin API. It
+decides where the library behind one native surface runs and accepts
+`{ manifest, surface: { kind, id }, isolable, trial?, preferences?: { plugin?,
+default? }, crashes? }`. `kind` is `toolWindow`, `terminalProvider` (its sessions
+and its settings page) or `settingRegion`, and `id` the identifier the manifest
+declares.
+`isolable` lists the kinds this host can run in a helper process on this
+platform, `[]` for none. A preference is `auto`, `inProcess` or `isolated`. The
+manifest only says which surfaces share a library, never which mode the plugin
+wants, so a plugin cannot ask to be isolated less. `crashes` lists the crashes of
+the host that happened in this plugin's native code, in any order, as
+`{ version, atMs }`: the plugin version that ran and the Unix time in
+milliseconds.
+
+It returns `{ status: "ok", execution: { mode, reason } }` with `mode`
+`inProcess`, `isolated` or `paused`. The first of these that applies decides, and
+`reason` names it:
+
+1. `pluginPreference`: the user's choice for the plugin, unless it is `auto`;
+2. `defaultPreference`: the user's choice for plugins without one, unless it is
+   `auto`. A plugin whose own choice is `auto` skips it;
+3. `trial`: `trial` lists the kind of a surface that loads the library, so it is
+   isolated;
+4. `automatic`: libraries loaded by a `terminalProvider` run isolated whenever
+   `isolable` includes `terminalProvider`; other libraries run in the host's
+   process.
+
+A library that would run in the host's process by this order is kept out of it
+when the installed version crashed the host repeatedly, which is twice within
+seven days; `reason` is then `repeatedCrashes`. The library runs isolated when
+the surface's kind is in `isolable`, and otherwise the surface is `paused`: the
+host loads nothing for it and tells the user why. This outranks a choice of
+`inProcess`, which the user made before the plugin crashed, but never a wish to
+isolate. It does not end by itself, because a library that is kept out cannot
+show that it got better. It ends with another version of the plugin, whose
+crashes are counted anew, or when the host drops the recorded crashes because the
+user allows the plugin again.
+
+The mode belongs to the library. Surfaces of the manifest that pin the same
+digest, as their library or as a dependency, directly or through a third surface,
+all get one answer, so a library that is isolated for one of them is never mapped
+into the host by another. After repeated crashes they can differ in whether they
+are isolated or paused; neither maps the library into the host.
+
+A mode that cannot be honoured is never replaced by the other one. An isolated
+library whose surface kind is not in `isolable` returns
+`{ status: "rejected", error: { code: "plugin.host.unavailable", field:
+"surface", message } }`, and a surface the manifest does not declare
+`plugin.host.permissionDenied`. The host loads nothing then and tells the user
+why. The answer is not a grant: the host still checks identity, signature,
+permissions and consent, and asks again before every load.
+
+`plugins.nativeExecution.options` tells a host what to offer the user for a whole
+plugin. It accepts `{ manifest, isolable, trial?, default?, crashes? }` with the
+meanings above and returns `{ status: "ok", options: { modes, automatic?,
+crashesRepeatedly? } }`. `modes` is `[]` for a
+plugin without a native surface, `["inProcess"]` when at least one of its surfaces
+cannot run in a helper process here, and otherwise `["inProcess", "isolated"]`. A
+host offers a choice only for two modes (or when `default` requires isolation for
+an in-process-only plugin so the user can still override it). `automatic` is the
+mode a plugin without a per-plugin choice gets across every library of the
+plugin, `paused` included, taking `default`, `trial`, and `crashes` into account;
+it is absent when they differ or there is none. `crashesRepeatedly` is `true`
+when the installed version crashed the host repeatedly, and absent otherwise.
+Shared cases for both commands are in `rust/fixtures/plugins/native-execution.json`.
+
+`plugins.installed.contributions` accepts `{ plugins: [{ pluginID, manifest }] }`,
+with at most 4096 plugins. `pluginID` is the installed identity the host keys
+the package by and must not be empty; `manifest` is the package's `plugin.json`,
+or `null` when the host could not read it. Either violation, or a malformed
+payload, is `invalid_request`. Core validates each manifest as
+`plugins.declarative.validate` does, without host capabilities, and returns
+`{ plugins, toolWindows, toolCommands, agentPlugins, summaries, rejected }`.
+A manifest that fails validation is listed in `rejected` as `{ index, error }`
+with the usual `plugin.*` rejection and contributes nothing else; a `null`
+manifest is not rejected, because the host already reported the read. Neither
+affects the other plugins. Empty lists and absent optional values are left out.
+
+`plugins[i]` answers request entry `i` in request order:
+`{ pluginID, languages?, searchLanguages?, buildSystems?, debugAdapters?,
+vcsProviders?, outputLinkMatchers?, terminalProviders?, functions?, pluginExtensions?, identity?, hasBackend?,
+activationEvents?, languageServers?, requiresTools?, toolchainProviderIDs?,
+hasManagedRuntimes?, agentTools? }`.
+
+- `terminalProviders[]` in manifest order contains `{id,title,nativeView,candidates}`.
+  Each variant becomes one exact `terminal.resolveProvider` input row, with its ID
+  as `variantID` and the provider and installed IDs as `providerID` and `pluginID`.
+  A provider manifest whose ID differs from the installed key is rejected at `id`.
+- `pluginExtensions` is the declared section, which the host passes to
+  `plugins.installed.select`.
+- Only validated manifests have `identity: { id, displayName, version }`. The
+  installed `pluginID` is still the host's key, even for rejected entries.
+  `hasBackend` and `hasManagedRuntimes` are true only for present, non-null
+  declarations. `activationEvents`, `requiresTools` and `toolchainProviderIDs`
+  list the validated events, tool names and provider IDs. `languageServers[]`
+  is `{ languageID, backendLaunch }` in server order; only a backend launch
+  needs host resolution. `agentTools` maps each declared agent ID to its tool.
+
+- `languages[]` is `{ id, fileExtensions?, fileNames?, configuration?, grammar:
+  { path, maxBytes, required }, requiresFirstLineMatch? }`. `grammar` is the
+  file the host reads and passes to `plugins.declarative.decodeGrammar`: the
+  declared grammar (`maxBytes` 16 MiB, `required: true`), or else the optional
+  standalone metadata `grammars/<id>.first-line.json` (4096 bytes, `required:
+  false`, a missing file is not an error). `requiresFirstLineMatch: true` marks a
+  language that names no file extension or file name, so it matches nothing
+  unless the decoded file yields a first-line pattern.
+- `searchLanguages[]` is `{ languageId, fileExtensions, fileNames }`, one per
+  language server and the language it serves, in server order, with project
+  file names appended to `fileNames`: the `languageSources` of `workspace.search`.
+- `buildSystems[]` is `{ id, displayName, outermost?, provider?, tasks?, runs?,
+  entrypointRuns?, test?, dependencies?, markers, options?, packagedProvider? }`.
+  `markers` lists the validated detection markers; `packagedProvider` is true
+  only for a provider with its own packaged launch. `options[]` is
+  `{ id, displayName, description?, kind, choices?, toolbarIcon? }` in declaration
+  order. Choices are `{ value, title }` (title defaults to value); only a boolean
+  toolbar option with a package icon receives `toolbarIcon`. A task is `{ id, displayName,
+  description?, group, category?, scopes?, targetTags?, requiresUserArguments?,
+  fromModel?, source? }`, with `source` left out for a command task. Only provider
+  runs are listed: an `entrypoints` run is in `entrypointRuns` with `execution:
+  "application"`, a `fromTargets` run is in `runs` with its `tags`, and either is
+  `{ id, name?, execution?, tags?, debugAdapter?, debugConfigurationType? }`.
+  `test` is `{ scopes, filters?, targetTags?, source?, discovery?,
+  discoveryCommand? }`, where `discovery` is true for provider or command
+  discovery. `dependencies` is `{ scopes, source }` with `source` `command` or
+  `provider`, present only when a scope is declared.
+- `debugAdapters[]` is `{ id, displayName, adapterID, transport, requests,
+  launchKind?, configurationTypes?, endpoint?, acceptsConnection?, features?,
+  defaults? }`. `adapterID` defaults to `id` and `requests` to `["launch"]`.
+  `launchKind` is the adapter process's `launch.kind`, absent for
+  `tcpLanguageServer`, which alone carries `endpoint: { languageID, command }`.
+  `acceptsConnection` says the attach configuration binds a remote host and port.
+- `vcsProviders[]` is `{ id, displayName }`; `outputLinkMatchers[]` are the
+  declared matchers; `functions` is `pluginFunctions` with `exports` and `calls`
+  always present.
+
+`toolWindows[]` is `{ pluginIndex, pluginID, pluginName, id, title, placement,
+order, text?, web?, view?, nativeView?, processView?, header?, icon? }` and `toolCommands[]` is `{ pluginIndex,
+pluginID, id, title, order, placements, toolWindowID?, windowID? }`; both are ordered by
+plugin ID, then `order`, then ID. `web` is the entry document, `view` the view
+function and `icon` the declared icon. `nativeView` retains the manifest
+object `{ library, sha256, maxPending?, dependencies? }` and `processView` the
+manifest object `{ function, protocol }`; these five bodies are mutually exclusive.
+Only a `processView` tool window can project `header: "plugin"`, requesting
+that the host omit the redundant title row. Absence means host-drawn.
+`windows[]`, absent when no plugin declares one, lists the application windows
+ordered by plugin ID, then ID, as `{ pluginIndex, pluginID, pluginName, id, title,
+processView, size?, minimumSize? }`. `commitActions[]`, absent when no plugin
+declares one, is ordered by plugin ID, then order, then ID, as `{ pluginIndex,
+pluginID, pluginName, id, title, function, order, icon?, needsStagedChanges? }`.
+`agentPlugins[]` lists, ordered by plugin
+ID, each plugin that declares agents or holds `agents.usage.read` as
+`{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
+icons? }`: agent IDs in declaration order, session roots as written and listed
+once, and each agent icon that names a package file, by agent ID. `summaries[]`
+has one entry per request entry for the Installed tab, ordered by name
+compared after lowercasing, then by plugin ID, where a plugin without a valid
+manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
+permissions?, settings?, capabilities?, interfaces? }`. `settings` counts settings and
+setting actions. `interfaces` names the ways the plugin draws its own interface,
+each once and in this order: `nativeView` when a tool window, a settings region
+or a terminal provider has a native library body, `processView` when a tool
+window has a body its own process draws or an application window is declared,
+`web` when a tool window has a page, and `view` when a tool window or a settings region has a plugin view. Text
+windows, keyword-only regions and commands add nothing to it. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
+packaged?, tasks?, description? }` in this order: each `language` with its
+`extensions`; each `languageServer`, titled by its language's display name,
+with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
+each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
+count, followed by its `run` when it declares runs and its `test` when it
+declares one; each `debugger`; each `projectTemplate` with its `description`;
+each `terminalProvider`; each `toolWindow`; each `command`; each `commitAction`; each `versionControl` provider; each `agent`.
+Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
+
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
 firstLineMatch}]}` and returns `{languageID}`, with `null` for no match. The
 host calls it after existing explicit, file-name and extension associations
@@ -5398,6 +6814,18 @@ parameter, current-session, workspace-context, or resource-ownership checks. Hos
 deny access if the Core call fails.
 Shared cases are in `rust/fixtures/plugins/host-api-v1.json`.
 
+`plugins.newItems.decode` takes `{ kind, result }` for a [New menu entry](../../shared/plugins/contract/v1/README.md#new-files-and-directories).
+It returns `{ status: "ok", result }` for a portable path and content matching the declared kind,
+or for a validation message. It returns `{ status: "rejected", error }` with
+`plugin.ui.invalidNewItem` for an invalid proposal. The command performs no I/O.
+
+`plugins.commitActions.decode` takes `{ result }`, what the function of a
+[commit action](../../shared/plugins/contract/v1/README.md#staged-changes-and-commit-actions)
+returned, and answers `{ status: "ok", result: { message?, token? } }`. The
+message has `\n` line ends and no blank lines around it. An unknown member, a
+blank or oversized message, control characters and a malformed or stray token
+are `{ status: "rejected", error }` with `plugin.ui.invalidCommitResult`.
+
 `plugins.editorActions.decode` accepts `{version,kind:"registration",value}` or
 `{version,kind:"actions",value,text}` and returns `{registration}` or `{actions}`.
 `version` is required; this Core accepts `0` and rejects any other request
@@ -5415,10 +6843,11 @@ actions section.
 (the provider types the host routes) and returns `{registration}` with
 lowercased literal selectors and Core's per-type `budgetMs`; a type outside
 `types` is `not_supported` with details `providers.<type>`. It also accepts
-`{kind:"result",type,value,legend?}` (one provider function's LSP 3.17 shaped
-result; semantic tokens need the registered legend) and returns `{result}`
-normalized to `{locations}`, `{contents,range?}`, `{isIncomplete,items}`,
-`{lenses}`, `{ranges}`, `{data}` or `{links}`. Hosts own calls, budgets,
+`{kind:"result",type,value,legend?,colorLegend?}` (one provider function's
+result; semantic tokens need the registered token legend and color decorations
+need the registered color legend) and returns `{result}` normalized to
+`{locations}`, `{contents,range?}`, `{isIncomplete,items}`, `{lenses}`,
+`{ranges}`, `{data}`, `{decorations}` or `{links}`. Hosts own calls, budgets,
 stale-version drops and the merge after language-server answers; see the
 plugin contract's editor language-feature providers section. The definition
 merge is Core's too: `{kind:"mergeDefinitions",value:{documentUri,position,server,plugin}}`
@@ -5426,19 +6855,69 @@ takes the language server's and the plugins' validated `Location[]` and returns
 the indices each side keeps as `{server,plugin}`. The server's answer comes
 first; a plugin location equal to one already kept is dropped, and a server
 location that covers the requested position itself (the caret already sits on
-the declaration) yields when a plugin answered.
+the declaration) yields when a plugin answered. Color decorations also merge
+in Core: `{kind:"mergeColorDecorations",value:{sources:[{sourceId,colorLegend,value}]}}`
+validates each source's light/dark color legend and non-overlapping, single-line
+UTF-16 ranges, sorts sources by `sourceId`, and clips later ranges where an
+earlier source already covers a position. The ordered result is
+`{decorations:[{sourceId,colorId,light,dark,range}]}`.
 
 `toolchains.instantiateLaunch` accepts `{ registry, tool, executable, home?,
 entry?, runtimeArguments, arguments }` and returns `{ status: "ok", launch:
 { executable, arguments, versionArguments } }`. See
 [Launching a tool definition](../../shared/plugins/contract/v1/toolchains/README.md#launching-a-tool-definition).
 
+`toolchains.executableLayoutHome` accepts `{ executable, layouts, platform,
+caseSensitive }` and returns `{ home }`. `layouts` are a tool definition's
+declared executable positions, `{ path, platforms? }`, where `path` is a
+bounded `/`-separated relative path without traversal and an empty or absent
+`platforms` means every platform. `platform` is `macos`, `linux` or `windows`
+and decides the separators and the drive and share roots of `executable`;
+`caseSensitive` decides whether the layout text and the executable's own text
+compare exactly. The answer is the first layout of that platform whose
+`/<path>` ends the normalized executable, as `/`-separated text that keeps the
+executable's own case, so a host can observe and store it; a filesystem root (a
+drive such as `C:/` or a UNC share such as `//server/share/`) that is the whole
+home keeps its root separator. `home` is `null` when no declared layout places
+the executable inside an installation, when the executable is not an absolute
+path Core can normalize, or when a layout's path is not a bounded relative path.
+A request carries at most 8 layouts and a layout path of at most 256 bytes, and
+an executable of at most 4096 bytes; an empty executable, more layouts, a longer
+layout path, an unknown platform, an unknown field or a wrong type return
+`invalid_request`, while an executable longer than 4096 bytes answers `home:
+null`. That path is what a host observed rather than declared, so one path Core
+cannot read must not fail the other tools the host loads. Core performs no IO.
+The shared fixture is
+`rust/fixtures/toolchains/executable-layout-home-v1.json`.
+
+`run.decodeApplication` accepts `{ manifest, type, workspaceRoot,
+temporaryDirectory?, operation, result }`. The host binds `type` to a top-level
+`runConfigurationTypes` declaration in a live package and calls only its
+declared function with that workspace's context. For `operation: "targets"`
+Core checks a `targets` list and returns `{ status: "ok", targets }`. For
+`operation: "launch"` Core combines the declaration's fixed tool with
+`arguments` and optional `temporaryFiles`, using the same validation and
+substitution as `run.decodeStart`. The success shape is `{ status: "ok", start }`.
+The host appends the user's program arguments unchanged and applies the
+working directory and environment from the trusted `build.runConfigurationPlan`
+result. With `buildSystemID: "@plugin"` and `instances: []` that result carries
+`runType`, `launcher`, `values`, `arguments`, `workingDirectory` and `environment`.
+Only `values` and an optional host-selected `debugPort` go to the planner.
+Core rejects invalid replies with `{ status: "rejected", error }`.
+
 `run.decodeStart` accepts `{ manifest, workspaceRoot, temporaryDirectory?,
 params }`, where `params` are those of `lithe/host/run/start` as the backend sent
 them. It returns `{ status: "ok", start }` with `start` being `{ label,
 executable: { kind: "toolchain" | "packaged", value }, arguments,
 workingDirectory, environment, temporaryFiles: [{ path, contents } | { path,
-base64 }], debug?, rerun? }`. A text file is written as UTF-8; a `base64` file
+base64 }], debug?, rerun?, testRunID? }`. A supplied `testRunID` must be
+1–128 printable ASCII bytes excluding spaces. The host verifies the invoking
+session and workspace generation against the active standalone test runner.
+The optional `rerun` retains `function` and
+`data` plus `alternateData` when supplied. Each argument object is at most
+64 KiB. `alternateData` selects Run if `debug` is present and Debug otherwise.
+An absent or null `alternateData` keeps the original single-mode behavior.
+A text file is written as UTF-8; a `base64` file
 holds bytes the host decodes and writes unchanged. The tool must be listed in the manifest's `requiresTools`, and the
 working directory must be a relative path of an existing directory inside
 `workspaceRoot`, which Core checks read-only the way it does for run preparation.
@@ -5468,16 +6947,48 @@ See the plugin contract's
 [output link matchers](../../shared/plugins/contract/v1/README.md#output-link-matchers).
 
 
-The `plugins.marketplace.*` commands are equally pure: hosts fetch indexes and
+`resolveSource` also provides `deltasURL`, `unreviewedURL` and `dependenciesURL`
+beside the canonical and pinned index URLs. `selectDelta` takes
+`{index, pluginID, platform, repository, fromVersion, fromSHA256, toVersion, toSHA256, archiveURL}`
+and returns `{status: "ok", patch}`, with `patch` set to null when the base and
+target have no applicable delta. The index is the optional companion described
+in the [plugin marketplace contract](../../shared/plugins/contract/v1/README.md#delta-archives).
+
+`applyDelta` takes `{patch, basePath, patchPath, outputPath}` and returns
+`{status: "ok", applied: true}` after verifying the base, patch and rebuilt ZIP.
+The paths are local and absolute. The output path must be absent in the caller's
+private staging directory. The caller removes staging on error or cancellation.
+A malformed or mismatched selection or reconstruction uses `plugin.delta.invalid`.
+Both commands are desktop-only Core commands and are not callable by a plugin.
+
+Hosts fetch marketplace indexes and
 archives and pass the parsed JSON. `validateIndex` accepts
-`{ index, sourceKind: "official" | "thirdParty", platform, hostCapabilities? }`
+`{ index, unreviewed?, dependencies?, sourceKind: "official" | "thirdParty", platform, hostCapabilities? }`,
+where `unreviewed` is the parsed [unreviewed list](../../shared/plugins/contract/v1/README.md#unreviewed-plugins)
+whose plugins follow the index's own with `unreviewed: true`,
+and `dependencies` the parsed [dependency list](../../shared/plugins/contract/v1/README.md#listed-dependencies)
+that gives each plugin its `dependencies: [{ id, name }]`,
 and returns `{ status: "ok", index: { plugins, rejected } }` with per-entry
 `availability`; a listed version is available only when its `pluginAPIVersion`
-is one Core supports and every capability it requires is in `hostCapabilities`; `resolveSource` accepts `{ url }` and returns
-`{ status: "ok", source: { indexURL, recommendationsURL, repository, displayName } }`;
+is one Core supports and every capability it requires is in `hostCapabilities`; `resolveSource` accepts `{ url, commit? }` and returns
+`{ status: "ok", source: { indexURL, recommendationsURL, deltasURL, unreviewedURL, dependenciesURL, repository, displayName, revision, pinned? } }`,
+where `revision` names the GitHub repository and ref a host may look the newest commit of
+(`github.latestCommit`) and `pinned` holds the same URLs at the `commit` passed back;
+`indexURL` remains the source identity;
 `installReview` accepts `{ manifest, expectedID?, expectedVersion?,
 approvedPrograms?, hostCapabilities? }` and returns `{ status: "ok", review: { id, version,
-permissions, programs, newPrograms } }`;
+permissions, programs, newPrograms } }`. Native bodies contribute distinct
+`{ kind: "nativeView", library, sha256, dependencies? }` entries from windows,
+settings and terminal providers; a terminal provider never carries
+`dependencies`. `dependencies` is present only when the declaration lists
+package libraries the entry library imports, and each entry carries `library`
+and `sha256`, so a changed dependency is a new program to approve.
+`maxPending` is an optional integer (1–256) preserved in both projections.
+Omission stays omitted and means 64 at the host. V1 still permits only one
+request in flight. The limit is not part of the approval record.
+Review is not permission to load. See [native library views](../../shared/plugins/contract/v1/README.md#native-library-views)
+for host capability, consent, no-link and file verification requirements.
+
 `selectRemoteVariant` accepts
 `{ index, sourceKind, pluginID, version, installedPlatform, installedSha256, repository?, target: { os, arch }, hostCapabilities }`.
 The caller fetches only the installation's canonical marketplace index. Core
@@ -5529,7 +7040,7 @@ provider tasks, tests and run preparation through the existing workspace
 session. Prepared applications use the existing native Run host. Windows does
 not yet advertise Provider lifecycle support.
 
-Except `build.detect`, `build.projectOptions`, `build.resolveStoredOptions` and `build.editIgnoredPaths`, every command accepts
+Except `build.detect`, `build.projectOptions`, `build.resolveStoredOptions`, `build.editIgnoredPaths`, `build.editLinkedRoots` and `build.relocateLinkedRoots`, every command accepts
 `{ manifest, buildSystemID, request }`, revalidates the manifest, and answers
 `plugin.build.unavailable` for an undeclared build system or operation.
 Results use the `plugins.declarative.*` envelope under the key named below;
@@ -5584,13 +7095,15 @@ user to trust the workspace before an action the user started.
 
 | Command | Request | Result |
 | --- | --- | --- |
-| `build.detect` | `{ workspaceRoot, plugins: [{ manifest }], options?: { <buildSystemID>: { <optionID>: value } }, instanceOptions?: { <buildSystemID>: { <root>: { <optionID>: value } } }, instanceDefaults?: { <buildSystemID>: { <optionID>: value } }, emptySelections?: { <buildSystemID>: { <root>: [optionID] } }, ignoredPaths?: [pattern] }` | `detection`: `{ instances, rejected: [{ index, error }], shadowed: [{ pluginID, buildSystemID, by }] }`; each instance is `{ id, pluginID, buildSystemID, displayName, root, markers, modelSource, optionFingerprint, options, droppedOptions }` plus `model` or `modelError` for `static` and `hostIntegration` sources; a `provider` source has neither. `options` contains accepted stored values after Core scope/root merging, including explicit empty selections; `droppedOptions` names rejected stored values without rewriting the source document: a value a declared option does not accept, and a value saved for an option ID the build system no longer declares (in `options`, the root's `instanceOptions` or `instanceDefaults`), which contributes nothing to `options`, the model or the fingerprint. The scan does not enter a directory `ignoredPaths` names; omitted (or `null`), it is Core's default `[".*"]`, every directory whose name starts with a dot, and `[]` ignores nothing beyond the shared scan policy. Hosts pass `storage.ignoredPaths.patterns` from `build.resolveStoredOptions`. An unusable list rejects with `plugin.build.invalidIgnoredPath` (see `build.editIgnoredPaths`). |
+| `build.detect` | `{ workspaceRoot, plugins: [{ manifest }], options?: { <buildSystemID>: { <optionID>: value } }, instanceOptions?: { <buildSystemID>: { <root>: { <optionID>: value } } }, instanceDefaults?: { <buildSystemID>: { <optionID>: value } }, emptySelections?: { <buildSystemID>: { <root>: [optionID] } }, ignoredPaths?: [pattern], linkedRoots?: { <buildSystemID>: [root] } }` | `detection`: `{ instances, systems: [{ pluginID, buildSystemID, displayName, markers }], rejected: [{ index, error }], shadowed: [{ pluginID, buildSystemID, by }], pluginIgnoredPaths: [{ pluginID, buildSystemID, displayName, patterns }], backendActivations: [{ index, pluginID, buildSystemIDs }] }`; each instance is `{ id, pluginID, buildSystemID, displayName, root, markers, modelSource, optionFingerprint, options, droppedOptions, linked }` plus `model` or `modelError` for `static` and `hostIntegration` sources; a `provider` source has neither. `systems` lists every winning enabled build system and its declared marker file names in build-system ID order, even when no instance was detected. `backendActivations` lists, in `(pluginID, index)` order, one deduplicated entry for each winning request entry that declares a `backend` with matching `onBuildSystem:<id>` and has at least one retained instance in `instances` (including linked roots), carrying its request `index` and sorted unique `buildSystemIDs`; plugins without a `backend`, without a detected instance, or shadowed by another plugin do not appear, and distinct request rows sharing a `pluginID` keep their own `index` rather than merging systems across rows. The list is `[]` when none applies. See [the backend activation fixture](../fixtures/build/detect-backend-activations-v1.json). `linked` is `true` when `root` appears in `linkedRoots[buildSystemID]`. Linked roots merge after automatic detection and bypass `outermost` pruning, the 6-level walk depth limit, and ignored path exclusions whenever the directory and at least one declared marker file exist inside the workspace; missing or non-matching linked roots are omitted without failing detection. `options` contains accepted stored values after Core scope/root merging, including explicit empty selections; `droppedOptions` names rejected stored values without rewriting the source document: a value a declared option does not accept, and a value saved for an option ID the build system no longer declares (in `options`, the root's `instanceOptions` or `instanceDefaults`), which contributes nothing to `options`, the model or the fingerprint. The scan does not enter a directory `ignoredPaths` names; omitted (or `null`), it is Core's default `[".*"]`, every directory whose name starts with a dot, and `[]` supplies no workspace rules. The shared scan policy and plugin-specific defaults still apply. `pluginIgnoredPaths` holds, in build-system ID order, one entry for every winning declaration with `detection.ignoredPaths`, even if it has no instance, and is `[]` when none has any; a shadowed declaration's rules neither apply nor appear. Each list filters only that system's candidates: a candidate is dropped when it or a directory between it and the workspace root is ignored, so under `outermost` nesting a marker below an ignored root does not become an instance; at each of those directories the workspace rules decide first, so a workspace `!pattern` brings the directory back. Manifest validation compiles these lists, so a plugin with a list Core cannot compile is reported in `rejected` under its index with `plugin.manifest.invalid` at `buildSystems[<i>].detection.ignoredPaths[<j>]` and none of its build systems is detected. See [the plugin ignore fixture](../fixtures/build/detect-plugin-ignored-paths-v1.json). Hosts display these lists separately from editable workspace patterns. Hosts pass `storage.ignoredPaths.patterns` and `storage.linkedRoots` from `build.resolveStoredOptions`. An unusable workspace `ignoredPaths` list rejects with `plugin.build.invalidIgnoredPath` (see `build.editIgnoredPaths`); invalid or oversized `linkedRoots` entries (beyond the merged 64 systems / 512 roots per system limits) reject with `plugin.build.invalidSelection`, `plugin.build.invalidRoot`, or `plugin.build.invalidOptionsDocument`. |
 | `build.localizeOptions` | `{ language?, plugins: [{ manifest, localizations? }] }`, without the standard manifest/build-system wrapper | `{ manifests, localizations }`: one manifest per plugin in request order, with the `buildOptions` part of the first accepted translation file applied to `buildSystems[].options[]` (`displayName`, `description`, choice `title`), else as sent; one report per plugin that declares a build option when `language` is set, `{ pluginID, language, candidates, maximumBytes, readRequired, applied, rejected }` as in `plugins.settings`. Hosts send it without `localizations`, read the named candidates from the installed package, send it again with them, and detect with the returned manifests. A file that does not fit is refused whole as `plugin.build.invalidLocalization` |
-| `build.projectOptions` | `{ document }`, host-read persisted v1 Build options, without a manifest | `document`: validated storage with version 1, systems and optional `ignoredPaths`; options, instance defaults, root values, explicit empty selections and saved custom choices are retained. Missing system fields normalize to empty maps; malformed, unsupported or oversized documents reject with `plugin.build.invalidOptionsDocument`. This pure operation never reads or writes a file and does not replace declared option resolution. |
-| `build.resolveStoredOptions` | `{ document, local: { version: 1, document, emptySelections?: { <systemID>: { <root>: [optionID] } } } }`, without a manifest | `storage: { document, local, emptySelections, ignoredPaths: { patterns, source } }`: checked team/local merge; local values override matching keys, unrelated systems/roots/choices stay intact. `ignoredPaths` is the list `build.detect` uses: a local list replaces the team's whole (`source: "local"`), then the team's (`"team"`), then Core's default `[".*"]` (`"default"`). No filesystem I/O. Local documents are machine/workspace preferences, not team files or plugin-native configuration. Their storage syntax is [build-local-options-v1.schema.json](build-local-options-v1.schema.json), with additional cross-field membership and byte limits checked by Core. |
-| `build.resolveStoredInstanceOptions` | `{ document, local, root }` in the standard manifest/build-system envelope. The preference documents use the same shapes as `build.resolveStoredOptions`. | `options`: accepted stored values keyed by option ID, using the same merge, scope and root rules as `build.detect`. Use an empty string for the workspace root. Unavailable build systems and invalid roots are rejected. No filesystem I/O. |
-| `build.editStoredOption` | `{ document, local, root, optionID, value?, selectedChoices?, modelValues?, modelDefaults?, modelExcludePrefixes?, modelSelection? }` in the standard manifest/build-system envelope | `edit: { local, options }`: changes one declared local preference. Pass exactly one of raw `value` or positive `selectedChoices` for a multi-select. Explicit `value: null` removes the local override. An `optionID` the declaration no longer has (a plugin update dropped it; `build.detect` names it in `droppedOptions`) accepts only `value: null`, which removes its local workspace value, instance default and this root's value, so a host can clear what no longer applies; anything else rejects with `plugin.build.invalidOption`. When the checked set equals the defaults, Core clears the local override only if the edited root would inherit those defaults and sibling-only selections and empty markers would survive. See [the option edit fixture](../fixtures/build/option-edit-v1.json). Invalid or partially accepted edits reject before persistence. Workspace multi-selections preserve sibling-only values; explicit per-root empty markers apply only to workspace multi-select declarations. Platforms compare both native source revisions, atomically write only the local document and read back. |
-| `build.editIgnoredPaths` | `{ document, local, patterns: [pattern] \| null }`, without a manifest; `patterns` is required | `edit: { local, ignoredPaths: { patterns, source } }`: the local document with its `ignoredPaths` replaced, or removed for `null` so the team list or the default applies again; `[]` is kept as an explicit choice to ignore nothing. A pattern uses `.gitignore` syntax relative to the workspace root and names directories only: as in one ignore file the last matching pattern decides, `!pattern` keeps a directory even if Git ignores it (the shared scan policy's caches and build outputs stay pruned), a pattern with a `/` before its end is anchored at the root and any other matches a directory name at any depth. At most 256 patterns of at most 1024 bytes; an empty or whitespace-padded entry, a comment, a lone `!`, a control character or an unparsable glob rejects with `plugin.build.invalidIgnoredPath` at `ignoredPaths[<index>]`, the first entry not accepted (`ignoredPaths` when they cannot be compiled together). The team document is only read; an unusable list stored in either document makes it `plugin.build.invalidOptionsDocument`. Platforms publish the local document as for `build.editStoredOption`. |
+| `build.projectOptions` | `{ document }`, host-read persisted v1 Build options, without a manifest | `document`: validated storage with version 1, systems and optional `ignoredPaths` and `linkedRoots`; options, instance defaults, root values, explicit empty selections, saved custom choices and normalized sorted unique `linkedRoots` are retained. Missing system fields normalize to empty maps; malformed, unsupported or oversized documents reject with `plugin.build.invalidOptionsDocument`. This pure operation never reads or writes a file and does not replace declared option resolution. |
+| `build.resolveStoredOptions` | `{ document, local: { version: 1, document, emptySelections?: { <systemID>: { <root>: [optionID] } } } }`, without a manifest | `storage: { document, local, emptySelections, ignoredPaths: { patterns, source }, linkedRoots, localLinkedRoots, teamLinkedRoots }`: checked team/local merge; local values override matching keys, unrelated systems/roots/choices stay intact. `ignoredPaths` is the list `build.detect` uses: a local list replaces the team's whole (`source: "local"`), then the team's (`"team"`), then Core's default `[".*"]` (`"default"`). `linkedRoots` is the per-system union of team and local linked roots, while `localLinkedRoots` and `teamLinkedRoots` expose each layer separately in normalized sorted form. No filesystem I/O. Local documents are machine/workspace preferences, not team files or plugin-native configuration. Their storage syntax is [build-local-options-v1.schema.json](build-local-options-v1.schema.json), with additional cross-field membership and byte limits checked by Core. |
+| `build.resolveStoredInstanceOptions` | `{ document, local, root, instanceState? }` in the standard manifest/build-system envelope. The preference documents use the same shapes as `build.resolveStoredOptions`. | `options`: accepted stored values keyed by option ID, using the same merge, scope and root rules as `build.detect`. When `instanceState: true`, the result under `options` contains `{ options, droppedOptions, optionFingerprint }` for updating a live tree without detection. Use `.` for the workspace root. Unavailable build systems and invalid roots are rejected. No filesystem I/O. |
+| `build.editStoredOption` | `{ document, local, root, optionID, value?, selectedChoices?, modelValues?, modelDefaults?, modelExcludePrefixes?, modelSelection? }` in the standard manifest/build-system envelope | `edit: { local, options }`: changes one declared local preference. Pass exactly one of raw `value` or positive `selectedChoices` for a multi-select. For tool-observed choices with an exclusion prefix, only changes from the displayed checked set become explicit tokens. Explicit `value: null` removes the local override. An `optionID` the declaration no longer has (a plugin update dropped it; `build.detect` names it in `droppedOptions`) accepts only `value: null`, which removes its local workspace value, instance default and this root's value, so a host can clear what no longer applies; anything else rejects with `plugin.build.invalidOption`. When the checked set equals the defaults, Core clears the local override only if the edited root would inherit those defaults and sibling-only selections and empty markers would survive. See [the option edit fixture](../fixtures/build/option-edit-v1.json). Invalid or partially accepted edits reject before persistence. Workspace multi-selections preserve sibling-only values; explicit per-root empty markers apply only to workspace multi-select declarations. Platforms compare both native source revisions, atomically write only the local document and read back. |
+| `build.editIgnoredPaths` | `{ document, local, patterns: [pattern] \| null }`, without a manifest; `patterns` is required | `edit: { local, ignoredPaths: { patterns, source } }`: the local document with its `ignoredPaths` replaced, or removed for `null` so the team list or the default applies again; `[]` explicitly clears the workspace rules. Plugin-specific detection defaults still apply. A pattern uses `.gitignore` syntax relative to the workspace root and names directories only: as in one ignore file the last matching pattern decides, `!pattern` keeps a directory even if Git ignores it (the shared scan policy's caches and build outputs stay pruned), a pattern with a `/` before its end is anchored at the root and any other matches a directory name at any depth. At most 256 patterns of at most 1024 bytes; an empty or whitespace-padded entry, a comment, a lone `!`, a control character or an unparsable glob rejects with `plugin.build.invalidIgnoredPath` at `ignoredPaths[<index>]`, the first entry not accepted (`ignoredPaths` when they cannot be compiled together). The team document is only read; an unusable list stored in either document makes it `plugin.build.invalidOptionsDocument`. Platforms publish the local document as for `build.editStoredOption`. |
+| `build.editLinkedRoots` | `{ document, local, buildSystemID, root, action: "link" \| "unlink" }`, without a manifest | `edit: { local, linkedRoots, localLinkedRoots, teamLinkedRoots }`: adds or removes normalized workspace-relative `root` under `buildSystemID` in the machine-local document. Invalid `buildSystemID` rejects with `plugin.build.invalidSelection`, invalid `root` rejects with `plugin.build.invalidRoot`, and exceeding storage bounds rejects with `plugin.build.invalidOptionsDocument`. Unlinking removes empty system entries and `linkedRoots` when empty; the team document is read-only and merged into `linkedRoots`. See [the linked-roots fixture](../fixtures/build/linked-roots-v1.json). Platforms publish the local document atomically as for `build.editStoredOption`. |
+| `build.relocateLinkedRoots` | `{ document, local, from, to }`, without a manifest | `relocation: { changed, local, linkedRoots, localLinkedRoots, teamLinkedRoots }`: rewrites machine-local `linkedRoots` equal to `from` or beneath `from/` to `to` or `to/...`, sorting and deduplicating each system's list. Non-`.` normalized paths are required for both `from` and `to` (invalid paths reject with `plugin.build.invalidRoot`). The team document is read-only and merged into `linkedRoots`; `changed` is `false` when no local entry matched. |
 | `build.invocationPlan` | `{ root, platform: "macos" \| "linux" \| "windows" }` | `invocation`: `{ buildSystemID, root, executables, environmentInputs, runtimeDependencies, version, minimumVersion }` with project-file paths joined to `root`; every runtime dependency with a known probe, host-managed ones included, carries `version: { arguments }` |
 | `build.checkToolVersion` | `{ runtime?, output }` | `version`: `{ satisfied, version? }`; `runtime` checks that runtime dependency instead of the tool |
 | `build.resolveModelInputs` | `{revision, sources: [{manifest, instances: [{buildSystemID, root, state, model?, options?}]}]}` from installed enabled current-workspace sources | `modelInputs`: version 1 public snapshot with exact optional producer slots, state, normalized projects/targets/content roots, configuration fingerprint and explicitly shared options; no tasks/run/settings/private functions; see the [plugin contract](../../shared/plugins/contract/v1/README.md#optional-read-only-model-inputs) |
@@ -5611,8 +7124,9 @@ and text fields retain their literal values.
 | `build.testPlan` | plan fields plus `project?`, `target?`, `suite?`, `case?`, `userArguments?`, `projects?` (the model's project directories) | command plan or `provider: {method: "lithe/build/test", params}`, plus `results`: `null`, `{ decoder, reports }` with workspace-relative globs (for the selected project, or for the root and every listed project when none is selected), or command-only `{ decoder: "hostIntegration" }`. Command filters that templates cannot place, such as a case without its suite when the tool only addresses `Suite#case`, are `plugin.build.invalidSelection`; Provider filters remain separate typed values and must be declared supported |
 | `build.testDiscoveryPlan` | Common plan fields, plus a fresh absolute `outputFile` for `test.discoveryCommand`, or optional `refresh` and `tool` for `test.discovery: true`. No project selection. | Command plan with argv, environment, instance working directory, `output: "outputFile"`, `decoder: "litheTestDiscovery"` and effect metadata, or `plan.provider` for `lithe/build/discoverTests` with the effective options. |
 | `build.decodeTestDiscovery` | Original common plan fields plus the same `outputFile` for a completed command or canonical inline `result` for a Provider. | `discovery.tests` with validated `{id, suite, case, project?, target?}` selectors. Bounded at 10,000 items and 32 MiB, deterministic and exactly runnable. Malformed results reject in full with `plugin.build.invalidOutput`. |
+| `build.runEntrypointCandidates` | `{ file, debug, instances: [{root, provider, entrypointRuns?: [{debugConfigurationType?}]}] }` without a manifest, at most 4096 instances, workspace-relative paths | `candidates`: zero-based indices of providers with entrypoint runs strictly enclosing the file, deepest root first with stable ties. Debug requires a nonempty configuration type. No model, filesystem access or launch permission. See the [selection fixture](../fixtures/build/run-entrypoint-selection-v1.json). |
 | `build.runEntrypointsPlan` | common plan fields plus `file` (workspace-relative, inside the instance), `refresh?`, `tool?`; no project/output file | `plan.provider` for `lithe/build/runEntrypoints` with `file`, only when a run declares `entrypoints: true`; decoder `litheRunEntrypoints` |
-| `build.decodeRunEntrypoints` | common plan fields plus canonical `result` | `entrypoints.entrypoints`: `[{run, name, entrypoint, project:{name, path}}]` in the provider's order without exact duplicates; at most 64; each names an entrypoint run, a 1–256 byte name, a 1–4,096 byte entrypoint and a project inside the instance; malformed replies reject in full with `plugin.build.invalidOutput` |
+| `build.decodeRunEntrypoints` | common plan fields plus canonical `result` and optional `selection: {debug, projectPaths}` (up to 2000 workspace-relative model paths) | `entrypoints.entrypoints`: `[{run, name, entrypoint, project:{name, path}}]` in the provider's order without exact duplicates; at most 64; each names an entrypoint run, a 1–256 byte name, a 1–4,096 byte entrypoint and a project inside the instance; malformed replies reject in full with `plugin.build.invalidOutput`. With `selection`, return only the first eligible entry with a matching project, adding the first matching zero-based `projectIndex`, or an empty list. Debug requires `debug.configurationType` on the run. |
 | `build.prepareRunPlan` | common plan fields, `run`, required `project`, `target` (required for a target run, refused for an entrypoint run), `userArguments?`, `optionOverrides?`, `launchOptions?`, `workspaceRoot?` (required for an explicit launch cwd); no output file | `plan.provider` for `lithe/build/prepareRun`, selected declaration/tags/paths/options validated; typed launch options must match the run's declared execution kind, a service or task run requires them, and an entrypoint run requires `launchOptions.entrypoint` and sends no `target` |
 | `build.decodeRunPreparation` | `workspaceRoot`, instance `root`, raw `result`, same optional `launchOptions` | `launch` with portable `{executable:{kind,value},arguments,workingDirectory,environment}`; bounded strings and workspace directory containment, `plugin.build.invalidOutput` on invalid result |
 | `build.prepareDebugPlan` | same selected fields as `build.prepareRunPlan`; run declares same-plugin `debug.adapter` | `plan.provider` for `lithe/build/prepareDebug`; no cross-package reference, and launch options are refused: they apply only to running a target |
@@ -5625,7 +7139,9 @@ and text fields retain their literal values.
 | `build.modelTree` | `{ model: { projects, targets, tasks, optionValues?, optionDefaults?, optionExcludePrefixes?, optionSelection? }, options?, query?, groupHeadings?: { <group>: heading } }`; `model` is a `build.decodeModel` result, other model fields are ignored | `tree`: `{ project?, nodes, truncated? }`; see below |
 
 When the plugin reports actual active choices, `build.decodeModel` returns
-`optionSelection: { fingerprint, activeChoices: { <optionID>: [...] } }`.
+`optionSelection: { fingerprint, activeChoices: { <optionID>: [...] }, invocationChoices: { <optionID>: [...] } }`.
+For observed options, invocationChoices records the argument tokens used to load
+the model so undoing a staged exclusion preserves an explicit enable.
 Hosts pass this snapshot as `modelSelection` when resolving or editing options
 and in the tree's `model`. Core uses observed choices only when the fingerprint
 matches the effective invocation options. An explicit empty array represents
@@ -5844,7 +7360,7 @@ validates the document and applies every edit.
 `remote.connections` accepts `{ document: string|null }` and returns
 `{ connections, sections, storage: { relativePath: "remote/connections.json",
 maximumBytes: 262144 } }`. `connections` is the list in the user's order;
-each entry is `{ id, name, connection, color?, group?, recentFolders? }`,
+each entry is `{ id, name, connection, targetFingerprint, color?, group?, recentFolders? }`,
 where `connection` is the object `remote.probe` takes and `recentFolders`
 holds at most 10 normalized absolute host paths, most recent first. `color`
 is one of `red`, `orange`, `yellow`, `green`, `blue` and `purple`; clients
@@ -5861,7 +7377,10 @@ given and do not regroup or reorder the entries.
 
 An entry also carries `lastConnectedAt`, seconds since the Unix epoch of the
 last session opened over it, once one has. Replacing the entry's target
-clears it with the recent folders.
+clears it with the recent folders. `targetFingerprint` is a derived, lowercase
+hex digest of the saved host, port, user and proxy jump, shared by the list and
+edit responses. The connection document does not contain it. The fingerprint
+identifies saved routing settings. OpenSSH still authenticates the server.
 
 `remote.connections` also takes an optional `query` of at most 256
 characters. With one, `sections` keeps only the entries whose name, group
@@ -6012,15 +7531,17 @@ its redacted message for display; it is never logged. Cancellation and the
 bound are `cancelled` and `timed_out`. Nothing is saved: the window lists
 the distributions each time it opens.
 
-`remote.listContainers` takes `{ engine, sessionId? }`, where `engine` is
+`remote.listContainers` takes `{ engine, sessionId?, runtime? }`, where `engine` is
 `docker` or `podman`, and returns `{ available, containers, diagnostics }`.
 Core runs `<engine> ps --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}'`,
 at most 15 seconds: on this machine in Core's own environment (the login
 shell's `PATH` the application put in front, and variables such as
-`DOCKER_HOST`) when `sessionId` is absent, and otherwise on that
-connection's host in the server's environment, the same one the connection
-later enters the container from. Only running containers are listed, since
-Lithe never starts, creates or changes a container. `containers` are
+`DOCKER_HOST`) when both `sessionId` and `runtime` are absent, and otherwise on that
+connection's host in the server's environment when `sessionId` is present.
+`runtime` selects the exact local or WSL environment described below; it is
+mutually exclusive with `sessionId` and its engine must match `engine`, or the
+request is `invalid_request`. Only running containers are listed; this command
+does not start or change them. `containers` are
 `{ id, name, image, status }` in the engine's order, at most 256 and from at
 most 256 KiB of output: `id` is the full id, `name` the first of the
 container's names, and `image` and `status` the engine's text without
@@ -6036,14 +7557,73 @@ container listing request"), so a request cannot pick the program; an unknown
 
 #### Dev Containers
 
-A local folder's dev container is built and started by the reference Dev
+A local or WSL folder's dev container is built and started by the reference Dev
 Container CLI (`devcontainer`, from `@devcontainers/cli`; `devcontainer.cmd`
-on Windows) on `PATH`, then entered like any running container with
+on Windows) on the selected environment's `PATH`, then entered like any running container with
 `remote.connect`'s `container`. Lithe does not interpret the configuration
-and adds no mounts or options to it.
+and adds no mounts or options to the CLI invocation. The basic form produces
+standard configuration before the CLI runs, and agents may edit the same file.
 
-`remote.devcontainerConfigs` takes `{ folder }`, an absolute folder on this
-machine, and returns `{ configs }`: `{ path, name? }` for each regular file in
+`remote.containerRuntimes` takes no payload and returns `{ runtimes,
+selectedRuntime, diagnostics }`. Each runtime is `{ id, engine, context?, wsl?,
+label, current, available, diagnostics }`; `id` is opaque. `label` is the
+engine's context description or name, so OrbStack and Docker Desktop are shown
+using their real contexts rather than application-installation heuristics.
+`available` means a read-only `info` probe answered successfully. An installed
+context whose daemon is stopped remains listed with its redacted diagnostics.
+Labels omit control characters and keep at most 128 characters from the upstream description.
+Missing optional CLIs produce no runtime. `diagnostics` on the result contains
+redacted failures or limits not associated with a particular runtime. Diagnostics
+are for display; callers record failure categories without upstream text.
+
+Discovery reads native `docker context ls --format '{{json .}}'` and Podman's
+CLI, then on Windows up to eight user WSL distributions from
+`remote.listWslDistributions`, looking for those same engines. Context listing
+is bounded to five seconds and each daemon probe to three seconds. At most 24
+targets are probed within a 60-second budget; WSL enumeration has its independent
+15-second bound. A partial discovery returns the usable results and a diagnostic.
+Only `unix://` and `npipe://` Docker endpoints are offered: a remote daemon cannot
+bind-mount this workspace. No daemon is explicitly started and the global Docker
+context is never changed. `selectedRuntime` prefers a usable current native
+context, then the first usable runtime, then the first listed runtime, and is
+`null` for an empty list. Cancellation is `cancelled`.
+
+A runtime target is `{ engine: "docker"|"podman", context?, wsl? }`.
+`context` is Docker-only, one to 128 ASCII letters, digits, `_`, `-` or `.`,
+and cannot start with `-`; `wsl` is a valid distribution name. Invalid targets
+are `invalid_request`. Explicit contexts set `DOCKER_CONTEXT` only on the child
+and remove inherited `DOCKER_HOST`, `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`.
+WSL commands use `wsl.exe --distribution <wsl> --exec …`, with the context applied
+by `env`; paths are arguments, never interpolated into shell source. Omitted
+targets preserve the original native behavior and environment.
+
+`remote.devcontainerPrepare` accepts `{ name?, image?, dockerfile?, buildContext?,
+remoteUser?, workspaceFolder?, ports?, postCreateCommand? }`, with empty defaults,
+and returns `{ path: ".devcontainer/devcontainer.json", content }`. It performs
+no I/O and runs nothing. Exactly one of `image` and `dockerfile` must be nonempty.
+Dockerfile and build-context paths are workspace-relative, without absolute
+paths, backslashes or `..` components; an empty context means `.`. Core writes
+the standard `build` paths relative to the destination configuration. Optional
+fields use standard Dev Container properties; blank values are omitted. `ports`
+accepts comma or whitespace separated ports from 1 to 65535, deduplicated to at
+most 64, published as `appPort` loopback bindings such as
+`127.0.0.1:3000:3000`. A container user follows the `remote.connect` user syntax
+and a nonempty workspace folder is an absolute POSIX path. String limits in
+bytes are image 512, each build path 1024, name 128, user 64, workspace folder
+4096 and post-create command 8192. Refused values are `invalid_request` with
+JSON `details: { field }` identifying the form field. Unknown fields are refused.
+
+Native clients publish this document only after the explicit Create action,
+atomically and without overwriting an existing file or following a path outside
+the workspace. The configuration belongs to the user's workspace, never the app
+bundle or installation directory; drafts and cancellation publish nothing.
+
+`remote.devcontainerConfigs` takes `{ folder, runtime? }`, an absolute folder on this
+machine or the selected WSL distribution, and returns `{ nativeFolder, configs }`:
+`nativeFolder` is the native path used by the desktop for trust and confirmed
+publication. For WSL, absolute Windows paths are translated using that distribution's
+`wslpath -a -u`; absolute Linux paths are accepted directly, and `wslpath -w`
+returns their native Windows path. `{ path, name? }` lists each regular file in
 the places the specification searches, in this order:
 `.devcontainer/devcontainer.json`, `.devcontainer.json`, then
 `.devcontainer/<subfolder>/devcontainer.json` for at most 64 subfolders in
@@ -6053,11 +7633,13 @@ JSON with comments and trailing commas, without control characters and at
 most 128 bytes; it is absent when the file is larger than 1 MiB, resolves
 outside the folder, cannot be read or has no non-empty string `name`. A
 relative or empty `folder` is `invalid_request`; a folder that does not
-exist is `workspace_not_found`. Reading starts nothing.
+exist is `workspace_not_found`. WSL enumeration uses a fixed read-only script
+with NUL-delimited paths and returns paths without reading optional names;
+paths containing control characters are omitted. Reading starts no project code.
 
-`remote.devcontainerUp` takes `{ folder, config?, engine,
+`remote.devcontainerUp` takes `{ folder, config?, engine, runtime?,
 projectCodeAllowed }` and returns `{ container?, diagnostics }`. Building runs
-the folder's code on this machine (`initializeCommand`, Dockerfiles, feature
+the folder's code in the selected environment (`initializeCommand`, Dockerfiles, feature
 scripts), so when `projectCodeAllowed` is `false` nothing starts and the
 request fails with `devcontainer_untrusted_folder`; native clients pass the
 folder's trust decision, as for Git. `config` must be one of the `path`s
@@ -6065,7 +7647,9 @@ folder's trust decision, as for Git. `config` must be one of the `path`s
 `invalid_request`; without it the CLI searches the folder itself. Core runs
 `devcontainer up --workspace-folder <folder> [--config <folder>/<config>]`,
 adding `--docker-path podman` after `up` for `engine: "podman"`, on this
-machine in Core's own environment, for at most one hour. Each line the CLI
+machine or selected WSL distribution, for at most one hour. `runtime.engine`
+must match `engine`. Build, name inspection and subsequent connection must use
+the same target; WSL requires the Linux CLI inside that distribution. Each line the CLI
 logs to standard error is sent as a `{ type: "devcontainerOutput", text }`
 event, redacted, at most 4096 bytes per event and 2 MiB in all; after that
 one `{ type: "devcontainerOutput", truncated: true }` event follows and later
@@ -6074,11 +7658,12 @@ lines are dropped. The log is shown, never logged.
 The result is the last line of standard output that is a JSON object with an
 `outcome`:
 
-- `success`: `container` is `{ engine, container, containerId, user?,
+- `success`: `container` is `{ engine, runtime?, container, containerId, user?,
   workspaceFolder }`. `containerId` is the CLI's container id, `container` the
   name `<engine> inspect --format '{{.Name}}'` gives within 15 seconds
   (without Docker's leading `/`), or the id when it gives none, `user` the
-  configuration's `remoteUser`, and `workspaceFolder` the absolute
+  configuration's `remoteUser`, `runtime` the unchanged explicit target (absent
+  for legacy requests), and `workspaceFolder` the absolute
   `remoteWorkspaceFolder` to open. A container id that is not a container
   name, a user `exec` cannot take, or a folder that is not absolute is
   `parse_failed`, and so is a successful exit without a result line.
@@ -6089,7 +7674,8 @@ The result is the last line of standard output that is a JSON object with an
 A missing CLI is `runtime_missing`; any other field is `invalid_request`
 ("Invalid dev container start request"), so a request cannot add mounts or
 pick the program; cancellation and the bound are `cancelled` and
-`timed_out`. Nothing is saved.
+`timed_out`. The up command saves no Lithe connection record; the upstream CLI
+owns its container and project lifecycle effects.
 
 #### Remote workspace preferences
 
@@ -6190,16 +7776,29 @@ and `{ stage: "installed", uploaded }` once the server is in place, where
 failed attempt stops after the last stage reached, so a host without a
 matching build stops after `platformChecked`. The result is `{ status, session,
 host, diagnostics }`; `session` is `{ id, uploaded, hostName, userName,
-homeDirectory, sessionKey, sessionToken, resumed, keptPrograms }` and is set
-only for `connected`. A host without a matching build is
-`unsupportedPlatform` and nothing is uploaded.
+homeDirectory, windowsInterop, sessionKey, sessionToken, sessionBinding?,
+resumeConsumed, resumed, keptPrograms }`
+and is set only for `connected`. A host without a matching build is
+`unsupportedPlatform` and nothing is uploaded. `windowsInterop` is the host
+capability of the same name from the remote workspace protocol: `true` or
+`false` on WSL, `null` elsewhere. It is for display only; a WSL host gets no
+more trust than any other.
 
 The server runs a persistent session (`--connect <sessionKey>`, with
 `--state-dir <installRoot>` when one is given), so what it runs survives the
 connection. `sessionKey` names that session and `sessionToken` is the secret
 that attaches to it again; the client stores the token like a password and
 never logs it. To attach to a session an earlier connection kept, pass
-`resume: { key, token }` with the values it returned. `resumed` tells whether
+`resume: { key, token, binding? }` with the values it returned. The opaque
+64-hexadecimal `sessionBinding` binds the explicit transport chain, the actual
+OpenSSH-authenticated host name, port, account, peer address and host-key
+fingerprint, and the final server's account-local state identity. Before sending
+an old key or token, the same connection must produce an identical binding.
+Legacy records without a binding, a changed target, or unavailable evidence
+start a fresh session without sending the old credentials. `resumeConsumed`
+tells the native credential store whether Core attempted those credentials;
+only then may it remove the old record. A mismatched record remains available
+for the original target. `resumed` tells whether
 this connection attached to it; `keptPrograms` lists the processes and
 terminals it still runs, as `remote.runningPrograms` does, and is empty for
 a new session. When the host refuses the token, because the session ended
@@ -6209,7 +7808,15 @@ user authenticates again but is never locked out; that connection reports
 characters or not made of ASCII letters, digits, `.`, `_` and `-`, or a token
 that is empty, longer than 128 characters or not hexadecimal, is
 `invalid_request` with `{ field: "resume", reason: "invalid" }`, before
-OpenSSH or `wsl.exe` starts.
+OpenSSH or `wsl.exe` starts. A present binding must be 64 hexadecimal characters.
+
+OpenSSH supplies identity evidence on the actual connection, with connection
+multiplexing disabled; Core does not pre-read `ssh -G` or weaken the user's
+host-key policy. ProxyCommand and ProxyJump connections remain usable, but
+unverifiable evidence gives no reusable `sessionBinding` and no automatic
+credential recovery. Such a connection also receives a fresh trust identity.
+The current private `-E` evidence file bounds reads to 64 KiB but does not bound
+OpenSSH's writes; correcting this resource lifetime remains a release blocker.
 
 Instead of `connection`, the request may name a WSL distribution on this
 Windows machine as `wsl: { distribution, user? }`, where `distribution` is a
@@ -6220,17 +7827,19 @@ distribution's default user when absent). Core then runs
 `wsl.exe` needs and setting `WSL_UTF8=1`; the probe, the checked upload and
 the stages are the same. Nothing is relayed through `remote.authRespond`,
 because `wsl.exe` asks no questions. An unknown distribution is
-`unreachable`; other failures are `failed` with `wsl.exe`'s message in
-`diagnostics`, decoded from UTF-16 when it prints that. Trust decisions name
+`unreachable`; other failures, such as an unknown user, are `failed` with
+`wsl.exe`'s message in `diagnostics`: what it printed on standard output,
+where it reports its own failures, then standard error, decoded from UTF-16
+when it prints that. Trust decisions name
 the distribution and the account (`{ wsl: { distribution, user } }` as the
 first and only hop).
 
 The request may also name a running container as `container: { engine,
-container, user? }`, where `engine` is `docker` or `podman`, `container` a
+context?, container, user? }`, where `engine` is `docker` or `podman`, `container` a
 name or id such as `remote.listContainers` returned, and `user` a user, uid or
 `user:group` inside it (the image's default user when absent or empty). Next
 to `connection` or `wsl` the container is on that host: the remote command
-becomes `<engine> exec -i [-u <user>] <container> …` there, after the login.
+becomes `<engine> [--context <context>] exec -i [-u <user>] <container> …` there, after the login.
 On its own the container is on this machine, and Core starts that command
 itself in place of OpenSSH, with its own environment so the engine finds its
 service. Core only enters the running container: it never starts, creates or
@@ -6246,8 +7855,12 @@ over SSH; and other failures are `failed` with the engine's message in
 nothing). The connection log's `transport` is `container`, `ssh-container` or
 `wsl-container`, without the container's name. Trust decisions name the
 container after the other hops, as `{ container: { engine, program,
-container, user? } }`, so a decision never carries over to another container
-or account.
+context?, container, user? } }`, so a decision never carries over to another container,
+Docker context or account. A context follows the runtime target's Docker-only
+validation. Explicit-context identities use `docker[context]:[user@]container`;
+omitting it preserves the original `engine:[user@]container` identity and behavior.
+For a runtime with `wsl`, clients also pass `wsl: { distribution }` on connect,
+so inspection, connection and trust name the same distribution and context.
 
 A request that names both `connection` and `wsl` is `invalid_request` with
 `details` `{ field: "wsl", reason: "invalid" }`, and one that names none of
@@ -6292,8 +7905,8 @@ gone. Requests over it take `sessionId`:
 | Command | Request | Result |
 | --- | --- | --- |
 | `remote.readDir` | `{ sessionId, path }` | the remote protocol's `fs.readDir` result |
-| `remote.readFile` | `{ sessionId, path }` | `{ data (base64), size, modifiedMs }`; files over 16 MiB are `not_supported` |
-| `remote.writeFile` | `{ sessionId, path, data, expected? }` | `{ status: "saved", size, modifiedMs }` or `{ status: "conflict" }` |
+| `remote.readFile` | `{ sessionId, path }` | `{ data (base64), size, modifiedMs, revision? }`; files over 16 MiB are `not_supported` |
+| `remote.writeFile` | `{ sessionId, path, data, expected?, root? }` | `{ status: "saved", size, modifiedMs, revision? }` or `{ status: "conflict" }` |
 | `remote.hostRequest` | `{ sessionId, method, params }` | the finite host method's result, including JSON `null` |
 | `remote.hostInfo` | `{ sessionId }` | the original connection's handshake `host`, including OS, architecture, home and features |
 | `remote.uploadFile` | `{ sessionId, sourcePath, path, sha256, mode }` | verified `{ size, sha256 }` |
@@ -6306,11 +7919,30 @@ gone. Requests over it take `sessionId`:
 | `remote.endPrograms` | `{ sessionId, programs? }` | `{ ended }`: every running process gets `SIGTERM` for its process session and every terminal hangs up, or only those `programs` (`[{ kind, id }]` as `remote.runningPrograms` listed them) names; one that ended in the meantime or is not running is not counted, one that ignores the signal is still listed |
 
 `remote.writeFile` replaces the file atomically on the host. With
-`expected` (`{ size, modifiedMs }` from the read) a changed file is a
+`expected` (`{ size, modifiedMs, revision? }` from the read) a changed file is a
 `conflict`; without it the file must not exist yet. A missing path is
 `workspace_not_found`, a denied one `permission_denied`. A broken connection
 fails with `connection_closed` and is forgotten, so the host reconnects; an
 unknown or closed `sessionId` is also `connection_closed`.
+
+Editor saves send `root`, the workspace's absolute host root. The host must
+advertise `guardedWrites`; otherwise Core returns `not_supported` without
+sending an unscoped write. Descendant directory and leaf symlinks, path escapes
+and `..` are refused. General explicit host writes without `root` retain their
+existing outside-workspace and leaf-link behavior. The opaque `revision` is
+returned unchanged from the opened host file and compared exactly. Cooperating
+Lithe daemons serialize saves and recheck after staging; an external writer
+that ignores their advisory lock still has the final check-to-rename window.
+See the [remote protocol](remote-workspace-protocol-v1.md) for the path and
+conflict-protection limits.
+
+`remote.readFile` applies a cumulative 16 MiB decoded-content limit and a
+120-second overall read deadline, with each chunk limited to 30 seconds.
+Cancellation is checked between chunks and at most every 50 ms while waiting
+for a reply; dropping a pending chunk withdraws unsent work and ignores late
+replies without closing the connection. The read validates chunk progress, EOF
+and file revisions, rejecting a changed file instead of returning mixed content.
+It does not perform a preliminary uncancellable `stat` outside that deadline.
 
 `remote.hostRequest` accepts finite filesystem, environment and port queries,
 `server.state` (what still runs, with the `label` given at start, so the host
@@ -6496,12 +8128,15 @@ one is (see "Global SDK registrations without an open project"), but its
 decisions are separate and never carry over. They are keyed by the
 connection's **target** and the workspace's **real path** on the host:
 
-- The target is `{ hops, userId? }`. Each hop keeps only what chooses where
+- The target is `{ hops, userId?, identity? }`. Each hop keeps only what chooses where
   it ends: `{ ssh: { destination, port?, portOption?, user?, proxyJump? } }`
   (the first `Port`, `User` and `ProxyJump` options, as ssh uses them) or
   `{ container: { engine, program, container, user? } }`. Keys, timeouts,
   keep-alive, working directories and environment are not part of it.
-  `userId` is the server's numeric account from `server.hello`. Targets match
+  `userId` is the server's numeric account from `server.hello`. `identity` is
+  the verified session binding described above, or a fresh connection-local
+  identity when that binding is unavailable. Legacy targets without it remain
+  readable and revocable but cannot authorize new connections. Targets match
   exactly: another host, account, port, route or container asks again, and so
   does a spelling that may reach the same account, such as `dev@box` against
   `box` with `User=dev`.
@@ -6777,6 +8412,19 @@ Missing means `true`, the previous behaviour; the usages shown from a
 declaration (`lsp.declarationOrUsages`) pass `false` so the language server
 leaves the declaration out. Other operations ignore the field.
 
+Operation `documentHighlight` (`textDocument/documentHighlight`) takes a
+document `uri` and a zero-based `position` with a UTF-16 column. Core advertises
+dynamic registration. The operation is offered when the server declares
+`documentHighlightProvider` or dynamically registers the method. The asynchronous
+completion carries `{ ranges: [{ start, end, kind? }], truncated }` for occurrences in that document.
+Ranges use `line` and `utf16Column` and retain server order, up to 4096 valid
+nonempty ranges. Invalid entries are dropped, and a null or non-array result
+returns `{ ranges: [], truncated: false }`. Core retains valid optional server
+highlight kinds (`1` Text, `2` Read, `3` Write); absent or invalid kinds are
+omitted. `truncated` is true only when another valid nonempty range exceeded
+the 4096-entry budget.
+Fixture: `rust/fixtures/lsp/document-highlight-v1.json`.
+
 Completion requests accept optional `completionContext` with LSP `triggerKind`
 (`1` invoked, `2` trigger character, `3` incomplete-list refresh) and
 `triggerCharacter` (required and one character for kind `2`). Missing context
@@ -6841,6 +8489,12 @@ already-staged change) is eligible for the parent's staging checkbox.
 repositories). Untracked paths owned by a nested root are excluded from the
 parent list. Each change returns `canToggleStaging`; platforms render that
 eligibility instead of reinterpreting submodule dirt.
+
+Each change also returns `conflicted`: `true` for an unmerged path (porcelain
+v2 `u` record: `DD`, `AU`, `UD`, `UA`, `DU`, `AA`, or `UU`) and `false`
+otherwise. Git reports such a path as both `staged` and `worktree`, so
+platforms show `conflicted` as its state instead of deriving one from those two
+fields or parsing `status`. See `rust/fixtures/git/status-conflicts-v1.json`.
 
 `git.status` accepts optional `summarizeUntrackedDirectories`. When true, Core
 reads Git's collapsed untracked view and reports a wholly untracked directory
@@ -7163,9 +8817,12 @@ engine for every process and table of one host and times of one name add up.
 holds responsible, which macOS reports for XPC services. `startTime` is in
 microseconds since 1970; a reported parent that started after its child is a
 reused process ID and is not followed. `roles` are
-`{ processId, kind: "languageServer" | "pluginService", name }` for the processes
+`{ processId, kind: "languageServer" | "pluginService", name, groupId?, groupName? }` for the processes
 the host started for that role; a role naming the host is ignored, and the first
-role listed for a process ID is used. `entryLimit` defaults to 20 and is capped
+role listed for a process ID is used. When `groupId` is non-empty, roles sharing
+the same `groupId` (even a single role) are folded under one parent entry named
+by the first non-empty `groupName` (ordered by `processId`, falling back to
+`groupId`) with each role in `children`. `entryLimit` defaults to 20 and is capped
 at 200.
 
 Every process counts at most once:
@@ -7188,10 +8845,14 @@ gpuPercent?, categories, entries, omitted, baseline? }`. `categories` lists
 `host`, `languageServer`, `pluginService`, `systemHelper` and `childProcess` in
 that order, each `{ kind, bytes, processCount }` with the same optional figures,
 empty ones included. `entries` are the groups other than the host, `{ kind, name,
-processId, bytes, processCount }` with the same optional figures, largest first by
-`bytes`, with ties ordered by part, name and process ID. `name` is the role name,
-else the process name, shortened to 80 characters. `omitted` is `{ count, bytes }`
-of the groups past the limit.
+processId, bytes, processCount, groupId?, children? }` with the same optional figures, largest first by
+`bytes`, with ties ordered by part, name and process ID. For a grouped entry,
+`groupId` is the group identifier, `name` is the group's display name, `kind`
+and `processId` come from its largest child, `bytes`, `processCount` and the
+optional figures sum all processes in the group, and `children` lists each role
+entry in the same order. For an ungrouped entry, `name` is the role name, else
+the process name, shortened to 80 characters. `omitted` is `{ count, bytes }`
+of the top-level entries past the limit.
 
 Each optional figure is on the summary, every category and every entry, or on
 none of them. `compressedBytes` and `gpuMemoryBytes` are there when a process of
@@ -7448,6 +9109,19 @@ traversable. Standalone ignored files are not converted to directory exclusions.
 Git checks use native `check-ignore` and protect tracked descendants with `ls-files`.
 No `.gitignore`, index, or project configuration files are written by this command.
 
+Hosts with directory types request `indexingPolicy: true` from
+`workspace.resolveDirectoryPresentation` with empty `paths`. Forward its
+`indexingPolicy` object to `workspace.configureIndexing`, adding `gitIgnoreEnabled`
+and the normal root/lease fields. It includes explicit marks and include exceptions,
+ordered `directoryGlobs` (`[matchGlob, excludeIndexing]` pairs), exact
+`globOverrides` and `globCaseInsensitive`. The first matching type wins, even
+when it does not exclude. Only a literal `.` pattern matches the synthetic root;
+basename wildcards such as `.*` match actual directory names. Overrides compare
+workspace-relative components (`./src`, `src/`, and `src` identify the same
+directory); persisted rule keys are not rewritten. Walks and individual file updates check directory
+components against this policy: new and renamed folders do not require a tree
+refresh or a new lease. Older callers can still send only concrete directories.
+
 `ownerId` optionally identifies one workspace runtime lifetime. Independent runtimes
 using the same canonical root hold independent leases. Hosts acquire/release leases
 with workspace membership, never with tool-window or tree mounting. Omitting
@@ -7477,14 +9151,34 @@ and releases only the last holder; window destruction also revokes late registra
 
 `workspace.reduceDirectoryAction` takes `{ path, action, caseInsensitive?, rules }`, where
 `path` is workspace-relative (`.` is the root), `action` is `{ kind: "setRole", role }`,
-`{ kind: "exclude" }` or `{ kind: "cancelExclusion" }`, and `rules` is the root's persisted
-`{ marks, includedDirectories, previousRoles }`. It returns `{ changed, rules }`; hosts persist
-`rules` verbatim and skip the write when `changed` is false. Excluding remembers the replaced role in
-`previousRoles` and canceling a manual exclusion restores it. `workspace.relocateDirectoryRules`
-takes `{ source, destination?, caseInsensitive?, rules, target? }` and returns `{ rules, target }`:
-keys at or below `source` leave `rules`, reappear under `destination` (in `target` for a move across
-workspace roots) and are dropped when there is no destination. Request and response pairs are pinned
-by `rust/fixtures/workspace/directory-rules-v1.json`.
+`{ kind: "exclude" }`, `{ kind: "cancelExclusion" }`, `{ kind: "clearMark" }`,
+`{ kind: "setColor", color }`, `{ kind: "upsertCustomType", directoryType }` or
+`{ kind: "deleteCustomType", id }`, and `rules` is the root's persisted
+`{ marks, includedDirectories, previousRoles, customTypes?, colors? }`. Built-in roles are
+`plain`, `sources`, `tests`, `resources`, `testResources`, `generated`, `excluded`, `module`,
+and `package`; `setRole` also accepts any `custom.*` ID defined in `customTypes` and any
+well-formed `plugin.*` ID, which a plugin may contribute later or never. It returns
+`{ changed, rules }`; hosts persist `rules` verbatim and skip the write when `changed` is false.
+Excluding remembers the replaced role in `previousRoles` and canceling a manual exclusion
+restores it. `workspace.relocateDirectoryRules` takes
+`{ source, destination?, caseInsensitive?, rules, target? }` and returns `{ rules, target }`:
+keys at or below `source` (including `colors`) leave `rules`, reappear under `destination`
+(in `target` for a move across workspace roots) and are dropped when there is no destination.
+`workspace.resolveDirectoryPresentation` takes
+`{ rules, sharedRules?, pluginTypes?, pluginMarks?, gitExcluded?, caseInsensitive?, paths? }`
+and returns `{ entries, manualExcludedDirectories }`, merging layers in order
+`user > shared > plugin > glob > vcs` with ancestor background tint and exclusion inheritance.
+`pluginTypes` holds at most 256 `{ pluginId, id, name, tag?, icon, color, tintBg?, tintText?,
+inheritBg?, excludeIndexing?, readOnlyHint?, matchGlob? }` entries whose `id` starts with
+`plugin.`; `pluginMarks` holds `{ pluginId, path, role, color? }` entries whose `role` is a
+built-in role or a `plugin.*` ID. Both are what live plugin sessions registered through
+`workspace/setDirectoryTypes` and `workspace/setDirectoryMarks`; Core never persists them.
+When two plugins contribute the same type ID or path, the plugin ID that sorts first wins.
+Each entry carries `pluginId` when its role or type came from a plugin. `paths` may be omitted
+or empty, but not `null`: `manualExcludedDirectories` still lists every explicitly marked
+directory whose effective role excludes indexing, and adds glob-matched directories only for
+the `paths` given. Request and response pairs, including the plugin layers, are pinned by
+`rust/fixtures/workspace/directory-rules-v1.json`.
 
 `workspace.planDuplicate` takes `{ name, isDirectory, existing?, caseInsensitive? }` and returns
 `{ name }`; `workspace.planPaste` takes `{ items: [{ name, isDirectory }], existing?, caseInsensitive? }`
@@ -7497,10 +9191,145 @@ to exist, creates the copy without replacing anything (`FileManager.copyItem`, w
 appeared meanwhile, adds the name to `existing` and plans again. After 512 rounds the host reports
 the stable `destination_exists` error. Cases are in `rust/fixtures/workspace/file-copy-names-v1.json`.
 
+### Plugin workspace search and watches
+
+`workspace.findFiles` takes `{root,query,fileMask?,cursor?,limit?,hiddenDirectoryNames?,hiddenFilePatterns?}`.
+`workspace.findText` takes `{root,pattern,fileMask?,caseSensitive?,wholeWords?,regularExpression?,cursor?,limit?,hiddenDirectoryNames?,hiddenFilePatterns?}`.
+Queries/patterns are nonempty and at most 4096 UTF-8 bytes; masks have the same
+byte cap. Limits default to 100 and accept 1–200. Matching reuses the workspace
+literal/regular-expression matcher and comma-separated basename globs. Files
+sort by UTF-8 relative path bytes, text hits by path then one-based line, one
+hit per line with `range:null` and a trimmed preview of at most 500 characters.
+The returned envelope is `{matches,nextCursor,isTruncated,source:"disk"}`;
+file matches are `{path}`, text matches are `{path,line,preview,range:null}`.
+
+Search walks no-follow handles, applies shared hidden rules and the installed
+indexing exclusion policy (including its Git-ignore decisions), skips links and
+special entries, and consults no dirty buffer. File contents use the existing
+search text decoder, with binary and undecodable files omitted. At most 2 MiB
+are read per text file, with one sentinel byte; traversal depth caps at 128.
+Oversized files, deeper directories and an overall 200-hit cap set
+`isTruncated:true`. At most a page plus one candidate is retained; serialized
+pages reserve host envelopes under 900 KiB. A live cursor binds canonical root,
+query/options, effective visibility and indexing generation, keeps no server
+snapshot, and resumes after the last result; page size may change. A changed
+query/policy or malformed cursor uses `invalid_request`; invalid regex uses
+`parse_failed`. Cancellation and a 30-second deadline are checked per entry,
+chunk and line; native syscalls can still block. I/O failures are returned,
+except concurrently vanished entries. Remote workspaces are unsupported.
+
+`workspace.watchPlan` takes `{root,path,recursive?}` (false by default) and
+returns `{root,path,isDirectory,recursive}` with a canonical root. Targets
+must exist and be a regular file or directory, with no plugin-supplied link
+component. The native adapter watches root changes, checks the root/target
+identity again after registration, and owns the native stream and its cleanup.
+`workspace.watchEvents` takes this plan plus `paths`, optional
+`requiresRescan`, `hiddenDirectoryNames`, `hiddenFilePatterns`. It returns
+`{changedPaths,requiresRescan}` with sorted, deduplicated, root-relative visible
+names. File watches select the exact file; directory watches select immediate
+children or descendants when recursive. Ancestor changes request a rescan.
+Deleted names remain valid, existing ancestor links/reparse points are rejected,
+and leaf links are omitted. Native loss, malformed names, more than 1000 input
+paths or the 900 KiB event budget set `requiresRescan:true`. This command is
+untraced because it runs on each native watch batch. Native registration and
+plugin/context/session ownership remain in the desktop adapter, without polling,
+filesystem writes or retained file content.
+
+Fixture: `rust/fixtures/workspace/find-watch-v1.json`.
+
+### Workspace disk reads
+
+`workspace.readDirectory` takes `{root,path,cursor?,limit?,hiddenDirectoryNames?,hiddenFilePatterns?}`.
+`workspace.stat` takes `{root,path}` and `workspace.readFile` takes
+`{root,path,maximumBytes?}`. `root` is an absolute authorized local directory;
+`path` is a strictly `/`-separated path below it, at most 4096 UTF-8 bytes with
+no backslash, NUL, absolute prefix, empty, `.` or `..` component. Empty path names
+the root for listing/stat only. Windows components obey native storable-name rules.
+Unknown payload fields and invalid bounds fail with `invalid_request`.
+
+Listing defaults to 200, accepts 1–1000, and retains at most `limit + 1` ordered
+candidates while streaming a directory. It applies shared effective hidden rules,
+omits links/reparse points and unrepresentable paths, and returns
+`{entries:[{name,path,kind}],nextCursor}`. Entries sort by UTF-8 name bytes.
+A serialized page has a 900 KiB budget, reserving space for host resource envelopes,
+so a page may be shorter than its limit. Cursors bind canonical root, directory and
+filters and resume after the last name, without keeping a server-side snapshot.
+`stat` returns `{path,kind,size,modifiedMilliseconds}`; `kind` is `file`,
+`directory`, `symlink` or `other`, and unavailable/pre-epoch timestamps are null.
+The leaf's own metadata is returned; ancestor links are refused.
+
+Reading accepts `maximumBytes` in 1–131072, default 131072, and returns
+`{path,source:"disk",byteCount,isTruncated,identity,text?,encoding?,base64?}`.
+It reads at most the limit plus one byte, discards the sentinel and hashes only
+the returned prefix. `identity` is `{sha256,byteCount,isTruncated}` and describes
+those exact bytes, not an atomic whole-file snapshot. Strict UTF-8 without control
+characters except tab/CR/LF returns text with `encoding:"utf-8"` (BOM preserved);
+all other prefixes, including incomplete UTF-8, use standard base64. Exactly one
+of text/base64 is present. No editor buffer is consulted.
+
+Unix walks held directory descriptors with `openat/O_NOFOLLOW`; Windows rejects
+reparse points and retains directory handles without write/delete sharing.
+Non-regular files cannot be read. These commands reject `remoteWorkspace` before
+local I/O. Missing roots use `workspace_not_found`, missing entries use
+`entry_not_found`, link traversal and access failures use `permission_denied`,
+and other I/O failures use `unknown`. Enumeration and chunk reads check cancellation
+and a 30-second deadline; native filesystem calls may still block in the kernel.
+The host checks context/root ownership and wraps returned paths as resources;
+it maps the Core errors to the public API-06 errors.
+Fixture: `rust/fixtures/workspace/read-v1.json`.
+
+`workspace.createEntry`, `workspace.renameEntry`, `workspace.copyEntry` and `workspace.resolveEntry`
+change and name entries below a local workspace root on a plugin's behalf (plan API-11). Each takes
+`root`, the absolute path of the root as the host spells it, and `path`, the entry below it.
+`createEntry` can take optional `createParentsFrom` for files and directories. This host-only
+field names an existing directory inside the workspace (`""` for the root) that must be a strict
+ancestor of `path`. Core may create missing intermediate directories below it without following
+links. The suffix is limited to 32 components. On failure newly created empty directories are
+removed where possible. Omitting the field continues to require an existing parent.
+
+`createEntry` takes `{ root, path, kind, text?, linkTarget?, createParentsFrom? }`: `kind` is `file`, `directory` or
+`symlink`; a file takes optional UTF-8 `text`, and a link takes the `linkTarget` it stores verbatim,
+absolute or relative to the link's directory, which may leave the root or name nothing. On Windows each
+`/` of `linkTarget` is stored as `\`, and the link is a directory link when the target is an existing
+directory at creation, otherwise a file link. `renameEntry` and `copyEntry` take
+`{ root, path, target }`, `target` being the full new path in the same root. `copyEntry` additionally
+accepts optional `sourceRoot`, an absolute local directory explicitly authorized by the native host
+for a user-initiated system clipboard paste. When present, `path` is relative to `sourceRoot`, while
+`target` remains relative to `root`; omission preserves the single-root behavior. Each parent is
+checked against its own root, links stay links, descendant copies and replacement remain forbidden.
+This is a host C ABI extension, not a public plugin field: plugin workspace methods must retain
+context-root authorization and must not forward a plugin-supplied `sourceRoot`. `renameEntry` rejects
+this field. Native clipboard cases are pinned by `rust/fixtures/workspace/clipboard-copy-v1.json`.
+`resolveEntry` takes
+`{ root, path }`. Every command returns `{ path, fullPath, kind }`: `fullPath` is spelled from the
+`root` the host sent, as its open documents name the entry, and `kind` is `file`, `directory`,
+`symlink` or `other`.
+
+A path is `/`-separated with no empty, `.` or `..` component, and on Windows every component must be
+one Windows stores as written (no reserved name such as `CON`, no trailing dot or space, none of
+`\ : * ? " < > |`); the root itself is not an entry. The directory holding the entry must exist and
+resolve inside the root, so no entry is created or moved through a link that leaves it; the last
+component is never followed, so a link is renamed, copied or resolved as a link, and a copied
+directory keeps its links as links. Nothing is replaced: macOS and Linux rename with one exclusive
+system call (`renamex_np` with `RENAME_EXCL`, `renameat2` with `RENAME_NOREPLACE`) and fall back to a
+check before the rename on volumes that refuse it; Windows renames with `MoveFileExW` without
+`MOVEFILE_REPLACE_EXISTING`. A rename that only changes the case of a name on a file system that
+ignores case is not a collision, and a target naming the source itself is. A directory is never moved
+or copied into itself. A copy that fails part way removes what it created.
+
+Errors are `invalid_request` (a malformed path or root, fields that do not match the `kind`, a
+directory moved into itself), `permission_denied` (a parent that resolves outside the root),
+`workspace_not_found` (no root), `entry_not_found` (no entry, or no parent directory), `entry_exists`
+(the target exists), and `unknown` with the system's message in `details` for anything else, such as
+Windows refusing to create a link without Developer Mode or elevation. Saving and moving the open
+documents under an entry, the system trash and refreshing the project tree stay with the host.
+
 `history.planEvent` takes `{ event }` and returns `{ snapshots: [{ source, reason }] }`. `source` says
 whose text the host records: `beforeChange` (the text an event replaces), `afterChange` (the text it
 produced) or `editorBuffer` (unsaved editor text that is discarded). A save or auto-save records
-`beforeChange` and `afterChange`, so a snapshot of the saved state exists immediately.
+`beforeChange` and `afterChange`, so a snapshot of the saved state exists immediately. An
+external change records the text before it as `beforeExternalChange` and the text after it as
+`externalChange`; de-duplication drops the first when a save already recorded that text.
 Cases are in `rust/fixtures/history/event-plan-v1.json`.
 
 The directory-action sequence contract is `rust/fixtures/workspace/directory-actions-v1.json`.
@@ -7757,6 +9586,24 @@ load what this command refuses.
 
 Shared examples: `rust/fixtures/editor/markdown-render-v1.json`,
 `markdown-html-v1.json` and `markdown-rich-content-v1.json`.
+
+### Markdown source editing
+
+`markdown.editPlan` accepts a line window `source`, optional preceding context
+`prefix` (together at most 1 MiB), `selectionStart`, `selectionLength`, optional
+`crlf` (default false), and `action`. Offsets count UTF-16 units in the window,
+excluding the prefix. The host supplies confirmed Markdown context and skips
+requests when the context cannot be established. `format` lists available
+action IDs only (ignore edit fields). `bold`, `italic`, `strikethrough`,
+`inlineCode` and `link` return one replacement. An existing link returns
+`selectOnly: true` to select its destination without editing. Only a complete
+single-line code span or its full literal can be unwrapped. `slash` returns
+ordered matches on a blank line for `h1`–`h6`, `table`, `code`, `quote`,
+`divider`, `bulletList`, `orderedList` and `taskList`. The host owns the
+trigger, explicit selection and cancellation.
+Each edit has `action`, `replacedStart`, `replacedLength`, `text`, and the
+resulting `selectionStart` and `selectionLength`. An empty array means no
+applicable action. See [examples](../fixtures/editor/markdown-edit-plan-v1.json).
 
 ### Markdown heading outline
 
@@ -8053,6 +9900,8 @@ a code has one meaning across every contribution with that lifecycle:
 | `lithe/build/model` | `buildSystems[].model` command source | command run |
 | `lithe/build/dependencies` | `buildSystems[].dependencies` command source | command run |
 | `lithe/build/discoverTests` | `buildSystems[].test.discoveryCommand` | command run |
+| `terminalProvider/open` | One consented terminal provider load, including binding | native open (below) |
+| `nativeView/open` | `nativeView` on either surface, after explicit consent | native open (below) |
 | `commandInstaller/install` | `commandInstallers[]` installation the user confirmed; `decode` when a provided command is missing after a successful exit | command run |
 
 | `stage` | Process start | Command run |
@@ -8064,6 +9913,12 @@ a code has one meaning across every contribution with that lifecycle:
 | `timeout` | `host.timedOut` | `host.timedOut` |
 | `exit` | `host.exitedEarly` | `host.commandFailed` |
 | `decode` | rejected | `host.outputInvalid` |
+
+For `nativeView/open` or `terminalProvider/open` the desktop host reports once per consented attempt,
+not per frame. Only `resolve` (owner, file, links or digest), `launch` (load)
+and `initialize` (ABI, binding or open) are valid failure stages, using the
+process-start codes above. Cancellation is not a failure. No path, digest,
+library data or error text belongs in the record.
 
 An unknown operation, a stage the lifecycle cannot reach, an unknown key, an
 explicit `null` for an optional key, an invalid operation ID or an out-of-range
@@ -8303,9 +10158,13 @@ entries reject with `plugin.toolchain.invalidDocument`.
 and returns `{status:"ok",edit:{document,documentChanged,ignoreDocument,ignoreChanged}}`.
 A semantic no-op preserves both exact sources, including absence. A changed
 pin document is serialized deterministically; the ignore matcher preserves
-an already effective ignore rule or appends `/toolchains/local.json` after any
-negation, preserving existing text and newline convention. Ignore parsing is
-bounded to 4096 lines when preparing a changed pin document; NUL and invalid patterns reject with
+already effective rules for `.gitignore` itself and `toolchains/local.json`,
+appending only the missing `/.gitignore` and `/toolchains/local.json` rules after
+any negation, in that order. These root-anchored rules do not hide team-shared
+configuration or nested ignore files. Existing text, UTF-8 BOM and newline
+convention are preserved; repeated maintenance does not append duplicate rules.
+Ignore parsing is bounded to 4096 lines when preparing a changed pin document;
+NUL and invalid patterns reject with
 `plugin.toolchain.invalidIgnore`. Input and output budgets reject with
 `plugin.toolchain.limitExceeded`; invalid request shapes use
 `plugin.toolchain.invalidParams`. The matcher never reads files or global rules.
@@ -8394,7 +10253,7 @@ contributors create pages; action-only and region-only pages are valid.
 Names come from enabled language/build declarations, with opaque ID fallback.
 `settingsState.pages` supplies the same per-plugin placement projections.
 `region` is the settings region the contributor placed on the page
-(`{ id, keywords, view? }`, as in settingsState); hosts add its keywords to
+(`{ id, keywords, view?, nativeView? }`, as in settingsState); hosts add its keywords to
 the page's search terms. With `language`, each record's `localizations`
 follows the settingsState rules: section titles are translated, translated
 region keywords are appended, and `localization` is that plugin's report.
@@ -8412,6 +10271,12 @@ input are rejected.
 `plugins.settings.delivery` accepts `scope` (global/project), native equality
 facts `samePreferences`, `sameWorkspace`, `sameVersion`, current `enabled`, and
 at most four declared `effects`. It returns `delivery: {refresh, effects}`.
+An optional `backendWatching: true` reports a successful `settings/watch` on
+this receiving session and context generation, not just permission to watch.
+With nonempty routed effects Core adds `notifyBackend: true`. For that backend
+send its current effective snapshot via `lsp.hostNotify` (`lithe/host/settings/didChange`)
+instead of marking a settings-only restart. Preserve `effects` for other
+providers. Absent or inactive watches leave the previous response unchanged.
 Global changes reach matching preference stores and versions; project changes
 additionally require native workspace identity equality. Disabled plugins may
 refresh displayed sources but receive no runtime effects. Effects are sorted
@@ -8432,26 +10297,224 @@ Cancellation uses the operation ID registry, including cancellation checks betwe
 The host must run on a worker and guard the document snapshot and query generation before
 applying ranges or a replacement. This ABI adds no public plugin host methods.
 
-The payload is `{query, caseSensitive?:false, wholeWord?:false, regex?:false,
+The payload is `{query, caseSensitive?:false, wholeWord?:false, wholeIdentifier?:false, regex?:false,
 range?:{start,end}, replacement?:string, replaceStart?:number, caret?:0, backwards?:false}`.
 All offsets are original UTF-8 byte offsets, half-open and on rune boundaries. An omitted
 range searches the whole snapshot. Regex uses Unicode case folding/word boundaries and
 multiline anchors; regex replacement expands `$1`/`${name}` captures; literal replacement
 preserves dollar signs. `replaceStart` selects only that match; omitted means replace all.
+For literal searches, `wholeIdentifier` checks an edge only when that edge of
+the match is itself Unicode `ID_Continue`, a join control or `$`; it must not
+touch another identifier continuation, including outside a scoped search.
+Punctuation edges may touch any character. A rejected candidate resumes after
+its initial identifier run (or one character after a punctuation start), so an
+overlapping valid match is retained. Rejected candidates that rescan bytes are
+limited to 100,000 retries and then report `truncated: true`; pure identifier
+queries skip each run in linear time without spending that retry budget.
+It takes precedence over `wholeWord`. Setting both
+`wholeIdentifier` and `regex` to true returns `invalid_request` with
+`regex_with_whole_identifier` in the details.
 Results are `{matches:[{start,end}],edits:[{start,end,text}],selected:number|null,truncated}`.
 Scoped requests also return `range`, adjusted for the planned replacement lengths so the
 selection remains valid after applying a bulk edit.
 Limits: 64 MiB source, 4096-byte query, 10,000 returned matches, 8 MiB total inserted text,
 1 MiB compiled regex and 2 MiB DFA. A truncated search is useful for navigation but bulk
 replacement fails atomically. Invalid requests return `invalid_request` with stable details:
-`invalid_request`, `missing_document`, `invalid_range`, `invalid_pattern`, `query_too_large`,
+`invalid_request`, `missing_document`, `invalid_range`, `invalid_pattern`,
+`regex_with_whole_identifier`, `query_too_large`,
 `source_too_large`, `source_too_large_or_invalid`, `replacement_too_large`, `too_many_matches`.
 Source, query and replacement are never included in errors or diagnostic logs.
 
+Large immutable documents use `lithe_core_execute_chunked_document_json(request, length,
+reader, context)` with the same `editor.find` envelope and result type. The synchronous
+reader copies exactly `capacity` bytes from `offset` into Core's buffer, or returns zero
+on failure. Core retains neither callback nor context. Requests run on a worker; snapshot,
+query generation, read-only and IME guards still apply before the host applies an edit.
+The ABI supports only `editor.find`; unrelated commands return `not_supported` with
+`unsupported_document_command`. A missing callback returns `missing_document`.
+
+This path returns at most one match and permits a replacement only with `replaceStart`.
+Omitting that field with `replacement` returns `bulk_replace_unavailable` before reading
+source bytes, so large-file hosts disable only Replace all. The optional `after:{start,end}`
+continues after an exact previously returned match (before it when `backwards`); zero-width
+matches advance without repeating, navigation wraps, and a sole occurrence remains selected.
+Initial navigation starts at `caret`. Backwards navigation chooses the last match whose
+start precedes the caret, preserving complete regex captures. A selection is a real slice
+for anchors and word boundaries, while all returned offsets remain document-relative.
+`wholeIdentifier` is not supported on the chunked entry point and unknown fields remain strict.
+
+Limits: 2 GiB source, 64 KiB source blocks plus up to four boundary bytes, one returned match,
+4096-byte query, 8 MiB replacement/capture reads, 1 MiB NFA and 2 MiB hybrid DFA cache.
+Matching reuses `regex-cursor` over the borrowed source; it never flattens or caches the
+document. Forward search starts near the caret; backwards search scans earlier matches on
+the worker. Cancellation is checked on block reads and matches. Read failure returns
+`source_unavailable` without partial results; invalid UTF-8 returns `source_too_large_or_invalid`.
+The local cursor error boundary aborts a read immediately rather than pretending it is EOF.
+Shared vectors: `rust/fixtures/editor/find-chunks-v1.json`. This is an internal desktop C ABI
+addition, with no public plugin method, protocol or SDK version change.
+
+`editor.renderDocComment` executes through `lithe_core_execute_document_json(request, bytes, length)` (or inline `payload.source` for fixtures). Payload fields: `shellKind` (`block-star`, `line-slash`, `raw`), `dialect` (`javadoc-html`, `markdown-html`, `html`, `markdown`), and optional `language`. Core strips the comment shell according to dialect, preserves protected inline tags (`{@code}`, `{@literal}`, `{@link}`, `{@linkplain}`) across HTML5 fragment parsing via a bounded `html5ever` `TreeSink`, and returns `{ fallbackToSource, fallbackReason?, blocks, anchors }`. Exceeding input (64 KiB), DOM node (2048), depth (16), text (128 KiB), or IR budgets, or failing slot fidelity checks, returns `fallbackToSource: true` with a stable `fallbackReason` so the host keeps showing raw source.
+
+`editor.renderHoverDoc` parses a hover payload (`isMarkdown`, optional `language`, and borrowed bytes or `contents`) into the same structured native IR. Plaintext (`isMarkdown: false`) is returned verbatim as a single code block without HTML or Markdown interpretation. Markdown (`isMarkdown: true`) recursively expands Comrak container and inline nodes while escaping text nodes, protects code spans and code blocks in opaque slots, merges embedded raw HTML via the bounded `html5ever` `TreeSink`, and falls back directly from the unmodified Comrak AST if a budget or fidelity check fails. Shared vectors: `rust/fixtures/editor/doc-render-v1.json`.
+
 `editor.preferences.resolve` accepts optional `lineNumbers`, `whitespace`, `inlayHints`,
-`cursorStyle` (`line`, `block`, `underline`), `cursorBlink` and `autoSaveDelayMilliseconds`.
-It returns actual values and minimum/maximum delay. Defaults: true, false, true, line,
-true, 1500 ms; unknown styles resolve to line and delay clamps to 250–60,000 ms.
+`renderDocComments`, `renderDocCommentsInReadOnly`,
+`indentGuides`, `rainbowIndentGuides`,
+`cursorStyle` (`line`, `block`, `underline`), `cursorBlink`, `autoSaveDelayMilliseconds`,
+`rainbowBrackets`, `rainbowVariables`, `rainbowLightColors`,
+`rainbowDarkColors`, `foldImportsByDefault`, `foldMethodsByDefault`,
+`foldNestedTypesByDefault` and `foldTypesInFunctionsByDefault`.
+It returns actual values and minimum/maximum delay. Defaults by field:
+`lineNumbers: true`, `whitespace: false`, `indentGuides: true`,
+`rainbowIndentGuides: false`, `inlayHints: true`, `cursorStyle: "line"`,
+`cursorBlink: true`, `autoSaveDelayMilliseconds: 1500`, `rainbowBrackets: false`,
+`rainbowVariables: false`, `foldImportsByDefault: true`,
+`foldMethodsByDefault: false`, `foldNestedTypesByDefault: false` and
+`foldTypesInFunctionsByDefault: false`. The four folding fields are the
+categories `editor.folding.defaultCollapsed` collapses when a document opens. Unknown styles resolve to line and delay clamps
+to 250–60,000 ms. Unknown stored fields are ignored so a newer client's
+preferences do not discard known choices when read by an older client.
+The result returns both choices independently and adds `rainbowIndentGuidesEffective`,
+which is true when both choices are enabled.
+Rainbow brackets and variable coloring are independent options that default to
+disabled and share the light and dark palettes. Each palette accepts one to eight
+`#RRGGBB` strings with optional surrounding whitespace and case-insensitive ASCII
+hex. Core returns uppercase values. An absent, empty or malformed palette uses
+the default palette for that theme, independently of the other theme.
+An explicitly malformed palette records the WARN catalog fact
+`editor.preferences.palette_fallback_selected`, with only `palette: light|dark`
+and `reason: invalid_palette`; absence uses the normal default without a warning.
+
+`editor.folding.defaultCollapsed` picks the folding ranges a newly opened document
+collapses by default. The payload is `{ranges, symbols?, preferences, visibleLines?}`:
+`ranges` are the language server's or plugin's folding ranges
+(`{startLine, startUtf16Column?, endLine, kind?}` as Core's LSP client returns them, with
+zero-based lines and an optional zero-based UTF-16 start column; other fields such as
+`collapsedText` and `endUtf16Column` are ignored), `symbols` is its document symbol tree
+(`{kind, range:{start,end}, children?}` with zero-based `{line, utf16Column}` positions
+and an exclusive end; other fields are ignored) or `null`, `preferences` holds the four
+effective `fold*ByDefault` booleans from `editor.preferences.resolve` (all required, no
+other fields), and `visibleLines` lists zero-based lines that must stay visible, such as
+caret and selection-anchor lines. Unknown top-level fields are rejected. It returns
+`{folds:[{startLine, endLine}]}`: ranges copied from the request, ordered by `startLine`,
+at most one per start line (the longest when two picks share one). Only standard LSP data
+is used: the folding range `kind` and start position and the `SymbolKind` tree; no source
+text is read and no language is special-cased.
+
+- Imports: ranges whose `kind` is `imports`.
+- Methods: Method (6), Constructor (9) and Function (12) symbols.
+- Nested types: Class (5), Interface (11), Enum (10) and Struct (23) symbols whose nearest
+  type or function ancestor is a type. Other symbols, such as namespaces and fields, are
+  transparent. A top-level type is never collapsed.
+- Types in functions: the same type kinds whose nearest type or function ancestor is a
+  method or function, which covers anonymous and local classes.
+
+A symbol owns the outermost range, ignoring `comment` and `imports` ranges, that starts at
+or after the symbol's start and before its last line, and ends on its last line or the
+line before it (servers differ on whether the closing line folds). An earlier start wins;
+on a tie the range ending on the last line wins. A range that lies wholly inside one of
+the symbol's children belongs to that child, so a class whose server reported no range for
+it does not take the range of its last method. Starts compare as positions: a start column
+decides whether a range starts before or after a symbol that begins on the same line, so a
+method range that opens before an anonymous class on the method's first line stays the
+method's and is not taken by the class. A range without a start column starts at the end
+of its first line, as LSP defines an absent `startCharacter`, so it falls inside a child
+that begins on that line; plugin folding ranges carry no columns. An exclusive end at
+column zero puts the symbol's last line on the previous line. A symbol with no such range,
+or with a reversed range, is skipped without an error; its children are still classified.
+A range spanning one line is never picked. A collapsed range hides the lines after its
+first line through its last, so a range that would hide a visible line is skipped, while a
+visible first line does not prevent the fold. The host applies the result once, when a
+document first receives server or plugin folding ranges, and passes the ranges and symbols
+as reported, without filtering them. Requests are limited to 50,000 ranges, 50,000 symbols
+counted through every nesting level (only when a symbol category is enabled) and 10,000
+visible lines; larger or malformed requests return `invalid_request`. Shared vectors:
+`rust/fixtures/editor/default-folding-v1.json` (JSON dispatcher tests). This is an
+internal desktop command, with no public plugin method, protocol or SDK version change.
+
+`editor.tabLimit.resolve` resolves the editor's file tab limit as the host stores it. The
+payload is `{limit?, policy?}`: `limit` is an integer or `null`, `policy` a string or
+`null`; unknown fields and non-integer limits are rejected with `invalid_request`. It
+returns `{limit, policy, defaultLimit, defaultPolicy}`. A missing or `null` limit is the
+default of 30, a negative one is 0, and 0 means no limit; any other value is kept exactly.
+`policy` is `recent` (close the least recently used tab, the default) or `oldest` (close
+the tab opened first); `oldest` is the only alternative, and every other stored value,
+including the empty string and names from newer clients, resolves to `recent`.
+`defaultLimit` (30) and `defaultPolicy` (`recent`) are the values a host restores and may
+store as "no explicit setting". Shared vectors:
+`rust/fixtures/editor/tab-limit-resolve-v1.json`.
+
+`editor.tabLimit.plan` picks the documents a host closes so the open file tabs fit the
+limit, after opening a document or giving one a tab, or after the setting changes. The
+payload is `{limit?, policy?, keep?, documents}`: `limit` and `policy` are the stored
+values, resolved as `editor.tabLimit.resolve` does; `keep` is the ID of the document just
+opened or given a tab, which never closes (an ID with no document is ignored); `documents`
+lists every open document of the project as `{id, lastUsed, tabbed, pinned?, dirty?,
+saving?, composing?}`. `id` is the host's non-negative document ID, unique in the request,
+with lower IDs opened earlier; `lastUsed` is the host's usage clock at the document's last
+use, higher meaning more recent; `tabbed` says the document has an editor tab; the four
+optional flags default to `false` and say the tab is pinned, has unsaved changes, is being
+saved or has an input method composition under way. Unknown fields are rejected. It returns
+`{limit, policy, close}`, with `close` the document IDs to close in order.
+
+Only tabbed documents count toward the limit: the buffer behind a Diff tab or a preview
+takes no place and never closes. When more tabbed documents are open than the limit, the
+excess closes from the tabbed documents that are not `keep`, pinned, dirty, saving or
+composing: with `recent` the lowest `lastUsed` first, equal clocks the lowest `id` first;
+with `oldest` the lowest `id` first, whatever the clock. When too few may close, all of
+them close and the rest stay over the limit. A limit of 0 closes nothing. Requests are
+limited to 10,000 documents; larger requests, duplicate IDs and malformed documents return
+`invalid_request`. Shared vectors: `rust/fixtures/editor/tab-limit-plan-v1.json`. Both are
+internal desktop commands, with no public plugin method, protocol or SDK version change.
+
+`editor.fileTypeMappings.normalize` accepts optional `global` and `project` arrays of
+`{pattern, languageID}` entries plus optional `knownLanguageIDs`. It normalizes path
+separators to `/`, trims patterns, lowercases language identifiers, enforces bounded
+pattern/ID lengths and at most four wildcards per pattern, caps each scope at 256 entries,
+deduplicates case-folded patterns within a scope (last valid entry wins), and returns
+`{builtins, global, project, issues}`. Rejected entries appear in `issues` with
+`scope`, `index`, `code` (`invalid_pattern`, `invalid_language`, `unknown_language`,
+`too_many_entries`), `pattern`, and `languageID`.
+
+`editor.fileTypeMappings.resolve` accepts `{path, global?, project?, includeBuiltins?}`
+(`includeBuiltins` defaults to `true`). Matching is case-insensitive with scope precedence
+`project > global > builtin`. Within a scope, exact relative path beats exact basename,
+which beats glob relative path, which beats glob basename (ranked by literal byte length).
+It returns `{languageID, source, pattern}` (`null` fields when unmatched). Shared vectors:
+`rust/fixtures/editor/file-type-mappings-v1.json`.
+
+`editor.rainbowBrackets` accepts `{brackets:[{offset,bracket}]}` and returns
+`{colors:[{offset,depth,matchOffset?}]}` in input order, omitting unmatched closers.
+Offsets are zero-based UTF-8 byte
+positions and must increase strictly. The offset and the exclusive end of its
+one-byte range must fit an unsigned 32-bit integer. Allowed tokens are `()[]{}`,
+with at most 10,000 tokens per request. The host supplies tokens from its
+language tokenizer and omits tokens in comments or literals. Each opener is
+colored by its zero-based nesting depth, and a matching closer uses the same
+depth. Both ends of a matched pair include the other end's byte offset as
+`matchOffset`. An unmatched opener keeps its color and has no `matchOffset`.
+A closer pairs with the innermost opener of its kind. Intervening unclosed
+openers are removed from the active stack but retain their original depth and
+have no match; subsequent pairs resume at the recovered nesting depth. A closer
+with no opener of its kind is omitted. Kind counts avoid searching unmatched
+stacks and each opener is removed at most once, so recovery is O(n).
+Core returns `invalid_request` for invalid token data or offsets and for
+requests that exceed the token limit. Executable vectors:
+`rust/fixtures/editor/rainbow-brackets-v1.json` (JSON dispatcher tests).
+
+`editor.rainbowVariables` accepts `{variables:[{start,end,name}]}` and returns
+`{colors:[{start,end,color}]}` in input order. The host supplies variable tokens
+classified by its language or semantic tokenizer. The `start` and `end` values
+are unsigned 32-bit UTF-8 byte offsets forming a nonempty half-open range. The
+ranges must be in document order and must not overlap. A request is limited to
+10,000 ranges. Each name must contain 1–256 UTF-8 bytes and match the length of
+its range. Core computes `color` as unsigned 32-bit FNV-1a over the exact name
+bytes, preserving case, followed by Murmur3 fmix32: XOR-shift 16, multiply by
+`0x85EBCA6B`, XOR-shift 13, multiply by `0xC2B2AE35`, then XOR-shift 16 (all
+multiplication wraps to 32 bits). A host takes the result modulo the active palette
+length. Core returns `invalid_request` for malformed requests and bounds
+violations. Executable vectors: `rust/fixtures/editor/rainbow-variables-v1.json`
+(JSON dispatcher tests).
 
 `editor.recent.reduce` accepts `entries`, optional `event:{kind,path,name,line,column}`,
 `query` and `onlyEdited`. It returns bounded `entries` and filtered `results`. Paths are
@@ -8470,10 +10533,16 @@ accounting, write serialization, and explicit save/discard cleanup. Recovery is 
 of auto-save. A save/remove queued after a checkpoint must win over that checkpoint.
 
 `keymap.schemes.reduce` accepts `{state:{active,schemes:[{id,name,bindings}]},current?,
-operation?,id?,name?,bindings?}` and returns `{state,bindings}` for the active scheme.
+operation?,id?,name?,bindings?,platform?}` and returns `{state,bindings}` for the active scheme.
+Supplying `platform` (macos, windows or linux) adds protected `builtin:idea` and
+`builtin:vscode` entries alongside default and returns `fixed` (rename/delete protection)
+and `defaults` (preset differences from the native catalog). Stored and update bindings
+are user overrides only. Result bindings overlay those overrides on the preset, with
+empty arrays unbinding actions. A copy snapshots the merged bindings. Existing custom
+names and IDs survive migration. Omit platform for legacy single-default state only.
 Empty state migrates current overrides into default. Operations: empty (resolve), update,
 select, saveAs (clone active), rename and delete. Default cannot be renamed/deleted;
-deleting the active custom scheme selects default. Up to 16 schemes; names trim to 1–64
+deleting the active custom scheme selects default. Up to 15 custom schemes; names trim to 1–64
 characters without controls and are case-insensitively unique; IDs are ASCII alphanumeric,
 hyphen or underscore, up to 64 bytes. Bindings use existing explicit-modifier key syntax.
 Failures use `invalid_request` plus stable details such as `invalid_name`, `duplicate_name`,
@@ -8482,6 +10551,40 @@ No third-party keymap import or plugin protocol change is introduced. The reduce
 lives in the pure crate `rust/crates/core-rules`.
 
 Executable vectors: `rust/fixtures/editor/ide-essentials-v1.json` (C ABI tests).
+
+`keymap.workbenchActions` takes a `platform` of `macos`, `windows` or `linux` and an
+optional `debug` object with `active`, `state` and `threadResumed`. It returns
+`defaults` (portable chords by action ID), `ideaActions` (IDEA ID to workbench ID)
+and `enabledDebugActions`. An active session can stop, a running one can pause, and
+a paused one can continue or step. A resumed selected thread cannot step. Hosts keep
+the static catalog and only refresh availability when the observed debug state changes.
+
+Executable vectors: `rust/fixtures/keymap/workbench-actions-v1.json`.
+
+## Workbench preferences
+
+`workbench.preferences.resolve` is a pure projection of a stored settings object.
+All fields are optional; missing or null fields select the defaults. Each output field
+has the same name and contains `{ value, default }`, plus inclusive `min` and `max`
+for limits. A signed 64-bit integer of zero selects the default; other integers
+clamp to the range. Unknown strings select the default. Other types and extra keys
+give `invalid_request`.
+
+| Field | Default | Range or other choices |
+| --- | --- | --- |
+| `gitLogLimit` | 5000 | 100–100000 |
+| `gitLogMergedLimit` | 20000 | 100–100000 |
+| `terminalScrollback` | 2000 | 100–50000 |
+| `terminalCursorShape` | `""` (block) | `bar`, `underline` |
+| `terminalCursorThickness` | `""` (normal) | `thin`, `thick` |
+| `agentAlertsMode` | `indicators` | `panel`, `toast` |
+| `agentIdleMinutes` | `15` | `off`, `5`, `30`, `60`; how long an agent session stays unused before the host asks `agents.close` with `idleMilliseconds` |
+
+Both Git limits share the ceiling of `git.historyPage`; its omitted `maxCommits`
+also shares the single-repository default. Hosts may cache the projection until
+a stored value changes. Opening a settings page does not rewrite stored values.
+
+Executable vectors: `rust/fixtures/workbench/preferences-v1.json`.
 
 ## Notification read state
 
@@ -8522,6 +10625,34 @@ state or diagnostic payload.
 executes through the rule dispatcher, the Core JSON envelope and the desktop
 bridge. It covers repeats, either history entry point, clearing, visible
 arrivals, non-prefix display order, read/unread eviction and invalid inputs.
+
+## Workspace session
+
+`workbench.workspaceSession.normalize` and `workbench.workspaceSession.planRestore`
+are pure synchronous rules owned by `lithe-core-rules`. Native hosts own reading
+and persisting the saved session file with OS locking, probing whether saved
+project directories still exist off the UI thread, and opening or closing
+project tabs. Core owns platform-aware path deduplication, the 32-project
+retention bound, active-tab fallback, and launch override suppression.
+
+- `workbench.workspaceSession.normalize` accepts `{ projects?: [path, ...], active?: path | null, platform?: "unix" | "windows" }`,
+  drops empty paths, deduplicates using platform path-comparison rules, caps at
+  32 entries, resolves `active` (falling back to the first surviving project),
+  and returns `{ projects: [...], active?: path }`.
+- `workbench.workspaceSession.planRestore` accepts
+  `{ saved?: { projects, active }, existingProjects?: [path, ...], openPath?: path | null, openFile?: path | null, newWindow?: boolean, platform?: "unix" | "windows" }`.
+  When `newWindow` is `true` or either `openPath` or `openFile` is non-empty,
+  it returns `{ restore: false, projects: [] }`. Otherwise it filters normalized
+  saved projects against `existingProjects`, resolves `active`, and returns
+  `{ restore, projects, active? }`.
+
+The wire safety bound is 256 input paths per list and 4096 UTF-8 bytes per path;
+inputs exceeding bounds, containing NUL bytes, or containing unknown fields
+return `invalid_request`.
+
+[Shared workspace-session fixture](../fixtures/workbench/workspace-session-v1.json)
+executes through the rule dispatcher, the Core JSON envelope, and the desktop
+bridge across Unix and Windows path rules.
 
 ### Build runtime resolution
 
@@ -8621,14 +10752,46 @@ root. Optional project discovery omits paths outside the supported native bounds
 usable pin still resolves. Both project and external installations can omit `pathPrepend`
 directories explicitly observed as missing.
 
+## Appearance and theme commands
+
+See the [theme contract](themes.md) for `theme.planRead`, `theme.resolve`,
+`theme.planEdit`, `theme.schema` and the optional data-only `contributes`
+projection in each enabled plugin's `plugins.installed.contributions` entry.
+
 ## CLI launch and standalone documents
 
+The explicit `[--cli] theme <operation>` form accepts up to 12 operands
+starting at the operation. It returns `action: "theme"`, a typed `theme`
+operation and false launch flags. The limits below apply to other launches.
+
 `application.cli.planLaunch` accepts `{args: string[]}` (at most four arguments,
-32768 bytes each). It returns `{action: "welcome"|"open"|"help"|"version", path,
-detach}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
+32768 bytes each). It returns `{action: "welcome"|"open"|"link"|"help"|"version", path,
+detach, newWindow, handOff, link?}`. A single path is accepted; `--` protects dash-prefixed paths. `-h` /
 `--help` and `-v` / `--version` are supported. The managed launcher prepends
-`--cli`, requesting a detached GUI child. Invalid or ambiguous arguments fail
+`--cli`, requesting a detached GUI child. Launch markers are recognized only
+before the path and only in the order `--cli`, `--new-window`, `--`.
+`--new-window` marks a process the host started to show another window; such a
+process keeps its own window. `handOff` is true for `welcome` and `open` launches
+that carry neither marker: the host hands them to the copy already running on
+the same user data, which shows its window and opens the path there, and starts
+its own workbench only when no copy answers. The detaching launcher, help and
+version never hand off. Invalid or ambiguous arguments fail
 with `invalid_request`, before a window or plugin service is created.
+
+Without `--`, an argument whose scheme (compared without ASCII case) is `lithe:`
+or `file:` is a URL, because Windows and Linux start the program with an opened
+link as its argument and a Linux desktop entry that also handles links passes
+documents as `file://` URLs. `file://<authority><path>` decodes, as document URIs
+do, to the native path an `open` plan carries; a `file:` URL without `//`, an
+empty one, or one that decodes to NUL fails. The only `lithe:` form is
+`lithe://plugins/<plugin ID>` with an optional trailing `/`; the host is compared
+without ASCII case and the plugin ID must use the manifest alphabet. It plans
+`action: "link"` with an empty path and `link: {kind: "plugin", pluginID, href}`,
+where `href` is the canonical `lithe://plugins/<plugin ID>` the host passes to a
+detached GUI child or the running copy. The host shows that plugin's marketplace
+listing; installing it remains an explicit, confirmed action there. Other hosts,
+queries, fragments and extra path segments fail. A link hands off like `welcome`
+and `open`. After `--`, both schemes are literal paths.
 
 `application.cli.openTarget` accepts the native observation `{kind: "file"|
 "directory"}` and returns `{mode: "file"|"project", plugins: boolean, commands: string[]}`.
@@ -8653,3 +10816,495 @@ permissions and environment-change notification. Inspect is read-only; only an
 explicit install/remove click publishes. Launcher resources live in user data,
 never the read-only installation. Removing registration deletes the owned launcher after removing its PATH entry. See
 [fixtures](../fixtures/application/cli-v1.json).
+
+## Built-in text file associations
+
+`application.fileAssociations.catalog` accepts `{languages: [{id, highlighted,
+extensions: string[]}]}` observed from the host's built-in syntax catalog. It
+returns `{formats: [{extension, language}]}` sorted by extension with first-source
+identity winning duplicates. Plugin contributions and filename/prefix-only rules
+are not inputs. Languages without a bundled grammar are omitted except
+`plaintext`. Only lowercase simple suffixes (a leading dot followed by ASCII
+letters or digits, then letters, digits, hyphens, underscores or plus signs)
+are registrable; compiled `.rlib` and
+compressed `.svgz` are omitted. Compound suffixes are covered by their final simple
+suffix when that suffix is declared, rather than claiming OS support for regexes.
+At most 128 languages and 512 input suffixes are accepted; suffixes are at most
+17 bytes including the leading dot (16 suffix characters), matching the native
+package manifest. Language identities are at most 64 ASCII identifier bytes.
+
+`application.fileAssociations.plan` accepts `{formats, selected: string[],
+baseline, current}`. Both observation arrays contain `{extension, defaultId,
+registration}`, where registration is an opaque revision of the host-owned native
+source. The adapter captures the baseline on read and rereads before an explicit
+Apply. Selected extensions must be unique, nonempty, and present in the catalog.
+Each selected extension requires one baseline and one current observation.
+Changes to default identities or registration revisions produce
+`{conflict: true, extensions: []}`. Otherwise the result is
+`{conflict: false, extensions: string[]}` in deterministic order. Invalid payloads
+fail with `invalid_request`; arrays are bounded to 512 entries, default identities
+to 32768 bytes and revision tokens to 128 bytes. Display names are not identity.
+
+Native hosts own actual Launch Services or per-user Windows registry I/O,
+readback, cancellation and partial-failure reporting. Opening settings is
+read-only; selecting checkboxes is draft UI state. Applying requests changes only
+for selected formats. Windows registers Open With candidates and a context verb
+under each owned ProgID, then opens system Default Apps for user confirmation; it
+never writes protected UserChoice. The standalone verb appears only for files
+associated with that ProgID. macOS registers the signed bundle as an alternate
+editor and may explicitly set selected default handlers. macOS associates content
+types, so extensions sharing a type may change together. The installed package
+stays read-only. No regex or all-files catch-all
+registration is permitted. See [fixtures](../fixtures/application/file-associations-v1.json).
+
+## Plugin workflow projections (`plugins.workflow`)
+
+`operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
+and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and
+preview defaults, resource preview types and status command declarations are resolved
+here. Pass the validated calling session's `manifest` for `commandID` and for
+`window/showView`, `editor/openView` and `window/setViewBadge`; never trust a
+plugin-supplied manifest. `prepare` checks the [workspace actions](../../shared/plugins/contract/v1/README.md#workspace-actions-and-live-plugin-settings)
+but does not establish trust or open anything. The host must revalidate the
+context generation and obtain any user confirmation before acting.
+`quickPick` takes `{items,query}` and returns source `indices`;
+`input` takes `{pick,value}` and returns `{valid}`. `status` takes bounded
+`items:[{id,priority}]` and returns ordered `ids`. `treePage` takes `{cursor,
+lastCursor,count,lastCount,rows,lastVisible}` and returns `{load}` only near the
+end when both cursor and retained count advance. `output` takes `{open,text}`
+and returns `{lines,open,maxLines,maxBytes}` as one bounded increment, never the
+retained history. Unknown operations/fields and malformed projection input fail
+with `invalid_request`. This hot path is excluded from request tracing; its text
+may contain secrets. Public backend methods and lifecycle are specified in the
+[plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
+
+## Agent composer rules
+
+These application commands belong to API-45; they add no plugin method or
+version. They share the [plugin composer contract](../../shared/plugins/contract/v1/README.md#composer-items-and-prompt-references)
+and [schema definitions](../../shared/plugins/contract/v1/agent-composer.schema.json).
+All objects are strictly decoded, all string bounds are UTF-8 bytes, and no
+draft, prompt, item ID/name or reference ID/name enters diagnostics.
+
+| Command | Payload | Result |
+| --- | --- | --- |
+| `agents.composerAnalyze` | `{text, cursor}` | `{active, triggerKind, replaceStart, replaceEnd, query}` |
+| `agents.composerSuggest` | `{text, cursor, session?, agent?, limit?}` | `{analysis, source, items}` |
+| `agents.composerReconcile` | `{text, references: [{kind, id, name}]}` | `{references}` |
+
+Text is at most 1 MiB. Cursor and all returned positions/spans use UTF-8
+byte offsets, end exclusive. Cursor is in `0..=text.len()` on a character
+boundary. The token ending at the cursor must begin at start-of-text or
+after Unicode whitespace. Its first character selects `/` → `command`,
+`$` or `¥` → `resource`, `@` → `file`; its query cannot include whitespace.
+`replaceStart` includes the marker; `replaceEnd` includes the token suffix
+after the cursor. An inactive result has null `triggerKind`, an empty query,
+and both positions at cursor. URLs and email addresses with embedded markers
+are inactive. File suggestions are left to the existing native file picker;
+Core returns its analysis with `source: "none"` and no candidate items.
+
+Suggestion `source` is `session` after the session's first `composerItems`
+report, including an empty list. Until then, an agent catalog key selects
+fallback through the existing agent library reader, configuration permission
+and bounded files: enabled command documents, skills and MCP servers already
+in the agent. A session supplies its agent key; an explicit different `agent`
+is rejected. Unconfigured/ungranted library yields an empty list; no session
+or agent yields `source: "none"`. No command body, secret server setting or
+concrete CLI knowledge crosses this API. Fallback items use their name as
+opaque ID and `source: "library"`; reported IDs replace them when available.
+
+Only commands match `/`; skills and MCP match `$`/`¥`. Results use Unicode
+lowercase for prefix, substring, then ordered subsequence matching. Ranking
+ties sort by lowercase name, original name, kind, then ID. Every item adds
+`matchSpans: [[start, end], ...]` into the original name's UTF-8 bytes,
+merging adjacent spans, and `insertText`. Commands insert `/<name> `;
+resources always insert `$<name> `, including from `¥`. `limit` is 1–50,
+default 50. Replace the returned analysis range with that insertion and track
+its `{kind, id, name}` without implementing another parser in the desktop.
+
+`agents.prompt` accepts optional `references` with at most 64 entries. `kind`
+is `command`, `skill` or `mcp`, ID is 1–256 bytes, name 1–128 bytes without
+leading `/`/`$`, whitespace or controls. Both prompt and reconcile apply the
+same rule: retain a reference only while its complete whitespace-delimited
+`/<name>` or `$<name>` token exists in the final text, compare case-sensitively,
+then deduplicate `(kind, id)` in original selection order. Punctuation belongs
+to the token. References survive every queue/steer/recovery path and count in
+input byte budgets. Empty references are omitted from backend `didPrompt` and
+existing payloads remain unchanged. The prompt still requires a user action.
+
+Malformed/unknown fields use `agents.invalidPayload`. Excess references use
+`agents.tooManyReferences`, invalid IDs/names `agents.invalidReferences`;
+text, cursor and limit errors use `agents.invalidComposerText`,
+`agents.invalidComposerCursor`, `agents.invalidComposerLimit`. All are
+`invalid_request` with the stable string in `details`; no side effects occur.
+Session/agent lookup reuses `agents.unknownSession`/`agents.unknownAgent`.
+Correct the request before retrying. Successful reads are omitted from
+per-keystroke request traces; refusals retain the method, stable reason and
+operation association with safe messages. Shared executable fixture:
+[`composer-v1.json`](../fixtures/agents/composer-v1.json).
+
+### Recorded conversation windows
+
+#### Agent conversation projection
+
+A desktop that requests `projection: true` in `agents.start` owns a view
+identified by the returned session ID. Core applies accepted events before
+publishing their sequence. Ordinary sends enter the projection before backend
+delivery completes. Failed delivery retracts the corresponding row. Existing
+hosts can continue to use the original event stream. Pass `compact: true` to
+`agents.waitEvents` to receive change notifications and required UI events
+without streaming message and tool bodies a second time. Sessions without an active projection,
+including released views, deliver full event bodies even in compact mode. Recovery delivery
+and acknowledgements keep their existing semantics. Hosts drain through the header's `exitSequence` before they stop waiting for final recoveries. A compact wait can include
+`views`, a map of session IDs to installed revisions. Only events and recoveries for those sessions cross the boundary. Consecutive short text
+suffixes for one row then arrive in `inline[session]` with the new revision,
+row position, appended text and budget status in the same response.
+
+`agents.projection` takes one application operation.
+
+| Operation | Request | Result |
+| --- | --- | --- |
+| `open` | `agent?, cwd?` | An independent history viewer ID in `session`. Supply its catalog `agent` key to bind cached pages to its read grant. |
+| `page` | `session, ticket, start, end, messages, before, replace?` | Applies one page from the existing record reader. An increasing ticket orders page changes. Replaying the same ticket is idempotent. `restarted` marks a full history viewer that reopened at this page. |
+| `chunk` | `session, frame, offset` | Reads the next UTF-8 fragment of an oversized response. |
+| `clearHistory` | `session, ticket` | Removes recorded rows, preserving live rows. |
+| `read` | `session, after?, offset?, snapshot?` | A bounded update with `revision`, history `ticket`, `trimmed` rows, `outputDropped` upstream lines, their display total `dropped`, and `room` for another record page. |
+| `release` | `session` | Releases rows, buffered updates and snapshot resources. Releasing twice is safe. |
+
+A detached view can supply its session directory as `cwd` on `open`. Changed
+files resolve against that directory, or against the live CLI working directory.
+A tool row retains its latest supplied `diff`, including a missing versus empty
+`oldText`. The per-text and aggregate retention limits also cover these diffs.
+When `agents.start` resumes a session with `projection: true`, it can pass
+`previousView` to keep the same agent's retained rows and their serials.
+The resumed view keeps the upstream dropped-line count. Assistant replies and thoughts
+with the same message ID remain distinct. Earlier live turns then occupy historical turn numbers. Only rows read from disk carry
+`recorded: true`. Clearing history or losing the read grant preserves earlier live turns and invalidates
+recorded data held by snapshots and response frames, even after row eviction. The old view remains
+owned by the caller until the new process starts successfully.
+
+On a first read or an expired cursor, `reset` is true. Replace rows starting
+at `start`. Request `nextOffset` with the returned revision in `snapshot`
+until the snapshot ends. In ordinary reads, apply `edits` in order. Each edit
+specifies a zero-based position `at` and a row to insert at the end or replace,
+a text suffix to append, or a row to remove. Apply any `cut` to the front
+after that edit. `more` asks the reader to continue after the delivered
+revision. A header or file list in the response replaces its previous value.
+Absent optional row fields have their empty or false value. Row kinds 0 through 4 mean user input, assistant text, thought, tool and notice.
+`serial` identifies a retained row across index changes. The original input
+identified by `opening` is eligible for retry when the row's `retryable` and the
+header's `canPrompt` are true. Pass its `retrySerial` to `agents.prompt` in
+`send` mode. Other modes return `agents.invalidInputMode`. An unavailable opening
+prompt or a mismatch in its serial, text or attachments returns `agents.retryUnavailable`.
+A prompt whose original UTF-8 text exceeds the retention limit is ineligible for retry.
+On process exit, `header.exit.stderrTail` carries the bounded CLI diagnostic tail.
+Draft text, pending paste operations and native request progress remain local.
+
+The live header carries `composerItems` once reported, including `[]` after
+clear; before the first report it is absent and on exit it is null. User
+rows with selected prompt tokens carry optional `references`, also retained
+for retry. They count toward row retention and chunk budgets.
+
+Read responses fit a 512 KiB payload budget. If a header, file list or row
+would exceed it, the response carries `frame`, `chunk` and `nextByte`. Join
+the chunks and decode the resulting page when `nextByte` is zero. A discarded
+frame returns `agentSessions.invalidPage`. Retry from the last installed
+revision. Ordinary file reads can pass `projection: {session,ticket}` to
+`agentSessions.page` to merge the authorized page directly and return its byte
+range. A detached viewer restarts at the requested page if the combined rows
+would exceed its capacity. Its cursor advances over complete source lines that
+fit after folding mirrors and partial tool updates. If one line alone normalizes beyond that capacity, it returns `tooLong`
+with both offsets at the original cursor. Use the separate `page` operation for a page captured before resuming
+a CLI that may immediately append to the source.
+
+Files preserve their first-occurrence order within the retained session, a
+turn, or a visible reply segment keyed by its first row serial. Empty paths
+and non-mutating tools contribute no files. The retained view keeps up to
+2,000 rows and a 4 MiB estimated row budget, including tool paths and their
+changed-file index entries. Each tool row retains whole locations within a
+1 MiB location budget. Reply text keeps a 256 KiB
+prefix and tool output a 16 KiB tail on UTF-8 boundaries. A transport replay
+gap, row eviction and dropped upstream output keep their respective meanings.
+
+#### Compressed session history and gateway fallback
+
+For direct JSON Lines sources, a glob selecting `a.jsonl` also selects
+`a.jsonl.zst` (Zstandard) and `a.jsonl.gz` (gzip, with any number of members).
+When several are selected in one source, one is read: the plain file, else the
+Zstandard file.
+Raw `convert` inputs still match literally against the declared globs. Core
+keeps the actual archive path and uses decoded byte offsets for scans, ranges,
+`readBytes`, paging and exports. Archives are scanned from the beginning on
+change, with a 64 MiB Zstandard window and a 1 GiB decoded file limit. Invalid
+archives count as failed files. Compressed files are not eligible for trash.
+
+Gateway history uses the existing `sessionID`: `gateway:<agentID>:<originalID>`.
+The original ID may contain colons. Within the requested, readable agents,
+a native record with that agent ID (not the plugin ID) and exact original ID
+wins. Otherwise the lexicographically first gateway record key wins and keeps
+its own source and ID for reads. This choice precedes pagination, search and
+usage aggregation. Removing the winning source reveals the next copy without
+resyncing it. This is independent of provider gateway marks for pricing.
+
+#### Converted session sources
+
+`agentSessions.sync` uses the existing per-agent read grant. For a source with
+`convert`, `roots` and `include` select raw regular files, never JSON Lines
+outputs. With `paged` omitted or `false`, Core invokes the declared function
+once per authorized nonempty listing, independent of modification times (including databases with sidecar
+journals), with `{agentID, sourceID, paths}`. Paths are sorted absolute UTF-8
+strings. No matches or an unresolved root is an empty snapshot without a call.
+The result is exactly `{files: [{name, content}]}`. Each unique (case-insensitive)
+name is a portable non-hidden single `.jsonl` component. Each content string
+contains one JSON value per line and ends in LF. `{files: []}` clears the source.
+
+`sessionSources[].paged` is an optional boolean allowed only with `convert`.
+With `true`, each call for a nonempty listing has the same `agentID`, `sourceID`
+and `paths` and exactly one additional field:
+
+- The first request adds `known`, a map from exact file names to lowercase hex
+  SHA-256 of the original UTF-8 `content` bytes including line endings. Only
+  verified managed files from the last committed index for this plugin, agent
+  and source qualify. It may be reduced to fit the parameter budget and is `{}`
+  if nothing is reusable. The private generation digest is not this hash.
+- Subsequent requests add only `cursor`, copied from the previous `nextCursor`.
+  Cursors are opaque, nonempty ASCII strings of at most 128 bytes and must not repeat.
+
+Each result is `{files: [...], nextCursor?: string}`. Omission of `nextCursor`
+ends the sequence. An entry is exactly `{name, content, more?: true}` or
+`{name, unchanged: true}`. Each fragment contains whole LF-terminated JSON
+Lines. `more: true` requires the next entry to continue the exact same name,
+even across pages. Concatenate verbatim and omit `more` on the final fragment.
+Do not reopen completed names. Reuse requires an exact name sent in `known`
+and a still valid copy matching its advertised hash. All pages together list
+the entire replacement; omitted files are deleted only on successful commit.
+See the [paged conversion fixture](../fixtures/agents/record-convert-paged-v1.json).
+
+Per source: at most 1,024 inputs, 1 MiB serialized parameters per call, a shared
+60-second conversion timeout, 4,096 outputs, 128 UTF-8 bytes per name, 8 MiB per
+file and 16 MiB of unescaped content, including reused files. Only one-shot
+converters have a 32 MiB serialized result budget. Paged conversion allows at
+most 256 pages of 1 MiB serialized UTF-8 JSON each. Core rechecks authorization
+on every page. Cancellation, timeout, revocation, a cursor cycle, an unfinished
+file or any other failure preserves the previous commit. Never log cursors,
+digests or content. Discovery refuses partial listings (100,000 entries, depth 16).
+`agentSessions.discoveryFailed`, `agentSessions.convertFailed`,
+`agentSessions.invalidConversion`, `agentSessions.conversionLimit`,
+`agentSessions.conversionTimeout`, `agentSessions.conversionCacheFailed` and
+`agentSessions.conversionBusy` are
+stable failure details. A failed conversion or derived scan never publishes a
+partial or empty replacement. The existing sync log records counts or a stable
+failure category, not paths or contents.
+
+The private cache holds immutable, content-addressed copies isolated by
+plugin, agent and source. Unlike the SQLite index these files may contain
+message text. `scan`, `read`, pages and exports use only indexed copies.
+`agentSessions.files` returns `{files: [], trashable: false}` for a converted
+session without visiting the raw root. Forget drops this agent's index and
+copies, never its inputs. A revoked grant prevents sync and reads.
+
+#### Recorded session pages
+
+`agentSessions.page` takes `{agent, path, size, generation, cursor, direction}` for a
+readable agent. `size` is a listed session's nonzero `readBytes` snapshot and
+`generation` the same listing's `generation`; empty sessions need no page request. `direction` is `before`
+or `after`, and `cursor` is zero, `size`, or a whole-line boundary previously
+returned by Core. The answer is `{changed, tooLong, start, end, messages}`.
+A nonempty source window advances in the requested direction even when no
+message was found; use `start` to read older content and `end` for newer content.
+An exhausted edge returns `start == end == cursor`. A zero size, invalid direction or an
+interior cursor refuses with `agentSessions.invalidPage`; existing read grants,
+source ownership and cached-file revision checks apply.
+
+Core starts with 256 KiB of source, grows up to 16 MiB only when one line needs
+it, and passes whole lines to the existing backend `read` function in batches
+of at most 128 lines or about 64 KiB. A line that would take a nonempty batch past
+64 KiB starts the next batch, so a long line is read alone and kept whole. The
+encoded messages of a page are bounded to 768 KiB and 2048 messages, except
+that the first complete batch is retained when it exceeds the page budget
+while still fitting the backend result bound. A rejected next batch is read
+again on the next page. `tooLong` stops a window that cannot advance within
+the source bound. File replacement or truncation answers `changed` with no
+messages: the cache reads such a file again under a new `generation`, and a page
+whose `generation` is not the file's current one answers `changed` before reading,
+even when the replacement has the same length; append-only growth beyond `size` stays outside the snapshot. Hosts
+keep a bounded set of pages and reread evicted windows rather than truncating
+long conversations. The backend `read` request includes `messageIDs: true`;
+only then may a backend return the optional message `id`, an opaque source
+identity for mirrors. Deduplicate it within the same agent, session and source
+snapshot. The original read and title requests omit this flag, preserving the
+strict message shape understood by older Core versions. The page request also sends
+`toolCalls: true`, which lets a `tool` message carry the live `toolCall`
+details (`toolCallID`, `status`, `toolKind`, `title`, `locations`); Core checks
+them against the live event's bounds. `agentSessions.read` does not ask for them
+and refuses a reading that carries any of these fields, even as `null`, with
+`agentSessions.invalidRead`. See the executable
+examples in [`record-page-v1.json`](../fixtures/agents/record-page-v1.json).
+
+#### Recorded session actions
+
+These commands only read the agents' session files; none deletes, moves or
+rewrites them.
+
+`agentSessions.resume` takes `{agent, sessionID, toolPath, shell?}` and answers
+`{pluginID, agentID, sessionID, executable, arguments, shell, cwd?,
+commandLine?}`. `arguments` are the agent's `terminal.resumeArguments` with
+`${sessionID}` replaced; Core accepts only IDs of 1–256 ASCII letters, digits,
+`.`, `_`, `:` and `-` not starting with `-` (`agentSessions.unsafeResume`).
+`commandLine` is quoted for `posix` or `powershell`, by default the host
+platform's, and is absent when a part holds a control character or, for
+PowerShell, a `"`. Core starts nothing; the host runs `executable` with
+`arguments` in `cwd` through its terminal form. The command needs the agent's
+`agents.sessions.read` and `agents.run` grants and refuses with
+`agentSessions.runNotGranted`, `agentSessions.toolNotFound`,
+`agentSessions.unknownSession` or `agentSessions.noResume` besides the
+refusals of `read`. A listed session's `resumable` says whether the agent
+declares the arguments and the ID passes the rule.
+
+`agentSessions.export` takes `{agent, sessionID, labels, maxBytes?, keep?,
+utcOffsetSeconds?}` and answers `{changed, markdown, messages, truncated}`:
+user and assistant messages under headings with their times and one line per
+tool call, in file order, without thoughts or tool output, mirrors and the
+records of one call folded. Every word of the export comes from the required
+`labels` (`untitled`, `agent`, `session`, `directory`, `started`,
+`lastActive`, `timeZone`, `user`, `assistant`, `tool`, `failed`,
+`earlierOmitted`, `laterOmitted`; 1–256 bytes each, no control characters),
+which the host takes from its translations; Core keeps no default text. `maxBytes` is 4 KiB to 4 MiB (default 1 MiB) and
+`keep` is `start` or `end`; whole messages are kept from that side and a line
+says the rest is left out. Core reads the session's own file from that side
+through the backend's `read` with `messageIDs` and `toolCalls`, stops once it
+has enough text, and reads at most 64 MiB. A file replaced during the export
+answers `{changed: true}`. Missing, unknown or invalid labels and
+out-of-range values refuse with `agentSessions.invalidExport`. Every
+`agentSessions` command that takes an `agent` key refuses one that is
+malformed or names no declared agent with `agentSessions.unknownAgent` and
+`entry_not_found`; `agentSessions.archive` refuses only a malformed key, so a
+session of a removed agent can still be restored.
+
+`agentSessions.subagents` takes `{agent, sessionID}` and answers `{subagents,
+subagentsTruncated}`: the threads the backend's `scan` described in `threads`
+(requested with `threads: true`) or that calls name in `threadID`, earliest
+first, each with its description, `title?`, `usage` (a summary without `key`)
+and `calls` (rows shaped like `agentSessions.calls`, at most 2000 per answer,
+`callsTruncated` per subagent). At most 256 subagents. A backend that reports
+no threads gives `[]`.
+
+`agentSessions.list` groups carry `category` when the directory is a disk or
+share root, a temporary directory (macOS, Linux and Windows rules, chosen by
+the form of the path) or a hidden folder below a home. Shared cases:
+[`folder-categories-v1.json`](../fixtures/agents/folder-categories-v1.json).
+
+`agentSessions.archive` rejects serialized marks over 16 MiB with
+`agentSessions.archiveSaveFailed` before replacing the previous file.
+
+`agentSessions.files {agent, sessionID}` requires a user request
+(`agentSessions.userActionRequired`) and current read permission. It returns
+`{trashable, files: [{path, otherSessions, size, modifiedMs, generation}]}`
+in path order, at most 256 files. The scan records byte size (uint64), Unix
+milliseconds (int64) and cache generation (int64). Treat metadata as usable
+only when the whole set passes. The legacy count excludes direct children.
+Even with zero other sessions, children sharing a file, another agent at the
+same path, links, incomplete or truncated results, a changed source or parser
+revision, or a mismatch with any scanned chunk prevent approval. Core checks
+current source globs and the opened file identity. It never moves files.
+The host must require true both before prompting and after confirmation,
+compare the entire list and check native file identities immediately before
+moving them. A preflight does not lock paths against later replacement.
+
+`agentSessions.search` accepts `archived` as `include` (default), `hide` or
+`only`, just like `list`. Filtering precedes the hit limit and snippet reads.
+See [session history examples](../fixtures/agents/session-history-v1.json).
+
+`agentSessions.search` with `snippets: true` reads each hit's range through
+`read` and gives `snippet`, from 36 characters before the first matched word to
+120 after it with `…` where cut, or the first 120 characters of the first
+message with text when no word occurs; and `snippetMatches`, `[start, end]`
+UTF-8 byte offsets into `snippet` of every matched word, merged where they
+overlap or touch. Words match by the index's own rules: case-insensitive word
+prefixes, adjacent pairs of CJK characters and single CJK characters. A hit
+over 256 KiB, hits past 4 MiB in one search and hits the backend cannot read
+carry neither field; the search does not fail.
+
+#### Usage features
+
+A plugin declares the usage features it implements for an agent in
+`agents[].usage {rateLimits?, exchangeRates?, customPrices?,
+rateLimitAlerts?}`; the catalog gives `usage` with each as a boolean. An
+`agentUsage.*` command for a feature the declaration leaves out refuses with
+`agentUsage.notDeclared` (`not_supported`), which the host shows as
+unsupported. Core makes no network request for any of them.
+
+- `refreshRateLimits {pluginID, agentID}` calls the plugin function with
+  `{agentID}` (15 seconds), checks the answer as a `rateLimits` session event
+  (`agentUsage.invalidAnswer`), keeps it timed now and answers `{rateLimits}`,
+  the agent's entry as `agentSessions.stats` gives it.
+- `refreshExchangeRates {pluginID, agentID, currencies}` takes 1–32 ISO 4217
+  codes other than `USD` (`agentUsage.invalidCurrency`), calls the function
+  with `{agentID, base: "USD", currencies}` and accepts exactly `{rates}`, units
+  per US dollar above 0 and at most 10000000 for asked currencies. It answers
+  every kept rate, `{currency, perUSD, atMs, pluginID, agentID}`.
+  `setCurrency {currency}` takes a code with a kept rate
+  (`agentUsage.noExchangeRate`), or `null` or `USD`. Costs stay in US dollars;
+  `agentSessions.stats` adds `currency {code, perUSD, atMs}`.
+- `setPrice {pluginID, agentID, model, price}`: `price` is `{input, output,
+  cacheRead?, cacheWrite?, reasoning?}` in US dollars per million tokens, 0 to
+  100000 each, or `null`; at most 256 models per agent
+  (`agentUsage.invalidPrice`). The agent's calls of `model` use it whatever
+  provider served them, before the price table and without one.
+- `setAlert {pluginID, agentID, window, thresholds}`: up to four percentages
+  1–100, duplicates dropped, `[]` removing them; at most eight windows per
+  agent (`agentUsage.invalidAlert`). Rate-limit windows then carry `alert
+  {thresholds, reached?}`, and Core logs `agent.usage.alert_hit` when a kept
+  snapshot reaches a higher threshold than the one before it.
+- `rateLimitHistory {pluginID, agentID, window?, sinceMs?, untilMs?}` answers
+  `{windows: [{window, label?, windowMinutes?, points: [{atMs, usedPercent,
+  resetsAtMs?}]}]}`, points oldest first (`agentUsage.invalidRange` when the
+  range ends before it starts). Every kept snapshot adds a point per window,
+  at least five minutes apart within a cycle (a closer reading replaces the
+  last value), a new cycle always starting one; points older than 35 days
+  and beyond 4000 per window are dropped, and `agentSessions.forget` removes
+  the agent's history.
+- `setGateway {provider, gateway}` marks a provider, as calls record it, as
+  a gateway or unmarks it: 1–256 bytes without `/`, at most 64 gateways
+  (`agentUsage.invalidGateway`). It needs no plugin declaration. Every read
+  of the records (statistics, the overview, call rows, subagents) then
+  counts a call whose provider is a gateway and whose model ID has a
+  non-empty prefix before its first `/` under that prefix as its provider
+  and the rest as its model; the requested model loses the same prefix.
+  The gateway's own name is not kept. A call whose model has no prefix keeps
+  the gateway as its provider. Cached overview days built under other marks
+  are rebuilt when next read.
+- `read {}` answers `{currency?, exchangeRates, gateways, agents: [{pluginID,
+  agentID, prices, alerts}]}`, `gateways` the marked providers in order.
+
+The settings (`usage-settings.json`) and history (`rate-limit-history.json`)
+live owner-only in the `dataDirectory` of `agentSessions.configure`, which is
+absolute and not the cache directory (`agentSessions.invalidDirectory`);
+without it every command but `refreshRateLimits` refuses with
+`agentUsage.notConfigured`. A settings file Core cannot read is moved to
+`usage-settings.unreadable.json`. Changes and plugin calls run only for user
+requests (`agentUsage.userActionRequired`). Other refusals:
+`agentUsage.unknownAgent`, `agentUsage.notGranted` (the user enabled neither
+running nor reading the agent), `agentUsage.backendUnavailable`,
+`agentUsage.pluginFailed` and `agentUsage.saveFailed`.
+
+`agentSessions.calls` rows, and the calls of `agentSessions.subagents`, carry
+`readBytes` and `generation` of their file, so the host pages to a call with
+`agentSessions.page`: before `call.range.end` for the page ending with the
+call, after `call.promptRange.start` for the page starting with its prompt.
+The backend's `scan` is asked for `promptRanges: true` and may give each call
+`promptRange`, the prompt that started its turn, in the same file, ending at or
+before the call's range; another range makes the chunk's answer invalid. The
+cache keeps the range, never the text. With `previews: true`, `calls` reads
+each distinct prompt range through `read` under the snippets' bounds (256 KiB
+per range, 4 MiB per page, newest first) and gives `promptPreview`, the `user`
+messages on one line cut after 120 characters with `…`; a range left unread
+or that the backend cannot read gives none and the command does not fail. A
+failed read is logged as `agent.records.excerpts_failed` (plugin, agent,
+purpose, stable reason, number of ranges), as is one of search snippets.
+
+The session cache's layout version is 7. Version 5 added the `account`,
+`purpose`, `cancelled` and `toolUses` of calls and the daily rows that count
+them. Version 6 added prompt ranges and version 7 adds identity-bound SHA-256
+digests of parsed chunks for the trash preflight. A cache of another version is
+deleted and rebuilt from the session files on the first sync.

@@ -21,6 +21,7 @@
 //! The rules live in the plugin contract
 //! (`shared/plugins/contract/v1/README.md`, "Plugin functions").
 
+use lithe_plugin_extensions::PluginExtensionsDeclaration;
 use lithe_plugin_functions::KNOWN_CONTEXTS;
 use lithe_plugin_model::is_function_id;
 use lithe_plugin_rpc::{codes, is_plugin_id};
@@ -118,6 +119,10 @@ pub struct RelayPlugin {
     pub(crate) exports: Vec<RelayExport>,
     #[serde(default)]
     pub(crate) calls: Vec<RelayCall>,
+    /// The plugin's `pluginExtensions`. The relay does not read it: it decides
+    /// which plugins may open a channel to each other.
+    #[serde(default)]
+    pub(crate) plugin_extensions: Option<PluginExtensionsDeclaration>,
 }
 
 /// The host's complete view: the enabled plugins and the live workspace
@@ -131,6 +136,19 @@ pub struct RelaySnapshot {
     pub(crate) plugins: Vec<RelayPlugin>,
     #[serde(default)]
     pub(crate) contexts: Vec<RelayContext>,
+}
+
+impl RelaySnapshot {
+    /// The extension points of the enabled plugins, by plugin ID.
+    pub fn plugin_extensions(&self) -> BTreeMap<String, PluginExtensionsDeclaration> {
+        self.plugins
+            .iter()
+            .filter_map(|plugin| {
+                let section = plugin.plugin_extensions.clone()?;
+                Some((plugin.plugin_id.clone(), section))
+            })
+            .collect()
+    }
 }
 
 /// Why a relayed call (or a discovery) did not succeed. `code` is the stable
@@ -915,6 +933,7 @@ mod tests {
                     version: *version,
                 })
                 .collect(),
+            plugin_extensions: None,
         }
     }
 

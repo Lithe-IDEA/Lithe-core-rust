@@ -173,15 +173,84 @@ pub fn is_local_tool_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Schemes the host or the platform resolves itself. A plugin that served
+/// one would replace what the user expects the URI to open.
+const RESERVED_CONTENT_SCHEMES: &[&str] = &[
+    "about",
+    "blob",
+    "data",
+    "file",
+    "ftp",
+    "http",
+    "https",
+    "javascript",
+    "lithe",
+    "mailto",
+    "untitled",
+    "ws",
+    "wss",
+];
+
+/// A URI scheme a plugin may serve (RFC 3986, lowercase, bounded).
+pub fn is_content_scheme(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && value.len() <= 64
+        && characters.all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || matches!(character, '+' | '-' | '.')
+        })
+        && !RESERVED_CONTENT_SCHEMES.contains(&value)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::github_repository;
+    use super::{github_repository, is_function_id, MAX_FUNCTION_ID_BYTES};
+
+    /// Every host checks a function ID with this one rule, so its edges are
+    /// pinned here: the byte limit, lowerCamelCase segments, and the
+    /// characters (`_`, `-`, `:`, `/`) a looser host-side alphabet once let in.
+    #[test]
+    fn function_ids_are_bounded_lower_camel_case_segments() {
+        let longest = format!("a.{}", "b".repeat(MAX_FUNCTION_ID_BYTES - 2));
+        for accepted in [
+            "a",
+            "documents.read",
+            "snapshot.refresh2",
+            "go.markers.invoke",
+        ] {
+            assert!(is_function_id(accepted), "{accepted}");
+        }
+        assert!(is_function_id(&longest));
+        assert!(!is_function_id(&format!("{longest}b")));
+        for refused in [
+            "",
+            ".",
+            "documents.",
+            ".read",
+            "documents..read",
+            "Documents.read",
+            "documents.Read",
+            "1documents.read",
+            "documents_read",
+            "documents-read",
+            "documents:read",
+            "documents/read",
+            "documents read",
+            "documents.réad",
+        ] {
+            assert!(!is_function_id(refused), "{refused}");
+        }
+    }
 
     #[test]
     fn github_repository_accepts_only_owner_and_name_urls() {
         assert_eq!(
-            github_repository("https://github.com/Lithe-IDEA/lithe-plugin-java"),
-            Some(("Lithe-IDEA", "lithe-plugin-java"))
+            github_repository("https://github.com/Fixture-Owner/synthetic-repository"),
+            Some(("Fixture-Owner", "synthetic-repository"))
         );
         assert_eq!(
             github_repository("https://github.com/a.b/c_d/"),

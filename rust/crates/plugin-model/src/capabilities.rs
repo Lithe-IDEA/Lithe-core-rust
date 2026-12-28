@@ -62,8 +62,10 @@ pub const SETTINGS: &str = "settings";
 /// compiler pages and guarded native staging receipts.
 pub const SOURCE_SETTINGS: &str = "sourceSettings";
 /// `ui`: tool windows with text, web, or plugin view content, plugin views in
-/// settings regions, and commands.
+/// settings regions, commands and data-only theme contributions.
 pub const UI: &str = "ui";
+/// Native library bodies in tool windows, settings regions and terminal providers.
+pub const NATIVE_UI: &str = "nativeUI";
 /// Declarative build detection, models, and command plans.
 /// Version 1 adds command-based test discovery. Version 2 adds registry
 /// connection debugging for provider applications.
@@ -75,7 +77,9 @@ pub const BUILD_PROVIDERS: &str = "buildProviders";
 /// Optional public model snapshots between enabled build providers.
 pub const BUILD_MODEL_INPUTS: &str = "buildModelInputs";
 /// `buildSystems[].runConfigurationTypes`: kinds of run configuration whose
-/// editor fields and command line the plugin declares.
+/// editor fields and command line the plugin declares, including model-derived
+/// `buildSystems[].run[]` entries targeting one of those kinds via
+/// `configurationType` and `values`.
 pub const RUN_CONFIGURATION_TYPES: &str = "runConfigurationTypes";
 /// `buildSystems[].beforeLaunchTasks`: kinds of before-launch step whose
 /// fields and command line the plugin declares, offered in a configuration's
@@ -101,10 +105,8 @@ pub const PROJECT_GENERATORS: &str = "projectGenerators";
 pub const DEBUG_ADAPTERS: &str = "debugAdapters";
 
 /// `commandInstallers[]`: how the host installs, after the user confirms, a
-/// bare command that one of the plugin's `systemCommand` launches needs; see
-/// `lithe_plugin_manifest::command_installers`. Version 1 adds `download`
-/// installers: pinned per-platform archives the host downloads, checks and
-/// extracts into the plugin's managed directory.
+/// bare command needed by a system launch or an agent CLI. Version 1 adds
+/// pinned downloads and independent helpers for packaged build providers.
 pub const COMMAND_INSTALLERS: &str = "commandInstallers";
 
 /// `managedRuntimes`: pinned archives, isolated runtime storage, and the
@@ -113,6 +115,10 @@ pub const MANAGED_RUNTIMES: &str = "managedRuntimes";
 
 /// Independent providers that translate external shortcut settings.
 pub const KEYMAP_IMPORT_PROVIDERS: &str = "keymapImportProviders";
+/// `pluginExtensions`: extension points offered to other plugins, and the
+/// points of other plugins this one extends and therefore depends on; see
+/// `lithe_plugin_extensions`.
+pub const PLUGIN_EXTENSIONS: &str = "pluginExtensions";
 /// `pluginFunctions`: functions exported to, and called from, other plugins;
 /// see `lithe_plugin_functions`.
 pub const PLUGIN_FUNCTIONS: &str = "pluginFunctions";
@@ -121,14 +127,22 @@ pub const PLUGIN_FUNCTIONS: &str = "pluginFunctions";
 /// `audience` that place a tool in the settings list.
 pub const TOOL_DEFINITIONS: &str = "toolDefinitions";
 /// Backend facts that can influence the executable selected for a defined tool.
+/// Version 1 gives permission and authority failures distinct JSON-RPC numbers,
+/// leaving version 0's published error mapping unchanged.
 pub const TOOLCHAIN_PROVIDERS: &str = "toolchainProviders";
 /// `outputLinkMatchers[]`: patterns that turn console output into links; see
 /// `lithe_plugin_output_links`.
 pub const OUTPUT_LINK_MATCHERS: &str = "outputLinkMatchers";
+/// `agents[]`: agent command-line tools the plugin drives, their native,
+/// ACP and terminal forms, and the session files Core indexes; see
+/// `lithe_plugin_agents`. The native relay (`lithe/host/agents/*`) speaks
+/// this version.
+pub const AGENTS: &str = "agents";
 
 /// Capability versions this Core build validates and plans. A later version
 /// of a capability is appended to its list.
 pub const SUPPORTED_CAPABILITIES: &[(&str, &[u32])] = &[
+    (AGENTS, &[0]),
     (BACKEND, &[0]),
     (BEFORE_LAUNCH_TASKS, &[0]),
     (BUILD_MODEL_INPUTS, &[0]),
@@ -141,15 +155,17 @@ pub const SUPPORTED_CAPABILITIES: &[(&str, &[u32])] = &[
     (LANGUAGE_SERVERS, &[0, 1]),
     (LANGUAGES, &[0]),
     (MANAGED_RUNTIMES, &[0, 1]),
+    (NATIVE_UI, &[0]),
     (OUTPUT_LINK_MATCHERS, &[0]),
     (PACKAGE_TRUST, &[0]),
+    (PLUGIN_EXTENSIONS, &[0]),
     (PLUGIN_FUNCTIONS, &[0]),
     (PROJECT_GENERATORS, &[0]),
     (RUN_CONFIGURATION_TYPES, &[0]),
     (SETTINGS, &[0]),
     (SOURCE_SETTINGS, &[0, 1, 2]),
     (TOOL_DEFINITIONS, &[0, 1]),
-    (TOOLCHAIN_PROVIDERS, &[0]),
+    (TOOLCHAIN_PROVIDERS, &[0, 1]),
     (UI, &[0]),
     (VCS_PROVIDERS, &[0]),
 ];

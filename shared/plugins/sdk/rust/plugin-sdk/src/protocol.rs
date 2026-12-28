@@ -18,6 +18,8 @@ pub const KEYMAP_IMPORT_VERSION: u64 = 0;
 /// version of `buildProviders`: version 1 adds `lithe/build/runEntrypoints`
 /// and changes nothing of version 0.
 pub const BUILD_VERSION: u64 = 1;
+/// The `litheVcs` version this SDK answers: the version of `vcsProviders`.
+pub const VCS_VERSION: u64 = 0;
 
 /// Whether an `initialize` offer, `{ "versions": [...] }`, lists `version`.
 pub(crate) fn offers(offer: Option<&Value>, version: u64) -> bool {
@@ -52,14 +54,25 @@ pub(crate) mod methods {
     pub const WORKSPACE_GET_CONTEXT: &str = "lithe/host/workspace/getContext";
     pub const WORKSPACE_GET_FOLDERS: &str = "lithe/host/workspace/getFolders";
     pub const WORKSPACE_GET_HOST_PATHS: &str = "lithe/host/workspace/getHostPaths";
+    pub const WORKSPACE_RECENT_PROJECTS_LIST: &str = "lithe/host/workspace/recentProjects.list";
+    pub const WORKSPACE_RECENT_PROJECTS_EDIT: &str = "lithe/host/workspace/recentProjects.edit";
+    pub const WORKSPACE_RECENT_PROJECTS_SET_CAPACITY: &str =
+        "lithe/host/workspace/recentProjects.setCapacity";
     pub const WORKSPACE_READ_DIRECTORY: &str = "lithe/host/workspace/readDirectory";
     pub const WORKSPACE_STAT: &str = "lithe/host/workspace/stat";
     pub const WORKSPACE_READ_FILE: &str = "lithe/host/workspace/readFile";
     pub const WORKSPACE_WATCH: &str = "lithe/host/workspace/watch";
     pub const WORKSPACE_FIND_FILES: &str = "lithe/host/workspace/findFiles";
     pub const WORKSPACE_FIND_TEXT: &str = "lithe/host/workspace/findText";
+    pub const WORKSPACE_CREATE: &str = "lithe/host/workspace/create";
+    pub const WORKSPACE_RENAME: &str = "lithe/host/workspace/rename";
+    pub const WORKSPACE_COPY: &str = "lithe/host/workspace/copy";
+    pub const WORKSPACE_TRASH: &str = "lithe/host/workspace/trash";
     pub const DOCUMENTS_LIST: &str = "lithe/host/documents/list";
     pub const DOCUMENTS_GET_SNAPSHOT: &str = "lithe/host/documents/getSnapshot";
+    pub const DOCUMENTS_SAVE: &str = "lithe/host/documents/save";
+    pub const DOCUMENTS_SAVE_AS: &str = "lithe/host/documents/saveAs";
+    pub const DOCUMENTS_CLOSE: &str = "lithe/host/documents/close";
     pub const EDITOR_REGISTER_ACTIONS: &str = "lithe/host/editor/registerActions";
     pub const EDITOR_GET_ACTIVE: &str = "lithe/host/editor/getActive";
     pub const EDITOR_GET_SELECTIONS: &str = "lithe/host/editor/getSelections";
@@ -68,6 +81,42 @@ pub(crate) mod methods {
     pub const EDITOR_INSERT_TEXT: &str = "lithe/host/editor/insertText";
     pub const EDITOR_OPEN: &str = "lithe/host/editor/open";
     pub const EDITOR_REVEAL: &str = "lithe/host/editor/reveal";
+    pub const TESTS_START: &str = "lithe/host/tests/start";
+    pub const TESTS_RESULTS: &str = "lithe/host/tests/results";
+    pub const WINDOW_SHOW_QUICK_PICK: &str = "lithe/host/window/showQuickPick";
+    pub const WINDOW_SHOW_INPUT_BOX: &str = "lithe/host/window/showInputBox";
+    pub const WORKSPACE_REQUEST_TRUST: &str = "lithe/host/workspace/requestTrust";
+    pub const WORKSPACE_OPEN_FOLDER: &str = "lithe/host/workspace/openFolder";
+    pub const WINDOW_OPEN_SETTINGS: &str = "lithe/host/window/openSettings";
+    pub const WINDOW_SET_VIEW_BADGE: &str = "lithe/host/window/setViewBadge";
+    pub const EDITOR_SHOW_WORKSPACE_CHANGES: &str = "lithe/host/editor/showWorkspaceChanges";
+    pub const SETTINGS_WATCH: &str = "lithe/host/settings/watch";
+    pub const SETTINGS_DID_CHANGE: &str = "lithe/host/settings/didChange";
+    pub const WINDOW_SHOW_VIEW: &str = "lithe/host/window/showView";
+    pub const PREVIEW_OPEN_MARKDOWN: &str = "lithe/host/preview/openMarkdown";
+    pub const EDITOR_SHOW_DIFF: &str = "lithe/host/editor/showDiff";
+    pub const EDITOR_OPEN_VIEW: &str = "lithe/host/editor/openView";
+    pub const AI_GENERATE: &str = "lithe/host/ai/generate";
+    pub const VIEWS_REFRESH: &str = "lithe/host/views/refresh";
+    pub const VIEWS_NOTIFY: &str = "lithe/host/views/notify";
+    pub const OUTPUT_CREATE: &str = "lithe/host/output/create";
+    pub const OUTPUT_APPEND: &str = "lithe/host/output/append";
+    pub const OUTPUT_CLEAR: &str = "lithe/host/output/clear";
+    pub const OUTPUT_SHOW: &str = "lithe/host/output/show";
+    pub const OUTPUT_DISPOSE: &str = "lithe/host/output/dispose";
+    pub const PROGRESS_CREATE: &str = "lithe/host/progress/create";
+    pub const PROGRESS_REPORT: &str = "lithe/host/progress/report";
+    pub const PROGRESS_END: &str = "lithe/host/progress/end";
+    pub const STATUS_BAR_SET_ITEM: &str = "lithe/host/statusBar/setItem";
+    pub const STATUS_BAR_REMOVE_ITEM: &str = "lithe/host/statusBar/removeItem";
+    pub const CLIPBOARD_READ_TEXT: &str = "lithe/host/clipboard/readText";
+    pub const CLIPBOARD_WRITE_TEXT: &str = "lithe/host/clipboard/writeText";
+    pub const WORKSPACE_REVEAL: &str = "lithe/host/workspace/reveal";
+    pub const WORKSPACE_SET_DIRECTORY_TYPES: &str = "lithe/host/workspace/setDirectoryTypes";
+    pub const WORKSPACE_SET_DIRECTORY_MARKS: &str = "lithe/host/workspace/setDirectoryMarks";
+    pub const WORKSPACE_REGISTER_SEARCH_PROVIDER: &str =
+        "lithe/host/workspace/registerSearchProvider";
+    pub const NETWORK_REQUEST: &str = "lithe/host/network/request";
     pub const PREVIEW_OPEN_HTML: &str = "lithe/host/preview/openHTML";
     pub const BROWSER_OPEN_EXTERNAL: &str = "lithe/host/browser/openExternal";
     pub const WINDOW_SHOW_INFORMATION: &str = "lithe/host/window/showInformation";
@@ -77,7 +126,29 @@ pub(crate) mod methods {
     pub const SUBSCRIPTION_NOTIFY: &str = "lithe/host/subscriptions/notify";
     pub const COMMAND_DID_RUN: &str = "lithe/host/commands/didRun";
     pub const FUNCTIONS_PROVIDERS: &str = "lithe/host/functions/providers";
+    pub const AGENTS_WRITE: &str = "lithe/host/agents/write";
+    pub const AGENTS_REPORT: &str = "lithe/host/agents/report";
+    pub const AGENTS_USAGE: &str = "lithe/host/agents/usage";
+    pub const AGENTS_DID_START: &str = "lithe/host/agents/didStart";
+    pub const AGENTS_DID_OUTPUT: &str = "lithe/host/agents/didOutput";
+    pub const AGENTS_DID_PROMPT: &str = "lithe/host/agents/didPrompt";
+    pub const AGENTS_DID_ANSWER_QUESTION: &str = "lithe/host/agents/didAnswerQuestion";
+    pub const AGENTS_DID_CANCEL: &str = "lithe/host/agents/didCancel";
+    pub const AGENTS_DID_DECIDE_PERMISSION: &str = "lithe/host/agents/didDecidePermission";
+    pub const AGENTS_DID_SET_CONFIG_OPTION: &str = "lithe/host/agents/didSetConfigOption";
+    pub const AGENTS_DID_EXIT: &str = "lithe/host/agents/didExit";
     pub const FUNCTIONS_INVOKE: &str = "lithe/host/functions/invoke";
+    pub const GIT_STAGED_CHANGES: &str = "lithe/host/git/stagedChanges";
+    pub const GIT_REPOSITORIES: &str = "lithe/host/git/repositories";
+    pub const TOOLS_RESOLVE: &str = "lithe/host/tools/resolve";
+    pub const CHANNELS_PEERS: &str = "lithe/host/channels/peers";
+    pub const CHANNELS_OPEN: &str = "lithe/host/channels/open";
+    pub const CHANNELS_SEND: &str = "lithe/host/channels/send";
+    pub const CHANNELS_CLOSE: &str = "lithe/host/channels/close";
+    pub const CHANNELS_DID_OPEN: &str = "lithe/host/channels/didOpen";
+    pub const CHANNELS_DID_RECEIVE: &str = "lithe/host/channels/didReceive";
+    pub const CHANNELS_DID_CLOSE: &str = "lithe/host/channels/didClose";
+    pub const CHANNELS_DID_CHANGE_PEERS: &str = "lithe/host/channels/didChangePeers";
     pub const BUILD_MODEL: &str = "lithe/build/model";
     pub const BUILD_DEPENDENCIES: &str = "lithe/build/dependencies";
     pub const BUILD_EXECUTE: &str = "lithe/build/execute";
@@ -87,6 +158,8 @@ pub(crate) mod methods {
     pub const BUILD_PREPARE_RUN: &str = "lithe/build/prepareRun";
     pub const BUILD_PREPARE_DEBUG: &str = "lithe/build/prepareDebug";
     pub const BUILD_PROGRESS: &str = "lithe/build/progress";
+    pub const VCS_PREFIX: &str = "lithe/vcs/";
+    pub const VCS_EXECUTION: &str = "lithe/vcs/execution";
 }
 
 /// JSON-RPC and LSP error codes the SDK answers with.
@@ -112,6 +185,13 @@ pub(crate) const MAX_BUILD_RESULT_BYTES: usize = 32 << 20;
 pub(crate) const MAX_BUILD_MESSAGE_BYTES: usize = 4 * 1024;
 /// The `output` of one `lithe/build/progress` report.
 pub(crate) const MAX_BUILD_OUTPUT_BYTES: usize = 64 * 1024;
+/// Longest VCS ID, in bytes.
+pub(crate) const MAX_VCS_ID_BYTES: usize = 32;
+/// Longest `stderr` of one `lithe/vcs/execution` report, in UTF-8 bytes.
+pub(crate) const MAX_EXECUTION_ERROR_OUTPUT_BYTES: usize = 16 * 1024;
+/// Largest VCS reply: Core reads frames of up to 64 MiB, and a base content
+/// of up to 32 MiB grows when escaped as JSON. The margin is the envelope.
+pub(crate) const MAX_VCS_RESULT_BYTES: usize = crate::framing::MAX_FRAME_BYTES - 4096;
 const MAX_CREDENTIAL_KEY_BYTES: usize = 128;
 pub(crate) const MAX_CREDENTIAL_SECRET_BYTES: usize = 16 * 1024;
 /// Host requests a backend may have unanswered at once; later ones wait.

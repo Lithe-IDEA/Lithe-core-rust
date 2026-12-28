@@ -1,0 +1,119 @@
+{
+  "maxStopWaitMilliseconds": 60000,
+  "stopRequestCases": [
+    {
+      "name": "omitted waitMilliseconds",
+      "input": { "sessionId": "lsp-session-1" },
+      "valid": true,
+      "expectedSessionId": "lsp-session-1",
+      "expectedWaitMilliseconds": null,
+      "effectiveWaitMilliseconds": 0
+    },
+    {
+      "name": "explicit null waitMilliseconds",
+      "input": { "sessionId": "lsp-session-1", "waitMilliseconds": null },
+      "valid": true,
+      "expectedSessionId": "lsp-session-1",
+      "expectedWaitMilliseconds": null,
+      "effectiveWaitMilliseconds": 0
+    },
+    {
+      "name": "zero waitMilliseconds",
+      "input": { "sessionId": "lsp-session-1", "waitMilliseconds": 0 },
+      "valid": true,
+      "expectedSessionId": "lsp-session-1",
+      "expectedWaitMilliseconds": 0,
+      "effectiveWaitMilliseconds": 0
+    },
+    {
+      "name": "positive bounded waitMilliseconds",
+      "input": { "sessionId": "lsp-session-1", "waitMilliseconds": 2500 },
+      "valid": true,
+      "expectedSessionId": "lsp-session-1",
+      "expectedWaitMilliseconds": 2500,
+      "effectiveWaitMilliseconds": 2500
+    },
+    {
+      "name": "waitMilliseconds above bound clamps to max",
+      "input": { "sessionId": "lsp-session-1", "waitMilliseconds": 120000 },
+      "valid": true,
+      "expectedSessionId": "lsp-session-1",
+      "expectedWaitMilliseconds": 120000,
+      "effectiveWaitMilliseconds": 60000
+    },
+    {
+      "name": "unknown field rejected",
+      "input": { "sessionId": "lsp-session-1", "timeoutMilliseconds": 1000 },
+      "valid": false
+    }
+  ],
+  "disposableMatrix": [
+    { "state": "created", "disposable": false },
+    { "state": "processStarting", "disposable": false },
+    { "state": "initializing", "disposable": false },
+    { "state": "ready", "disposable": false },
+    { "state": "stopping", "disposable": false },
+    { "state": "stopped", "disposable": true },
+    { "state": "failed", "disposable": true }
+  ],
+  "stopResponseCases": [
+    {
+      "name": "stopping is not disposable",
+      "state": "stopping",
+      "disposable": false,
+      "wire": { "state": "stopping", "disposable": false }
+    },
+    {
+      "name": "stopped is disposable",
+      "state": "stopped",
+      "disposable": true,
+      "wire": { "state": "stopped", "disposable": true }
+    },
+    {
+      "name": "failed is disposable",
+      "state": "failed",
+      "disposable": true,
+      "wire": { "state": "failed", "disposable": true }
+    }
+  ],
+  "destroyResponseCases": [
+    {
+      "name": "stopped receipt with empty tail events",
+      "destroyed": true,
+      "state": "stopped",
+      "events": [],
+      "wire": {
+        "destroyed": true,
+        "state": "stopped",
+        "events": []
+      }
+    },
+    {
+      "name": "failed receipt with drained terminal event",
+      "destroyed": true,
+      "state": "failed",
+      "events": [
+        {
+          "type": "stateChanged",
+          "sequence": 4,
+          "providerId": "org.example.provider",
+          "sessionId": "lsp-session-1",
+          "state": "failed"
+        }
+      ],
+      "wire": {
+        "destroyed": true,
+        "state": "failed",
+        "events": [
+          {
+            "type": "stateChanged",
+            "sequence": 4,
+            "providerId": "org.example.provider",
+            "sessionId": "lsp-session-1",
+            "state": "failed"
+          }
+        ]
+      }
+    }
+  ]
+}

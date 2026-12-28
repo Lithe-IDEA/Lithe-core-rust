@@ -1,0 +1,27 @@
+{
+  "file": "a/lib/src/Main.java",
+  "instances": [
+    {"root": ".", "provider": true, "entrypointRuns": [{"debugConfigurationType": "java"}]},
+    {"root": "a", "provider": true, "entrypointRuns": [{}]},
+    {"root": "a/li", "provider": true, "entrypointRuns": [{}]},
+    {"root": "a/lib", "provider": true, "entrypointRuns": [{}, {"debugConfigurationType": "java"}]},
+    {"root": "./a/lib/", "provider": true, "entrypointRuns": [{"debugConfigurationType": "java"}]},
+    {"root": "a/lib/src", "provider": false, "entrypointRuns": [{"debugConfigurationType": "java"}]},
+    {"root": "a/lib/src", "provider": true},
+    {"root": "a/lib/src/Main.java", "provider": true, "entrypointRuns": [{}]}
+  ],
+  "candidates": {"run": [3, 4, 1, 0], "debug": [3, 4, 0]},
+  "root": "a",
+  "projectPaths": ["a", "./a/lib/", "a/lib"],
+  "result": {
+    "format": "litheRunEntrypoints",
+    "version": 0,
+    "entrypoints": [
+      {"run": "debuggable", "name": "Unknown", "entrypoint": "x.Unknown", "project": {"name": "other", "path": "a/other"}},
+      {"run": "main", "name": "Main", "entrypoint": "x.Main", "project": {"name": "lib", "path": "a/lib"}, "projectIndex": 0},
+      {"run": "debuggable", "name": "Debug", "entrypoint": "x.Debug", "project": {"name": "lib", "path": "a/lib"}},
+      {"run": "debuggable", "name": "Later", "entrypoint": "x.Later", "project": {"name": "root", "path": "a"}}
+    ]
+  },
+  "selected": {"run": "x.Main", "debug": "x.Debug", "projectIndex": 1}
+}

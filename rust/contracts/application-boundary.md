@@ -18,6 +18,15 @@ verification scripts are the executable source of boundary checks.
 - Every asynchronous operation exposes `idle`, `loading`, `ready`, and `failed` outcomes.
 - Failures contain a stable `code` and user-facing `message`; platform details belong in `details`.
 
+## Commands for packaged build providers
+
+Core validates the manifest and lists each required helper separately in
+`plugins.commandInstallers.requirements`. The desktop host checks availability
+and appends only the matching plugin and build system's managed command
+directories to the packaged provider process's `PATH`, preserving existing
+entries and avoiding duplicates. The host owns installation and user consent.
+The parent environment and other processes remain unchanged.
+
 ## Source-backed plugin settings
 
 Source-backed plugin settings use `sourceSettings: 0` (version 1 adds module
@@ -63,18 +72,23 @@ this lifecycle protection; actual symbol computation remains upstream-owned.
 | Feature | Shared input/output | Platform-owned implementation |
 | --- | --- | --- |
 | Workspace | visible snapshot, relative paths, file metadata, deterministic ordering | workspace root selection, native dialogs, and watchers |
+| Dev Containers | read-only local/WSL runtime discovery, explicit engine/context/distribution targets, basic-form validation and standard configuration, trusted official-CLI lifecycle, context-aware connection and trust | folder picker, draft UI, confirmed atomic configuration publication outside installed resources, upstream CLI availability and platform filesystem access |
 | Documents | relative-path validation, decoded text, selected encoding, dirty/save state, and conflict outcome | native byte conversion, atomic write, and external-change notifications |
 | Search | query matching, deterministic result ordering, symbols, and replacement preview | workspace lifecycle and optional index persistence |
-| Git | workspace commit plans with optional immutable ChangeList path scopes, dependency ordering, guarded steps and partial-success retry, changes, commits, branches, diffs, reviewed history actions and recovery, worktree listing and safe management, worktree-aware PR publication context, validation, and mutation results | Git executable discovery, credentials, process environment, opening checkout paths, local ChangeList selection and preference persistence |
+| Git | workspace commit plans with optional immutable ChangeList path scopes, dependency ordering, guarded steps and partial-success retry, changes, commits, staged TODO and message checks, commit message sources, remote configuration, branches, diffs, reviewed history actions and recovery, worktree listing and safe management, worktree-aware PR publication context, validation, and mutation results | Git executable discovery, credentials, process environment, opening checkout paths, local ChangeList selection and preference persistence |
 | GitHub | remote parsing, trusted request plans, normalized branch comparisons and pull requests/reviews/comments, deterministic ordering, and stable errors | OAuth configuration, HTTPS, browser opening, and operating-system credential storage |
 | [AI commit messages](ai-commit.md) | provider configuration parsing, commit rules, bounded diff evidence, request plans, and response text | local configuration discovery, credentials, HTTP, cancellation, and draft UI |
+| [AI generation requests](ai-generation-requests.md) | pull request descriptions, one-shot completions and inline edits: provider request plans, bounded prompts, and strict response text | credentials, HTTP, cancellation, and presentation |
+| Agent sessions | bounded FIFO, current-turn steering reservations, stop/pause transitions, structured-question validation and delivery confirmations, projected action availability | tool/environment discovery, event presentation, input and answer drafts; CLI protocol translation belongs to each plugin |
 | [IDE capability API / MCP](ide-api/v1.md) | canonical tool schemas, narrowing host selection, permission/argument validation, stable execution IDs, bounded output cursors and errors | implemented workflow inventory, explicit project authorization, live environment/Build/Run application actions, helper discovery and writable connection storage |
 | Runtime | tool requirements, normalized candidates, effective toolchain references, pinned managed-runtime plans and bounded resolver answers | tool probing, executable paths, approved HTTPS downloads, safe archive extraction, native integrity, interprocess cache locks and atomic set publication |
 | Language tooling | provider catalog, local fallback results, complete LSP process/session runtime, capabilities, diagnostics, UTF-16 edits, and normalized feature results | executable/environment discovery and UI provider routing |
 | Run/Debug | versioned configuration documents, three-layer resolution, diagnostics, platform-neutral launch plans, DAP framing/state, reverse terminal requests, breakpoint relocation, stepping filters, threads, stacks, variables, and events | project and preference persistence, native edit reporting, adapter discovery, PTY/ConPTY debuggee launch, child processes, sockets, native termination, and UI |
-| Terminal | input bytes, output bytes, lifecycle; [shell selection semantics](terminal-profiles.md) | PTY/ConPTY, shell discovery, native profile preferences, and environment |
+| Terminal | installed terminal provider discovery, whole-row selection and per-load grant checks, input bytes, output bytes, lifecycle; [shell selection semantics](terminal-profiles.md) | PTY/ConPTY, shell discovery, native profile preferences, and environment |
 | Workbench background | versioned source (`none`, bundled slot `01`–`10`, or `custom`) and opacity | UI, image rendering, bundled-resource packaging, local-image access permission and persistence |
+| Workbench preferences | Git Log and terminal history limits, cursor and Agent alert choices, effective values, defaults and bounds | persist user choices, display the resolved values, draw the cursor and present alerts |
 | Notification read state | window-owned unread identities, arrivals/repeats, eviction and mark-all-read transitions, unread count | notification text, history presentation, stable row identities, native toasts and entry-point visibility |
+| Workspace session | ordered project list normalization, platform-aware deduplication, bounds, active-tab fallback, and startup restore planning | atomic session persistence with OS file lock, off-UI directory probing, project tab lifecycle, and workspace trust enforcement |
 | Local History | revision metadata, text content, restore result | persistence location and file operations |
 | Application logging | fixed module categories, versioned event context, recursive privacy rules, bounded timeline filters and frozen diagnostic preview manifests | background queues, native file rotation/retention, effective directory fallback, crash capture, session selection, viewing and user-selected export destinations |
 | Modules | stable IDs, manifests, enabled state, lifecycle snapshots, dependencies, capabilities, and contributions | native factories, processes, timers, PTY/ConPTY, watchers, connections, and UI rendering |
@@ -85,6 +99,54 @@ Core rejects edits for stale or unknown versioned documents. A native host check
 that its editor snapshots still match those versions before touching files or
 buffers, and stops pending work when Core revokes a delivered request. The
 [Core commands reference](rust-core-api.md#commands) specifies the event and reply shapes.
+
+### Agent turn interaction
+
+Core owns live session action eligibility. Sending, steering and queueing are
+distinct user actions; a stopped turn cannot resume queued work even if its
+completion races the stop. A rejected or unacknowledged running-turn input
+returns its original content, and failed answer delivery retains the question
+for retry. CLI support comes from explicit interaction capabilities, never a
+tool name. Hosts render `interactionState` and retain presentation drafts;
+plugins translate opaque turn, question and option IDs into their CLI's real
+protocol. No input content is logged or persisted by this interaction layer.
+Replay has both count and byte bounds; only the latest interaction snapshot of
+each live session is retained. Rejected drafts use separately reserved recovery
+storage and explicit sequence acknowledgements, so replay eviction cannot lose
+them. Hosts deduplicate recoveries independently of the replay cursor and flush
+acknowledgements even after session exit. A valid late question of the stopping
+turn is suppressed, allowing a same-batch terminal result to finish Stop.
+See [the native session contract](../../shared/plugins/contract/v1/README.md#native-sessions)
+and [the shared fixture](../fixtures/agents/turn-interaction-v1.json).
+
+### Agent conversation views
+
+Core assigns stable row IDs, merges live message deltas and tool updates, and
+applies previously loaded history pages to the same row index and retention
+budget. A restored conversation places historical turns before live turns.
+Retry names the original row and Core checks its identity and contents again
+when it accepts the prompt. The desktop owns the unconfirmed input preview,
+draft, scroll anchor and selection. Closing a process leaves its conversation
+readable until the host releases the view. The projection lives in memory.
+See the [command contract](rust-core-api.md#agent-conversation-projection)
+and [mixed-session example](../fixtures/agents/session-projection-v1.json).
+
+### Dev Container configuration and execution environment
+
+The same explicit runtime target follows discovery, configuration lookup, build,
+inspection and connection. Docker contexts remain child-local and trust keys
+include the context and WSL distribution, so identically named containers in
+different daemons cannot share authority. Discovery is bounded and never switches
+the user's global context. A missing or stopped daemon remains visible to the UI.
+
+The basic form renders a standard workspace-owned `devcontainer.json` through
+`remote.devcontainerPrepare`; it does not execute code or write files. Only the
+native client's confirmed Create action publishes it, refusing existing content
+and installation roots. Building still requires the workspace's trust decision,
+and the reference CLI remains responsible for the specification's lifecycle,
+mounts, features and compose behavior. Windows WSL targets use that distribution's
+CLI and path translation. See the [command contract](rust-core-api.md#dev-containers)
+and [shared form examples](../fixtures/remote/devcontainer-configuration-v1.json).
 
 ### Application update channels
 
@@ -395,16 +457,24 @@ meaning; `lithe_protocol::ErrorCode` documents when it is reported:
 - `git_branch_not_merged`
 - `git_branch_changed`
 - `git_checkout_changed`
+- `git_identity_changed`: the target Git identity or signing config entry changed externally after Settings loaded it; reload before saving
 - `git_authentication_failed`
+- `git_push_rejected`: the remote refused a pushed ref; `pushRejection.reason` says why
 - `git_worktree_not_registered`
 - `git_worktree_primary`
 - `git_worktree_current`
 - `git_worktree_locked`
 - `git_worktree_has_changes`
+- `git_operation_conflict`: another Lithe Git writer still changed the same
+  repository state when the request's wait ended; nothing changed and the
+  request can be repeated
 - `git_commit_author_invalid`
 - `git_untrusted_workspace`: the workspace is not trusted, so Git did not start
 - `parse_failed`
 - `encoding_unmappable`
+- `entry_not_found`: a file change names a path, or a target's parent
+  directory, that does not exist below its root; nothing changed
+- `entry_exists`: a file change's target already exists; nothing was replaced
 - `cancelled`
 - `timed_out`
 - `connection_closed`: the remote connection the request names closed or was lost
@@ -514,44 +584,19 @@ application DOM as executable markup. Rendering and resizable layout are owned
 by the platform. The behavior fixture is
 [`svg-preview-v1.json`](../fixtures/editor/svg-preview-v1.json).
 
-### Optional PHP support
+## Plugin installation and lifecycle
 
-PHP plugin installation is explicit. The base application ships neither a PHP
-package nor Node/Bun/Intelephense. macOS installs the Lithe Store package
-`io.github.lithe-idea.php-support` through plugin management; the package does not
-bundle Intelephense, which the user installs, and its tools are user-owned and
-never deleted by Lithe.
-Windows installs language tools only on an explicit install/repair action; its
-managed tool cache is removed on uninstall without touching global tools. PHP
-run/test discovery and launch require enabled support. Disable cancels installation,
-stops in-flight and active owned processes, and unregisters providers; closing a
-workspace stops that workspace's PHP Run sessions. Shared lexical PHP recognition
-may remain available without spawning processes or downloading dependencies.
+Plugin installation is subject to explicit user approval. Installed packages
+are read-only. The host activates extensions from enabled plugins and applies
+the permission and workspace trust rules in the
+[plugin contract](../../shared/plugins/contract/v1/README.md#workspace-trust).
 
-Windows optional language implementations are single-module worker packages
-(`lithe-worker-plugin`, format version 1). PHP configuration and Composer/PHPUnit
-plan generation live in `Plugins/win/Official/PhpSupport`; application builds must
-not import that implementation, even through a dynamic import. The inert optional
-language catalog may identify package ownership without carrying executable code.
-
-A user imports a `.lithe-extension` file through extension management. The package
-contains a validated manifest and ESM source (maximum 256 KiB), stored atomically in
-the WebView user profile under `lithe.worker-package:<id>`. Import installs language
-tools but leaves the plugin disabled; enabling starts the existing worker host.
-Incomplete installation is not restored on restart. Uninstall removes the source,
-parser cache and owned tools; the application installation directory stays read-only.
-Local packages are user-selected code, not authenticated official downloads.
-
-The v1 language package accepts `languages`, `lsp`, and `runActions` declarations;
-other host permissions and contributions are not granted. `lsp.requiredExecutables`
-is passed to the native tool adapter for PATH validation. `runActions.manifestFiles`
-contains at most 16 root-level file names; `executables` names allowed PATH commands.
-The worker's `api.runActions.register` receives file contents and returns bounded
-plans (`id`, `name`, `sourceLabel`, optional `description`, `executable`, `arguments`).
-Only a user click launches a validated plan through the host Run service after saving
-the workspace. Workers never own the native process handles; the host tracks both
-extension ID and workspace ID, stops pending and active runs on disable/close, and
-rejects stale discovery results. Remote/WSL projects do not use these local plans.
+The host manages plugin sessions and processes. Disabling a plugin withdraws
+its contributions and stops its sessions. Closing a workspace stops the
+sessions scoped to it. Uninstall deactivates the plugin before removing its
+package and host-managed plugin state. Tools installed and owned by the user
+stay in place. See the
+[plugin lifecycle guide](../../shared/plugins/guides/lsp-plugin-lifecycle.md#7-treat-stop-failure-and-uninstall-as-acceptance-criteria).
 
 ## Text content and language selection
 
@@ -568,6 +613,13 @@ is presentation only: no grammar or language server is required to open plain
 text. Register bundled contributions in `frontend/editor`, not in a separate
 platform-specific tokenizer. Text fixtures are shared under
 `rust/fixtures/editor/text-content-v1.json`.
+
+For a current-file run or debug action, Core orders detected build instances
+with `build.runEntrypointCandidates` and matches the first usable entrypoint
+to the loaded model in `build.decodeRunEntrypoints`. The host waits for models,
+plans and queries providers in order and continues after individual failures.
+Cancellation or revoked inputs invalidate the search. The host resolves returned
+indices only against the same snapshots. Candidate selection grants no trust.
 
 Build-provider application preparation and execution have separate owners. The
 workspace Build session validates a current target and prepares it; the native
@@ -621,3 +673,16 @@ never cached authority about an executable. A project may override the global
 default, while running processes retain their launch environment. Native SDK
 probing, cancellation and filesystem permissions remain adapter responsibilities;
 neither these commands nor runtime consumers write into SDKs or installed bundles.
+
+### System file-association ownership
+
+Built-in syntax metadata is a host observation; Core owns the bounded text-format
+projection, deduplication and conflict-checked explicit selection plan through
+`application.fileAssociations.*`. Native adapters read the actual OS defaults and
+owned registration, publish only after the user applies the selection, then read
+back. They do not maintain a preference that pretends to be the system default.
+Windows protected defaults require system user confirmation; native registration
+must not write UserChoice. macOS declares alternate editors at build time and
+uses Launch Services at runtime without changing bundle resources. OS-opened
+regular files enter the same isolated document policy as CLI-opened files, never
+implicitly opening or indexing the parent directory.

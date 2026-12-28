@@ -1,8 +1,8 @@
 //! IDEA-compatible new-branch name cleanup and conflict validation.
 //!
-//! Both native products show the same new-branch dialog, so the cleanup rules
+//! Every host shows the same new-branch dialog, so the cleanup rules
 //! mirrored from IDEA's `GitRefNameValidator` and the `git.branch.cleanup.symbol`
-//! default live here instead of in either platform. The module is pure: it never
+//! default live here instead of in a host. The module is pure: it never
 //! starts Git and only reads the reference facts the caller already loaded.
 
 use lithe_protocol::{CoreError, ErrorCode};
@@ -59,7 +59,7 @@ pub enum GitBranchNameReferenceKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-/// Stable new-branch validation outcomes shared by both products.
+/// Stable new-branch validation outcomes shared by every host.
 pub enum GitBranchNameErrorCode {
     /// The submit-time name is empty.
     Empty,

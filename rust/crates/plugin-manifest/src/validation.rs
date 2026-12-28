@@ -44,6 +44,7 @@ pub fn validate_manifest_value(value: Value) -> Validation<DeclarativePluginMani
             "keymapImportProviders",
             lithe_plugin_keymap_import::MAX_PROVIDERS,
         ),
+        ("agents", lithe_plugin_agents::MAX_AGENTS),
     ] {
         if value.get(field).is_some_and(|section| {
             !section
@@ -55,6 +56,15 @@ pub fn validate_manifest_value(value: Value) -> Validation<DeclarativePluginMani
                 "A declared provider section must be nonempty and bounded.",
             ));
         }
+    }
+    if value
+        .pointer("/ui/terminalProviders")
+        .is_some_and(|v| v.as_array().is_none_or(Vec::is_empty))
+    {
+        return Err(invalid(
+            "ui.terminalProviders",
+            "Declare at least one terminal provider.",
+        ));
     }
     let manifest: DeclarativePluginManifest = serde_json::from_value(value).map_err(|error| {
         PluginRejection::new(
@@ -125,6 +135,11 @@ impl DeclarativePluginManifest {
         }
         self.local_only_paths = sorted_unique(self.local_only_paths);
         capabilities::check_used(&self.requires, &self.used_capabilities())?;
+        if let Some(contributes) = &self.contributes {
+            contributes
+                .validate()
+                .map_err(|reason| invalid("contributes", reason))?;
+        }
         if self
             .language_servers
             .iter()
@@ -193,8 +208,13 @@ impl DeclarativePluginManifest {
                 "Settings categories and audiences need toolDefinitions 1.",
             ));
         }
+        let has_native_region = self
+            .setting_regions
+            .iter()
+            .any(|region| region.native_view.is_some());
         if self.languages.is_empty()
             && self.ui.is_none()
+            && !has_native_region
             && self.build_systems.is_empty()
             && self.vcs_providers.is_empty()
             && self.debug_adapters.is_empty()
@@ -202,7 +222,9 @@ impl DeclarativePluginManifest {
             && self.tool_definitions.is_empty()
             && self.toolchain_providers.is_empty()
             && self.keymap_import_providers.is_empty()
+            && self.contributes.is_none()
             && self.output_link_matchers.is_empty()
+            && self.agents.is_empty()
             // A backend may be the whole plugin: it starts on a workspace.
             && self.backend.is_none()
         {
@@ -284,6 +306,7 @@ impl DeclarativePluginManifest {
         if self.language_servers.is_empty()
             && self.execution_providers.is_empty()
             && self.ui.is_none()
+            && !has_native_region
             && self.build_systems.is_empty()
             && self.vcs_providers.is_empty()
             && self.debug_adapters.is_empty()
@@ -292,8 +315,11 @@ impl DeclarativePluginManifest {
             && self.toolchain_providers.is_empty()
             && self.keymap_import_providers.is_empty()
             // Console links alone are a complete plugin: Core matches them.
+            && self.contributes.is_none()
             && self.output_link_matchers.is_empty()
             && self.backend.is_none()
+            // A terminal-only agent is a complete plugin: Core runs its tool.
+            && self.agents.is_empty()
             // A grammar alone is a complete highlighting plugin.
             && !self
                 .languages
@@ -307,6 +333,18 @@ impl DeclarativePluginManifest {
         }
         self.validate_ui()?;
         lithe_project_generators::validate_declarations(&self.project_generators)?;
+        let has_generator_options = self
+            .project_generators
+            .iter()
+            .any(|g| g.has_option_source());
+        if has_generator_options || !self.run_configuration_types.is_empty() {
+            self.validate_packaged_provider_backend()?;
+        }
+        lithe_build::validate_backend_run_types(
+            &self.run_configuration_types,
+            runtime_tools,
+            &server_languages,
+        )?;
         lithe_build::validate_declarations(
             &mut self.build_systems,
             &lithe_build::DeclarationContext {
@@ -330,29 +368,48 @@ impl DeclarativePluginManifest {
             lithe_plugin_keymap_import::validate_declarations(&mut self.keymap_import_providers)?;
             self.validate_packaged_provider_backend()?;
         }
+        lithe_plugin_agents::validate_declarations(
+            &mut self.agents,
+            &lithe_plugin_agents::DeclarationContext {
+                required_tools: &required_tools,
+                has_backend: self.backend.is_some(),
+            },
+        )?;
         self.validate_plugin_functions()?;
+        if let Some(section) = &mut self.plugin_extensions {
+            lithe_plugin_extensions::validate(section)?;
+        }
         if let Some(backend) = &self.backend {
             backend.validate(&lithe_plugin_backend::DeclarationContext {
                 declared_settings: &declared_settings,
-                // Web pages and plugin views both call the backend once shown.
+                // An interactive window can call its own backend once shown.
                 has_web_window: self.ui.as_ref().is_some_and(|ui| {
-                    ui.tool_windows
-                        .iter()
-                        .any(|window| window.web.is_some() || window.view.is_some())
-                }) || self
-                    .setting_regions
-                    .iter()
-                    .any(|region| region.view.is_some()),
+                    !ui.terminal_providers.is_empty()
+                        || !ui.windows.is_empty()
+                        || ui.tool_windows.iter().any(|window| {
+                            window.web.is_some()
+                                || window.view.is_some()
+                                || window.native_view.is_some()
+                                || window.process_view.is_some()
+                        })
+                }) || self.setting_regions.iter().any(SettingRegion::has_view),
                 has_command: self.ui.as_ref().is_some_and(|ui| !ui.commands.is_empty()),
                 activates_on_workspace_open: self
                     .activation_events
                     .iter()
                     .any(|event| event == lithe_plugin_backend::ON_WORKSPACE_OPEN),
+                activates_on_build_system: self.build_systems.iter().any(|system| {
+                    let event = lithe_build::activation_event(system);
+                    self.activation_events
+                        .iter()
+                        .any(|declared| declared == &event)
+                }),
                 // A language server the backend launches starts the backend
                 // when the host asks it for the server's command line; an
-                // exported function starts it when another plugin calls it.
-                // Neither needs a page, command or workspace event.
-                provider_query_trigger: self
+                // exported function starts it when another plugin calls it,
+                // an extension point when another plugin opens a channel, and a
+                // commit action when the user presses its button. None needs a page, command or workspace event.
+                provider_query_trigger: has_generator_options || self
                     .setting_actions
                     .iter()
                     .any(|action| action.source_editor.is_some())
@@ -365,7 +422,15 @@ impl DeclarativePluginManifest {
                         .any(|server| server.process.is_backend_launch())
                     || self.plugin_functions.as_ref().is_some_and(
                         lithe_plugin_functions::PluginFunctionsDeclaration::exports_any,
-                    ),
+                    )
+                    || self.plugin_extensions.is_some()
+                    || self
+                        .ui
+                        .as_ref()
+                        .is_some_and(|ui| !ui.commit_actions.is_empty() || !ui.new_items.is_empty())
+                    // Core starts the backend to launch a native session or
+                    // index session files.
+                    || lithe_plugin_agents::uses_backend(&self.agents),
                 runtime_tools,
             })?;
         }
@@ -411,10 +476,12 @@ impl DeclarativePluginManifest {
             (
                 capabilities::UI,
                 self.ui.is_some()
-                    || self
-                        .setting_regions
-                        .iter()
-                        .any(|region| region.view.is_some()),
+                    || self.contributes.is_some()
+                    || self.setting_regions.iter().any(SettingRegion::has_view),
+            ),
+            (
+                capabilities::NATIVE_UI,
+                self.native_views().next().is_some(),
             ),
             (capabilities::BUILD_SYSTEMS, !self.build_systems.is_empty()),
             (
@@ -435,9 +502,11 @@ impl DeclarativePluginManifest {
             ),
             (
                 capabilities::RUN_CONFIGURATION_TYPES,
-                self.build_systems
-                    .iter()
-                    .any(|system| system.has_run_configuration_types()),
+                !self.run_configuration_types.is_empty()
+                    || self
+                        .build_systems
+                        .iter()
+                        .any(|system| system.has_run_configuration_types()),
             ),
             (
                 capabilities::BEFORE_LAUNCH_TASKS,
@@ -479,6 +548,11 @@ impl DeclarativePluginManifest {
                 capabilities::PLUGIN_FUNCTIONS,
                 self.plugin_functions.is_some(),
             ),
+            (
+                capabilities::PLUGIN_EXTENSIONS,
+                self.plugin_extensions.is_some(),
+            ),
+            (capabilities::AGENTS, !self.agents.is_empty()),
         ];
         sections
             .into_iter()
@@ -601,11 +675,24 @@ impl DeclarativePluginManifest {
             expected.insert(lithe_debug::adapters::activation_event(adapter));
         }
         if let Some(ui) = &self.ui {
+            expected.extend(
+                ui.terminal_providers
+                    .iter()
+                    .map(TerminalProvider::activation),
+            );
             for window in &ui.tool_windows {
+                expected.insert(format!("onView:{}", window.id));
+            }
+            for window in &ui.windows {
                 expected.insert(format!("onView:{}", window.id));
             }
             for command in &ui.commands {
                 expected.insert(format!("onCommand:{}", command.id));
+            }
+        }
+        for agent in &self.agents {
+            if agent.needs_backend() {
+                expected.insert(lithe_plugin_agents::activation_event(agent));
             }
         }
         self.activation_events = sorted_unique(std::mem::take(&mut self.activation_events));

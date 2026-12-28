@@ -1,0 +1,104 @@
+{
+  "cases": [
+    {
+      "name": "settings/watch is scoped to a live context",
+      "request": {"operation":"prepare","method":"settings/watch","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "workspace/requestTrust preserves the workspace reference",
+      "request": {"operation":"prepare","method":"workspace/requestTrust","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "workspace/openFolder preserves the workspace reference",
+      "request": {"operation":"prepare","method":"workspace/openFolder","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "window/openSettings preserves the workspace reference",
+      "request": {"operation":"prepare","method":"window/openSettings","params":{"context":{"contextID":"workspace","generation":1},"target":"plugin","pluginID":"dev.lithe.test.notes"}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"target":"plugin","pluginID":"dev.lithe.test.notes"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "editor/showWorkspaceChanges preserves the workspace reference",
+      "request": {"operation":"prepare","method":"editor/showWorkspaceChanges","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "window/setViewBadge preserves the workspace reference",
+      "request": {"operation":"prepare","method":"window/setViewBadge","params":{"context":{"contextID":"workspace","generation":1},"viewID":"dev.lithe.test.notes.panel","target":"editorTab","key":"notes","visible":true},"manifest":{"ui":{"toolWindows":[{"id":"dev.lithe.test.notes.panel","processView":{"function":"panel.open","protocol":1}}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"dev.lithe.test.notes.panel","target":"editorTab","key":"notes","visible":true},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "browser resource defaults to requiring saved contents",
+      "request": {"operation":"prepare","method":"browser/openExternal","params":{"context":{"contextID":"workspace","generation":1},"resource":{"rootID":"root","path":"page.html"}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"resource":{"rootID":"root","path":"page.html"},"unsaved":"requireSaved"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "editor view opens only a tool window the plugin declared",
+      "request": {"operation":"prepare","method":"editor/openView","params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel","title":"Notes"},"manifest":{"ui":{"toolWindows":[{"id":"com.example.notes.panel"}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel","title":"Notes"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "a process view opens in an editor tab of its key",
+      "request": {"operation":"prepare","method":"editor/openView","params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.db.table","key":"orders"},"manifest":{"ui":{"toolWindows":[{"id":"com.example.db.table","processView":{"function":"table.open","protocol":1}}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.db.table","key":"orders"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "show view opens a tool window of the plugin in the context's workspace",
+      "request": {"operation":"prepare","method":"window/showView","params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel"},"manifest":{"ui":{"toolWindows":[{"id":"com.example.notes.panel"}]}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"viewID":"com.example.notes.panel"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "show view opens an application window of the plugin without a context",
+      "request": {"operation":"prepare","method":"window/showView","params":{"viewID":"com.example.notes.manager"},"manifest":{"ui":{"windows":[{"id":"com.example.notes.manager"}]}}},
+      "result": {"params":{"viewID":"com.example.notes.manager"},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "ai generate forwards a bounded prompt with an optional system instruction",
+      "request": {"operation":"prepare","method":"ai/generate","params":{"context":{"contextID":"workspace","generation":1},"prompt":"Summarize the selection.","system":"Be brief."}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"prompt":"Summarize the selection.","system":"Be brief."},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "staged changes take an optional character bound",
+      "request": {"operation":"prepare","method":"git/stagedChanges","params":{"context":{"contextID":"workspace","generation":1},"maximumCharacters":60000}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"maximumCharacters":60000},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "repositories take the workspace only",
+      "request": {"operation":"prepare","method":"git/repositories","params":{"context":{"contextID":"workspace","generation":1}}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
+      "name": "filter matches every word across item fields in source order",
+      "request": {"operation":"quickPick","items":[{"label":"Alpha","description":"Rust"},{"label":"Beta","detail":"RUST"}],"query":"rust beta"},
+      "result": {"indices":[1]}
+    },
+    {
+      "name": "input refuses multiline values",
+      "request": {"operation":"input","pick":false,"value":"a\nb"},
+      "result": {"valid":false}
+    },
+    {
+      "name": "page starts near the last visible rows",
+      "request": {"operation":"treePage","cursor":"page-2","lastCursor":"","count":20,"lastCount":0,"rows":40,"lastVisible":32},
+      "result": {"load":true}
+    },
+    {
+      "name": "page waits until the viewport approaches its end",
+      "request": {"operation":"treePage","cursor":"page-2","lastCursor":"","count":20,"lastCount":0,"rows":40,"lastVisible":31},
+      "result": {"load":false}
+    },
+    {
+      "name": "changed cursor without retained range growth stops automatic paging",
+      "request": {"operation":"treePage","cursor":"page-3","lastCursor":"page-2","count":20,"lastCount":20,"rows":40,"lastVisible":39},
+      "result": {"load":false}
+    },
+    {
+      "name": "repeated cursor stops paging even if item count grows",
+      "request": {"operation":"treePage","cursor":"page-2","lastCursor":"page-2","count":40,"lastCount":20,"rows":40,"lastVisible":39},
+      "result": {"load":false}
+    }
+  ]
+}

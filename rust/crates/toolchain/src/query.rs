@@ -219,14 +219,27 @@ fn object_keys(
     Ok(())
 }
 
-/// Maps each query error to one stable JSON-RPC number without transport work.
+/// Maps a query error to the published version 0 number without transport work.
+/// New callers with a manifest version use [`rpc_code_for_version`].
 pub fn rpc_code(code: &str) -> Option<i64> {
+    rpc_code_for_version(code, 0)
+}
+
+/// Maps a stable query error using the manifest's `toolchainProviders` version.
+/// Unknown versions or error names have no mapping. Version 0 retains its
+/// published numbers; version 1 no longer overlaps relayed function failures.
+pub fn rpc_code_for_version(code: &str, version: u32) -> Option<i64> {
+    if !matches!(version, 0 | 1) {
+        return None;
+    }
     Some(match code {
         "plugin.toolchain.methodUnavailable" => -32601,
         INVALID => -32602,
         "plugin.toolchain.cancelled" => -32800,
-        "plugin.toolchain.permissionDenied" => -32070,
-        "plugin.toolchain.authorityUnsupported" => -32071,
+        "plugin.toolchain.permissionDenied" if version == 0 => -32070,
+        "plugin.toolchain.permissionDenied" => -32082,
+        "plugin.toolchain.authorityUnsupported" if version == 0 => -32071,
+        "plugin.toolchain.authorityUnsupported" => -32083,
         "plugin.toolchain.timeout" => -32072,
         "plugin.toolchain.providerUnavailable" => -32073,
         REPLY => -32074,
@@ -237,7 +250,7 @@ pub fn rpc_code(code: &str) -> Option<i64> {
     })
 }
 
-fn error_reply(response: &Value, params: &Params) -> Validation<Value> {
+fn error_reply(response: &Value, params: &Params, version: u32) -> Validation<Value> {
     let error = &response["error"];
     object_keys(
         error,
@@ -253,7 +266,7 @@ fn error_reply(response: &Value, params: &Params) -> Validation<Value> {
         REPLY,
     )?;
     let code = data["code"].as_str().unwrap_or("");
-    if rpc_code(code) != error["code"].as_i64()
+    if rpc_code_for_version(code, version) != error["code"].as_i64()
         || data["operationID"] != params.operation_id
         || data["providerID"] != params.provider_id
         || !error["message"]
@@ -274,8 +287,8 @@ fn error_reply(response: &Value, params: &Params) -> Validation<Value> {
         Some(-32601) => "plugin.toolchain.methodUnavailable",
         Some(-32602) => INVALID,
         Some(-32800) => "plugin.toolchain.cancelled",
-        Some(-32070) => "plugin.toolchain.permissionDenied",
-        Some(-32071) => "plugin.toolchain.authorityUnsupported",
+        Some(-32070 | -32082) => "plugin.toolchain.permissionDenied",
+        Some(-32071 | -32083) => "plugin.toolchain.authorityUnsupported",
         Some(-32072) => "plugin.toolchain.timeout",
         Some(-32073) => "plugin.toolchain.providerUnavailable",
         Some(-32074) => REPLY,
@@ -494,23 +507,38 @@ fn same_target(known: &FileFact, target: &FileFact, facts: &Facts) -> bool {
         && known.executable == target.executable
 }
 
+/// Distinguishes an observed external directory that simply lacks any matching
+/// executable from an unobserved, escaping, or non-executable path.
+pub(crate) enum InstallationCheckError {
+    MissingExecutable,
+    Unsafe(PluginRejection),
+}
+
+impl From<PluginRejection> for InstallationCheckError {
+    fn from(error: PluginRejection) -> Self {
+        Self::Unsafe(error)
+    }
+}
+
 /// `layout_path` limits the search to one declared executable layout, as an environment
 /// candidate names; otherwise the first present platform layout is selected.
-fn checked_installation(
+fn checked_installation_detail(
     home: &str,
     definition: &Value,
     facts: &Facts,
     roots: &[String],
     layout_path: Option<&str>,
-) -> Validation<Value> {
+) -> Result<Value, InstallationCheckError> {
     let canonical_home = facts.canonical(home, Some("directory"))?;
     if roots.iter().any(|root| facts.within(&canonical_home, root)) {
         return Err(reject(
             UNSAFE,
             "installation.home",
             "A provider installation cannot be workspace code.",
-        ));
+        )
+        .into());
     }
+    let mut saw_unobserved_layout = false;
     for layout in definition["executableLayouts"]
         .as_array()
         .into_iter()
@@ -527,29 +555,97 @@ fn checked_installation(
         let path = paths::join(home, layout["path"].as_str().unwrap_or(""), &facts.platform)
             .ok_or_else(|| reject(UNSAFE, "executableLayouts", "Invalid executable layout."))?;
         let Some(fact) = facts.values.get(&facts.key(&path)?) else {
+            saw_unobserved_layout = true;
             continue;
         };
         if fact.kind == "missing" {
             continue;
         }
         let executable = facts.executable(&path)?;
-        if !facts.within(&executable, &canonical_home)
-            || roots.iter().any(|root| facts.within(&executable, root))
-        {
-            return Err(reject(
+        let escapes = || {
+            reject(
                 UNSAFE,
                 "installation.executable",
                 "The executable escapes its installation or enters the workspace.",
-            ));
+            )
+        };
+        if roots.iter().any(|root| facts.within(&executable, root)) {
+            return Err(escapes().into());
         }
-        let executable = invoked_executable(&executable, &canonical_home, layout, facts)?;
+        if facts.within(&executable, &canonical_home) {
+            let executable = invoked_executable(&executable, &canonical_home, layout, facts)?;
+            return Ok(json!({"home":canonical_home,"executable":executable}));
+        }
+        // An environment's program links to its base interpreter outside the home. It
+        // starts from the layout path so the program still finds the environment it was
+        // started from; the canonical target would run the base installation instead.
+        if definition["executableLinksOutsideHome"] != true {
+            return Err(escapes().into());
+        }
+        let relative = layout["path"].as_str().unwrap_or("");
+        contained_parents(home, relative, &canonical_home, facts, roots)?;
+        let executable = paths::join(&canonical_home, relative, &facts.platform)
+            .ok_or_else(|| reject(UNSAFE, "executableLayouts", "Invalid executable layout."))?;
         return Ok(json!({"home":canonical_home,"executable":executable}));
+    }
+    if !saw_unobserved_layout {
+        return Err(InstallationCheckError::MissingExecutable);
     }
     Err(reject(
         UNSAFE,
         "installation.executable",
         "No validated executable matches the tool definition.",
-    ))
+    )
+    .into())
+}
+
+fn checked_installation(
+    home: &str,
+    definition: &Value,
+    facts: &Facts,
+    roots: &[String],
+    layout_path: Option<&str>,
+) -> Validation<Value> {
+    checked_installation_detail(home, definition, facts, roots, layout_path).map_err(
+        |err| match err {
+            InstallationCheckError::MissingExecutable => reject(
+                UNSAFE,
+                "installation.executable",
+                "No validated executable matches the tool definition.",
+            ),
+            InstallationCheckError::Unsafe(error) => error,
+        },
+    )
+}
+
+/// Checks the directories between a home and its layout's program (such as `bin` in
+/// `bin/python3`) when the program links outside the home. Each one must be an observed
+/// directory that canonically stays inside the canonical home and outside every
+/// workspace, so the layout path beneath the canonical home names the file the facts
+/// checked and only the program itself leaves the home.
+fn contained_parents(
+    home: &str,
+    relative: &str,
+    canonical_home: &str,
+    facts: &Facts,
+    roots: &[String],
+) -> Validation<()> {
+    let segments: Vec<&str> = relative.split('/').collect();
+    for depth in 1..segments.len() {
+        let parent = paths::join(home, &segments[..depth].join("/"), &facts.platform)
+            .ok_or_else(|| reject(UNSAFE, "executableLayouts", "Invalid executable layout."))?;
+        let canonical = facts.canonical(&parent, Some("directory"))?;
+        if !facts.within(&canonical, canonical_home)
+            || roots.iter().any(|root| facts.within(&canonical, root))
+        {
+            return Err(reject(
+                UNSAFE,
+                "installation.executable",
+                "A directory of the executable layout escapes its installation.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The path a checked installation's program starts from: its canonical target,
@@ -583,8 +679,8 @@ fn invoked_executable(
 
 /// Validates an external installation against trusted, authority-local native facts.
 /// Returns the canonical home and the executable to start (the canonical target, or the
-/// layout path when that target has another file name)
-/// without touching the native filesystem.
+/// layout path when that target has another file name or, for a definition that allows
+/// it, lies outside the home) without touching the native filesystem.
 /// Project-code candidates require their separate consumer trust policy.
 pub fn validate_installation(
     home: &str,
@@ -608,6 +704,34 @@ pub fn validate_installation(
         .map(|root| facts.canonical(root, Some("directory")))
         .collect::<Validation<Vec<_>>>()?;
     checked_installation(home, definition, &facts, &roots, layout_path)
+}
+
+/// Validates an installation for host resolution, returning `"notFound"` instead of
+/// `"unsafePath"` when an observed external directory simply lacks all declared layouts.
+pub(crate) fn validate_installation_reason(
+    home: &str,
+    definition: &Value,
+    filesystem: &[Value],
+    workspace_roots: &[String],
+    platform: &str,
+    case_sensitive: bool,
+    layout_path: Option<&str>,
+) -> Result<Value, &'static str> {
+    if !matches!(platform, "macos" | "windows" | "linux") {
+        return Err("unsafePath");
+    }
+    let facts = read_facts(filesystem, platform, case_sensitive).map_err(|_| "unsafePath")?;
+    let roots = workspace_roots
+        .iter()
+        .map(|root| facts.canonical(root, Some("directory")))
+        .collect::<Validation<Vec<_>>>()
+        .map_err(|_| "unsafePath")?;
+    checked_installation_detail(home, definition, &facts, &roots, layout_path).map_err(|err| {
+        match err {
+            InstallationCheckError::MissingExecutable => "notFound",
+            InstallationCheckError::Unsafe(_) => "unsafePath",
+        }
+    })
 }
 
 /// Decodes one provider reply using only the revalidated registry and native facts.
@@ -791,6 +915,11 @@ pub fn decode(input: &Value, validate_manifest: ManifestValidator) -> Validation
                 "The enabled provider is not in the revalidated registry.",
             )
         })?;
+    // The registry is rebuilt from complete validated manifests above. Neither
+    // an error number nor provider-owned response data can choose its version.
+    let provider_version = provider["version"]
+        .as_u64()
+        .expect("validated toolchain capability version") as u32;
     let provider = &provider["provider"];
     let declared: BTreeSet<&str> = provider["tools"]
         .as_array()
@@ -841,7 +970,7 @@ pub fn decode(input: &Value, validate_manifest: ManifestValidator) -> Validation
         ));
     }
     if response.get("error").is_some() {
-        return error_reply(response, params);
+        return error_reply(response, params, provider_version);
     }
     let reply: Reply = serde_json::from_value(response["result"].clone()).map_err(|_| {
         reject(

@@ -18,7 +18,7 @@ use super::plans::{self, invalid_selection, unavailable};
 use super::select::{self, Node};
 use lithe_plugin_model::Validation;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -178,21 +178,28 @@ pub(crate) fn source_marker(
 
 /// The model with the run entries derived from it.
 pub(crate) fn model_value(
+    plugin_id: &str,
     build_system: &BuildSystemDeclaration,
     model: &BuildModel,
     root: &str,
     options: &BTreeMap<String, Value>,
     source: Option<&str>,
 ) -> Validation<Value> {
-    let run = plans::run_entries(build_system, model, root, options, source)?;
+    let run = plans::run_entries(plugin_id, build_system, model, root, options, source)?;
     let mut value =
         serde_json::to_value(model).map_err(|error| decode::invalid_output(error.to_string()))?;
     value["run"] = json!(run);
     if !model.option_active_choices.is_empty() {
         let resolved = options::resolve(build_system, options, None);
+        let invocation_choices: BTreeMap<_, _> = model
+            .option_active_choices
+            .keys()
+            .filter_map(|id| Some((id, resolved.values.get(id)?.as_array()?)))
+            .collect();
         value["optionSelection"] = json!({
             "fingerprint": options::fingerprint(build_system, &resolved),
             "activeChoices": model.option_active_choices,
+            "invocationChoices": invocation_choices,
         });
     }
     Ok(value)
@@ -200,6 +207,7 @@ pub(crate) fn model_value(
 
 /// `build.decodeModel`.
 pub(crate) fn decode_model(
+    plugin_id: &str,
     build_system: &BuildSystemDeclaration,
     request: &DecodeModelRequest,
 ) -> Validation<Value> {
@@ -215,6 +223,7 @@ pub(crate) fn decode_model(
     )?;
     let source = source_marker(build_system, &workspace, &root);
     model_value(
+        plugin_id,
         build_system,
         &model,
         &root,
@@ -388,17 +397,14 @@ pub(crate) fn decode_test_results(
         None => root.clone(),
     };
     decode::bounded_text(&request.output)?;
-    let mut coverage = Vec::new();
     let cases = match source {
         TestResultsSource::Provider => {
-            let (cases, scopes) = provider_test_cases(
+            return inline_test_results(
                 request.result.as_ref().ok_or_else(|| {
                     decode::invalid_output("The provider returned no test report.")
                 })?,
                 &root,
-            )?;
-            coverage = scopes;
-            cases
+            );
         }
         TestResultsSource::JunitXml { reports } => report_cases(
             &workspace,
@@ -415,6 +421,17 @@ pub(crate) fn decode_test_results(
             |text, base| canonical_cases(text, &workspace, base),
         ),
     };
+    Ok(summarize_results(cases, Vec::new()))
+}
+
+/// Decodes the same inline report for a build provider and for a standalone plugin runner.
+/// Filenames are workspace-relative. Reading or searching the workspace is unnecessary.
+pub(crate) fn inline_test_results(value: &Value, root: &str) -> Validation<Value> {
+    let (cases, coverage) = provider_test_cases(value, root)?;
+    Ok(summarize_results(cases, coverage))
+}
+
+fn summarize_results(cases: Vec<TestCaseResult>, coverage: Vec<TestCoverage>) -> Value {
     let cases = aggregate(cases);
     let summary = summary(&cases);
     let mut result = json!({
@@ -425,7 +442,7 @@ pub(crate) fn decode_test_results(
     if !coverage.is_empty() {
         result["coverage"] = json!(coverage);
     }
-    Ok(result)
+    result
 }
 
 /// Validates an inline report without opening report files or inferring tool semantics.
@@ -586,12 +603,12 @@ fn canonical_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<
     )
 }
 
-fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+fn attribute(element: &BytesStart<'_>, name: &str) -> Option<String> {
     element
         .attributes()
         .flatten()
         .find(|attribute| attribute.key.local_name().as_ref() == name)
-        .and_then(|attribute| attribute.unescape_value().ok())
+        .and_then(|attribute| attribute.normalized_value(XmlVersion::Implicit1_0).ok())
         .map(|value| value.into_owned())
 }
 
@@ -600,12 +617,12 @@ fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
 /// format of pytest, Jest, Go test reporters, and most other runners.
 fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<TestCaseResult>> {
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
     let mut suites: Vec<String> = Vec::new();
     let mut cases = Vec::new();
     let mut current: Option<TestCaseResult> = None;
     let mut depth_in_case = 0usize;
     let mut capture_message = false;
+    let mut pending_message = String::new();
     loop {
         let event = reader.read_event().ok()?;
         match event {
@@ -614,11 +631,12 @@ fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<Test
                 if current.is_some() {
                     depth_in_case += 1;
                     if depth_in_case == 1 {
+                        pending_message.clear();
                         capture_message = apply_outcome(current.as_mut()?, &element);
                     }
-                } else if name.as_ref() == b"testsuite" {
-                    suites.push(attribute(&element, b"name").unwrap_or_default());
-                } else if name.as_ref() == b"testcase" {
+                } else if name.as_ref() == "testsuite" {
+                    suites.push(attribute(&element, "name").unwrap_or_default());
+                } else if name.as_ref() == "testcase" {
                     current = Some(junit_case(&element, &suites, workspace, base));
                     depth_in_case = 0;
                 }
@@ -629,34 +647,45 @@ fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<Test
                     if depth_in_case == 0 {
                         apply_outcome(case, &element);
                     }
-                } else if name.as_ref() == b"testcase" {
+                } else if name.as_ref() == "testcase" {
                     cases.push(junit_case(&element, &suites, workspace, base));
                 }
             }
             Event::Text(text) => {
-                if capture_message {
-                    if let Some(case) = current.as_mut().filter(|case| case.message.is_none()) {
-                        case.message = text.unescape().ok().as_deref().and_then(message_text);
-                    }
+                if capture_message && current.as_ref().is_some_and(|case| case.message.is_none()) {
+                    pending_message.push_str(&text.xml_content(XmlVersion::Implicit1_0));
+                }
+            }
+            Event::GeneralRef(entity) => {
+                if capture_message && current.as_ref().is_some_and(|case| case.message.is_none()) {
+                    pending_message.push('&');
+                    pending_message.push_str(&entity);
+                    pending_message.push(';');
                 }
             }
             Event::CData(text) => {
                 if capture_message {
                     if let Some(case) = current.as_mut().filter(|case| case.message.is_none()) {
-                        case.message = message_text(&String::from_utf8_lossy(&text));
+                        flush_pending_message(case, &mut pending_message);
+                        if case.message.is_none() {
+                            case.message = message_text(&text);
+                        }
                     }
                 }
             }
             Event::End(element) => {
                 let name = element.local_name();
                 if current.is_some() {
-                    if depth_in_case == 0 && name.as_ref() == b"testcase" {
+                    if depth_in_case == 0 && name.as_ref() == "testcase" {
                         cases.push(current.take()?);
                     } else {
+                        if let Some(case) = current.as_mut() {
+                            flush_pending_message(case, &mut pending_message);
+                        }
                         depth_in_case = depth_in_case.saturating_sub(1);
                         capture_message = false;
                     }
-                } else if name.as_ref() == b"testsuite" {
+                } else if name.as_ref() == "testsuite" {
                     suites.pop();
                 }
             }
@@ -670,30 +699,43 @@ fn junit_cases(text: &str, workspace: &Workspace, base: &str) -> Option<Vec<Test
     Some(cases)
 }
 
+fn flush_pending_message(case: &mut TestCaseResult, pending: &mut String) {
+    if pending.is_empty() {
+        return;
+    }
+    if case.message.is_none() {
+        case.message = quick_xml::escape::unescape(pending)
+            .ok()
+            .as_deref()
+            .and_then(message_text);
+    }
+    pending.clear();
+}
+
 fn junit_case(
     element: &BytesStart<'_>,
     suites: &[String],
     workspace: &Workspace,
     base: &str,
 ) -> TestCaseResult {
-    let suite = attribute(element, b"classname")
+    let suite = attribute(element, "classname")
         .filter(|name| !name.is_empty())
         .or_else(|| suites.iter().rev().find(|name| !name.is_empty()).cloned())
         .unwrap_or_default();
-    let duration_millis = attribute(element, b"time")
+    let duration_millis = attribute(element, "time")
         .and_then(|time| time.trim().replace(',', "").parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .map(|seconds| (seconds * 1000.0).round() as u64);
     TestCaseResult {
         project: None,
         suite,
-        case: attribute(element, b"name").unwrap_or_default(),
+        case: attribute(element, "name").unwrap_or_default(),
         status: TestStatus::Passed,
         message: None,
         duration_millis,
-        path: attribute(element, b"file")
+        path: attribute(element, "file")
             .and_then(|file| workspace.relativize_reported(&file, base)),
-        line: attribute(element, b"line").and_then(|line| line.parse().ok()),
+        line: attribute(element, "line").and_then(|line| line.parse().ok()),
         invocations: 1,
     }
 }
@@ -702,15 +744,15 @@ fn junit_case(
 /// its text may carry the message.
 fn apply_outcome(case: &mut TestCaseResult, element: &BytesStart<'_>) -> bool {
     let status = match element.local_name().as_ref() {
-        b"failure" => TestStatus::Failed,
-        b"error" => TestStatus::Error,
-        b"skipped" => TestStatus::Skipped,
+        "failure" => TestStatus::Failed,
+        "error" => TestStatus::Error,
+        "skipped" => TestStatus::Skipped,
         _ => return false,
     };
     // A skipped marker never hides a failure in the same case.
     if case.status == TestStatus::Passed || status > case.status {
         case.status = status;
-        case.message = attribute(element, b"message")
+        case.message = attribute(element, "message")
             .as_deref()
             .and_then(message_text);
     }
@@ -1107,4 +1149,53 @@ pub(crate) fn sync_fingerprint(
         "fingerprint": format!("{:x}", hasher.finalize()),
         "watch": files,
     }))
+}
+
+#[cfg(test)]
+mod inline_runner_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_report_requires_an_explicit_tests_array() {
+        let mut report = json!({"format": "litheTestResults", "version": 0});
+        let rejected = crate::build_decode_inline_test_results_command(report.clone()).unwrap();
+        assert_eq!(rejected["error"]["code"], "plugin.build.invalidOutput");
+
+        report["tests"] = json!([]);
+        let empty = crate::build_decode_inline_test_results_command(report).unwrap();
+        assert_eq!(empty["status"], "ok");
+        assert_eq!(empty["results"]["tests"], json!([]));
+    }
+
+    #[test]
+    fn standalone_report_uses_provider_validation_and_outcomes() {
+        let mut report = json!({"format":"litheTestResults","version":0,"tests":[{"suite":"cart","case":"add","status":"failed","path":"tests/cart.txt","line":2},{"suite":"cart","case":"add","status":"passed"}]});
+        let results = inline_test_results(&report, ".").unwrap();
+        assert_eq!(results["tests"][0]["invocations"], 2);
+        assert_eq!(results["summary"]["failed"], 1);
+        report["tests"][0]["path"] = json!("../outside");
+        assert!(inline_test_results(&report, ".").is_err());
+    }
+}
+
+#[cfg(test)]
+mod junit_tests {
+    use super::*;
+
+    #[test]
+    fn junit_report_decodes_entities_in_attributes_and_text() {
+        let workspace = Workspace::new("/").unwrap();
+        let xml = concat!(
+            r#"<testsuite name="suite">"#,
+            r#"<testcase name="attr"><failure message="A &amp; B"/></testcase>"#,
+            r#"<testcase name="text"><failure>less &lt; more &amp; &#33;</failure></testcase>"#,
+            r#"</testsuite>"#,
+        );
+        let cases = junit_cases(xml, &workspace, "/").unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].status, TestStatus::Failed);
+        assert_eq!(cases[0].message.as_deref(), Some("A & B"));
+        assert_eq!(cases[1].status, TestStatus::Failed);
+        assert_eq!(cases[1].message.as_deref(), Some("less < more & !"));
+    }
 }

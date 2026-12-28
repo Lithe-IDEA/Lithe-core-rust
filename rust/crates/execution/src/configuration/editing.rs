@@ -26,6 +26,12 @@ pub fn update_tool_preferences(request: UpdateToolPreferencesRequest) -> Result<
 
 /// Persists editable configuration options in the requested ownership layer.
 pub fn update_options(mut request: UpdateOptionsRequest) -> Result<Value, CoreError> {
+    // A distinct scope makes older runtimes reject the operation before they
+    // could apply the new configuration's arguments to its source.
+    if request.scope == "localCopy" {
+        return super::copying::copy_provider_options(request);
+    }
+    reject_copy_name(&request)?;
     let root = existing_root(&request.root)?;
     let scope = Scope::parse(&request.scope)?;
     let layers = read_layers(&root, None, request.local_document.take())?;
@@ -48,8 +54,19 @@ pub fn update_options(mut request: UpdateOptionsRequest) -> Result<Value, CoreEr
     Ok(json!({ "changes": changes }))
 }
 
+fn reject_copy_name(request: &UpdateOptionsRequest) -> Result<(), CoreError> {
+    if request.copy_name.is_some() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "A copy name requires localCopy scope",
+        ));
+    }
+    Ok(())
+}
+
 /// Produces every change needed to save the run-configuration editor as one operation.
 pub fn save_editor_changes(mut request: UpdateOptionsRequest) -> Result<Value, CoreError> {
+    reject_copy_name(&request)?;
     let root = existing_root(&request.root)?;
     let scope = Scope::parse(&request.scope)?;
     let toolchain = request.toolchain.take().ok_or_else(|| {
@@ -158,7 +175,7 @@ fn update_local_toolchains_document(
 
 /// Applies the editor's options for one configuration to `document`, a
 /// layer's document, and returns it.
-fn update_configuration_options(
+pub(super) fn update_configuration_options(
     root: &Path,
     layers: &Layers,
     mut document: Value,

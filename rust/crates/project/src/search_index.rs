@@ -675,6 +675,81 @@ mod tests {
         }
     }
 
+    /// A query whose matches are rare reads many files for one page, on several threads after
+    /// the first few files. Whatever the page size, the pages one after the other hold every
+    /// match once, in the order of the files and of the lines in each file, as reading one file
+    /// after the other gives.
+    #[test]
+    fn project_pages_read_on_several_threads_keep_the_order_of_files_and_lines() {
+        let root = crate::test_support::temporary_root("project-page-threads");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                invalidate_root(&self.0);
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let mut expected = Vec::new();
+        for file in 0..700usize {
+            let folder = format!("dir{:02}", file / 40);
+            fs::create_dir_all(root.join(&folder)).unwrap();
+            let path = format!("{folder}/file{file:04}.txt");
+            let mut text = String::new();
+            for line in 1..=8usize {
+                // Most files have no match; some have one, some three, one of them many.
+                let matches = match file {
+                    333 => true,
+                    _ if file % 9 == 0 => line == 4,
+                    _ if file % 50 == 1 => line % 3 == 0,
+                    _ => false,
+                };
+                if matches {
+                    text.push_str("  the rareNeedle is here\n");
+                    expected.push((path.clone(), line as u64));
+                } else {
+                    text.push_str("  nothing to see\n");
+                }
+            }
+            fs::write(root.join(&path), text).unwrap();
+        }
+        assert!(expected.len() > 100);
+        for page_size in [1usize, 7, 50, 200] {
+            let mut found = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let result = crate::project_search_page(
+                    serde_json::from_value(serde_json::json!({
+                        "root": root, "query": "rareNeedle", "projectPage": true,
+                        "pageSize": page_size, "cursor": cursor,
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+                let matches = result["matches"].as_array().unwrap();
+                assert!(matches.len() <= page_size, "page size {page_size}");
+                for item in matches {
+                    assert_eq!(item["kind"], "content");
+                    found.push((
+                        item["path"].as_str().unwrap().to_string(),
+                        item["line"].as_u64().unwrap(),
+                    ));
+                }
+                cursor = result["nextCursor"].as_str().map(str::to_string);
+                if cursor.is_none() {
+                    break;
+                }
+                assert!(
+                    found.len() <= expected.len(),
+                    "page size {page_size} never ends"
+                );
+            }
+            assert_eq!(found, expected, "page size {page_size}");
+        }
+    }
+
     #[test]
     fn names_and_cold_text_do_not_wait_for_content_build_and_invalidation_discards_its_slot() {
         let root = crate::test_support::temporary_root("independent-search-sources");

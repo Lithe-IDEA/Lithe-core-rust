@@ -4,6 +4,7 @@
 
 mod catalog;
 pub mod definitions;
+pub mod executable_layouts;
 pub mod fixed;
 pub mod paths;
 mod pin_sources;
@@ -182,4 +183,9 @@ pub fn catalog_state_command(input: Value) -> Result<Value, CoreError> {
 /// Plans a complete conditional edit of the machine-wide SDK registry.
 pub fn edit_catalog_command(input: Value) -> Result<Value, CoreError> {
     command(input, catalog::edit, "edit")
+}
+
+/// Names the installation root a native executable path belongs to.
+pub fn executable_layout_home_command(input: Value) -> Result<Value, CoreError> {
+    executable_layouts::executable_layout_home_command(input)
 }

@@ -23,6 +23,7 @@ pub use lifecycle::*;
 pub(crate) use requests::*;
 pub(crate) use results::*;
 pub use server_messages::*;
+pub use validation::validate_locale;
 pub(crate) use validation::*;
 use workspace_edits::{parse_bounded_text_edit, parse_workspace_apply_edit, WorkspaceEdit};
 
@@ -271,8 +272,11 @@ mod formatting_and_completion_tests {
             &mut state,
             &json!({"params": {"unregisterations": [{"id": "c1", "method": "textDocument/completion"}]}}),
         );
-        // Withdrawing the completion registration also withdraws the feature.
-        assert!(completion_options(&state).is_none());
+        // Withdrawing a dynamic registration must not hide the static provider.
+        assert_eq!(
+            completion_options(&state).unwrap()["triggerCharacters"],
+            json!([".", ":"])
+        );
         assert!(!state.completion_providers.contains_key("c1"));
     }
 

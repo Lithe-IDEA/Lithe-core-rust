@@ -43,6 +43,8 @@ type outgoing struct {
 	slot bool
 	// route is where the events of the subscription it creates go.
 	route *route
+	// abandoned is whether its caller was cancelled and reads no answer.
+	abandoned bool
 }
 
 // channel is the session's host-request state, guarded by shared.mu.
@@ -66,7 +68,7 @@ type earlyEvent struct {
 
 type route struct {
 	live  *atomic.Bool
-	queue *eventQueue
+	queue *queue[Event]
 	last  uint64
 }
 
@@ -135,11 +137,15 @@ func (s *shared) exchange(method string, params any, slot bool, scope []*Cancell
 	entry, pending := s.state.outgoing[id]
 	if pending {
 		entry.route = nil
+		entry.abandoned = true
 	}
 	negotiated := s.state.functionsNegotiated
 	s.mu.Unlock()
 	if pending && negotiated {
 		s.write(map[string]any{"jsonrpc": "2.0", "method": methodCancelRequest, "params": map[string]any{"id": id}})
+	} else if !pending {
+		// Answered just before the cancellation won.
+		s.abandon(method, <-reply)
 	}
 	// A cancelled mutation may already have taken effect; it is never sent
 	// again.
@@ -245,6 +251,9 @@ func (s *shared) settleOutgoing(id any, message map[string]any) {
 		}
 	}
 	s.mu.Unlock()
+	if entry.abandoned {
+		s.abandon(entry.method, result)
+	}
 	entry.reply <- result
 }
 
@@ -318,7 +327,7 @@ func (s *shared) dispose(subscriptionID string, live *atomic.Bool) error {
 // [Context.Host] belongs to its call: requests still unanswered when the
 // call is cancelled or ends fail with sdk.call.cancelled and are cancelled
 // on the wire. At most 16 requests are on the wire at once; the rest wait
-// their turn.
+// their turn. Channel requests do not count.
 //
 // Results are JSON as the host sent it; unmarshal them into the types you
 // need.
@@ -437,7 +446,7 @@ func (h *Host) Documents() *Documents { return &Documents{host: h} }
 // Editor is the text editor.
 func (h *Host) Editor() *Editor { return &Editor{host: h} }
 
-// Preview is HTML previews.
+// Preview is Markdown and HTML previews.
 func (h *Host) Preview() *Preview { return &Preview{host: h} }
 
 // Browser is the system browser.
@@ -446,27 +455,53 @@ func (h *Host) Browser() *Browser { return &Browser{host: h} }
 // Terminal is integrated native terminals.
 func (h *Host) Terminal() *Terminal { return &Terminal{host: h} }
 
+// Tests provides native test runs scoped to this backend session.
+func (h *Host) Tests() *Tests { return &Tests{host: h} }
+
+// Tests starts runs and reads the cases covered by the completed selection.
+type Tests struct{ host *Host }
+
+// Start requests a native test run in the calling workspace.
+func (t *Tests) Start(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return t.host.scoped(methodTestsStart, context, params)
+}
+
+// Results reads a page of cases during the owning run's completion callback.
+func (t *Tests) Results(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return t.host.scoped(methodTestsResults, context, params)
+}
+
 // Window is messages in the window.
 func (h *Host) Window() *Window { return &Window{host: h} }
 
 // Functions is calls to other plugins' functions through Core.
 func (h *Host) Functions() *Functions { return &Functions{host: h} }
 
+// Channels is channels to the plugins an extension point connects this one
+// with (plan API-35).
+func (h *Host) Channels() *Channels { return &Channels{host: h} }
+
 // request sends a host request whose params are already in the SDK's
 // dynamic form.
 func (h *Host) request(method string, params any) (any, error) {
-	return h.send(method, params, nil)
+	return h.send(method, params, true, nil)
+}
+
+// requestUnslotted sends a request Core answers itself, which takes none of
+// the 16 slots: it can stay unanswered for as long as another plugin is slow.
+func (h *Host) requestUnslotted(method string, params any) (any, error) {
+	return h.send(method, params, false, nil)
 }
 
 func (h *Host) subscribe(method string, params any) (*Subscription, error) {
 	live := &atomic.Bool{}
 	live.Store(true)
-	rt := &route{live: live, queue: newEventQueue()}
+	rt := &route{live: live, queue: newQueue[Event]()}
 	s := h.shared
 	s.mu.Lock()
 	s.state.channel.subscribing++
 	s.mu.Unlock()
-	result, err := h.send(method, params, rt)
+	result, err := h.send(method, params, true, rt)
 	s.mu.Lock()
 	s.state.channel.subscribing--
 	if s.state.channel.subscribing == 0 {
@@ -480,7 +515,7 @@ func (h *Host) subscribe(method string, params any) (*Subscription, error) {
 	return &Subscription{id: id, shared: s, live: live, queue: rt.queue}, nil
 }
 
-func (h *Host) send(method string, params any, rt *route) (any, error) {
+func (h *Host) send(method string, params any, slot bool, rt *route) (any, error) {
 	if !strings.HasPrefix(method, hostPrefix) {
 		return nil, newSdkError("sdk.host.method", method+" is not a host method; host requests are lithe/host/*.")
 	}
@@ -498,7 +533,7 @@ func (h *Host) send(method string, params any, rt *route) (any, error) {
 	if anyCancelled(h.scope) {
 		return nil, cancelledError()
 	}
-	return s.exchange(method, params, true, h.scope, rt)
+	return s.exchange(method, params, slot, h.scope, rt)
 }
 
 // scoped sends a method whose params name a workspace context; it answers
@@ -671,38 +706,39 @@ var (
 	// ended.
 	ErrSubscriptionDisposed = errors.New("The subscription was disposed.")
 	// ErrRecvTimeout: no event arrived in time.
-	ErrRecvTimeout = errors.New("No subscription event arrived in time.")
+	ErrRecvTimeout = errors.New("Nothing arrived in time.")
 )
 
-// eventQueue is an unbounded queue of one subscription's events, in order.
-type eventQueue struct {
+// queue is an unbounded queue of one subscription's events or one channel's
+// text, in order.
+type queue[T any] struct {
 	mu     sync.Mutex
-	items  []Event
+	items  []T
 	closed bool
 	// signal is closed, and replaced, when the queue changes.
 	signal chan struct{}
 }
 
-func newEventQueue() *eventQueue {
-	return &eventQueue{signal: make(chan struct{})}
+func newQueue[T any]() *queue[T] {
+	return &queue[T]{signal: make(chan struct{})}
 }
 
-func (q *eventQueue) changed() {
+func (q *queue[T]) changed() {
 	close(q.signal)
 	q.signal = make(chan struct{})
 }
 
-func (q *eventQueue) push(event Event) {
+func (q *queue[T]) push(item T) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
-	q.items = append(q.items, event)
+	q.items = append(q.items, item)
 	q.changed()
 }
 
-func (q *eventQueue) close() {
+func (q *queue[T]) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -712,10 +748,11 @@ func (q *eventQueue) close() {
 	q.changed()
 }
 
-// pop waits for the next event: at most timeout when it is positive, else
+// pop waits for the next item: at most timeout when it is positive, else
 // without a limit. It fails with ErrSubscriptionDisposed once the queue is
 // closed and empty, and ErrRecvTimeout when the time ran out.
-func (q *eventQueue) pop(timeout time.Duration) (Event, error) {
+func (q *queue[T]) pop(timeout time.Duration) (T, error) {
+	var none T
 	var expired <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -725,22 +762,22 @@ func (q *eventQueue) pop(timeout time.Duration) (Event, error) {
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
-			event := q.items[0]
-			q.items[0] = Event{}
+			item := q.items[0]
+			q.items[0] = none
 			q.items = q.items[1:]
 			q.mu.Unlock()
-			return event, nil
+			return item, nil
 		}
 		if q.closed {
 			q.mu.Unlock()
-			return Event{}, ErrSubscriptionDisposed
+			return none, ErrSubscriptionDisposed
 		}
 		signal := q.signal
 		q.mu.Unlock()
 		select {
 		case <-signal:
 		case <-expired:
-			return Event{}, ErrRecvTimeout
+			return none, ErrRecvTimeout
 		}
 	}
 }
@@ -752,7 +789,7 @@ type Subscription struct {
 	id     string
 	shared *shared
 	live   *atomic.Bool
-	queue  *eventQueue
+	queue  *queue[Event]
 }
 
 // ID is the subscription's ID.
@@ -863,6 +900,21 @@ func (s *Subscriptions) Dispose(subscriptionID string) error {
 // JSON-serializable object, nil for none.
 type Workspace struct{ host *Host }
 
+// RequestTrust asks the host to confirm trust and answers {trusted}. No decision is sent.
+func (w *Workspace) RequestTrust(context WorkspaceContext) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceRequestTrust, context, nil)
+}
+
+// OpenFolder offers an absolute path for confirmation, or uses the host picker with nil params.
+func (w *Workspace) OpenFolder(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceOpenFolder, context, params)
+}
+
+// WatchSettings answers {revision, values}. Register OnSettingsChanged before calling.
+func (w *Workspace) WatchSettings(context WorkspaceContext) (json.RawMessage, error) {
+	return w.host.scoped(methodSettingsWatch, context, nil)
+}
+
 // ListContexts answers { revision, contexts }.
 func (w *Workspace) ListContexts() (json.RawMessage, error) {
 	return w.host.objectOrNull(methodListContexts, map[string]any{})
@@ -916,6 +968,96 @@ func (w *Workspace) GetHostPaths(context WorkspaceContext, rootIDs ...string) ([
 		return nil, err
 	}
 	return hostFolders(result)
+}
+
+// RecentProjectEntry is one dated local entry of an upsert operation: a local
+// path on the machine that runs Lithe and when the source tool last opened it,
+// in Unix milliseconds.
+type RecentProjectEntry struct {
+	Path         string `json:"path"`
+	LastOpenedAt int64  `json:"lastOpenedAt"`
+}
+
+// RecentProject is one entry of [Workspace.RecentProjectsList]. A remote
+// project carries only its display name in RemoteName, no connection route.
+type RecentProject struct {
+	Path         string   `json:"path"`
+	LastOpenedAt int64    `json:"lastOpenedAt"`
+	Pinned       bool     `json:"pinned"`
+	Tags         []string `json:"tags"`
+	RemoteName   string   `json:"-"`
+}
+
+// RecentProjectsList is the answer of [Workspace.RecentProjectsList].
+type RecentProjectsList struct {
+	Capacity        int             `json:"capacity"`
+	DefaultCapacity int             `json:"defaultCapacity"`
+	Entries         []RecentProject `json:"entries"`
+}
+
+// RecentProjectsChange is the answer of [Workspace.RecentProjectsEdit]: the
+// paths newly retained and the paths no longer retained after the batch.
+type RecentProjectsChange struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+}
+
+// RecentProjectsCapacity is the answer of [Workspace.RecentProjectsSetCapacity].
+type RecentProjectsCapacity struct {
+	Capacity int      `json:"capacity"`
+	Removed  []string `json:"removed"`
+}
+
+// RecentProjectsList reads the welcome screen's recent projects list and
+// retention capacity. It needs the workspace.recentProjects.read permission,
+// a method grant of its own, so check
+// Supports("lithe/host/workspace/recentProjects.list") first. A remote entry
+// carries only its display name.
+func (w *Workspace) RecentProjectsList() (RecentProjectsList, error) {
+	result, err := w.host.request(methodRecentProjectsList, map[string]any{})
+	if err != nil {
+		return RecentProjectsList{}, err
+	}
+	return recentProjectsList(result)
+}
+
+// RecentProjectsEdit applies a non-empty batch of operations (upsert, remove,
+// setPinned, setTags) to the latest list, atomically; dryRun computes without
+// saving or publishing. It needs the workspace.recentProjects.write
+// permission. operations is a slice of operation objects, for example
+// map[string]any{"op": "upsert", "entries": []RecentProjectEntry{...}}.
+func (w *Workspace) RecentProjectsEdit(operations []any, dryRun bool) (RecentProjectsChange, error) {
+	if len(operations) == 0 {
+		return RecentProjectsChange{}, newSdkError("sdk.host.invalidParams", "operations is a non-empty array of recent project edits.")
+	}
+	result, err := w.host.request(methodRecentProjectsEdit, map[string]any{"operations": operations, "dryRun": dryRun})
+	if err != nil {
+		return RecentProjectsChange{}, err
+	}
+	var change RecentProjectsChange
+	if err := decodeRecentProjects(result, &change); err != nil {
+		return RecentProjectsChange{}, err
+	}
+	return change, nil
+}
+
+// RecentProjectsSetCapacity sets the unpinned retention capacity (1-200);
+// dryRun computes without saving or publishing. Lowering trims the unpinned
+// projects beyond the limit. Pass RecentProjectsList.DefaultCapacity to
+// restore the default. It needs the workspace.recentProjects.write permission.
+func (w *Workspace) RecentProjectsSetCapacity(capacity int, dryRun bool) (RecentProjectsCapacity, error) {
+	if capacity < 1 || capacity > 200 {
+		return RecentProjectsCapacity{}, newSdkError("sdk.host.invalidParams", "capacity is 1-200.")
+	}
+	result, err := w.host.request(methodRecentProjectsSetCapacity, map[string]any{"capacity": capacity, "dryRun": dryRun})
+	if err != nil {
+		return RecentProjectsCapacity{}, err
+	}
+	var answer RecentProjectsCapacity
+	if err := decodeRecentProjects(result, &answer); err != nil {
+		return RecentProjectsCapacity{}, err
+	}
+	return answer, nil
 }
 
 // ProcessRoot is a root of a context as a process started for it names its
@@ -992,6 +1134,57 @@ func invalidHostPaths() *SdkError {
 	return newSdkError("sdk.host.invalidResult", "The host answered getHostPaths without folders of a root ID and an absolute host path.")
 }
 
+// recentProjectsList reads { capacity, defaultCapacity, entries } of a list
+// answer; a remote entry keeps only its display name.
+func recentProjectsList(result any) (RecentProjectsList, error) {
+	invalid := func() *SdkError {
+		return newSdkError("sdk.host.invalidResult", "The host answered recentProjects.list without capacity, defaultCapacity and entries.")
+	}
+	capacity, okC := unsignedInteger(field(result, "capacity"))
+	defaultCapacity, okD := unsignedInteger(field(result, "defaultCapacity"))
+	items, okE := field(result, "entries").([]any)
+	if !okC || !okD || !okE {
+		return RecentProjectsList{}, invalid()
+	}
+	list := RecentProjectsList{Capacity: int(capacity), DefaultCapacity: int(defaultCapacity), Entries: make([]RecentProject, len(items))}
+	for i, item := range items {
+		path, ok := field(item, "path").(string)
+		if !ok {
+			return RecentProjectsList{}, invalid()
+		}
+		entry := RecentProject{Path: path}
+		if time, ok := integer(field(item, "lastOpenedAt")); ok {
+			entry.LastOpenedAt = time
+		}
+		entry.Pinned, _ = field(item, "pinned").(bool)
+		if tags, ok := field(item, "tags").([]any); ok {
+			for _, tag := range tags {
+				if s, ok := tag.(string); ok {
+					entry.Tags = append(entry.Tags, s)
+				}
+			}
+		}
+		if remote, ok := field(item, "remote").(map[string]any); ok {
+			entry.RemoteName, _ = remote["name"].(string)
+		}
+		list.Entries[i] = entry
+	}
+	return list, nil
+}
+
+// decodeRecentProjects decodes an edit or setCapacity answer into a typed
+// result, refusing a malformed shape.
+func decodeRecentProjects(result any, into any) error {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return newSdkError("sdk.host.invalidResult", "The host answered recentProjects with an unreadable result.")
+	}
+	if err := json.Unmarshal(data, into); err != nil {
+		return newSdkError("sdk.host.invalidResult", "The host answered recentProjects without the expected fields.")
+	}
+	return nil
+}
+
 // localFolders reads [{ rootID, path }] of a local context's folders.
 func localFolders(value any) ([]ProcessRoot, error) {
 	items, ok := value.([]any)
@@ -1052,6 +1245,34 @@ func (w *Workspace) FindText(context WorkspaceContext, params any) (json.RawMess
 	return w.host.scoped(methodFindText, context, params)
 }
 
+// Create takes resource, kind ("file", "directory" or "symlink"), text? for a
+// file and linkTarget for a symlink, and answers { resource, kind }. A link
+// stores linkTarget verbatim, absolute or relative to the link's directory,
+// and makes nothing outside the root readable. It never overwrites: an
+// existing resource is plugin.host.alreadyExists.
+func (w *Workspace) Create(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodCreate, context, params)
+}
+
+// Rename takes resource and target, the full new path, and answers
+// { resource }. The host saves the open documents under resource first, and
+// they follow the file.
+func (w *Workspace) Rename(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodRename, context, params)
+}
+
+// Copy takes resource and target, a path that does not exist, and answers
+// { resource } of the copy.
+func (w *Workspace) Copy(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodCopy, context, params)
+}
+
+// Trash takes resource and moves it to the system trash after saving and
+// closing its open documents; nothing is deleted permanently.
+func (w *Workspace) Trash(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodTrash, context, params)
+}
+
 // Documents is open documents, read from their live buffers.
 type Documents struct{ host *Host }
 
@@ -1065,8 +1286,32 @@ func (d *Documents) GetSnapshot(context WorkspaceContext, params any) (json.RawM
 	return d.host.scoped(methodDocumentsSnap, context, params)
 }
 
+// Save takes documentID, expectedVersion? and answers { document } after the
+// write. A file changed on disk is plugin.host.diskChanged, and nothing is
+// written.
+func (d *Documents) Save(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return d.host.scoped(methodDocumentsSave, context, params)
+}
+
+// SaveAs takes documentID and target, a path that does not exist, and answers
+// { document } of the new file, which the host opens.
+func (d *Documents) SaveAs(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return d.host.scoped(methodDocumentsAs, context, params)
+}
+
+// Close takes documentID, saves the document and then closes its tab; it
+// never discards the user's edits.
+func (d *Documents) Close(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return d.host.scoped(methodDocumentsClose, context, params)
+}
+
 // Editor is the text editor.
 type Editor struct{ host *Host }
+
+// ShowWorkspaceChanges opens the host's workspace-wide changes UI without reading any diff.
+func (e *Editor) ShowWorkspaceChanges(context WorkspaceContext) (json.RawMessage, error) {
+	return e.host.scoped(methodEditorShowWorkspaceChanges, context, nil)
+}
 
 // GetActive answers the foreground text tab's document summary, or null.
 func (e *Editor) GetActive(context WorkspaceContext) (json.RawMessage, error) {
@@ -1118,10 +1363,10 @@ func (e *Editor) RegisterActions(context WorkspaceContext, params any) (*Subscri
 	return e.host.subscribe(methodEditorActions, value)
 }
 
-// Preview is HTML previews.
+// Preview is Markdown and HTML previews.
 type Preview struct{ host *Host }
 
-// OpenHTML takes an HTML resource, presentation?, range?.
+// OpenHTML takes an HTML resource or inline id/title/text, plus presentation?, range?.
 func (p *Preview) OpenHTML(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return p.host.scoped(methodPreviewHTML, context, params)
 }
@@ -1137,6 +1382,16 @@ func (b *Browser) OpenExternal(context WorkspaceContext, params any) (json.RawMe
 // Window is messages in the window. params: text, actions?; each method
 // answers { selectedIndex }, null on dismissal.
 type Window struct{ host *Host }
+
+// OpenSettings takes target (settings, plugin or marketplace) and optionally pluginID for plugin.
+func (w *Window) OpenSettings(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWindowOpenSettings, context, params)
+}
+
+// SetViewBadge sets visible on this plugin's toolWindow or editorTab (viewID, optional tab key).
+func (w *Window) SetViewBadge(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWindowSetViewBadge, context, params)
+}
 
 // ShowInformation shows an information message.
 func (w *Window) ShowInformation(context WorkspaceContext, params any) (json.RawMessage, error) {
@@ -1294,4 +1549,214 @@ func relayParams(call any, serving string) (map[string]any, error) {
 		relayed["parentOperationID"] = serving
 	}
 	return relayed, nil
+}
+
+// ShowQuickPick: Choose one or more stable item IDs. Permission window.input.
+func (w *Window) ShowQuickPick(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWindowShowQuickPick, context, params)
+}
+
+// ShowInputBox: Request text or a masked password. Permission window.input.
+func (w *Window) ShowInputBox(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWindowShowInputBox, context, params)
+}
+
+// ShowView opens or raises one of this plugin's own windows (plan API-13): a
+// tool window of its manifest in the workspace of context, or an application
+// window of ui.windows with a nil context. Permission window.show.
+func (w *Window) ShowView(viewID string, context *WorkspaceContext) error {
+	params := map[string]any{"viewID": viewID}
+	if context != nil {
+		params["context"] = context.toValue()
+	}
+	_, err := w.host.request(methodWindowShowView, params)
+	return err
+}
+
+// OpenMarkdown: Show a resource or read-only inline Markdown. Permission preview.open.
+func (w *Preview) OpenMarkdown(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodPreviewOpenMarkdown, context, params)
+}
+
+// ShowDiff: Compare two read-only inline texts. Permission editor.open.
+func (w *Editor) ShowDiff(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodEditorShowDiff, context, params)
+}
+
+// OpenView: Open one of this plugin's declared tool window views in an editor
+// tab, answering { opened: true }. Permission editor.open; viewID must be a
+// ui.toolWindows entry of this plugin's manifest. A processView has a tab for
+// each key.
+func (w *Editor) OpenView(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodEditorOpenView, context, params)
+}
+
+// Views provides context-scoped views services.
+type Views struct{ host *Host }
+
+// Views returns native views services.
+func (h *Host) Views() *Views { return &Views{host: h} }
+
+// Refresh: Invalidate a visible owned view instance. Permission views.refresh.
+func (w *Views) Refresh(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodViewsRefresh, context, params)
+}
+
+// Notify broadcasts a bounded topic notification to this plugin's open native
+// views (plan API-13). Pass a nil payload to omit it, and a nil context to
+// notify across all workspaces and settings regions. Permission views.refresh.
+func (w *Views) Notify(topic string, payload any, context *WorkspaceContext) (json.RawMessage, error) {
+	params := map[string]any{"topic": topic}
+	if payload != nil {
+		params["payload"] = payload
+	}
+	if context != nil {
+		params["context"] = context.toValue()
+	}
+	return w.host.objectOrNull(methodViewsNotify, params)
+}
+
+// Output provides context-scoped output services.
+type Output struct{ host *Host }
+
+// Output returns native output services.
+func (h *Host) Output() *Output { return &Output{host: h} }
+
+// Create: Create an independent output channel. Permission output.write.
+func (w *Output) Create(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodOutputCreate, context, params)
+}
+
+// Append: Append bounded output text. Permission output.write.
+func (w *Output) Append(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodOutputAppend, context, params)
+}
+
+// Clear: Clear an output channel. Permission output.write.
+func (w *Output) Clear(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodOutputClear, context, params)
+}
+
+// Show: Show an output channel. Permission output.write.
+func (w *Output) Show(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodOutputShow, context, params)
+}
+
+// Dispose: Release an output channel. Permission output.write.
+func (w *Output) Dispose(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodOutputDispose, context, params)
+}
+
+// Progress provides context-scoped progress services.
+type Progress struct{ host *Host }
+
+// Progress returns native progress services.
+func (h *Host) Progress() *Progress { return &Progress{host: h} }
+
+// Create: Create cancellable progress. Permission window.progress.
+func (w *Progress) Create(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	value, err = withContext(context, value)
+	if err != nil {
+		return nil, err
+	}
+	return w.host.subscribe(methodProgressCreate, value)
+}
+
+// Report: Update progress text or percentage. Permission window.progress.
+func (w *Progress) Report(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodProgressReport, context, params)
+}
+
+// End: Release progress. Permission window.progress.
+func (w *Progress) End(context WorkspaceContext, params any) (json.RawMessage, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	result, err := w.host.scoped(methodProgressEnd, context, value)
+	if err != nil {
+		return nil, err
+	}
+	object, _ := value.(map[string]any)
+	id, _ := object["progressID"].(string)
+	if err := w.host.shared.dispose(id, nil); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// StatusBar provides context-scoped statusBar services.
+type StatusBar struct{ host *Host }
+
+// StatusBar returns native statusBar services.
+func (h *Host) StatusBar() *StatusBar { return &StatusBar{host: h} }
+
+// SetItem: Create or replace a status item. Permission statusBar.write.
+func (w *StatusBar) SetItem(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodStatusBarSetItem, context, params)
+}
+
+// RemoveItem: Remove an owned status item. Permission statusBar.write.
+func (w *StatusBar) RemoveItem(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodStatusBarRemoveItem, context, params)
+}
+
+// Clipboard provides context-scoped clipboard services.
+type Clipboard struct{ host *Host }
+
+// Clipboard returns native clipboard services.
+func (h *Host) Clipboard() *Clipboard { return &Clipboard{host: h} }
+
+// ReadText: Read system clipboard text. Permission clipboard.read.
+func (w *Clipboard) ReadText(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodClipboardReadText, context, params)
+}
+
+// WriteText: Write system clipboard text. Permission clipboard.write.
+func (w *Clipboard) WriteText(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodClipboardWriteText, context, params)
+}
+
+// Reveal: Reveal a saved resource in the file manager. Permission workspace.reveal.
+func (w *Workspace) Reveal(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceReveal, context, params)
+}
+
+// SetDirectoryTypes registers or replaces this plugin session's contributed directory types for context.
+func (w *Workspace) SetDirectoryTypes(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceSetDirectoryTypes, context, params)
+}
+
+// SetDirectoryMarks registers or replaces this plugin session's dynamic directory marks for context.
+func (w *Workspace) SetDirectoryMarks(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodWorkspaceSetDirectoryMarks, context, params)
+}
+
+// RegisterSearchProvider registers a custom Search Everywhere provider
+// (id, title, function, icon?, includeInAll?) backed by one of this session's
+// functions; disposing the subscription removes it. Permission workspace.searchProviders.
+func (w *Workspace) RegisterSearchProvider(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return w.host.subscribe(methodWorkspaceRegisterSearchProvider, value)
+}
+
+// Network provides context-scoped network services.
+type Network struct{ host *Host }
+
+// Network returns native network services.
+func (h *Host) Network() *Network { return &Network{host: h} }
+
+// Request: Send a bounded HTTP request with host proxy policy. Permission network.request.
+func (w *Network) Request(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return w.host.scoped(methodNetworkRequest, context, params)
 }

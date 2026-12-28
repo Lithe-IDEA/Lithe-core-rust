@@ -6,6 +6,7 @@
     "order": "topo",
     "target": "0123456789abcdef0123456789abcdef01234567",
     "cursor": "git-history-cursor-fixture",
+    "resumeToken": "opaque-token-from-prior-page",
     "limit": 100,
     "maxPages": 20
   },
@@ -33,6 +34,26 @@
       "hasMore": true,
       "pagesLoaded": 2
     },
+    "foundTracked": {
+      "found": true,
+      "commits": [
+        {
+          "hash": "0123456789abcdef0123456789abcdef01234567",
+          "shortHash": "0123456",
+          "parentHashes": [],
+          "authorName": "Lithe Test",
+          "authorEmail": "test@example.invalid",
+          "date": "2026/08/30 12:00",
+          "dateUtcOffsetMinutes": 480,
+          "subject": "Located commit",
+          "decorations": "HEAD -> feature/recent"
+        }
+      ],
+      "nextCursor": "replacement-cursor-from-locate",
+      "resumeToken": "replacement-token-from-locate",
+      "hasMore": true,
+      "pagesLoaded": 1
+    },
     "exhausted": {
       "found": false,
       "commits": [],
@@ -46,6 +67,14 @@
       "nextCursor": "git-history-cursor-fixture",
       "hasMore": true,
       "pagesLoaded": 3
+    },
+    "historyChanged": {
+      "found": false,
+      "commits": [],
+      "nextCursor": null,
+      "historyChanged": true,
+      "hasMore": false,
+      "pagesLoaded": 0
     }
   }
 }

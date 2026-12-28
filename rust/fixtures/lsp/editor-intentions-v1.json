@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "completion": {
+    "label": "Widget",
+    "kind": 7,
+    "textEdit": {
+      "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 6}},
+      "newText": "Widget"
+    },
+    "data": {"id": 42}
+  },
+  "registrations": [
+    {"id": "c", "method": "textDocument/completion", "registerOptions": {"resolveProvider": true}},
+    {"id": "a", "method": "textDocument/codeAction", "registerOptions": {"codeActionKinds": ["quickfix", "source.organizeImports", "refactor.extract"]}},
+    {"id": "b", "method": "textDocument/codeAction", "registerOptions": {"codeActionKinds": ["source"], "resolveProvider": true}},
+    {"id": "cmd", "method": "workspace/executeCommand", "registerOptions": {"commands": ["fixture.apply"]}}
+  ],
+  "actions": [
+    {"title": "Missing edits"},
+    {"title": "Empty edit", "edit": {"changes": {}}},
+    {"title": "Client only", "command": "fixture.prompt"},
+    {"title": "Lazy", "kind": "refactor.extract", "data": {"id": 1}},
+    {"title": "Run", "command": "fixture.apply"}
+  ]
+}

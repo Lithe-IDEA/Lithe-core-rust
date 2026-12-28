@@ -33,7 +33,7 @@ pub struct JournalRetention {
     pub max_total_output_characters: usize,
 }
 
-/// One budget for both products, chosen for the lower resident memory.
+/// One budget for every host, chosen to keep resident memory low.
 pub const JOURNAL_RETENTION: JournalRetention = JournalRetention {
     max_records: 200,
     max_record_output_characters: 32_768,

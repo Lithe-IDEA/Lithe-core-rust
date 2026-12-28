@@ -7,18 +7,75 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "id", "displayName", "version", "pluginAPIVersion", "requires", "vendor"],
   "allOf": [
+    {"if": {"required": ["agents"]}, "then": {"required": ["permissions", "requiresTools"], "properties": {"requires": {"required": ["agents"]}, "permissions": {"contains": {"const": "agents.run"}}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["native"]}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}, "permissions": {"contains": {"const": "agents.native"}}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["sessionSources"]}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}, "permissions": {"contains": {"const": "agents.sessions.read"}}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["latestVersion"]}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"]}}}}, "then": {"properties": {"permissions": {"contains": {"const": "agents.configuration"}}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["read"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["configuration"], "properties": {"configuration": {"required": ["providers"]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if": {"required": ["agents"], "properties": {"agents": {"contains": {"required": ["usage"], "properties": {"usage": {"anyOf": [{"required": ["rateLimits"]}, {"required": ["exchangeRates"]}]}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "agents.usage.read"}}}}, "then": {"required": ["backend"]}},
+    {"if": {"required": ["permissions"], "properties": {"permissions": {"contains": {"const": "ai.generate"}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {"if":{"required":["contributes"]},"then":{"required":["permissions"],"properties":{"requires":{"required":["ui"]},"permissions":{"contains":{"const":"ui.contribute"}}}}},
     {"if": {"required": ["outputLinkMatchers"]}, "then": {"properties": {"requires": {"required": ["outputLinkMatchers"]}}}},
     {"if": {"required": ["toolDefinitions"]}, "then": {"properties": {"requires": {"required": ["toolDefinitions"]}}}},
+    {"if": {"required": ["runConfigurationTypes"]}, "then": {
+      "required": ["backend", "requiresTools", "permissions", "requires"],
+      "properties": {
+        "requires": {"required": ["runConfigurationTypes", "backend"]},
+        "permissions": {"allOf": [{"contains": {"const": "run.start"}}, {"contains": {"const": "workspace.metadata"}}]}
+      }
+    }},
+    {"if": {"required": ["runConfigurationTypes"], "properties":{"runConfigurationTypes":{"contains":{"properties":{"launcher":{"required":["debugConfigurationType"]}}}}}}, "then": {"properties":{"permissions":{"contains":{"const":"debug.start"}}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["runConfigurationTypes"]}}}}, "then": {"properties": {"requires": {"required": ["runConfigurationTypes"]}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["beforeLaunchTasks"]}}}}, "then": {"properties": {"requires": {"required": ["beforeLaunchTasks"]}}}},
     {"if": {"required": ["buildSystems"], "properties": {"buildSystems": {"contains": {"required": ["test"], "properties": {"test": {"required": ["discoveryCommand"]}}}}}}, "then": {"properties": {"requires": {"required": ["buildSystems"], "properties": {"buildSystems": {"const": 1}}}}}},
     {"if": {"required": ["commandInstallers"]}, "then": {"required": ["permissions"], "properties": {"requires": {"required": ["commandInstallers"]}, "permissions": {"contains": {"const": "commands.install"}}}}},
     {"if": {"required": ["commandInstallers"], "properties": {"commandInstallers": {"contains": {"required": ["download"]}}}}, "then": {"properties": {"requires": {"properties": {"commandInstallers": {"const": 1}}}}}},
+    {
+      "if": {"required": ["commandInstallers"], "properties": {"commandInstallers": {"contains": {"required": ["buildProvider"], "properties": {"buildProvider": {"const": true}}}}}},
+      "then": {
+        "required": ["buildSystems"],
+        "properties": {
+          "requires": {"required": ["buildSystems", "buildProviders"], "properties": {"commandInstallers": {"const": 1}}},
+          "buildSystems": {"contains": {
+            "required": ["provider"],
+            "properties": {"provider": {"required": ["launch"], "properties": {"launch": {"required": ["kind"], "properties": {"kind": {"const": "packaged"}}}}}}
+          }}
+        }
+      }
+    },
     {"if": {"required": ["managedRuntimes"]}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["managedRuntimes", "backend"]}, "permissions": {"allOf": [{"contains": {"const": "runtimes.install"}}, {"contains": {"const": "backend.launch"}}]}}}},
     {"if": {"required": ["toolchainProviders"]}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["toolchainProviders", "backend"]}, "permissions": {"allOf": [{"contains": {"const": "toolchains.provide"}}, {"contains": {"const": "backend.launch"}}]}}}},
+    {"if": {"required": ["pluginExtensions"]}, "then": {"properties": {"requires": {"required": ["pluginExtensions"]}}}},
     {"if": {"required": ["pluginFunctions"]}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["pluginFunctions", "backend"]}}}},
     {"if": {"required": ["keymapImportProviders"]}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["keymapImportProviders", "backend"]}, "permissions": {"allOf": [{"contains": {"const": "keymaps.provide"}}, {"contains": {"const": "keymaps.readSelectedSources"}}, {"contains": {"const": "backend.launch"}}]}}}},
     {"if": {"required": ["languageServers"], "properties": {"languageServers": {"contains": {"required": ["launch"], "properties": {"launch": {"required": ["kind"], "properties": {"kind": {"const": "backend"}}}}}}}}, "then": {"required": ["backend"], "properties": {"requires": {"required": ["backend"]}}}},
+    {
+      "if": {"anyOf": [
+        {"required":["ui"],"properties":{"ui":{"required":["terminalProviders"]}}},
+        {"required":["ui"],"properties":{"ui":{"required":["toolWindows"],"properties":{"toolWindows":{"contains":{"required":["nativeView"]}}}}}},
+        {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}
+      ]},
+      "then": {"required": ["permissions"], "properties": {"requires": {"required": ["ui", "nativeUI"]}, "permissions": {"contains": {"const": "ui.contribute"}}}},
+      "else": {"properties": {"requires": {"not": {"required": ["nativeUI"]}}}}
+    },
+    {
+      "if": {"required":["ui"],"properties":{"ui":{"required":["terminalProviders"]}}},
+      "then": {
+        "required": ["activationEvents"],
+        "properties": {
+          "permissions": {"contains": {"const": "terminal.provide"}},
+          "activationEvents": {"contains": {"pattern": "^onTerminalProvider:"}}
+        }
+      },
+      "else": {"properties": {
+        "permissions": {"not": {"contains": {"const": "terminal.provide"}}},
+        "activationEvents": {"not": {"contains": {"pattern": "^onTerminalProvider:"}}}
+      }}
+    },
+    {"if": {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}, "then": {"properties": {"requires": {"required": ["settings"]}}}},
     {"if": {"required": ["settingRegions"], "properties": {"settingRegions": {"contains": {"required": ["view"]}}}}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["backend", "ui"]}, "permissions": {"contains": {"const": "ui.contribute"}}}}}
   ],
   "properties": {
@@ -33,28 +90,31 @@
       "minProperties": 1,
       "additionalProperties": false,
       "properties": {
-        "backend": { "description": "Required exactly when backend is present: the plugin's own process. It serves its web pages, may also start on onWorkspaceOpen or a plugin command, receives workspace contexts through the litheFunctions protocol, and may be granted workspace.metadata.", "enum": [0] },
+        "agents": { "description": "Required exactly when agents is non-empty: agent command-line tools Core runs in the declared forms after the user starts a session, native sessions the backend translates, and session records Core reads after the user consents (plan API-45). Version 0 validates acp but runs no Agent Client Protocol client.", "enum": [0] },
+        "backend": { "description": "Required exactly when backend is present: the plugin's own process. It serves its web pages and views, may also start on onWorkspaceOpen, onBuildSystem:<id> (in trusted local non-standalone workspaces once detection matches a winning instance), a plugin command, or a host provider query, receives workspace contexts through the litheFunctions protocol, and may be granted workspace.metadata.", "enum": [0] },
         "beforeLaunchTasks": { "description": "Required exactly when any buildSystems[].beforeLaunchTasks is non-empty: kinds of step a run configuration's Before Launch list runs first, offered in its Add New Task menu, drawn from declared fields and run through a declared command line. Needs buildSystems.", "enum": [0] },
         "buildModelInputs": {"description": "Optional public model sharing between already enabled workspace plugins; no installation, private function, or process authority. Required exactly when modelSharing or modelInputs is used. Consumers require buildProviders. A producer cannot also consume inputs.", "enum": [0]},
         "buildProviders": { "description": "Required exactly when any buildSystems[].provider is present, including own-process and shared language-server providers. Declares host support for Provider orchestration (task execution, test execution and discovery, run preparation, native debug preparation, optional read-only model inputs, non-sensitive native configuration sources, inline test reports, opaque semantic test selectors, typed run options and service/task preparation, registry-selected adapters and host-owned connection targets for service debugging), independent of declarative buildSystems. Version 1 adds entrypoint runs (lithe/build/runEntrypoints).", "enum": [0, 1] },
         "buildSystems": { "description": "Declarative build detection, models, and command plans. Version 1 adds command-based test discovery. Version 2 adds registry connection debugging for provider applications. These versions do not imply buildProviders support.", "enum": [0, 1, 2] },
-        "commandInstallers": { "description": "Required exactly when commandInstallers is non-empty: installations of bare commands that systemCommand launches name, run by the host only after the user confirms them. Version 1 adds download installers: pinned per-platform archives the host downloads, checks and extracts into the plugin's managed directory.", "enum": [0, 1] },
+        "commandInstallers": { "description": "Required exactly when commandInstallers is non-empty: installations of bare commands for systemCommand launches, agent tools, required tool definitions or (in version 1) packaged build providers, run by the host only after the user confirms them. Version 1 adds download installers: pinned per-platform archives the host downloads, checks and extracts into the plugin's managed directory.", "enum": [0, 1] },
         "debugAdapters": { "description": "Required exactly when debugAdapters is non-empty. Covers bounded target argument and environment bindings and debugAdapters[].features and defaults. The DAP session itself is negotiated by the adapter in initialize.", "enum": [0] },
         "executionProviders": { "enum": [0] },
         "languageServers": { "description": "Required exactly when languageServers is non-empty. Covers languageServers[].workspaceConfiguration and the session fields requestMethods, commands, serializedCommands, forwardNotifications, state, and remote. Version 1 adds languageServers[].executesProjectCode.", "enum": [0, 1] },
         "languages": { "description": "Required exactly when languages is non-empty. Covers languages[].grammar, a TextMate grammar, and languages[].configuration.", "enum": [0] },
         "managedRuntimes": { "description": "Required exactly when managedRuntimes is present: approved pinned runtime archives, plugin-owned qualification and host-owned installation outside versioned packages. Version 1 adds optional artifact mirror URLs.", "enum": [0, 1] },
+        "nativeUI": { "description": "Required exactly when a tool window, settings region or terminal provider declares nativeView. Does not authorize loading code.", "enum": [0] },
         "outputLinkMatchers": { "description": "Required exactly when outputLinkMatchers is non-empty.", "enum": [0] },
         "packageTrust": { "description": "Required exactly when vendor.bundledSignatureRequirement is present.", "enum": [0] },
         "projectGenerators": { "description": "Entries of the New Project window: fields, requirements, and steps, with tool fields that pick tool installations.", "enum": [0] },
-        "runConfigurationTypes": { "description": "Required exactly when any buildSystems[].runConfigurationTypes is non-empty: kinds of run configuration the user creates in the Run/Debug Configurations dialog, drawn from declared fields and run through a declared command line. Needs buildSystems.", "enum": [0] },
+        "runConfigurationTypes": { "description": "Required for top-level application types or any non-empty buildSystems[].runConfigurationTypes: kinds of run configuration the user creates in the Run/Debug Configurations dialog, drawn from declared fields and run through a declared command line, and optional buildSystems[].run[].configurationType/values entries that materialize discovered model targets as one of those kinds. The top-level form needs backend instead.", "enum": [0] },
         "settings": { "description": "Required exactly when settings, settingActions or settingRegions is non-empty. Covers integer, enum, boolean, multiSelect, text, file, and directory options, scope, effect, page, section, settingActions, and settingRegions.", "enum": [0] },
         "sourceSettings": { "description": "Required exactly when a setting action declares sourceEditor. Native-source settings projection, compiler placement, confirmed staging and read-back. Version 1 adds structured source forms. Version 2 adds remote native settings helpers.", "enum": [0, 1, 2] },
         "toolDefinitions": { "description": "Required exactly when toolDefinitions is present. Version 1 adds the display-only category and audience of a definition.", "enum": [0, 1] },
-        "toolchainProviders": { "enum": [0] },
+        "toolchainProviders": { "description": "Version 1 uses distinct permission and authority error numbers (-32082/-32083); version 0 keeps -32070/-32071.", "enum": [0, 1] },
         "keymapImportProviders": { "enum": [0] },
+        "pluginExtensions": { "description": "Required exactly when pluginExtensions is present: extension points this plugin offers, and points of other plugins it extends and therefore depends on.", "enum": [0] },
         "pluginFunctions": { "description": "Required exactly when pluginFunctions is present: functions this plugin's backend exports to other plugins, and exported functions it calls. Needs backend.", "enum": [0] },
-        "ui": { "description": "Required exactly when ui is present or a settings region declares a view. Covers tool windows with text, web content, or a plugin view, settings-region views, and backend-only commands.", "enum": [0] },
+        "ui": { "description": "Required for ui, contributes, or a settings region declaring a view. Covers tool windows with text, web content, a plugin view, a native library or a view the plugin's own process draws, application windows, settings-region views, backend-only commands, and commit actions.", "enum": [0] },
         "vcsProviders": { "description": "Required exactly when vcsProviders is non-empty. The provider protocol itself is negotiated in initialize (https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/contracts/vcs-provider-v1.md).", "enum": [0] }
       }
     },
@@ -85,6 +145,7 @@
           "build.options.read",
           "build.configuration.watch",
           "workspace.search",
+          "workspace.searchProviders",
           "documents.read",
           "editor.edit",
           "editor.actions",
@@ -97,17 +158,21 @@
           "browser.open",
           "window.messages",
           "terminal.create",
+          "terminal.provide",
+          "tests.start",
           "run.start",
           "debug.start",
           "languageServer.request",
-          "documents.contentProvider"] }
+          "documents.contentProvider",
+          "documents.save",
+          "workspace.files.write", "window.input", "window.show", "window.openSettings", "workspace.openFolder", "workspace.requestTrust", "settings.watch", "views.refresh", "output.write", "window.progress", "statusBar.write", "clipboard.read", "clipboard.write", "workspace.reveal", "workspace.directoryMarks", "workspace.recentProjects.read", "workspace.recentProjects.write", "network.request", "agents.run", "agents.native", "agents.sessions.read", "agents.usage.read", "agents.configuration", "ai.generate", "git.staged.read", "git.repositories.read"] }
     },
     "activationEvents": {
       "type": "array",
       "items": {
         "type": "string",
-        "description": "onWorkspaceOpen names no ID and needs requires.backend; it starts the backend once a workspace is open.",
-        "pattern": "^((onLanguage|onRun|onTest|onView|onCommand|onBuildSystem|onVcsRoot|onDebug):[a-z0-9.+_-]+|onWorkspaceOpen)$"
+        "description": "onWorkspaceOpen names no ID and needs requires.backend; it starts the backend once a workspace is open. onAgent:<id> starts the backend for an agent that declares native, sessionSources or a configuration with read, and only for one.",
+        "pattern": "^((onLanguage|onRun|onTest|onView|onTerminalProvider|onCommand|onBuildSystem|onVcsRoot|onDebug|onAgent):[a-z0-9.+_-]+|onWorkspaceOpen)$"
       }
     },
     "toolDefinitions": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/toolchainToolDefinition" } },
@@ -119,6 +184,41 @@
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/toolchainToolID" }
     },
+    "contributes": {
+      "type": "object", "additionalProperties": false,
+      "anyOf": [
+        {"required":["themes"], "properties":{"themes":{"minItems":1}}},
+        {"required":["colors"], "properties":{"colors":{"minItems":1}}}
+      ],
+      "properties": {
+        "themes": {
+          "type": "array", "maxItems": 16, "items": {
+            "type":"object", "additionalProperties":false, "required":["version","id","name","type"],
+            "properties": {
+              "version": {"const":1}, "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+              "type":{"enum":["light","dark"]}, "name":{"type":"string","minLength":1,"maxLength":128},
+              "extends":{"type":"string","not":{"pattern":"^custom:"}},
+              "palette":{"type":"object","additionalProperties":{"$ref":"#/$defs/themeColor"}},
+              "colors":{"type":"object","additionalProperties":{"$ref":"#/$defs/themeColor"}},
+              "syntax":{"type":"object","additionalProperties":{"$ref":"#/$defs/themeColor"}},
+              "textMateRules":{"type":"array","maxItems":512,"items":{"type":"object","required":["scope","settings"]}},
+              "semanticTokenColors":{"type":"object","maxProperties":512},
+              "$schema":{"type":"string"}
+            }
+          }
+        },
+        "colors": {
+          "type":"array", "maxItems":64, "items":{
+            "type":"object","additionalProperties":false,"required":["id","description","light","dark"],
+            "properties":{
+              "id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,39}$"},
+              "description":{"type":"string","minLength":1,"maxLength":128},
+              "light":{"$ref":"#/$defs/themeHex"},"dark":{"$ref":"#/$defs/themeHex"}
+            }
+          }
+        }
+      }
+    },
     "outputLinkMatchers": {
       "description": "requires.outputLinkMatchers: patterns that turn Run and Test console text into links.",
       "type": "array",
@@ -128,6 +228,14 @@
     },
     "toolchainProviders": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/toolchainProvider" } },
     "keymapImportProviders": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/keymapImportProvider" } },
+    "agents": {
+      "description": "requires.agents and agents.run: agent command-line tools the plugin drives (plan API-45). IDs are unique; the host shows the agents sorted by ID.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/agent" }
+    },
+    "pluginExtensions": { "$ref": "#/$defs/pluginExtensions" },
     "pluginFunctions": { "$ref": "#/$defs/pluginFunctions" },
     "languages": {
       "type": "array",
@@ -142,6 +250,13 @@
       "type": "array",
       "items": { "$ref": "#/$defs/executionProvider" }
     },
+    "runConfigurationTypes": {
+      "description": "Workspace applications with a backend planner and optional target picker.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/backendRunConfigurationType" }
+    },
     "buildSystems": {
       "description": "requires.buildSystems: build systems Core detects, models, and plans commands for. Requires process.build and one onBuildSystem:<id> activation event per build system.",
       "type": "array",
@@ -149,7 +264,7 @@
       "items": { "$ref": "#/$defs/buildSystem" }
     },
     "backend": {
-      "description": "requires.backend: the plugin's own LSP base-protocol process. The host keeps one process per plugin on the machine that runs Lithe, independent of any workspace, and ends it when the plugin is disabled, updated, or uninstalled. It starts on the first plugin-function call from one of the plugin's web pages, on onWorkspaceOpen, or on one of the plugin's commands, and the manifest declares at least one of those. Requires backend.launch; credentials.store lets it use the host's private credential store; workspace.metadata lets it list workspace contexts.",
+      "description": "requires.backend: the plugin's own LSP base-protocol process. The host keeps one process per plugin on the machine that runs Lithe, independent of any workspace, and ends it when the plugin is disabled, updated, or uninstalled. It starts on the first plugin-function call from one of the plugin's web pages or views, on onWorkspaceOpen, on onBuildSystem:<id> (in a trusted local non-standalone workspace once workspace detection matches a winning instance), on one of the plugin's commands, or on a host provider query, and the manifest declares at least one of those. Requires backend.launch; credentials.store lets it use the host's private credential store; workspace.metadata lets it list workspace contexts.",
       "$ref": "#/$defs/backend"
     },
     "vcsProviders": {
@@ -165,7 +280,7 @@
       "items": { "$ref": "#/$defs/debugAdapter" }
     },
     "commandInstallers": {
-      "description": "requires.commandInstallers: how the host installs bare commands that systemCommand launches of this manifest name. Requires the commands.install permission. Sorted by id when normalized.",
+      "description": "requires.commandInstallers: how the host installs bare commands for consumers of this manifest. Requires the commands.install permission. Sorted by id when normalized.",
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/commandInstaller" }
@@ -191,8 +306,34 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
-      "description": "requires.ui: tool windows and commands. A command may be backend-only, without toolWindowID or tool windows.",
+      "description": "requires.ui: tool windows, application windows, terminal providers, commands and commit actions. A command may be backend-only, without toolWindowID, windowID or any window.",
       "properties": {
+        "terminalProviders": {
+          "type": "array", "minItems": 1, "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "title", "nativeView", "variants"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z0-9.-]+$", "maxLength": 128},
+              "title": {"type": "string", "pattern": "\\S", "maxLength": 256},
+              "nativeView": {"allOf": [{"$ref": "#/$defs/nativeView"}], "not": {"required": ["dependencies"]}},
+              "variants": {
+                "type": "array", "minItems": 1, "maxItems": 16,
+                "items": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["id", "session", "surface", "authority", "features"],
+                  "properties": {
+                    "id": {"$ref": "#/$defs/terminalToken"},
+                    "session": {"enum": ["stream", "managed"]},
+                    "surface": {"enum": ["canvas", "bitmap", "texture", "child"]},
+                    "authority": {"type": "array", "items": {"enum": ["local", "remote"]}, "uniqueItems": true, "minItems": 1, "maxItems": 2},
+                    "features": {"type": "array", "items": {"$ref": "#/$defs/terminalToken"}, "uniqueItems": true, "maxItems": 64}
+                  }
+                }
+              }
+            }
+          }
+        },
         "toolWindows": {
           "type": "array",
           "minItems": 0,
@@ -208,9 +349,14 @@
             "oneOf": [
               { "required": ["text"] },
               { "required": ["web"] },
-              { "required": ["view"] }
+              { "required": ["view"] },
+              { "required": ["nativeView"] },
+              { "required": ["processView"] }
             ],
+            "if": { "required": ["header"], "properties": { "header": { "const": "plugin" } } },
+            "then": { "required": ["processView"] },
             "properties": {
+              "header": { "enum": ["host", "plugin"], "default": "host", "description": "Who draws the docked title row. Only processView may draw it." },
               "id": {
                 "type": "string",
                 "pattern": "^[a-z0-9.-]+$"
@@ -224,8 +370,14 @@
                 "enum": [
                   "left",
                   "bottom",
-                  "right"
+                  "right",
+                  "project"
                 ]
+              },
+              "languageID": {
+                "type": "string",
+                "minLength": 1,
+                "description": "For a Project root, the language server of the same plugin to start on first expansion."
               },
               "order": {
                 "type": "integer"
@@ -235,6 +387,8 @@
                 "maxLength": 65536
               },
               "view": { "$ref": "#/$defs/pluginView" },
+              "nativeView": { "$ref": "#/$defs/nativeView" },
+              "processView": { "$ref": "#/$defs/processView" },
               "web": {
                 "description": "The plugin's own page, served from the package into a sandboxed host web view. Needs the ui.web permission.",
                 "type": "object",
@@ -255,6 +409,81 @@
             }
           }
         },
+        "windows": {
+          "description": "Windows of the application rather than of a workspace. The host shows at most one of each and keeps where the user put it.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "processView"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "processView": { "$ref": "#/$defs/processView" },
+              "size": {
+                "description": "Size of the body when the window first opens.",
+                "$ref": "#/$defs/windowSize"
+              },
+              "minimumSize": {
+                "description": "Smallest size the user can give the body; not larger than size.",
+                "$ref": "#/$defs/windowSize"
+              }
+            }
+          }
+        },
+        "newItems": {
+          "description": "Project tree New entries. A backend returns one non-overwriting file or directory proposal scoped to the selected folder, or a localized validation error.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "function", "kind"],
+            "properties": {
+              "id": { "description": "The plugin ID followed by a dot and the entry name.", "type": "string", "maxLength": 128, "pattern": "^[a-z0-9.-]+\\.[a-z0-9-]+(?![\\s\\S])" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "kind": { "enum": ["file", "directory"] },
+              "function": { "description": "Plugin function ID: dot-separated lowerCamelCase segments.", "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" },
+              "order": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+              "icon": { "$ref": "#/$defs/uiIcon" },
+              "variants": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "title"],
+                  "properties": {
+                    "id": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])" },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 256 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "commitActions": {
+          "description": "Buttons beside the commit message. The host calls function, one of the plugin's own plugin functions, which may return {message, token}. Needs a backend.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "function"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "function": { "description": "Plugin function ID: dot-separated lowerCamelCase segments.", "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" },
+              "order": { "type": "integer" },
+              "icon": { "$ref": "#/$defs/uiIcon" },
+              "needsStagedChanges": {
+                "description": "Keeps the button disabled, with a reason, while nothing is staged.",
+                "type": "boolean"
+              }
+            }
+          }
+        },
         "commands": {
           "type": "array",
           "maxItems": 128,
@@ -266,6 +495,7 @@
               "title",
               "placements"
             ],
+            "not": { "required": ["toolWindowID", "windowID"] },
             "properties": {
               "id": {
                 "type": "string",
@@ -277,6 +507,11 @@
                 "maxLength": 256
               },
               "toolWindowID": {
+                "type": "string",
+                "pattern": "^[a-z0-9.-]+$"
+              },
+              "windowID": {
+                "description": "The ui.windows entry the command opens, instead of a tool window.",
                 "type": "string",
                 "pattern": "^[a-z0-9.-]+$"
               },
@@ -315,13 +550,646 @@
       "items": { "$ref": "#/$defs/settingAction" }
     },
     "settingRegions": {
-      "description": "requires.settings: plugin-owned parts of settings pages, at most one per page, with unique IDs. A region adds search keywords for its page and may draw a plugin view there.",
+      "description": "requires.settings: plugin-owned parts of settings pages, at most one per page, with unique IDs. A region declares search keywords, a backend view or a native library view. Keywords may accompany either view.",
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/settingRegion" }
     }
   },
   "$defs": {
+    "themeHex": {"type":"string","pattern":"^#([a-fA-F0-9]{3,4}|[a-fA-F0-9]{6}([a-fA-F0-9]{2})?)$"},
+    "themeColor": {"anyOf":[{"$ref":"#/$defs/themeHex"},{"type":"string","pattern":"^@[a-zA-Z0-9_.-]{1,64}$"}]},
+    "agentID": {
+      "description": "Agent or session-source ID: lowercase ASCII letters, digits and hyphens, not starting or ending with a hyphen.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\\s\\S])"
+    },
+    "agentArguments": {
+      "description": "Fixed arguments of the agent's tool, without templates. Each is at most 4 KiB, without NUL.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "arguments"
+      ],
+      "properties": {
+        "arguments": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[^\\u0000]*(?![\\s\\S])"
+          }
+        }
+      }
+    },
+    "agentTerminal": {
+      "description": "The terminal form: fixed arguments that start a new session, and optionally the arguments that continue one recorded session. In resumeArguments every ${sessionID} is replaced by the session's ID, which Core accepts only when it is 1 to 256 ASCII letters, digits, '.', '_', ':' or '-' and does not start with '-'. ${sessionID} occurs at least once and no other template appears.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "arguments"
+      ],
+      "properties": {
+        "arguments": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[^\\u0000]*(?![\\s\\S])"
+          }
+        },
+        "resumeArguments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^(?:[^\\u0000$]|\\$(?!\\{)|\\$\\{sessionID\\})*(?![\\s\\S])"
+          },
+          "contains": {
+            "type": "string",
+            "pattern": "\\$\\{sessionID\\}"
+          }
+        }
+      }
+    },
+    "agent": {
+      "description": "One agent command-line tool. It declares at least one of native, acp and terminal. native, sessionSources, latestVersion and the read and edit of configuration are served by the plugin backend and need the activation event onAgent:<id>.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "displayName",
+        "tool"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "native"
+          ]
+        },
+        {
+          "required": [
+            "acp"
+          ]
+        },
+        {
+          "required": [
+            "terminal"
+          ]
+        }
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/agentID"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?(?![\\s\\S])"
+        },
+        "icon": {
+          "$ref": "#/$defs/uiIcon"
+        },
+        "tool": {
+          "description": "One of requiresTools: the only executable any form of the agent runs. The host resolves it; the plugin never names a path.",
+          "$ref": "#/$defs/toolchainToolID"
+        },
+        "native": {
+          "description": "A native session: Core calls function, a backend function, for the command line ({executable: {kind: tool, tool}, arguments}, no environment), starts the tool itself, and relays its standard input and output through the backend. Needs agents.native.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "function"
+          ],
+          "properties": {
+            "function": {
+              "$ref": "#/$defs/pluginFunctionID"
+            },
+            "timeoutMilliseconds": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 120000,
+              "default": 15000
+            },
+            "imageTypes": {
+              "description": "The image types the CLI takes as images in a prompt. Core sends any other attachment, and every attachment to an agent without it, as a file link.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "image/png",
+                  "image/jpeg",
+                  "image/gif",
+                  "image/webp"
+                ]
+              }
+            }
+          }
+        },
+        "acp": {
+          "description": "Runs the tool with these arguments as an Agent Client Protocol server. Version 0 lists the mode but runs no ACP client.",
+          "$ref": "#/$defs/agentArguments"
+        },
+        "terminal": {
+          "description": "Runs the tool with these arguments in a host terminal: the CLI's own interactive interface.",
+          "$ref": "#/$defs/agentTerminal"
+        },
+        "update": {
+          "description": "Runs the tool with these arguments to update the CLI, after the user confirms the command line.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/agentArguments"
+            },
+            {
+              "properties": {
+                "arguments": {
+                  "minItems": 1
+                }
+              }
+            }
+          ]
+        },
+        "latestVersion": {
+          "description": "function, a backend function, looks up the newest published version of the CLI when agents.cliVersions asks for it: when the host opens its agents page and the last answer is older than six hours, or when the user checks. It answers {format: litheAgentLatestVersion, version: 0, latest, publishedAtMs?, releaseNotesUrl?}. The install review lists it, because it reaches the network.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "function"
+          ],
+          "properties": {
+            "function": {
+              "$ref": "#/$defs/pluginFunctionID"
+            }
+          }
+        },
+        "install": {
+          "description": "How a missing CLI is installed. url is the page that explains it, which the host opens in the browser when the user asks; the commands that install the tool are the plugin's commandInstallers, which the catalog lists by ID.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 9,
+              "maxLength": 2048,
+              "pattern": "^https://[^/?#@\\s\\u0000-\\u001f\\u007f]+([/?][^#\\s\\u0000-\\u001f\\u007f]*)?$",
+              "description": "HTTPS with a host, without credentials, fragment, space or control character; semantic URL validation is performed by Core."
+            }
+          }
+        },
+        "sessionSources": {
+          "description": "Where the CLI keeps its session files. Core reads them only after the user consents; needs agents.sessions.read.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/agentSessionSource"
+          }
+        },
+        "configuration": {
+          "$ref": "#/$defs/agentConfiguration"
+        },
+        "usage": {
+          "$ref": "#/$defs/agentUsage"
+        }
+      }
+    },
+    "agentUsage": {
+      "description": "The usage features the plugin implements for the agent. Core refuses a feature left out with agentUsage.notDeclared, and makes no network request for any of them.",
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {"required": ["rateLimits"]},
+        {"required": ["exchangeRates"]},
+        {"required": ["customPrices"], "properties": {"customPrices": {"const": true}}},
+        {"required": ["rateLimitAlerts"], "properties": {"rateLimitAlerts": {"const": true}}}
+      ],
+      "properties": {
+        "rateLimits": {
+          "description": "Backend function that reads the agent's current rate limits when the user asks: {agentID} to {windows, plan?}.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "exchangeRates": {
+          "description": "Backend function that answers exchange rates from US dollars: {agentID, base: \"USD\", currencies} to {rates: {CODE: unitsPerUSD}}.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "customPrices": {
+          "description": "Whether the user may set per-model prices for the agent's calls, which Core keeps and uses before the price table.",
+          "type": "boolean"
+        },
+        "rateLimitAlerts": {
+          "description": "Whether the user may set alert thresholds on the agent's rate-limit windows.",
+          "type": "boolean"
+        }
+      }
+    },
+    "agentConfiguration": {
+      "description": "Where the CLI keeps the instructions, skills, MCP servers, hooks, environment variables, subagents, slash commands, rules, model and model providers Lithe's agent library manages. Core reads and changes them only for a change the user applies; needs agents.configuration. Declares at least one of instructions, skills, files, subagents, commands and rules; files need read or providers, read needs files or a document directory, providers need files, and edit, mcpServers, hooks and every document directory need read.",
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {"required": ["instructions"]},
+        {"required": ["skills"]},
+        {"required": ["files"], "properties": {"files": {"minItems": 1}}},
+        {"required": ["subagents"]},
+        {"required": ["commands"]},
+        {"required": ["rules"]}
+      ],
+      "dependentRequired": {
+        "edit": ["read"],
+        "providers": ["files"],
+        "mcpServers": ["read"],
+        "hooks": ["read"],
+        "subagents": ["read"],
+        "commands": ["read"],
+        "rules": ["read"]
+      },
+      "allOf": [
+        {
+          "if": {"required": ["files"], "properties": {"files": {"minItems": 1}}},
+          "then": {"anyOf": [{"required": ["read"]}, {"required": ["providers"]}]},
+          "else": {"properties": {"providers": false}}
+        },
+        {
+          "if": {"required": ["read"]},
+          "then": {"anyOf": [
+            {"required": ["files"], "properties": {"files": {"minItems": 1}}},
+            {"required": ["subagents"]},
+            {"required": ["commands"]},
+            {"required": ["rules"]}
+          ]}
+        }
+      ],
+      "properties": {
+        "instructions": {
+          "description": "The Markdown file the CLI reads as the user's own instructions. Core reads and writes it.",
+          "$ref": "#/$defs/agentConfigurationPath"
+        },
+        "skills": {
+          "description": "The directory of the CLI's user skills, one directory with a SKILL.md per skill. Core reads it and links library skills into it.",
+          "$ref": "#/$defs/agentConfigurationPath"
+        },
+        "files": {
+          "description": "Files in the CLI's own format that hold its MCP servers, hooks, environment variables, model and model providers. Only the backend reads their format.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "roots"],
+            "properties": {
+              "id": {
+                "description": "Unique in the agent.",
+                "$ref": "#/$defs/agentID"
+              },
+              "roots": {
+                "$ref": "#/$defs/agentConfigurationRoots"
+              }
+            }
+          }
+        },
+        "read": {
+          "description": "Backend function that reports what files hold and what each listed document file holds: {agentID, files: [{id, path, exists}], documents?: [{category, file, path}], content?} to a litheAgentConfiguration answer. documents is given when the agent declares a document directory; content asks for the body and fields of the user's own documents.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "edit": {
+          "description": "Backend function that applies one change to a staged copy of one file: {agentID, file: {id, staging, exists}, change} for a declared file, or {agentID, document: {category, file, staging, exists}, change} for a document file, to a litheAgentConfigurationEdit answer.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "providers": {
+          "description": "Added within agents 0. Backend functions that report and change the CLI's model, model providers and profiles kept in files, and may list the models the agent offers with the reasoning efforts and speeds each takes, and presets of the providers the user can add. Needs files. Keys are write-only: a change may carry one to the edit function, and answers report only whether one is set (keySet), never a key, token, header or query value; endpoints have no user, password, query or fragment; plugins never read credential files or the keychain.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["read"],
+          "dependentRequired": {
+            "edit": ["operations"],
+            "operations": ["edit"],
+            "probe": ["probes"],
+            "probes": ["probe"]
+          },
+          "properties": {
+            "read": {
+              "description": "{agentID, files: [{id, path, exists}]} to a litheAgentProviders answer.",
+              "$ref": "#/$defs/pluginFunctionID"
+            },
+            "edit": {
+              "description": "{agentID, file: {id, staging, exists}, change} to a litheAgentProvidersEdit answer.",
+              "$ref": "#/$defs/pluginFunctionID"
+            },
+            "operations": {
+              "description": "The changes edit makes; Core refuses any other with agentProviders.unsupportedOperation. setModelMenu means the plugin writes the listed models Lithe shows into the CLI's own model menu, and setProviderModels requires addProvider with either listKeptBy value. For cli, edit writes model objects to targets.modelCatalog (default targets.providers); for lithe, provider.models carries projected IDs on provider edits and switches instead. The host never sends either operation.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": ["addProvider", "updateProvider", "removeProvider", "setProviderEnabled", "setModel", "setEffort", "setSpeed", "setModelMenu", "setProviderModels", "setProvider", "setProfile", "setSetting"]
+              }
+            },
+            "listKeptBy": {
+              "description": "Added within agents 0. Who keeps the list of custom providers. cli (the default): the CLI's configuration holds every provider, each with its key if one is set. lithe: the CLI's configuration holds one active custom endpoint, Lithe keeps the list of providers the user saved (without keys; the plugin keeps each key through credentials), and setProvider hands the plugin the chosen provider's whole definition.",
+              "enum": ["cli", "lithe"]
+            },
+            "editsHeaders": {
+              "description": "Added within agents 0. Whether edit saves the request headers addProvider and updateProvider carry ({name, value?}, values write-only like keys). Needs addProvider or updateProvider among operations, and listKeptBy cli; Core refuses headers in a change of an agent without it with agentProviders.unsupportedOperation.",
+              "type": "boolean"
+            },
+            "probe": {
+              "description": "Added within agents 0. Backend function that reaches a provider over the network for the user: {agentID, files, probe, provider, existing, key?, headers?, timeoutMilliseconds, maximumResponseBytes} to a litheAgentProvidersProbe answer. Core calls it only for a request the user started.",
+              "$ref": "#/$defs/pluginFunctionID"
+            },
+            "probes": {
+              "description": "Added within agents 0. The requests probe answers: fetchModels lists the models a provider serves, testConnection sends it the smallest request its protocol takes. A manifest lists each at most once, and Core answers only the probes it lists (agentProviders.unsupportedProbe otherwise).",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": ["fetchModels", "testConnection"]
+              }
+            }
+          }
+        },
+        "mcpServers": {
+          "description": "Added within agents 0. What the CLI's MCP servers can hold, as read reports them and edit writes them; needs read. Absent, the CLI takes every transport and none of the fields. Core never writes a server whose transport, environment variables or headers the CLI cannot keep, writes a switched-off server only into a CLI that keeps enabled, and leaves out disabledTools and timeouts the CLI does not keep.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "transports": {
+              "description": "The transports the CLI connects with; absent is all of them.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"enum": ["stdio", "http", "sse"]}
+            },
+            "fields": {
+              "description": "The server fields beyond name, transport, command, args and url that the CLI keeps. environment and headers: read reports each variable's value and edit writes it. enabled: the CLI keeps a server switched off. disabledTools: tools the CLI leaves out. startupTimeout and callTimeout: startupTimeoutSeconds and callTimeoutSeconds.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"enum": ["environment", "headers", "enabled", "disabledTools", "startupTimeout", "callTimeout"]}
+            }
+          }
+        },
+        "hooks": {
+          "description": "Added within agents 0. What the CLI calls each portable hook event it runs, and each matcher of it, as read reports its hooks and edit writes them; needs read. Core writes a library hook of a portable event only into an agent that declares the event, under the CLI's names, and never narrowed by a matcher the agent leaves out; it reads the CLI's hooks back into portable events by the same names. Each portable event names a distinct CLI event, and each matcher of one event a distinct CLI matcher.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["events"],
+          "properties": {
+            "events": {
+              "description": "By portable event, at least one: turn-end (the agent finished its turn), after-tool and before-tool (a tool ran or is about to), prompt-submit (the user sent a prompt) and session-start (a session started).",
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "turn-end": {"$ref": "#/$defs/agentHookEvent"},
+                "after-tool": {"$ref": "#/$defs/agentHookToolEvent"},
+                "before-tool": {"$ref": "#/$defs/agentHookToolEvent"},
+                "prompt-submit": {"$ref": "#/$defs/agentHookEvent"},
+                "session-start": {"$ref": "#/$defs/agentHookStartEvent"}
+              }
+            }
+          }
+        },
+        "subagents": {
+          "description": "Added within agents 0. The directory of the CLI's user subagents, one file each; needs read. Core lists it; read reports each file's subagent and edit writes one into a staged copy of its file. A subagent with tools goes only into a CLI that keeps them; other fields the CLI does not keep are left out.",
+          "$ref": "#/$defs/agentDocuments",
+          "properties": {
+            "fields": {"items": {"enum": ["model", "effort", "tools", "skills", "mcpServers"]}}
+          }
+        },
+        "commands": {
+          "description": "Added within agents 0. The directory of the CLI's user slash commands, one file each; needs read. Core lists it; read reports each file's command and edit writes one into a staged copy of its file.",
+          "$ref": "#/$defs/agentDocuments",
+          "properties": {
+            "fields": {"items": {"enum": ["argumentHint", "model"]}}
+          }
+        },
+        "rules": {
+          "description": "Added within agents 0. The directory of the CLI's user rules, one file each; needs read. Core lists it; read reports each file's rule and edit writes one into a staged copy of its file. A rule with paths goes only into a CLI that keeps them.",
+          "$ref": "#/$defs/agentDocuments",
+          "properties": {
+            "fields": {"items": {"enum": ["paths"]}}
+          }
+        }
+      }
+    },
+    "agentDocuments": {
+      "description": "A directory whose files with extension each hold one document of a library category, in the CLI's own format, and the fields of the category the CLI keeps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roots", "extension"],
+      "properties": {
+        "roots": {
+          "$ref": "#/$defs/agentConfigurationRoots"
+        },
+        "extension": {
+          "description": "What each document file's name ends with after a dot, without the leading dot: 1 to 32 bytes of lowercase ASCII letters and digits in parts joined by single dots, such as md or toml.",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9]+(?:\\.[a-z0-9]+)*(?![\\s\\S])"
+        },
+        "fields": {
+          "description": "The fields of the category the CLI keeps, each once; absent is none.",
+          "type": "array",
+          "uniqueItems": true
+        }
+      }
+    },
+    "agentHookEventName": {
+      "description": "A hook event as the CLI names it: 1 to 64 ASCII letters, digits and _.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]{1,64}(?![\\s\\S])"
+    },
+    "agentHookMatcher": {
+      "description": "The CLI's own matcher, 1 to 256 characters without surrounding spaces or control characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f-\\u009f]*\\S)?(?![\\s\\S])"
+    },
+    "agentHookEvent": {
+      "description": "A portable event that takes no matcher, under the CLI's own name.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {"$ref": "#/$defs/agentHookEventName"}
+      }
+    },
+    "agentHookToolEvent": {
+      "description": "A tool event under the CLI's own name, and the CLI's matcher for shell commands and for file edits; one left out is a narrowing the CLI cannot make.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {"$ref": "#/$defs/agentHookEventName"},
+        "matchers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shell": {"$ref": "#/$defs/agentHookMatcher"},
+            "edit": {"$ref": "#/$defs/agentHookMatcher"}
+          }
+        }
+      }
+    },
+    "agentHookStartEvent": {
+      "description": "The session start under the CLI's own name, and the CLI's matcher for each way a session starts: new (startup), resumed (resume), after /clear (clear), after its context was compacted (compact) and forked (fork); one left out is a start the CLI cannot single out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {"$ref": "#/$defs/agentHookEventName"},
+        "matchers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "startup": {"$ref": "#/$defs/agentHookMatcher"},
+            "resume": {"$ref": "#/$defs/agentHookMatcher"},
+            "clear": {"$ref": "#/$defs/agentHookMatcher"},
+            "compact": {"$ref": "#/$defs/agentHookMatcher"},
+            "fork": {"$ref": "#/$defs/agentHookMatcher"}
+          }
+        }
+      }
+    },
+    "agentConfigurationPath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roots"],
+      "properties": {
+        "roots": {
+          "$ref": "#/$defs/agentConfigurationRoots"
+        }
+      }
+    },
+    "agentConfigurationRoots": {
+      "description": "Path candidates written like session roots, each with at least one segment after its variable; the first whose variable resolves is the path.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "string",
+        "pattern": "^(?:\\$\\{userHome\\}|\\$\\{env:[A-Z_][A-Z0-9_]{0,63}\\})(?:/(?!\\.\\.?(?:/|$))[^/$\\\\\\u0000]*)*(?![\\s\\S])",
+        "not": {
+          "pattern": "^\\$\\{[^}]*\\}/*(?![\\s\\S])"
+        }
+      }
+    },
+    "agentSessionSource": {
+      "description": "One directory of an agent's session files and the backend functions that parse them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "roots",
+        "include",
+        "format",
+        "scan",
+        "read"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/agentID"
+        },
+        "parserVersion": {
+          "description": "Revision of this source's scan output. Change it when cached records must be re-parsed.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "roots": {
+          "description": "Root candidates; the first whose variable resolves is the root. Each starts with ${userHome} or ${env:NAME} (NAME: uppercase letters, digits and _, not starting with a digit) and continues with relative segments without . or ..",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "pattern": "^(?:\\$\\{userHome\\}|\\$\\{env:[A-Z_][A-Z0-9_]{0,63}\\})(?:/(?!\\.\\.?(?:/|$))[^/$\\\\\\u0000]*)*(?![\\s\\S])"
+          }
+        },
+        "include": {
+          "description": "Root-relative glob patterns of the files to read, without ..",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "pattern": "(?:^|/)\\.\\.(?:/|$)"
+            }
+          }
+        },
+        "format": {
+          "description": "Format consumed by scan and read, after conversion if present.",
+          "const": "jsonLines"
+        },
+        "convert": {
+          "description": "Optional backend function. On each authorized sync, convert the regular input files matched by roots and include into a complete JSON Lines snapshot. No matches means an empty snapshot without a call.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "paged": {
+          "description": "Only with convert. Request a consistent snapshot in pages, starting with known and continuing with cursor.",
+          "type": "boolean",
+          "default": false
+        },
+        "scan": {
+          "description": "Backend function that turns new lines of one file into records.",
+          "$ref": "#/$defs/pluginFunctionID"
+        },
+        "read": {
+          "description": "Backend function that turns recorded ranges into titles or messages.",
+          "$ref": "#/$defs/pluginFunctionID"
+        }
+      },
+      "dependentRequired": {"paged": ["convert"]}
+    },
+    "terminalToken": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+    "nativeView": {
+      "description": "A pinned package library. Requires nativeUI 0 and ui 0. Hosts must check consent, package containment, absence of links and the digest before loading.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["library", "sha256"],
+      "properties": {
+        "maxPending": { "type": "integer", "minimum": 1, "maximum": 256, "default": 64 },
+        "dependencies": {
+          "description": "Package libraries the entry library imports, each pinned by digest. Omitting it keeps the previous behavior: the host loads the entry library alone. File names must be distinct from each other and the entry library must not be listed again.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/nativeDependency" }
+        },
+        "library": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*[A-Za-z0-9._-]+\\.(?:dylib|so|dll)(?![\\s\\S])"
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])" }
+      }
+    },
+    "nativeDependency": {
+      "description": "One package library a native view's entry library imports, pinned by digest. Hosts verify each digest before every load and resolve nothing else from the package.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["library", "sha256"],
+      "properties": {
+        "library": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*[A-Za-z0-9._-]+\\.(?:dylib|so|dll)(?![\\s\\S])"
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])" }
+      }
+    },
     "pluginView": {
       "description": "A plugin view: the host calls function, one of the plugin's own plugin functions, with each view event and draws the view or patches it returns (plugin-ui.schema.json). Needs a backend.",
       "type": "object",
@@ -331,12 +1199,33 @@
         "function": { "description": "Plugin function ID: dot-separated lowerCamelCase segments.", "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" }
       }
     },
+    "processView": {
+      "description": "A body the plugin's backend process draws: the host calls function, one of the plugin's own plugin functions, with the address of a local socket when the window opens, and exchanges pictures and input there. Needs a backend.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["function", "protocol"],
+      "properties": {
+        "function": { "description": "Plugin function ID: dot-separated lowerCamelCase segments.", "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" },
+        "protocol": { "description": "Version of the picture protocol the backend speaks.", "type": "integer", "minimum": 1, "maximum": 4294967295 }
+      }
+    },
+    "windowSize": {
+      "description": "Size of a window body in points.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 200, "maximum": 4096 },
+        "height": { "type": "integer", "minimum": 200, "maximum": 4096 }
+      }
+    },
     "settingRegion": {
-      "description": "A plugin-owned part of one settings page: the plugin's own Settings tab when page is absent. It needs keywords, a view, or both. Keywords make the page findable by words that appear only inside the view; canvas text is never indexed. A view needs requires.ui, a backend and the ui.contribute permission.",
+      "description": "A plugin-owned part of one settings page: the plugin's own Settings tab when page is absent. It needs keywords or one of view and nativeView, or both keywords and one body. Keywords make the page findable by words that appear only inside the view; canvas text is never indexed. Both views need requires.ui and ui.contribute. Only view needs a backend. nativeView also needs requires.nativeUI.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id"],
-      "anyOf": [{ "required": ["keywords"] }, { "required": ["view"] }],
+      "anyOf": [{ "required": ["keywords"] }, { "required": ["view"] }, { "required": ["nativeView"] }],
+      "not": { "required": ["view", "nativeView"] },
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*(?![\\s\\S])", "maxLength": 120 },
         "page": { "$ref": "#/$defs/settingPage" },
@@ -347,7 +1236,8 @@
           "maxItems": 32,
           "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?(?![\\s\\S])" }
         },
-        "view": { "$ref": "#/$defs/pluginView" }
+        "view": { "$ref": "#/$defs/pluginView" },
+        "nativeView": { "$ref": "#/$defs/nativeView" }
       }
     },
     "pluginFunctionID": {
@@ -355,6 +1245,45 @@
       "type": "string",
       "maxLength": 128,
       "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$"
+    },
+    "pluginExtensions": {
+      "description": "Extension points this plugin offers to other plugins, and the points of other plugins it extends. A plugin runs only while an enabled plugin offers every point it extends.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "points": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/extensionPoint" } },
+        "extensions": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/extension" } }
+      }
+    },
+    "extensionPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "$ref": "#/$defs/pluginFunctionID" },
+        "version": { "description": "Version of the contract extensions of the point follow. A plugin that serves two versions offers the point twice.", "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
+    "extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["point", "version", "provider"],
+      "properties": {
+        "point": { "$ref": "#/$defs/pluginFunctionID" },
+        "version": { "description": "The version of the point this plugin was written for. A plugin that offers another version does not meet the dependency.", "type": "integer", "minimum": 1, "maximum": 1000 },
+        "provider": {
+          "description": "The plugin to install when no enabled plugin offers the point. Any other plugin that offers it does as well.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
+            "name": { "description": "Shown to a user who may not have the plugin.", "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" }
+          }
+        },
+        "data": { "description": "What the point's contract asks an extension to say about itself, at most 16 KiB of JSON. Lithe does not read it; the plugin that offers the point receives it from lithe/host/channels/peers without starting this plugin.", "type": "object" }
+      }
     },
     "pluginFunctions": {
       "description": "Functions this plugin exports to other plugins and exported functions it calls. A function is private to its plugin unless it is exported here and registered at runtime with lithe/function/register; calling it takes no permission, because the receiver's export and the caller's declaration are the consent. The called function runs with the receiver's own permissions.",
@@ -583,6 +1512,30 @@
       "properties": {
         "process": {
           "$ref": "#/$defs/debugProcess"
+        },
+        "executableSetting": {
+          "description": "A global file setting with an empty default and effect reload or nextRun. Only for a systemCommand adapter process.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "required": ["executableSetting"]
+      },
+      "then": {
+        "required": ["process"],
+        "properties": {
+          "process": {
+            "required": ["launch"],
+            "properties": {
+              "launch": {
+                "required": ["kind"],
+                "properties": {
+                  "kind": { "const": "systemCommand" }
+                }
+              }
+            }
+          }
         }
       },
       "oneOf": [
@@ -1027,16 +1980,44 @@
         "dependencies": {
           "type": "array", "minItems": 1, "maxItems": 16,
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["id", "version", "artifacts"],
+            "$ref": "#/$defs/managedRuntimeDependency",
+            "properties": { "vendor": false, "release": false }
+          }
+        },
+        "toolDownloads": {
+          "description": "Optional user-confirmed tool distributions, never installed with server dependencies. Version must match the tool probe. Distinct IDs may share a version with different archive digests on overlapping targets.",
+          "type": "array", "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/managedRuntimeDependency", "required": ["tool"],
             "properties": {
-              "id": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 64 },
-              "version": { "type": "string", "minLength": 1, "maxLength": 128 },
-              "tool": { "description": "One unique tool this plugin defines and lists in requiresTools. Selected only for this plugin's server session.", "$ref": "#/$defs/toolchainToolID" },
-              "artifacts": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "$ref": "#/$defs/managedRuntimeArtifact" } }
+              "vendor": { "description": "Distribution name shown when choosing a download, e.g. Eclipse Temurin. Defaults to the ID.", "$ref": "#/$defs/managedRuntimeDownloadLabel" },
+              "release": { "description": "Release line the download is listed under, e.g. 21. Defaults to the version.", "$ref": "#/$defs/managedRuntimeDownloadLabel" }
             }
           }
         }
+      }
+    },
+    "managedRuntimeDownloadLabel": {
+      "description": "A tool download's vendor or release label: 1 to 64 characters without control characters or surrounding whitespace. Core limits the same label to 64 UTF-8 bytes, so a label of multibyte characters that fits maxLength can still exceed the byte limit; maxLength counts characters.",
+      "type": "string", "minLength": 1, "maxLength": 64,
+      "not": {
+        "anyOf": [
+          { "pattern": "^(?!\\ufeff)[\\s\\u0085]" },
+          { "pattern": "(?!\\ufeff)[\\s\\u0085]$" },
+          { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+        ]
+      }
+    },
+    "managedRuntimeDependency": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "version", "artifacts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 64 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tool": { "description": "Tool defined and required by the plugin. Server bindings are unique; user downloads are separate.", "$ref": "#/$defs/toolchainToolID" },
+        "vendor": { "description": "Tool downloads only; Core rejects it on dependencies.", "$ref": "#/$defs/managedRuntimeDownloadLabel" },
+        "release": { "description": "Tool downloads only; Core rejects it on dependencies.", "$ref": "#/$defs/managedRuntimeDownloadLabel" },
+        "artifacts": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "$ref": "#/$defs/managedRuntimeArtifact" } }
       }
     },
     "managedRuntimeArtifact": {
@@ -1063,7 +2044,7 @@
     "managedRuntimePath": {
       "description": "Empty or a portable relative path, without empty, dot or parent components; no backslash, colon, control character or surrounding whitespace.",
       "type": "string", "maxLength": 512,
-      "pattern": "^(?:[^/\\\\:]+(?:/[^/\\\\:]+)*)?$"
+      "pattern": "^(?:(?!(?!\\ufeff)\\s)(?![\\s\\S]*(?!\\ufeff)\\s(?![\\s\\S]))(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(?:/(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*)?(?![\\s\\S])"
     },
     "commandInstaller": {
       "description": "One way to install bare commands: run a tool, or, with requires.commandInstallers 1, download a pinned archive. The host shows the tool and the expanded command line, or the version and the archive URL, with the network use and the target directory, and installs only after the user confirms.",
@@ -1097,8 +2078,9 @@
       ],
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 64 },
+        "buildProvider": { "type": "boolean", "default": false, "description": "With commandInstallers 1, true makes each command independently required by every packaged build provider of this plugin. Requires at least one such provider." },
         "commands": {
-          "description": "Bare commands the installation provides. Each is named by a systemCommand launch of this manifest and by no other installer.",
+          "description": "Bare commands the installation provides. Each needs a systemCommand launch, an agent tool or buildProvider: true, and belongs to exactly one installer.",
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
@@ -1196,10 +2178,12 @@
       "propertyNames": { "pattern": "^[A-Z_][A-Z0-9_]{0,63}$" },
       "additionalProperties": { "type": "string", "maxLength": 4096 }
     },
-    "commandInstallerRelativePath": {
+    "commandInstallerRelativePath": { "$ref": "#/$defs/safeRelativePath" },
+    "safeRelativePath": {
+      "description": "A relative path that stays inside its base directory (the package, a build-system root or a project): not absolute, no .. component, no backslash or NUL.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?!/)(?!.*(?:^|/)[.]{2}(?:/|$))[^\\\\\\u0000]+$"
+      "pattern": "^(?!/)(?![\\s\\S]*(?:^|/)\\.\\.(?:/|(?![\\s\\S])))[^\\\\\\u0000]+(?![\\s\\S])"
     },
     "outputLinkMatcher": {
       "type": "object",
@@ -1248,9 +2232,18 @@
       ]
     },
     "generatorField": {
+      "description": "A field takes only the properties of its type: options for enum and multiSelect, presentation for enum, pattern, maxLength and placeholder for text, optional for text and tool, tool, pinAs and minimumVersion for tool, maximumVersion for text and enum. A tool field names its tool and has no default.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "type", "title"],
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "tool" } } }, "then": { "required": ["tool"], "properties": { "default": false } }, "else": { "properties": { "tool": false, "pinAs": false, "minimumVersion": false } } },
+        { "if": { "properties": { "type": { "enum": ["enum", "multiSelect"] } } }, "else": { "properties": { "options": { "maxItems": 0 } } } },
+        { "if": { "properties": { "type": { "const": "enum" } } }, "else": { "properties": { "presentation": false } } },
+        { "if": { "properties": { "type": { "const": "text" } } }, "else": { "properties": { "pattern": false, "maxLength": false, "placeholder": false } } },
+        { "if": { "properties": { "type": { "enum": ["text", "tool"] } } }, "else": { "properties": { "optional": { "const": false } } } },
+        { "if": { "properties": { "type": { "enum": ["text", "enum"] } } }, "else": { "properties": { "maximumVersion": false } } }
+      ],
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$" },
         "type": { "enum": ["text", "enum", "boolean", "multiSelect", "tool"] },
@@ -1268,7 +2261,8 @@
             "properties": {
               "value": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$" },
               "title": { "type": "string", "minLength": 1, "maxLength": 120 },
-              "group": { "type": "string", "minLength": 1, "maxLength": 120 }
+              "group": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "description": { "type": "string", "minLength": 1, "maxLength": 480 }
             }
           }
         },
@@ -1284,7 +2278,7 @@
           "pattern": "^([a-z0-9]+([.-][a-z0-9]+)*:)?[a-z][a-z0-9-]{0,63}$"
         },
         "pinAs": { "description": "tool: project saves the selection as the created project's own tool choice.", "enum": ["project"] },
-        "minimumVersion": { "type": "string", "description": "tool: one to three dotted numbers." },
+        "minimumVersion": { "$ref": "#/$defs/minimumVersion", "description": "tool: one to three dotted numbers." },
         "maximumVersion": { "type": "string", "description": "text and enum: the highest version the value may name, a template over earlier fields such as ${field.jdk.major}." }
       }
     },
@@ -1354,6 +2348,19 @@
         }
       ]
     },
+    "generatorOptionSource": {
+      "description": "A packaged backend interprets public JSON from the selected archive service. The final two fields supply the selector and grouped options when offline.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["urlField", "accept", "function", "selector", "items"],
+      "properties": {
+        "urlField": { "type": "string", "minLength": 1 },
+        "accept": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$" },
+        "function": { "type": "string", "minLength": 1 },
+        "selector": { "type": "string", "minLength": 1 },
+        "items": { "type": "string", "minLength": 1 }
+      }
+    },
     "projectGenerator": {
       "type": "object",
       "additionalProperties": false,
@@ -1366,6 +2373,7 @@
         "icon": { "$ref": "#/$defs/uiIcon" },
         "order": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "fields": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/generatorField" } },
+        "optionSource": { "$ref": "#/$defs/generatorOptionSource" },
         "requirements": {
           "type": "array",
           "maxItems": 8,
@@ -1449,6 +2457,12 @@
             "plugin",
             "database",
             "services",
+            "library",
+            "archive",
+            "folder",
+            "package",
+            "class",
+            "source",
             "terminal",
             "search",
             "refresh",
@@ -1463,11 +2477,13 @@
           ]
         },
         "path": {
+          "description": "Package-relative icon path (.svg or .png). Prefer SVG for crisp scaling, smaller size, and template tinting; use PNG only when vector SVG cannot express the artwork.",
           "type": "string",
           "maxLength": 256,
           "pattern": "^(?!/)(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))[^:\\\\]+\\.(svg|png)$"
         },
         "darkPath": {
+          "description": "Optional dark-theme package-relative icon path (.svg or .png). Prefer SVG; use PNG only when vector SVG cannot express the artwork.",
           "type": "string",
           "maxLength": 256,
           "pattern": "^(?!/)(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))[^:\\\\]+\\.(svg|png)$"
@@ -1691,7 +2707,7 @@
           "required": ["kind", "path"],
           "properties": {
             "kind": { "description": "Highlighting engine of the file. Only textmate is defined: a TextMate grammar in the JSON form VS Code reads (.tmLanguage.json).", "enum": ["textmate"] },
-            "path": { "description": "Package-relative grammar file inside the package.", "type": "string", "minLength": 1 }
+            "path": { "description": "Package-relative grammar file inside the package; no colon.", "allOf": [{ "$ref": "#/$defs/safeRelativePath" }, { "pattern": "^[^:]*$" }] }
           }
         },
         "configuration": {
@@ -1707,7 +2723,13 @@
         }
       }
     },
-    "editorDelimiter": { "type": "string", "minLength": 1, "maxLength": 16 },
+    "editorDelimiter": {
+      "description": "1 to 16 bytes without control characters; maxLength counts characters, so Core also measures the UTF-8 bytes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*(?![\\s\\S])"
+    },
     "editorDelimiterPair": {
       "type": "array",
       "minItems": 2,
@@ -1728,6 +2750,13 @@
       "maxLength": 256,
       "pattern": "^[^\\s\\u0000-\\u001f\\u007f]+$"
     },
+    "hostOwnedLspMethod": {
+      "description": "Methods the host sends or consumes itself to keep the session and the open documents consistent, and every $/ method. requestMethods and forwardNotifications cannot name them.",
+      "anyOf": [
+        { "enum": ["initialize", "initialized", "shutdown", "exit", "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose", "textDocument/didSave", "textDocument/willSave", "textDocument/willSaveWaitUntil", "workspace/didChangeWorkspaceFolders"] },
+        { "type": "string", "pattern": "^\\$/" }
+      ]
+    },
     "languageServer": {
       "type": "object",
       "$ref": "#/$defs/processLaunch",
@@ -1737,6 +2766,11 @@
         {
           "if": { "required": ["launch"], "properties": { "launch": { "required": ["kind"], "properties": { "kind": { "const": "backend" } } } } },
           "then": { "properties": { "arguments": false, "validationArguments": false, "runtimeDependencies": false, "initializationOptions": false }, "not": { "required": ["hostIntegration"] } }
+        },
+        {
+          "if": { "required": ["requestMethods"], "properties": { "requestMethods": { "contains": { "const": "workspace/executeCommand" } } } },
+          "then": { "required": ["commands"], "properties": { "commands": { "minItems": 1 } } },
+          "else": { "properties": { "commands": { "maxItems": 0 } } }
         }
       ],
       "properties": {
@@ -1752,7 +2786,7 @@
           "type": "array",
           "maxItems": 64,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/protocolName" }
+          "items": { "$ref": "#/$defs/protocolName", "not": { "$ref": "#/$defs/hostOwnedLspMethod" } }
         },
         "commands": {
           "description": "Workspace/executeCommand commands the backend may run. Declared exactly when requestMethods lists workspace/executeCommand.",
@@ -1769,11 +2803,11 @@
           "items": { "$ref": "#/$defs/protocolName" }
         },
         "forwardNotifications": {
-          "description": "Server notifications the host forwards to the backend. Requires the languageServer.request permission.",
+          "description": "Server notifications the host forwards to the backend. The methods the host consumes itself are refused. Requires the languageServer.request permission.",
           "type": "array",
           "maxItems": 32,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/protocolName" }
+          "items": { "$ref": "#/$defs/protocolName", "not": { "$ref": "#/$defs/hostOwnedLspMethod" } }
         },
         "state": {
           "description": "How the host keeps the server's per-workspace state directories.",
@@ -1846,6 +2880,13 @@
       "description": "The launch fields a language server, a build provider, and a VCS provider share; all are LSP base-protocol processes and pass the same validation.",
       "type": "object",
       "required": ["launch"],
+      "allOf": [
+        {
+          "description": "A runtime launch is verified by its minimum version; a probe would have no command line.",
+          "if": { "required": ["launch"], "properties": { "launch": { "required": ["kind"], "properties": { "kind": { "const": "runtime" } } } } },
+          "then": { "properties": { "validationArguments": { "maxItems": 0 } } }
+        }
+      ],
       "properties": {
         "placement": {
           "description": "The host that starts the process. Defaults to the workspace host. A UI process stays on the machine running Lithe.",
@@ -1860,7 +2901,7 @@
               "required": ["kind", "path"],
               "properties": {
                 "kind": { "const": "packaged" },
-                "path": { "type": "string", "minLength": 1 }
+                "path": { "$ref": "#/$defs/safeRelativePath" }
               }
             },
             {
@@ -1877,17 +2918,18 @@
               }
             },
             {
-              "description": "A packaged entry file started by a tool, either a runtime the plugin ships or a tool definition the host resolves.",
+              "description": "A packaged entry file started by a tool, either a runtime the plugin ships or a tool definition the host resolves. A packaged runtime cannot also state a minimum version.",
               "type": "object",
               "additionalProperties": false,
               "required": ["kind", "tool", "entry"],
+              "not": { "required": ["packagedRuntime", "minimumVersion"] },
               "properties": {
                 "kind": { "const": "runtime" },
                 "tool": { "description": "The ID of a tool definition listed in requiresTools.", "$ref": "#/$defs/toolchainToolID" },
                 "minimumVersion": { "$ref": "#/$defs/minimumVersion" },
                 "packagedRuntime": { "type": "string", "minLength": 1 },
                 "runtimeArguments": { "type": "array", "items": { "type": "string" } },
-                "entry": { "type": "string", "minLength": 1 }
+                "entry": { "$ref": "#/$defs/safeRelativePath" }
               }
             },
             {
@@ -2162,16 +3204,12 @@
               "const": "projectFile"
             },
             "path": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^[^/\\\\]"
+              "$ref": "#/$defs/safeRelativePath"
             },
             "requires": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^/\\\\]"
+                "$ref": "#/$defs/safeRelativePath"
               }
             },
             "platforms": {
@@ -2248,9 +3286,7 @@
               "maxLength": 64
             },
             "path": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^[^/\\\\]"
+              "$ref": "#/$defs/safeRelativePath"
             },
             "platforms": {
               "type": "array",
@@ -2622,7 +3658,7 @@
       "description": "A selector (\"\", @key, /a/b, or $/a/b), a selector with a transform, or a literal value.",
       "oneOf": [
         {
-          "type": "string"
+          "$ref": "#/$defs/buildSelector"
         },
         {
           "type": "object",
@@ -2633,7 +3669,7 @@
           ],
           "properties": {
             "from": {
-              "type": "string"
+              "$ref": "#/$defs/buildSelector"
             },
             "transform": {
               "enum": [
@@ -2650,13 +3686,26 @@
           ],
           "properties": {
             "value": {
+              "description": "1 to 512 bytes of printable text, not only whitespace.",
               "type": "string",
               "minLength": 1,
-              "maxLength": 512
+              "maxLength": 512,
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f]|\\ufeff)[^\\u0000-\\u001f\\u007f-\\u009f]*(?![\\s\\S])"
             }
           }
         }
       ]
+    },
+    "buildSelector": {
+      "description": "\"\" (the current element), @key, or a /-separated JSON Pointer that may start with $ (the document root); a * segment fans out, and ~0 and ~1 escape ~ and /. At most 512 bytes; maxLength counts characters.",
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^(?:@key|\\$?(?:/(?:[^~\\u0000]|~[01])*)?)(?![\\s\\S])"
+    },
+    "buildEachSelector": {
+      "description": "A selector of the elements to iterate, so not @key.",
+      "$ref": "#/$defs/buildSelector",
+      "not": { "const": "@key" }
     },
     "buildPredicate": {
       "type": "object",
@@ -2666,7 +3715,7 @@
       ],
       "properties": {
         "pointer": {
-          "type": "string"
+          "$ref": "#/$defs/buildSelector"
         },
         "equals": {},
         "exists": {
@@ -2702,6 +3751,37 @@
         "$ref": "#/$defs/buildFieldSpec"
       }
     },
+    "buildProviderEditor": {
+      "description": "Presentation of ordinary provider launch options. These labels supply no values or commands.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayName"],
+      "properties": {
+        "displayName": { "$ref": "#/$defs/runConfigurationText" },
+        "icon": { "$ref": "#/$defs/uiIcon" },
+        "entrypointTitle": { "$ref": "#/$defs/runConfigurationText" },
+        "runtimeArgumentsTitle": { "$ref": "#/$defs/runConfigurationText" },
+        "configurationTab": { "$ref": "#/$defs/runConfigurationText" },
+        "configurationOptions": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "hideProgramArguments": { "type": "boolean" },
+        "optionsTab": { "$ref": "#/$defs/runConfigurationText" },
+        "environmentFields": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["variable", "displayName"],
+            "properties": {
+              "variable": { "type": "string", "pattern": "^[A-Z_][A-Z_0-9]*(?![\\s\\S])", "maxLength": 64 },
+              "displayName": { "$ref": "#/$defs/runConfigurationText" }
+            }
+          }
+        }
+      }
+    },
     "buildExecution": {
       "enum": [
         "application",
@@ -2720,6 +3800,48 @@
       },
       "minItems": 1
     },
+    "buildDependencyScopes": {
+      "description": "Dependencies are listed for the workspace or a project, never for a target.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "workspace",
+          "project"
+        ]
+      },
+      "minItems": 1
+    },
+    "buildTargetTagsNeedTargetScope": {
+      "description": "targetTags filter the targets a command runs on, so they need the target scope.",
+      "if": {
+        "required": [
+          "targetTags"
+        ],
+        "properties": {
+          "targetTags": {
+            "minItems": 1
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "scopes"
+        ],
+        "properties": {
+          "scopes": {
+            "contains": {
+              "const": "target"
+            }
+          }
+        }
+      }
+    },
+    "buildProjectPath": {
+      "description": "A /-separated path inside the project: no empty, . or .. component, no leading /, backslash, * or NUL.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\*\\u0000]+(?:/(?!\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\*\\u0000]+)*(?![\\s\\S])"
+    },
     "buildTargetRule": {
       "type": "object",
       "additionalProperties": false,
@@ -2729,7 +3851,7 @@
       ],
       "properties": {
         "each": {
-          "type": "string"
+          "$ref": "#/$defs/buildEachSelector"
         },
         "where": {
           "type": "array",
@@ -2778,7 +3900,7 @@
             ],
             "properties": {
               "each": {
-                "type": "string"
+                "$ref": "#/$defs/buildEachSelector"
               },
               "where": {
                 "type": "array",
@@ -2823,7 +3945,7 @@
                   ],
                   "properties": {
                     "each": {
-                      "type": "string"
+                      "$ref": "#/$defs/buildEachSelector"
                     },
                     "where": {
                       "type": "array",
@@ -2870,7 +3992,7 @@
             ],
             "properties": {
               "each": {
-                "type": "string"
+                "$ref": "#/$defs/buildEachSelector"
               },
               "where": {
                 "type": "array",
@@ -2896,7 +4018,7 @@
             ],
             "properties": {
               "each": {
-                "type": "string"
+                "$ref": "#/$defs/buildEachSelector"
               },
               "where": {
                 "type": "array",
@@ -2921,7 +4043,7 @@
       ],
       "properties": {
         "each": {
-          "type": "string"
+          "$ref": "#/$defs/buildEachSelector"
         },
         "where": {
           "type": "array",
@@ -2946,6 +4068,45 @@
         }
       }
     },
+    "backendRunConfigurationType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "launcher"],
+      "description": "An application that can run without a detected build system. Only field values, program arguments, directory and environment are saved. The installed plugin plans arguments for its declared tool.",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 64 },
+        "displayName": { "$ref": "#/$defs/runConfigurationText" },
+        "description": { "$ref": "#/$defs/runConfigurationDescription" },
+        "icon": { "$ref": "#/$defs/uiIcon" },
+        "fields": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/runConfigurationField", "properties": { "arguments": { "maxItems": 0 } } }
+        },
+        "launcher": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool", "function"],
+          "properties": {
+            "tool": { "$ref": "#/$defs/toolchainToolID" },
+            "function": { "$ref": "#/$defs/applicationFunction" },
+            "languageID": { "type": "string", "minLength": 1, "description": "Wait for this plugin's language server before invoking either function." },
+            "runtimeVersionField": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$", "maxLength": 120, "description": "An optional text field for a host-discovered exact tool version. Empty inherits the project selection." },
+            "debugConfigurationType": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 64 },
+            "targets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "function"],
+              "properties": {
+                "field": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$", "maxLength": 120, "description": "The always visible text field with the picker." },
+                "function": { "$ref": "#/$defs/applicationFunction" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "applicationFunction": { "type": "string", "maxLength": 128, "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*(?![\\s\\S])" },
     "runConfigurationType": {
       "type": "object",
       "additionalProperties": false,
@@ -3088,6 +4249,23 @@
               "minItems": 1,
               "maxItems": 32
             },
+            "ignoredPaths": {
+              "description": "Workspace-relative .gitignore directory patterns for this build system only. A pattern with no / before its end matches at any depth; one with a / before its end matches only from the workspace root. Workspace rules decide first, so a workspace !pattern restores a directory. Core rejects the whole manifest at buildSystems[i].detection.ignoredPaths[j] when a glob does not compile or exceeds 1024 UTF-8 bytes; JSON Schema maxLength counts characters.",
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "not": {
+                  "anyOf": [
+                    { "pattern": "^#|^!$" },
+                    { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" },
+                    { "pattern": "^!?(?!\\ufeff)\\s|(?!\\ufeff)\\s$" }
+                  ]
+                }
+              }
+            },
             "nesting": {
               "enum": [
                 "separate",
@@ -3107,6 +4285,11 @@
           "required": [
             "executables"
           ],
+          "dependentRequired": {
+            "minimumVersion": [
+              "version"
+            ]
+          },
           "properties": {
             "executableSetting": {
               "deprecated": true,
@@ -3142,6 +4325,34 @@
                 "required": [
                   "id"
                 ],
+                "if": {
+                  "required": [
+                    "minimumVersion"
+                  ],
+                  "not": {
+                    "required": [
+                      "version"
+                    ]
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "executables": {
+                      "description": "Without a version probe, a minimumVersion is checked by the tool definition: no candidate, or a single toolchain candidate.",
+                      "maxItems": 1,
+                      "items": {
+                        "required": [
+                          "kind"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "toolchain"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
                 "properties": {
                   "id": {
                     "type": "string",
@@ -3195,6 +4406,17 @@
               "id",
               "displayName",
               "kind"
+            ],
+            "allOf": [
+              {
+                "if": { "required": ["presentation"], "properties": { "presentation": { "const": "toolbar" } } },
+                "then": { "required": ["icon"], "properties": { "kind": { "const": "boolean" } } },
+                "else": { "not": { "required": ["icon"] } }
+              },
+              {
+                "if": { "required": ["presentation"], "properties": { "presentation": { "const": "tree" } } },
+                "then": { "properties": { "kind": { "const": "multiSelect" } } }
+              }
             ],
             "properties": {
               "id": {
@@ -3311,9 +4533,7 @@
                   "const": "static"
                 },
                 "file": {
-                  "type": "string",
-                  "minLength": 1,
-                  "pattern": "^[^/\\\\]"
+                  "$ref": "#/$defs/safeRelativePath"
                 },
                 "decoder": {
                   "enum": [
@@ -3391,6 +4611,11 @@
               "group",
               "arguments"
             ],
+            "allOf": [
+              {
+                "$ref": "#/$defs/buildTargetTagsNeedTargetScope"
+              }
+            ],
             "properties": {
               "id": {
                 "type": "string",
@@ -3459,7 +4684,13 @@
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 4,
-                "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                "items": {
+                  "description": "Core trims surrounding whitespace; what remains is 1 to 120 bytes without control characters.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^(?:(?!\\ufeff)\\s|\\u0085)*(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f]|\\ufeff)(?:[^\\u0000-\\u001f\\u007f-\\u009f]*(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f]|\\ufeff))?(?:(?!\\ufeff)\\s|\\u0085)*(?![\\s\\S])"
+                }
               },
               "arguments": {
                 "$ref": "#/$defs/buildArgumentList"
@@ -3490,7 +4721,11 @@
             "required": [
               "id"
             ],
+            "dependentSchemas": {
+              "editor": { "required": ["source"], "properties": { "source": { "const": "provider" } } }
+            },
             "properties": {
+              "editor": { "$ref": "#/$defs/buildProviderEditor" },
               "debug": {
                 "description": "Same-package native launch adapter, or a public registry configurationType for connection attach (services and, with buildSystems 2, applications).",
                 "type": "object", "additionalProperties": false,
@@ -3572,6 +4807,27 @@
               "entrypoints": {
                 "description": "buildProviders 1: a provider application that starts an entrypoint lithe/build/runEntrypoints names in a source file, in its project and without a target. Requires source provider; refuses fromTargets, fromTasks, arguments, extension, native debug and a service or task execution. Registry connection debugging requires buildSystems 2.",
                 "type": "boolean"
+              },
+              "configurationType": {
+                "description": "ID of a buildSystems[].runConfigurationTypes entry in the same build system. Each matching target materializes a generated build.run-type configuration sharing that kind's group, icon, editor form, and command-line launch plan. Requires fromTargets and refuses source provider, debug, entrypoints, fromTasks, arguments, extension, and execution.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "maxLength": 64
+              },
+              "values": {
+                "description": "Initial field values for configurationType, keyed by declared field ID. String values and arguments list items may reference ${root}, ${project.*}, and ${target.*} template variables.",
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    { "type": "string", "maxLength": 1024 },
+                    { "type": "boolean" },
+                    {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": { "type": "string", "maxLength": 1024 }
+                    }
+                  ]
+                }
               }
             },
             "if": { "required": ["entrypoints"], "properties": { "entrypoints": { "const": true } } },
@@ -3626,6 +4882,9 @@
                 "required": ["filters"],
                 "properties": {"filters": {"allOf": [{"contains": {"const": "suite"}}, {"contains": {"const": "case"}}]}}
               }
+            },
+            {
+              "$ref": "#/$defs/buildTargetTagsNeedTargetScope"
             }
           ],
           "required": [
@@ -3831,7 +5090,7 @@
                   "const": "command"
                 },
                 "scopes": {
-                  "$ref": "#/$defs/buildScopes"
+                  "$ref": "#/$defs/buildDependencyScopes"
                 },
                 "arguments": {
                   "$ref": "#/$defs/buildArgumentList"
@@ -3872,7 +5131,7 @@
                   "const": "provider"
                 },
                 "scopes": {
-                  "$ref": "#/$defs/buildScopes"
+                  "$ref": "#/$defs/buildDependencyScopes"
                 }
               }
             }
@@ -3888,9 +5147,7 @@
             "watch": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^/\\\\]"
+                "$ref": "#/$defs/buildProjectPath"
               },
               "minItems": 1,
               "maxItems": 32
@@ -3904,9 +5161,7 @@
             "excluded": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^/\\\\]"
+                "$ref": "#/$defs/buildProjectPath"
               },
               "maxItems": 32
             },
@@ -4379,6 +5634,10 @@
         "audience": {
           "description": "toolDefinitions 1: user (default) for a tool people run; plugin for a runtime the plugin runs for itself, such as a language server's JDK.",
           "enum": ["user", "plugin"]
+        },
+        "executableLinksOutsideHome": {
+          "description": "toolDefinitions 0 addition: true lets the layout's program be a link to a regular executable file outside the home, such as a virtual environment's bin/python3 linking to its base interpreter. The directories between the home and the program must stay inside the home, the target must stay outside every workspace, and the program starts from its layout path beneath the home. Absent or false keeps the program inside the home.",
+          "type": "boolean"
         },
         "executableLayouts": {
           "type": "array",

@@ -20,7 +20,7 @@
 //! `GraphColorManagerImpl`, `DottedFilterEdgesGenerator`,
 //! `PrintElementGeneratorImpl`, `GraphElementComparatorByLayoutIndex`,
 //! `NaturalComparator`), Apache-2.0, Copyright 2000-2024 JetBrains s.r.o. and
-//! contributors. See `macos/Resources/GitGraph/NOTICE.txt`.
+//! contributors. See `rust/fixtures/git/graph-idea/NOTICE.txt`.
 
 use lithe_core_rules::file_names::compare_reference_names;
 use lithe_protocol::{CoreError, ErrorCode};
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 
 const GRAPH_PROJECTION_VERSION: u32 = 1;
 /// Largest commit list (scoped window or repository context) one request may carry: the
@@ -197,6 +198,8 @@ pub struct GraphPrintElement {
     pub is_terminal: bool,
     /// Loaded visible endpoint; missing history never invents a target.
     pub target_hash: Option<String>,
+    /// Positive, projection-local ID of the visible chain this half-edge belongs to.
+    pub hover_chain: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -221,6 +224,9 @@ pub struct GraphRow {
     pub labels: Vec<GraphLabel>,
     /// Explicit half-edges for this row.
     pub print_elements: Vec<GraphPrintElement>,
+    /// Present at a commit with one visible child and one loaded visible parent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover_chain: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -241,14 +247,22 @@ pub struct GraphProjection {
     pub current_branch_hashes: Vec<String>,
 }
 
-/// Handles `git.graphProjection`.
+/// Returns the graph as a JSON value for callers that inspect the payload.
+pub fn command(payload: Value) -> Result<Value, CoreError> {
+    serde_json::to_value(typed_command(payload)?).map_err(|error| {
+        CoreError::new(ErrorCode::ParseFailed, "Could not encode the Git graph")
+            .with_details(error.to_string())
+    })
+}
+
+/// Handles `git.graphProjection` without materializing a JSON value tree.
 ///
 /// Projects one loaded history window in a single call. The request carries the
 /// scoped `commits`, optional `repositoryCommits` that fix the permanent layout,
 /// optional `visibleHashes` for a filtered graph, `remoteNames`, `displayMode`
 /// (`compact` or `expanded`), and either an optional `currentBranch` or
 /// `checkedOutHeads`.
-pub fn command(payload: Value) -> Result<Value, CoreError> {
+pub fn typed_command(payload: Value) -> Result<GraphProjection, CoreError> {
     let request: Request = serde_json::from_value(payload).map_err(|error| {
         CoreError::new(ErrorCode::InvalidRequest, "Invalid Git graph request")
             .with_details(error.to_string())
@@ -273,10 +287,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             "currentBranch and checkedOutHeads cannot be combined",
         ));
     }
-    serde_json::to_value(project(&request, request.display_mode.options())).map_err(|error| {
-        CoreError::new(ErrorCode::ParseFailed, "Could not encode the Git graph")
-            .with_details(error.to_string())
-    })
+    Ok(project(&request, request.display_mode.options()))
 }
 
 // MARK: - labels and head ordering
@@ -1102,8 +1113,23 @@ fn build_rows(
         }
     }
 
+    let mut edge_hover_chains = (1..=edges.len()).collect::<Vec<_>>();
     let mut rows = Vec::with_capacity(row_count);
     for row in 0..row_count {
+        // Child-before-parent order means incoming edges are assigned first. A
+        // node transfers the chain only when it joins two visible endpoints.
+        let hover_chain = match adjacent[row].as_slice() {
+            &[incoming, outgoing]
+                if edges[incoming].down == Some(row)
+                    && edges[outgoing].up == row
+                    && edges[outgoing].down.is_some() =>
+            {
+                let chain = edge_hover_chains[incoming];
+                edge_hover_chains[outgoing] = chain;
+                NonZeroUsize::new(chain)
+            }
+            _ => None,
+        };
         let mut prints = Vec::new();
         for (position, element) in elements[row].iter().enumerate() {
             let own = [match element {
@@ -1168,6 +1194,7 @@ fn build_rows(
                             };
                             layout.commits[layout.visible[target]].hash.clone()
                         }),
+                        hover_chain: edge_hover_chains[id],
                     });
                 }
             }
@@ -1203,6 +1230,7 @@ fn build_rows(
                 .collect(),
             labels: labels[node].clone(),
             print_elements: prints,
+            hover_chain,
         });
     }
     GraphProjection {

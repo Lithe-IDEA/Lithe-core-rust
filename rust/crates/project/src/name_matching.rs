@@ -17,6 +17,19 @@ pub(crate) fn split_location(query: &str) -> (&str, Option<usize>) {
     (query, None)
 }
 
+/// Splits a qualified symbol query (`Class.method`, `Class#method`, `ns::func`) at its last
+/// separator into `(qualifier, member)` when both sides are non-empty.
+pub(crate) fn split_qualified_symbol(query: &str) -> Option<(&str, &str)> {
+    let query = query.trim();
+    let best = [".", "#", "::"]
+        .into_iter()
+        .filter_map(|sep| query.rfind(sep).map(|idx| (idx, sep.len())))
+        .max_by_key(|(idx, len)| (*idx, *len))?;
+    let qualifier = query[..best.0].trim();
+    let member = query[best.0 + best.1..].trim();
+    (!qualifier.is_empty() && !member.is_empty()).then_some((qualifier, member))
+}
+
 /// One match owns both its ranking and the fragments painted by native clients.
 pub(crate) struct NameMatch {
     pub(crate) degree: i32,

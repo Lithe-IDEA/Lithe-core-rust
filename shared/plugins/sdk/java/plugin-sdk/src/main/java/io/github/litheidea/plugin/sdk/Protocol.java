@@ -70,14 +70,24 @@ public final class Protocol {
     public static final String HOST_WORKSPACE_GET_CONTEXT = "lithe/host/workspace/getContext";
     public static final String HOST_WORKSPACE_GET_FOLDERS = "lithe/host/workspace/getFolders";
     public static final String HOST_WORKSPACE_GET_HOST_PATHS = "lithe/host/workspace/getHostPaths";
+    public static final String HOST_WORKSPACE_RECENT_PROJECTS_LIST = "lithe/host/workspace/recentProjects.list";
+    public static final String HOST_WORKSPACE_RECENT_PROJECTS_EDIT = "lithe/host/workspace/recentProjects.edit";
+    public static final String HOST_WORKSPACE_RECENT_PROJECTS_SET_CAPACITY = "lithe/host/workspace/recentProjects.setCapacity";
     public static final String HOST_WORKSPACE_READ_DIRECTORY = "lithe/host/workspace/readDirectory";
     public static final String HOST_WORKSPACE_STAT = "lithe/host/workspace/stat";
     public static final String HOST_WORKSPACE_READ_FILE = "lithe/host/workspace/readFile";
     public static final String HOST_WORKSPACE_WATCH = "lithe/host/workspace/watch";
     public static final String HOST_WORKSPACE_FIND_FILES = "lithe/host/workspace/findFiles";
     public static final String HOST_WORKSPACE_FIND_TEXT = "lithe/host/workspace/findText";
+    public static final String HOST_WORKSPACE_CREATE = "lithe/host/workspace/create";
+    public static final String HOST_WORKSPACE_RENAME = "lithe/host/workspace/rename";
+    public static final String HOST_WORKSPACE_COPY = "lithe/host/workspace/copy";
+    public static final String HOST_WORKSPACE_TRASH = "lithe/host/workspace/trash";
     public static final String HOST_DOCUMENTS_LIST = "lithe/host/documents/list";
     public static final String HOST_DOCUMENTS_GET_SNAPSHOT = "lithe/host/documents/getSnapshot";
+    public static final String HOST_DOCUMENTS_SAVE = "lithe/host/documents/save";
+    public static final String HOST_DOCUMENTS_SAVE_AS = "lithe/host/documents/saveAs";
+    public static final String HOST_DOCUMENTS_CLOSE = "lithe/host/documents/close";
     public static final String HOST_EDITOR_REGISTER_ACTIONS = "lithe/host/editor/registerActions";
     public static final String HOST_EDITOR_GET_ACTIVE = "lithe/host/editor/getActive";
     public static final String HOST_EDITOR_GET_SELECTIONS = "lithe/host/editor/getSelections";
@@ -86,6 +96,41 @@ public final class Protocol {
     public static final String HOST_EDITOR_INSERT_TEXT = "lithe/host/editor/insertText";
     public static final String HOST_EDITOR_OPEN = "lithe/host/editor/open";
     public static final String HOST_EDITOR_REVEAL = "lithe/host/editor/reveal";
+    public static final String HOST_TESTS_START = "lithe/host/tests/start";
+    public static final String HOST_TESTS_RESULTS = "lithe/host/tests/results";
+    public static final String HOST_WINDOW_SHOW_QUICK_PICK = "lithe/host/window/showQuickPick";
+    public static final String HOST_WINDOW_SHOW_INPUT_BOX = "lithe/host/window/showInputBox";
+    public static final String HOST_WORKSPACE_REQUEST_TRUST = "lithe/host/workspace/requestTrust";
+    public static final String HOST_WORKSPACE_OPEN_FOLDER = "lithe/host/workspace/openFolder";
+    public static final String HOST_WINDOW_OPEN_SETTINGS = "lithe/host/window/openSettings";
+    public static final String HOST_WINDOW_SET_VIEW_BADGE = "lithe/host/window/setViewBadge";
+    public static final String HOST_EDITOR_SHOW_WORKSPACE_CHANGES = "lithe/host/editor/showWorkspaceChanges";
+    public static final String HOST_SETTINGS_WATCH = "lithe/host/settings/watch";
+    public static final String HOST_SETTINGS_DID_CHANGE = "lithe/host/settings/didChange";
+    public static final String HOST_WINDOW_SHOW_VIEW = "lithe/host/window/showView";
+    public static final String HOST_PREVIEW_OPEN_MARKDOWN = "lithe/host/preview/openMarkdown";
+    public static final String HOST_EDITOR_SHOW_DIFF = "lithe/host/editor/showDiff";
+    public static final String HOST_EDITOR_OPEN_VIEW = "lithe/host/editor/openView";
+    public static final String HOST_AI_GENERATE = "lithe/host/ai/generate";
+    public static final String HOST_VIEWS_REFRESH = "lithe/host/views/refresh";
+    public static final String HOST_VIEWS_NOTIFY = "lithe/host/views/notify";
+    public static final String HOST_OUTPUT_CREATE = "lithe/host/output/create";
+    public static final String HOST_OUTPUT_APPEND = "lithe/host/output/append";
+    public static final String HOST_OUTPUT_CLEAR = "lithe/host/output/clear";
+    public static final String HOST_OUTPUT_SHOW = "lithe/host/output/show";
+    public static final String HOST_OUTPUT_DISPOSE = "lithe/host/output/dispose";
+    public static final String HOST_PROGRESS_CREATE = "lithe/host/progress/create";
+    public static final String HOST_PROGRESS_REPORT = "lithe/host/progress/report";
+    public static final String HOST_PROGRESS_END = "lithe/host/progress/end";
+    public static final String HOST_STATUS_BAR_SET_ITEM = "lithe/host/statusBar/setItem";
+    public static final String HOST_STATUS_BAR_REMOVE_ITEM = "lithe/host/statusBar/removeItem";
+    public static final String HOST_CLIPBOARD_READ_TEXT = "lithe/host/clipboard/readText";
+    public static final String HOST_CLIPBOARD_WRITE_TEXT = "lithe/host/clipboard/writeText";
+    public static final String HOST_WORKSPACE_REVEAL = "lithe/host/workspace/reveal";
+    public static final String HOST_WORKSPACE_SET_DIRECTORY_TYPES = "lithe/host/workspace/setDirectoryTypes";
+    public static final String HOST_WORKSPACE_SET_DIRECTORY_MARKS = "lithe/host/workspace/setDirectoryMarks";
+    public static final String HOST_WORKSPACE_REGISTER_SEARCH_PROVIDER = "lithe/host/workspace/registerSearchProvider";
+    public static final String HOST_NETWORK_REQUEST = "lithe/host/network/request";
     public static final String HOST_PREVIEW_OPEN_HTML = "lithe/host/preview/openHTML";
     public static final String HOST_BROWSER_OPEN_EXTERNAL = "lithe/host/browser/openExternal";
     public static final String HOST_WINDOW_SHOW_INFORMATION = "lithe/host/window/showInformation";
@@ -96,10 +141,36 @@ public final class Protocol {
     public static final String HOST_FUNCTIONS_PROVIDERS = "lithe/host/functions/providers";
     public static final String HOST_FUNCTIONS_INVOKE = "lithe/host/functions/invoke";
 
+    /** Channels to other plugins (plan API-35), which Core answers. */
+    public static final String HOST_GIT_STAGED_CHANGES = "lithe/host/git/stagedChanges";
+    public static final String HOST_GIT_REPOSITORIES = "lithe/host/git/repositories";
+    public static final String HOST_TOOLS_RESOLVE = "lithe/host/tools/resolve";
+    public static final String HOST_CHANNELS_PEERS = "lithe/host/channels/peers";
+    public static final String HOST_CHANNELS_OPEN = "lithe/host/channels/open";
+    public static final String HOST_CHANNELS_SEND = "lithe/host/channels/send";
+    public static final String HOST_CHANNELS_CLOSE = "lithe/host/channels/close";
+    public static final String HOST_CHANNELS_DID_OPEN = "lithe/host/channels/didOpen";
+    public static final String HOST_CHANNELS_DID_RECEIVE = "lithe/host/channels/didReceive";
+    public static final String HOST_CHANNELS_DID_CLOSE = "lithe/host/channels/didClose";
+    public static final String HOST_CHANNELS_DID_CHANGE_PEERS = "lithe/host/channels/didChangePeers";
+
+    /** Native agent sessions and agent usage totals (plan API-45), which Core answers. */
+    public static final String HOST_AGENTS_WRITE = "lithe/host/agents/write";
+    public static final String HOST_AGENTS_REPORT = "lithe/host/agents/report";
+    public static final String HOST_AGENTS_USAGE = "lithe/host/agents/usage";
+
     /** Host-to-backend notifications. */
     public static final String HOST_DID_CHANGE_CONTEXTS = "lithe/host/workspace/didChangeContexts";
     public static final String HOST_SUBSCRIPTION_NOTIFY = "lithe/host/subscriptions/notify";
     public static final String HOST_COMMAND_DID_RUN = "lithe/host/commands/didRun";
+    public static final String HOST_AGENTS_DID_START = "lithe/host/agents/didStart";
+    public static final String HOST_AGENTS_DID_OUTPUT = "lithe/host/agents/didOutput";
+    public static final String HOST_AGENTS_DID_PROMPT = "lithe/host/agents/didPrompt";
+    public static final String HOST_AGENTS_DID_ANSWER_QUESTION = "lithe/host/agents/didAnswerQuestion";
+    public static final String HOST_AGENTS_DID_CANCEL = "lithe/host/agents/didCancel";
+    public static final String HOST_AGENTS_DID_DECIDE_PERMISSION = "lithe/host/agents/didDecidePermission";
+    public static final String HOST_AGENTS_DID_SET_CONFIG_OPTION = "lithe/host/agents/didSetConfigOption";
+    public static final String HOST_AGENTS_DID_EXIT = "lithe/host/agents/didExit";
 
     /** JSON-RPC and LSP error codes the SDK answers with. */
     public static final int PARSE_ERROR = -32700;

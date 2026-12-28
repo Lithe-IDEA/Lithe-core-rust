@@ -51,6 +51,25 @@ const CREATE_ATTEMPTS: usize = 4;
 /// How long the helper waits for a free pipe instance.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Creates a directory with a protected owner-only DACL inherited by files created inside it.
+pub(crate) fn private_directory(path: &std::path::Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    let descriptor = Descriptor::owner_only_directory(&CurrentUser::query()?)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0 .0,
+        bInheritHandle: 0,
+    };
+    let path = wide(path.as_os_str());
+    // SAFETY: both the NUL-terminated path and security descriptor outlive
+    // this call; CreateDirectoryW copies the descriptor into the directory.
+    if unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 /// Listening pipe for one session. Dropping it closes the last listening
 /// instance, which removes the pipe name once accepted instances close too.
 pub(super) struct Listener {
@@ -347,15 +366,37 @@ impl CurrentUser {
 
 /// A security descriptor whose owner is the current user and whose protected
 /// DACL grants that user full access and nobody else any.
-struct Descriptor(Local);
+pub(crate) struct Descriptor(Local);
+
+// SAFETY: The self-relative security descriptor returned by
+// `ConvertStringSecurityDescriptorToSecurityDescriptorW` is an immutable
+// `LocalAlloc` buffer that is only read by Win32 security APIs until drop.
+unsafe impl Send for Descriptor {}
+unsafe impl Sync for Descriptor {}
 
 impl Descriptor {
+    pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+        self.0 .0
+    }
+
+    pub(crate) fn current_user_owner_only() -> io::Result<Self> {
+        Self::owner_only(&CurrentUser::query()?)
+    }
+
     fn owner_only(user: &CurrentUser) -> io::Result<Self> {
         let sid = user.sid_string()?;
-        let sddl: Vec<u16> = format!("O:{sid}D:P(A;;GA;;;{sid})")
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        Self::from_sddl(&format!("O:{sid}D:P(A;;GA;;;{sid})"))
+    }
+
+    fn owner_only_directory(user: &CurrentUser) -> io::Result<Self> {
+        let sid = user.sid_string()?;
+        // OICI ensures files and subdirectories created inside inherit the
+        // owner-only protected DACL instead of falling back to the default DACL.
+        Self::from_sddl(&format!("O:{sid}D:P(A;OICI;GA;;;{sid})"))
+    }
+
+    fn from_sddl(text: &str) -> io::Result<Self> {
+        let sddl: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: the SDDL string is NUL-terminated and the out-pointer
         // references a live local.

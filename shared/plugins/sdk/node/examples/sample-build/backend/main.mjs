@@ -21,9 +21,13 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createBackend, openStateStore, PluginError } from '../../../src/index.mjs';
+import { applicationLaunch, applicationTargets, createBackend, generatorOptionRequest, generatorOptions, newItemDirectory, newItemError, newItemFile, newItemRequest, openStateStore, PluginError } from '../../../src/index.mjs';
 
 const backend = createBackend({ name: 'sample-build', version: '0.1.0' });
+// A generic request supports new provider options without an SDK wrapper.
+backend.function('fixture.colors', (params, context) => params.registration
+  ? context.host.request('lithe/host/editor/registerProviders', params.registration)
+  : params.value);
 // Exercised only when the Core end-to-end harness offers this provider.
 backend.keymapImportProvider('fixture', async (snapshot) => {
   const files = await snapshot.listInputs();
@@ -33,6 +37,58 @@ backend.keymapImportProvider('fixture', async (snapshot) => {
 });
 let workspaceRoot;
 let store;
+
+if (process.env.LITHE_SDK_TEST_READY) {
+  backend.onReady(async () => {
+    const listed = await backend.host.workspace.listContexts();
+    await backend.registerFunction('fixture.ready', () => listed);
+  });
+}
+
+if (process.env.LITHE_SDK_TEST_NEW_ITEMS) {
+  backend.function('starter.options', params => {
+    const { metadata } = generatorOptionRequest(params);
+    return generatorOptions('2',
+      [{ value: '2', title: 'Current' }, { value: '1', title: 'Previous' }],
+      [{ value: 'base', title: 'Basic' },
+        { value: 'extra', title: metadata.title, group: 'General', description: 'For this release' }],
+      { extra: ['2'] });
+  });
+  backend.function('library.draw', ({ event, value }) => {
+    const root = { id: 'sdk', label: 'SDK', icon: 'library', hasChildren: true };
+    if (event === 'expand' && value === true) {
+      root.children = [{ id: 'sample', label: 'Example', icon: 'class', contentURI: 'sample-src://sdk/Example.java' }];
+    }
+    return { view: [{ type: 'tree', id: 'types', items: [root] }] };
+  });
+  backend.function('application.list', () =>
+    applicationTargets([{ title: 'Main', detail: 'app', values: { entry: 'demo.Main' } }]));
+  backend.function('application.plan', ({ values }) => applicationLaunch(['two words', values.entry]));
+  backend.function('source.newItem', params => {
+    const { name, language, variantID } = newItemRequest(params);
+    if (name === '!') return newItemError(language.startsWith('zh') ? '名称无效' : 'Invalid name');
+    return variantID ? newItemFile(name + '.demo', variantID + ' ' + name) : newItemDirectory(name);
+  });
+}
+
+if (process.env.LITHE_SDK_TEST_LOCALE) {
+  backend.function('fixture.locale', () => ({ locale: backend.locale }));
+}
+
+if (process.env.LITHE_SDK_TEST_CHANNELS) {
+  backend.onChannel(async (channel) => {
+    for await (const text of channel) await channel.send(`${channel.pluginID}: ${text}`);
+  });
+  backend.function('fixture.channel', async ({ point, text }, { host }) => {
+    const [peer] = await host.channels.peers(point);
+    const channel = await host.channels.open(peer.pluginID, point);
+    await channel.send(text);
+    const reply = await channel.receive();
+    channel.close();
+    while ((await channel.receive()) !== null);
+    return { peer: peer.pluginID, data: peer.data ?? null, reply, ended: channel.closed.code };
+  });
+}
 
 backend.onInitialize(async ({ params }) => {
   // Hosts may send a directory URI with a trailing slash (macOS does);

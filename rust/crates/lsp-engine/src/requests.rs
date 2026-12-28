@@ -22,6 +22,26 @@ pub enum LspLifecycleState {
     Failed,
 }
 
+impl LspLifecycleState {
+    /// Reports whether the session has reached a terminal state and may be destroyed.
+    pub fn is_disposable(self) -> bool {
+        matches!(self, Self::Stopped | Self::Failed)
+    }
+
+    pub(crate) fn can_transition_to(self, next: Self) -> bool {
+        match self {
+            Self::Stopped | Self::Failed => false,
+            Self::Stopping => next.is_disposable(),
+            Self::Created => true,
+            Self::ProcessStarting => !matches!(next, Self::Created),
+            Self::Initializing => !matches!(next, Self::Created | Self::ProcessStarting),
+            Self::Ready => matches!(next, Self::Stopping | Self::Stopped | Self::Failed),
+        }
+    }
+}
+
+pub(crate) const MAX_STOP_WAIT_MS: u64 = 60_000;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 /// Validated process, workspace, initialization, and timeout settings for a server.
@@ -91,6 +111,9 @@ pub struct StartServerRequest {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) root_uri: String,
     pub(crate) working_directory: String,
+    /// Host UI language as a BCP 47 tag sent in LSP `initialize.locale`; omitted when absent.
+    #[serde(default)]
+    pub locale: Option<String>,
     #[serde(default)]
     pub(crate) initialization_options: Option<Value>,
     /// Settings a plugin-provided server reads through
@@ -122,6 +145,39 @@ pub struct StartServerResponse {
 /// Request targeting one existing server session.
 pub struct SessionRequest {
     pub(crate) session_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Request to stop one server session, optionally waiting for a terminal state.
+pub struct StopServerRequest {
+    /// Opaque session identifier returned by `lsp.startServer`.
+    pub session_id: String,
+    /// Optional bounded wait for the session to reach a disposable terminal state, in milliseconds.
+    #[serde(default)]
+    pub wait_milliseconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+/// Authoritative lifecycle receipt returned by `lsp.stopServer`.
+pub struct StopServerResponse {
+    /// Current lifecycle state of the session when the stop command returns.
+    pub state: LspLifecycleState,
+    /// Whether the session is in a terminal state and may be passed to `lsp.destroyServer`.
+    pub disposable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// Atomic disposal receipt returned by `lsp.destroyServer`.
+pub struct DestroyServerResponse {
+    /// Always `true` once the session has been disposed and removed from the registry.
+    pub destroyed: bool,
+    /// Terminal lifecycle state of the removed session.
+    pub state: LspLifecycleState,
+    /// Remaining queued runtime events drained atomically before removal.
+    pub events: Vec<LspRuntimeEvent>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -213,6 +269,8 @@ pub enum LspSemanticOperation {
     TypeDefinition,
     /// `textDocument/references`.
     References,
+    /// `textDocument/documentHighlight`: occurrences in the current document.
+    DocumentHighlight,
     /// `textDocument/implementation`.
     Implementation,
     /// `textDocument/rename`.
@@ -457,8 +515,10 @@ pub struct PluginFunctionRequest {
     /// Serializable function input; must be a JSON object.
     #[serde(default = "empty_object")]
     pub params: Value,
-    /// Deadline of this call, in milliseconds, capped at one hour; the
-    /// session's request timeout when absent.
+    /// Only the desktop native view bridge owns cancellation-only calls.
+    #[serde(default)]
+    pub(crate) native_view: bool,
+    /// Ordinary calls default to the session timeout and are capped at one hour.
     #[serde(default)]
     pub timeout_milliseconds: Option<u64>,
     /// Workspace context `{ contextID, generation }` the call belongs to.

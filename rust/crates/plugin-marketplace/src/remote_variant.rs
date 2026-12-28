@@ -67,6 +67,8 @@ fn select(request: Selection) -> Validation<Value> {
     };
     let index = validate_index_for_release(
         request.index,
+        None,
+        None,
         request.source_kind,
         platform,
         Some(&request.host_capabilities),

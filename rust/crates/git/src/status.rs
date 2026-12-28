@@ -15,7 +15,7 @@ pub fn watch_context(
     }
 
     let repository_root = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if !repository_root.status.success() {
+    if repository_root.exit_code != 0 {
         return Ok(None);
     }
     let git_directory = run_git(&root, &["rev-parse", "--absolute-git-dir"])?;
@@ -24,15 +24,23 @@ pub fn watch_context(
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
 
+    let repository_root = canonical_git_output(repository_root, "repository root")?;
+    let git_directory = canonical_git_output(git_directory, "Git directory")?;
+    let git_common_directory = canonical_git_output(git_common_directory, "Git common directory")?;
+    let ignore_case = request
+        .include_ignore_case
+        .then(|| commits::git_bool_config(&repository_root, "core.ignorecase"))
+        .transpose()?;
     Ok(Some(GitWatchContextResponse {
-        repository_root: canonical_git_output(repository_root, "repository root")?,
-        git_directory: canonical_git_output(git_directory, "Git directory")?,
-        git_common_directory: canonical_git_output(git_common_directory, "Git common directory")?,
+        repository_root,
+        git_directory,
+        git_common_directory,
+        ignore_case,
     }))
 }
 
-fn canonical_git_output(output: std::process::Output, label: &str) -> Result<String, CoreError> {
-    if !output.status.success() {
+fn canonical_git_output(output: GitProcessOutput, label: &str) -> Result<String, CoreError> {
+    if output.exit_code != 0 {
         return Err(CoreError::new(
             ErrorCode::ProcessFailed,
             format!("Could not resolve {label}"),
@@ -186,24 +194,20 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         ));
     }
     let repository_root_output = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if !repository_root_output.status.success() {
+    if repository_root_output.exit_code != 0 {
         return Ok(GitStatusResponse {
             repository_root: None,
             branch: None,
             ahead: 0,
             behind: 0,
             changes: Vec::new(),
+            ignored_paths: Vec::new(),
         });
     }
     let repository_root_text = String::from_utf8_lossy(&repository_root_output.stdout);
     let repository_root_path = PathBuf::from(repository_root_text.trim_end_matches(['\r', '\n']));
     let repository_root =
         canonicalize_or_original(&repository_root_path).map_err(git_path_error)?;
-    let branch = run_git(&repository_root, &["branch", "--show-current"])
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|branch| !branch.is_empty())
-        .or_else(|| Some("detached".to_string()));
     // `normal` lets Git stop at each wholly untracked directory instead of
     // enumerating every file below it; the projection below restores file
     // entries for directories that are small or contain nested repositories.
@@ -212,25 +216,57 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
     } else {
         "--untracked-files=all"
     };
-    let status_output = run_git(
-        &repository_root,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "status",
-            "--porcelain=v2",
-            "--ignore-submodules=none",
-            "-z",
-            untracked_files,
-        ],
-    )?;
-    if !status_output.status.success() {
+    let status_started = std::time::Instant::now();
+    let mut arguments = vec![
+        "-c",
+        "core.quotepath=false",
+        "status",
+        "--porcelain=v2",
+        // The branch and its tracking counts come from this process, as header records:
+        // a separate `branch --show-current` and `rev-list` cost two more processes per read.
+        "--branch",
+        "--ahead-behind",
+        "--ignore-submodules=none",
+        "-z",
+        untracked_files,
+    ];
+    if request.include_ignored {
+        // `matching` keeps ignored directories as one collapsed entry with untracked-files=normal,
+        // so a single ignored file outside an ignored directory is still reported individually.
+        arguments.push("--ignored=matching");
+    }
+    let status_output = run_git(&repository_root, &arguments)?;
+    let status_elapsed = status_started.elapsed();
+    if status_output.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git status failed")
                 .with_details(String::from_utf8_lossy(&status_output.stderr)),
         );
     }
+    let (head, ahead, behind) = branch_headers(&status_output.stdout);
+    let (branch, ahead, behind) = match head {
+        Some(head) if head != "(detached)" => (head, ahead, behind),
+        // Git prints `(detached)` for a detached HEAD and for a branch of that name alike, and
+        // for a HEAD detached at a tag it prints the counts of a branch the tag's name matches.
+        // Only a checked-out branch keeps its counts.
+        _ => match checked_out_branch(&repository_root)? {
+            Some(branch) => (branch, ahead, behind),
+            None => ("detached".to_string(), 0, 0),
+        },
+    };
     let mut changes = parse_status(&status_output.stdout, request.include_index_only_changes);
+    let mut ignored_paths = Vec::new();
+    if request.include_ignored {
+        let mut tracked_changes = Vec::with_capacity(changes.len());
+        for change in changes {
+            if change.status == "!!" {
+                ignored_paths.push(change.path);
+            } else {
+                tracked_changes.push(change);
+            }
+        }
+        changes = tracked_changes;
+    }
     if request.summarize_untracked_directories {
         changes = untracked_directories::expand_collapsed_directories(&repository_root, changes)?;
     }
@@ -239,33 +275,60 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         &repository_root,
         &request.repository_roots,
     )?;
-    let (ahead, behind) = tracking_counts(&repository_root);
+    // Refresh stale index stat entries silently while keeping `git status`
+    // read-only (`GIT_OPTIONAL_LOCKS=0`), bounded by cooldown and lock checks.
+    index_refresh::maybe_refresh_index(&repository_root, status_elapsed)?;
     Ok(GitStatusResponse {
         repository_root: Some(relative_or_absolute(&repository_root, &root)),
-        branch,
+        branch: Some(branch),
         ahead,
         behind,
         changes,
+        ignored_paths,
     })
 }
 
-fn tracking_counts(repository_root: &Path) -> (usize, usize) {
-    let Ok(output) = run_git(
-        repository_root,
-        &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
-    ) else {
-        return (0, 0);
-    };
-    if !output.status.success() {
-        return (0, 0);
+/// Reads the header records that open a `status --porcelain=v2 --branch -z`: the value of
+/// `branch.head`, then the commits HEAD is ahead of and behind its upstream, both zero without
+/// one. Reading stops at the first change record, as the original path of a rename is a record of
+/// its own and can read like a header.
+fn branch_headers(output: &[u8]) -> (Option<String>, usize, usize) {
+    let mut head = None;
+    let (mut ahead, mut behind) = (0, 0);
+    for record in output.split(|byte| *byte == 0) {
+        let Some(header) = record.strip_prefix(b"# ") else {
+            break;
+        };
+        let header = String::from_utf8_lossy(header);
+        if let Some(value) = header.strip_prefix("branch.head ") {
+            head = Some(value.to_string());
+        } else if let Some(counts) = header.strip_prefix("branch.ab ") {
+            let mut counts = counts.split(' ');
+            ahead = counts
+                .next()
+                .and_then(|value| value.strip_prefix('+')?.parse().ok())
+                .unwrap_or(0);
+            behind = counts
+                .next()
+                .and_then(|value| value.strip_prefix('-')?.parse().ok())
+                .unwrap_or(0);
+        }
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut values = text
-        .split_whitespace()
-        .filter_map(|value| value.parse().ok());
-    let behind = values.next().unwrap_or(0);
-    let ahead = values.next().unwrap_or(0);
-    (ahead, behind)
+    (head, ahead, behind)
+}
+
+/// The branch HEAD names, or `None` when HEAD is detached or Git cannot tell.
+fn checked_out_branch(repository_root: &Path) -> Result<Option<String>, CoreError> {
+    match run_git(repository_root, &["branch", "--show-current"]) {
+        Ok(output) if output.exit_code == 0 => Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        )
+        .filter(|branch| !branch.is_empty())),
+        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::TimedOut) => {
+            Err(error)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Resolves ignore rules through Git, including info/exclude, global rules, and negations.
@@ -377,6 +440,13 @@ pub(crate) fn pathspec_batches(paths: &[String], budget: usize) -> Vec<&[String]
     batches
 }
 
+/// Whether a two-character status is one of Git's unmerged pairs: both sides
+/// deleted (`DD`), added (`AA`) or modified (`UU`), or one side added or
+/// deleted what the other changed (`AU`, `UA`, `DU`, `UD`).
+pub(crate) fn unmerged_status(status: &str) -> bool {
+    matches!(status, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
+}
+
 pub(crate) fn parse_status(output: &[u8], include_index_only_changes: bool) -> Vec<GitChange> {
     let mut changes = Vec::new();
     let mut records = output
@@ -385,7 +455,12 @@ pub(crate) fn parse_status(output: &[u8], include_index_only_changes: bool) -> V
     while let Some(record) = records.next() {
         let record = String::from_utf8_lossy(record);
         let (status, submodule, path, original_path) = match record.as_bytes().first() {
-            Some(b'?') => ("??".to_string(), None, record[2..].to_string(), None),
+            Some(b'?') if record.starts_with("? ") => {
+                ("??".to_string(), None, record[2..].to_string(), None)
+            }
+            Some(b'!') if record.starts_with("! ") => {
+                ("!!".to_string(), None, record[2..].to_string(), None)
+            }
             Some(kind @ (b'1' | b'2' | b'u')) => {
                 // v2 headers have fixed field counts; the remaining path may
                 // contain whitespace. A rename's old path is the next NUL record.
@@ -429,19 +504,22 @@ pub(crate) fn parse_status(output: &[u8], include_index_only_changes: bool) -> V
         if !include_index_only_changes && x == 'A' && y == 'D' {
             continue;
         }
-        let can_toggle_staging = (x != ' ' && x != '?')
-            || submodule.as_ref().is_none_or(|s| s.commit_changed)
-            || x == 'U'
-            || y == 'U'
-            || y == 'D'
-            || (x == 'A' && y == 'A');
+        let ignored = status == "!!";
+        let can_toggle_staging = !ignored
+            && ((x != ' ' && x != '?')
+                || submodule.as_ref().is_none_or(|s| s.commit_changed)
+                || x == 'U'
+                || y == 'U'
+                || y == 'D'
+                || (x == 'A' && y == 'A'));
         changes.push(GitChange {
             can_toggle_staging,
+            conflicted: unmerged_status(&status),
             path,
             original_path,
             status,
-            staged: x != ' ' && x != '?',
-            worktree: y != ' ' && y != '?',
+            staged: !ignored && x != ' ' && x != '?',
+            worktree: !ignored && y != ' ' && y != '?',
             untracked: x == '?' && y == '?',
             submodule,
             untracked_file_count: None,

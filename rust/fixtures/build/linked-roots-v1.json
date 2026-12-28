@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "manifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.test.linked-roots",
+    "displayName": "Linked Roots Fixture",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "buildSystems": 0 },
+    "vendor": { "id": "dev.lithe.test", "displayName": "Test", "signatureRequirement": "publisherPackage" },
+    "permissions": ["process.build"],
+    "activationEvents": ["onBuildSystem:fixture-linked"],
+    "languages": [],
+    "buildSystems": [
+      {
+        "id": "fixture-linked",
+        "displayName": "Fixture Build",
+        "detection": { "markers": ["fixture.build"], "nesting": "outermost" },
+        "invocation": { "executables": [{ "kind": "command", "command": "fixture-build" }] }
+      }
+    ]
+  },
+  "teamDocument": {
+    "version": 1,
+    "systems": {},
+    "linkedRoots": {
+      "fixture-linked": ["team/shared", "apps/sub"]
+    }
+  },
+  "initialLocal": {
+    "version": 1,
+    "document": { "version": 1, "systems": {} },
+    "emptySelections": {}
+  },
+  "files": [
+    "fixture.build",
+    "apps/sub/fixture.build",
+    "team/shared/fixture.build",
+    ".hidden/sub/fixture.build",
+    "a/b/c/d/e/f/g/fixture.build"
+  ],
+  "expectedInitial": {
+    "linkedRoots": { "fixture-linked": ["apps/sub", "team/shared"] },
+    "localLinkedRoots": {},
+    "teamLinkedRoots": { "fixture-linked": ["apps/sub", "team/shared"] }
+  },
+  "linkRoot": "a/b/c/d/e/f/g",
+  "expectedAfterLink": {
+    "linkedRoots": { "fixture-linked": ["a/b/c/d/e/f/g", "apps/sub", "team/shared"] },
+    "localLinkedRoots": { "fixture-linked": ["a/b/c/d/e/f/g"] },
+    "teamLinkedRoots": { "fixture-linked": ["apps/sub", "team/shared"] }
+  },
+  "relocate": {
+    "from": "a/b",
+    "to": "moved/b"
+  },
+  "expectedAfterRelocate": {
+    "changed": true,
+    "linkedRoots": { "fixture-linked": ["apps/sub", "moved/b/c/d/e/f/g", "team/shared"] },
+    "localLinkedRoots": { "fixture-linked": ["moved/b/c/d/e/f/g"] },
+    "teamLinkedRoots": { "fixture-linked": ["apps/sub", "team/shared"] }
+  },
+  "expectedDetectedInstanceRoots": [".", "apps/sub", "moved/b/c/d/e/f/g", "team/shared"]
+}

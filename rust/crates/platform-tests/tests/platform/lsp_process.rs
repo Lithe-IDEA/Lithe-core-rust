@@ -62,6 +62,67 @@ fn launch_parent(directory: &TempDir) -> Server {
 }
 
 #[test]
+fn closing_server_output_drains_unread_bytes_after_the_root_exits() {
+    use std::io::Read;
+    use std::time::Instant;
+    let directory = TempDir::new("lithe lsp queued pipes");
+    let streams = SystemProcessLauncher
+        .launch(LspProcessSpec {
+            remote_commands: Vec::new(),
+            remote_executable: None,
+            remote_path_prepend: Vec::new(),
+            executable: PathBuf::from(FIXTURE),
+            arguments: vec![Mode::Burst.name().into(), "31".into(), "13".into()],
+            working_directory: directory.path().to_path_buf(),
+            environment: BTreeMap::new(),
+        })
+        .unwrap();
+    // Hold both readers back until the child has finished writing.
+    let deadline = Instant::now() + DEADLINE;
+    while streams.handle.exit_status().is_none() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let status = streams.handle.exit_status();
+    streams.handle.dispose(DEADLINE).unwrap();
+    assert_eq!(status, Some(Some(0)));
+    streams.handle.close_output().unwrap();
+    streams.handle.close_output().unwrap();
+    for (mut reader, expected) in [
+        (streams.output, vec![b'O'; 31]),
+        (streams.errors, vec![b'E'; 13]),
+    ] {
+        let mut bytes = Vec::new();
+        let mut small = [0; 3];
+        loop {
+            let count = reader.read(&mut small).unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&small[..count]);
+        }
+        assert_eq!(bytes, expected);
+    }
+}
+
+#[test]
+fn closing_server_output_releases_readers_while_the_writer_is_alive() {
+    let directory = TempDir::new("lithe lsp held pipes");
+    let server = launch(
+        PathBuf::from(FIXTURE),
+        &[Mode::Hold.name()],
+        &directory,
+        BTreeMap::new(),
+    );
+    server.output.ready();
+    server.handle.close_output().unwrap();
+    server
+        .output
+        .wait_closed("a writer outside the tree must not keep the reader blocked");
+    assert!(server.handle.exit_status().is_none());
+    server.handle.close_output().unwrap();
+}
+
+#[test]
 fn terminating_a_language_server_ends_the_processes_it_started() {
     let directory = TempDir::new("lithe lsp terminate");
     let server = launch_parent(&directory);
@@ -94,6 +155,166 @@ fn disposing_a_language_server_ends_the_processes_it_started() {
         .output
         .wait_closed("disposing the server should end the process it started");
     assert!(server.handle.exit_status().is_some());
+}
+
+#[cfg(windows)]
+fn disable_debug_privilege_for_test_thread() -> impl Drop {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::{
+            AdjustTokenPrivileges, ImpersonateSelf, LookupPrivilegeValueW, RevertToSelf,
+            SecurityImpersonation, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        },
+        System::Threading::{GetCurrentThread, OpenThreadToken},
+    };
+
+    struct RestoreThreadIdentity;
+    impl Drop for RestoreThreadIdentity {
+        fn drop(&mut self) {
+            // SAFETY: the guard stays on the test thread that called ImpersonateSelf.
+            assert_ne!(
+                unsafe { RevertToSelf() },
+                0,
+                "restore the test thread identity"
+            );
+        }
+    }
+
+    // SAFETY: only the current test thread uses this copy of its process token.
+    unsafe {
+        assert_ne!(
+            ImpersonateSelf(SecurityImpersonation),
+            0,
+            "copy the test identity"
+        );
+        let restore = RestoreThreadIdentity;
+        let mut raw = std::ptr::null_mut();
+        assert_ne!(
+            OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, 1, &mut raw),
+            0
+        );
+        let token = OwnedHandle::from_raw_handle(raw);
+        let mut change = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        assert_ne!(
+            LookupPrivilegeValueW(
+                std::ptr::null(),
+                SE_DEBUG_NAME,
+                &mut change.Privileges[0].Luid
+            ),
+            0
+        );
+        // Zero attributes disable the privilege; it can already be absent on a standard runner.
+        assert_ne!(
+            AdjustTokenPrivileges(
+                token.as_raw_handle(),
+                0,
+                &change,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        restore
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn disposal_recovers_after_a_helper_denies_reopening_its_handle() {
+    use std::mem::size_of;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, WAIT_OBJECT_0},
+        Security::{
+            Authorization::{SetSecurityInfo, SE_KERNEL_OBJECT},
+            InitializeAcl, ACL, ACL_REVISION, DACL_SECURITY_INFORMATION,
+        },
+        Storage::FileSystem::WRITE_DAC,
+        System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        },
+    };
+
+    let directory = TempDir::new("lithe lsp restricted helper");
+    let server = launch(
+        PathBuf::from(FIXTURE),
+        &[Mode::Parent.name()],
+        &directory,
+        BTreeMap::new(),
+    );
+    let pid = server.output.ready();
+    // Change permissions only on this disposable child. Keep an independent exit witness
+    // open through both disposals, as a debugger or process monitor can do.
+    // SAFETY: the owned fixture handle and initialized ACL remain valid for each call.
+    let helper = unsafe {
+        let raw = OpenProcess(WRITE_DAC | PROCESS_SYNCHRONIZE, 0, pid);
+        assert!(
+            !raw.is_null(),
+            "open the test helper: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: OpenProcess transferred ownership. The empty ACL occupies one ACL header.
+        let handle = OwnedHandle::from_raw_handle(raw);
+        let mut acl = ACL::default();
+        assert_ne!(
+            InitializeAcl(&mut acl, size_of::<ACL>() as u32, ACL_REVISION),
+            0
+        );
+        assert_eq!(
+            SetSecurityInfo(
+                raw,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &acl,
+                std::ptr::null()
+            ),
+            ERROR_SUCCESS
+        );
+        handle
+    };
+    // Elevated CI runners can bypass a process DACL with SeDebugPrivilege. Exercise
+    // both the access check and the real cleanup with the same unprivileged observer.
+    let _identity = disable_debug_privilege_for_test_thread();
+    // SAFETY: OpenProcess returns an owned handle on success.
+    unsafe {
+        let reopened = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        if !reopened.is_null() {
+            drop(OwnedHandle::from_raw_handle(reopened));
+            panic!("the test helper still grants observation access");
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(ERROR_ACCESS_DENIED as i32)
+        );
+    }
+    server.handle.terminate();
+    // SAFETY: helper remains open with SYNCHRONIZE access throughout this bounded wait.
+    assert_eq!(
+        unsafe { WaitForSingleObject(helper.as_raw_handle(), DEADLINE.as_millis() as u32) },
+        WAIT_OBJECT_0
+    );
+    server
+        .output
+        .wait_closed("the server and its restricted helper exit");
+    server
+        .handle
+        .dispose(DEADLINE)
+        .expect("disposal rechecks the exited tree");
+    server
+        .handle
+        .dispose(DEADLINE)
+        .expect("disposal stays idempotent");
 }
 
 #[cfg(windows)]

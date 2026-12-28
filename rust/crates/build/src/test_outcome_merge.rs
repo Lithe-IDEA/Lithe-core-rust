@@ -116,7 +116,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    // The shared fixture is the cross-platform contract: both hosts build the
+    // The shared fixture is the cross-platform contract: every host builds the
     // same scope and must keep the same history.
     #[test]
     fn shared_fixture_cases_merge_to_their_expected_history() {

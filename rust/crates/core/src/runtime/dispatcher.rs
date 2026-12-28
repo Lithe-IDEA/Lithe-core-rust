@@ -17,6 +17,9 @@ use lithe_github::{NormalizeResponseRequest, ParseRemoteRequest, RequestPlanRequ
 use lithe_plugin_manifest::DeclarativePluginManifest as Manifest;
 use serde_json::json;
 
+#[cfg(feature = "builtin-ai")]
+mod agents;
+#[cfg(feature = "builtin-ai")]
 mod ai;
 mod build;
 mod debug;
@@ -38,8 +41,44 @@ pub fn execute_json(request: &str) -> String {
 
 /// Borrows an immutable document for one request; no text is retained after dispatch.
 pub(crate) fn execute_document_json(request: &str, document: Option<&str>) -> String {
+    execute_source_json(request, document.map(Document::Text))
+}
+
+/// Immutable source borrowed for the duration of one synchronous request.
+#[derive(Clone, Copy)]
+pub(crate) enum Document<'a> {
+    Text(&'a str),
+    Chunks(&'a dyn lithe_editor::find_stream::Source),
+}
+
+impl<'a> Document<'a> {
+    fn text(self) -> Option<&'a str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Chunks(_) => None,
+        }
+    }
+}
+
+/// Only successful commands can supply a complete JSON envelope. Failures always
+/// retain their structured error for the shared cancellation and trace boundary.
+enum DispatchResponse {
+    Standard(CoreResponse),
+    EncodedSuccess(String),
+}
+
+impl DispatchResponse {
+    fn failure(id: Option<String>, error: CoreError) -> Self {
+        Self::Standard(CoreResponse::failure(id, error))
+    }
+}
+
+pub(crate) fn execute_source_json(request: &str, document: Option<Document<'_>>) -> String {
     crate::runtime::helper_failures::install();
-    let response = execute(request, document);
+    let response = match execute(request, document) {
+        DispatchResponse::Standard(response) => response,
+        DispatchResponse::EncodedSuccess(json) => return json,
+    };
     serde_json::to_string(&response).unwrap_or_else(|_| {
         serde_json::to_string(&CoreResponse::failure(
             None,
@@ -49,7 +88,7 @@ pub(crate) fn execute_document_json(request: &str, document: Option<&str>) -> St
     })
 }
 
-/// Decode an agent management payload and run `operation` on it.
+/// Runs a plugin domain `operation` on its payload.
 /// Declarative plugin commands decode their own payloads so manifest content
 /// problems surface as `rejected` outcomes rather than Core failures.
 fn plugin_response(
@@ -94,11 +133,11 @@ fn reducer_response<T: serde::de::DeserializeOwned, R: serde::Serialize>(
     }
 }
 
-fn execute(request: &str, document: Option<&str>) -> CoreResponse {
+fn execute(request: &str, document: Option<Document<'_>>) -> DispatchResponse {
     let parsed: CoreRequest = match serde_json::from_str(request) {
         Ok(request) => request,
         Err(error) => {
-            return CoreResponse::failure(
+            return DispatchResponse::failure(
                 None,
                 CoreError::new(ErrorCode::InvalidRequest, "Invalid JSON request")
                     .with_details(error.to_string()),
@@ -114,19 +153,21 @@ fn execute(request: &str, document: Option<&str>) -> CoreResponse {
     let response =
         crate::runtime::panic_facts::request_boundary(&method, || execute_parsed(parsed, document))
             .unwrap_or_else(|| {
-                CoreResponse::failure(
+                DispatchResponse::failure(
                     id,
                     CoreError::new(ErrorCode::Unknown, "Core request failed unexpectedly")
                         .with_details("request_panicked"),
                 )
             });
-    trace.finish(&response);
+    match &response {
+        DispatchResponse::Standard(response) => trace.finish(response),
+        DispatchResponse::EncodedSuccess(_) => trace.finish_outcome(None),
+    }
     response
 }
 
-fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreResponse {
+fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> DispatchResponse {
     let id = parsed.id.clone();
-    let response_id = id.clone();
     let operation_id = parsed.operation_id.clone().or_else(|| id.clone());
     let _cancellation_scope = crate::protocol::cancellation::Scope::begin(
         operation_id.clone(),
@@ -134,10 +175,10 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
     );
     lithe_request_context::events::request_started(operation_id.as_deref());
     if let Err(error) = crate::protocol::cancellation::check() {
-        return CoreResponse::failure(id, error);
+        return DispatchResponse::failure(id, error);
     }
     if parsed.remote_workspace.is_some() && !has_remote_workspace_adapter(&parsed.command) {
-        return CoreResponse::failure(
+        return DispatchResponse::failure(
             id,
             CoreError::new(
                 ErrorCode::NotSupported,
@@ -145,43 +186,110 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
             ),
         );
     }
-    let _workspace = match lithe_workspace::Scope::begin(parsed.remote_workspace) {
+    let _workspace = match lithe_workspace::Scope::begin(parsed.remote_workspace.take()) {
         Ok(scope) => scope,
-        Err(error) => return CoreResponse::failure(id, error),
+        Err(error) => return DispatchResponse::failure(id, error),
     };
     let _git_policy = match lithe_git::execution_policy::Scope::begin(
         parsed
             .git_execution
+            .take()
             .map(|options| options.for_command(&parsed.command)),
     ) {
         Ok(scope) => scope,
-        Err(error) => return CoreResponse::failure(id, error),
+        Err(error) => return DispatchResponse::failure(id, error),
     };
     let Some(command) = CoreCommand::parse(&parsed.command) else {
-        return CoreResponse::failure(
+        return DispatchResponse::failure(
             id,
             CoreError::new(ErrorCode::NotSupported, "Unsupported core command")
                 .with_details(parsed.command),
         );
     };
 
+    if matches!(document, Some(Document::Chunks(_)))
+        && !matches!(
+            command,
+            CoreCommand::Editor(crate::protocol::EditorCommand::Find)
+        )
+    {
+        return DispatchResponse::failure(
+            id,
+            CoreError::new(
+                ErrorCode::NotSupported,
+                "Chunked documents only support editor search",
+            )
+            .with_details("unsupported_document_command"),
+        );
+    }
+
     if let Err(error) =
         lithe_document_uri::resolve_request_paths(&parsed.command, &mut parsed.payload)
     {
-        return CoreResponse::failure(id, error);
+        return DispatchResponse::failure(id, error);
     }
 
-    let preserve_outcome = matches!(
+    // Publishing settings can change the file before cancellation arrives.
+    // Return the publication receipt so the caller can advance its baseline.
+    let preserve_committed_outcome = preserves_committed_outcome(&command)
+        || (matches!(
+            command,
+            CoreCommand::Workspace(WorkspaceCommand::NativeSettings)
+        ) && parsed.payload["kind"] == "publish");
+    match dispatch(command, parsed, document) {
+        DispatchResponse::Standard(response) => DispatchResponse::Standard(
+            reconcile_post_dispatch_cancellation(preserve_committed_outcome, id, response),
+        ),
+        DispatchResponse::EncodedSuccess(json) => {
+            if !preserve_committed_outcome {
+                if let Err(error) = crate::protocol::cancellation::check() {
+                    return DispatchResponse::failure(id, error);
+                }
+            }
+            DispatchResponse::EncodedSuccess(json)
+        }
+    }
+}
+
+fn preserves_committed_outcome(command: &CoreCommand) -> bool {
+    matches!(
         command,
         CoreCommand::Git(GitCommand::WorkspaceCommitStep)
-            | CoreCommand::Lsp(LspCommand::StartServer)
             | CoreCommand::Workspace(WorkspaceCommand::PublishPluginSettings)
-    ) || (matches!(
-        command,
-        CoreCommand::Workspace(WorkspaceCommand::NativeSettings)
-    ) && parsed.payload["kind"] == "publish");
+            | CoreCommand::Lsp(
+                LspCommand::DestroyServer
+                    | LspCommand::StopServer
+                    | LspCommand::WaitEvents
+                    | LspCommand::PollEvents
+            )
+    )
+}
+
+fn reconcile_post_dispatch_cancellation(
+    preserve_committed_outcome: bool,
+    response_id: Option<String>,
+    response: CoreResponse,
+) -> CoreResponse {
+    if response.is_success() && !preserve_committed_outcome {
+        match crate::protocol::cancellation::check() {
+            Ok(()) => response,
+            Err(error) => CoreResponse::failure(response_id, error),
+        }
+    } else {
+        response
+    }
+}
+
+fn dispatch(
+    command: CoreCommand,
+    parsed: CoreRequest,
+    document: Option<Document<'_>>,
+) -> DispatchResponse {
+    let id = parsed.id;
     let response = match command {
-        CoreCommand::ApplicationCli => rules_response(id, &parsed.command, parsed.payload),
+        CoreCommand::ApplicationFileAssociations
+        | CoreCommand::ApplicationCli
+        | CoreCommand::DesktopTheme => rules_response(id, &parsed.command, parsed.payload),
         CoreCommand::IdeHostControl => {
             let action = parsed.payload["action"].as_str().unwrap_or("");
             match lithe_ide_host::execute(action, parsed.payload["arguments"].clone()) {
@@ -198,11 +306,25 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
                 "coreVersion": env!("CARGO_PKG_VERSION")
             }),
         ),
+        #[cfg(feature = "builtin-ai")]
         CoreCommand::Ai(command) => ai::dispatch(command, id, parsed.payload),
+        #[cfg(feature = "builtin-ai")]
+        CoreCommand::Agents(command) => agents::dispatch(command, id, parsed.payload),
+        #[cfg(not(feature = "builtin-ai"))]
+        CoreCommand::Ai(_) | CoreCommand::Agents(_) => CoreResponse::failure(
+            id,
+            CoreError::new(ErrorCode::NotSupported, "Built-in AI is disabled")
+                .with_details(parsed.command),
+        ),
         CoreCommand::Plugins(command) => plugins::dispatch(command, id, parsed.payload),
         CoreCommand::Debug(command) => debug::dispatch(command, id, parsed.payload),
         CoreCommand::Keymap(command) => keymap::dispatch(command, id, parsed.payload),
         CoreCommand::Toolchains(command) => toolchains::dispatch(command, id, parsed.payload),
+        CoreCommand::RunDecodeApplication => plugin_response(
+            id,
+            parsed.payload,
+            crate::build::run_decode_application_command::<Manifest>,
+        ),
         CoreCommand::RunDecodeStart => plugin_response(
             id,
             parsed.payload,
@@ -363,6 +485,12 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
         CoreCommand::DiffCompareTexts => {
             plugin_response(id, parsed.payload, lithe_diff::compare_texts_command)
         }
+        CoreCommand::DiffCompareSelection => {
+            plugin_response(id, parsed.payload, lithe_diff::compare_selection_command)
+        }
+        CoreCommand::DiffMergeLayout => {
+            plugin_response(id, parsed.payload, lithe_diff::merge_layout_command)
+        }
         CoreCommand::ExecutionResolveSearchPath => {
             match serde_json::from_value::<crate::execution::SearchPathRequest>(parsed.payload) {
                 Ok(request) => CoreResponse::success(
@@ -488,6 +616,9 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
             }
         }
         CoreCommand::Editor(command) => editor::dispatch(command, id, parsed.payload, document),
+        CoreCommand::WorkbenchPreferencesResolve => {
+            rules_response(id, &parsed.command, parsed.payload)
+        }
         CoreCommand::WorkbenchChromeLayoutReduce => {
             rules_response(id, "workbench.chromeLayout.reduce", parsed.payload)
         }
@@ -496,6 +627,45 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
             "workbench.notifications.reduceReadState",
             parsed.payload,
         ),
+        CoreCommand::WorkbenchWorkspaceSessionNormalize => {
+            rules_response(id, "workbench.workspaceSession.normalize", parsed.payload)
+        }
+        CoreCommand::WorkbenchWorkspaceSessionPlanRestore => {
+            rules_response(id, "workbench.workspaceSession.planRestore", parsed.payload)
+        }
+        CoreCommand::TerminalAuthorizeProvider => plugin_response(
+            id,
+            parsed.payload,
+            lithe_plugin_manifest::authorize_terminal_provider_command,
+        ),
+        CoreCommand::PluginsNativeExecutionResolve => plugin_response(
+            id,
+            parsed.payload,
+            lithe_plugin_manifest::resolve_native_execution_command,
+        ),
+        CoreCommand::PluginsNativeExecutionOptions => plugin_response(
+            id,
+            parsed.payload,
+            lithe_plugin_manifest::native_execution_options_command,
+        ),
+        CoreCommand::TerminalResolveProvider => {
+            let result =
+                serde_json::from_value::<lithe_terminal::ResolveProviderRequest>(parsed.payload)
+                    .map_err(|_| {
+                        CoreError::new(
+                            ErrorCode::InvalidRequest,
+                            "Invalid terminal provider request",
+                        )
+                    })
+                    .and_then(lithe_terminal::resolve_provider);
+            match result {
+                Ok(data) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(data).expect("terminal provider result should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         CoreCommand::TerminalParseLinkTarget => {
             let result =
                 serde_json::from_value::<lithe_terminal::ParseLinkTargetsRequest>(parsed.payload)
@@ -554,6 +724,17 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
                         .expect("Markdown render response should encode"),
                 ),
                 Err(error) => CoreResponse::failure(id, error),
+            }
+        }
+        CoreCommand::MarkdownEditPlan => {
+            match serde_json::from_value::<project::MarkdownEditRequest>(parsed.payload) {
+                Ok(request) => {
+                    CoreResponse::success(id, json!(project::markdown_edit_plan(request)))
+                }
+                Err(_) => CoreResponse::failure(
+                    id,
+                    CoreError::new(ErrorCode::InvalidRequest, "Invalid Markdown edit request"),
+                ),
             }
         }
         CoreCommand::MarkdownOutline => {
@@ -650,7 +831,7 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
             }
         }
         CoreCommand::RunConfig(command) => run_config::dispatch(command, id, parsed.payload),
-        CoreCommand::Git(command) => git::dispatch(command, id, parsed.payload),
+        CoreCommand::Git(command) => return git::dispatch(command, id, parsed.payload),
         CoreCommand::Remote(command) => remote::dispatch(command, id, parsed.payload),
         CoreCommand::GitHubParseRemote => {
             match serde_json::from_value::<ParseRemoteRequest>(parsed.payload)
@@ -736,17 +917,7 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<&str>) -> CoreRespon
         }
         CoreCommand::Diagnostics(command) => diagnostics::dispatch(command, id, parsed.payload),
     };
-    // A commit step returns the reconciled continuation. A start returns the
-    // registered session ID so its caller can dispose it if cancellation won
-    // just after registration. Masking either result would lose ownership.
-    if response.is_success() && !preserve_outcome {
-        match crate::protocol::cancellation::check() {
-            Ok(()) => response,
-            Err(error) => CoreResponse::failure(response_id, error),
-        }
-    } else {
-        response
-    }
+    DispatchResponse::Standard(response)
 }
 
 /// Commands whose engines read and run through the request's workspace host;
@@ -959,5 +1130,114 @@ mod tests {
             invalid_start["error"]["details"],
             "executablePath/workingDirectory"
         );
+
+        let invalid_locale: Value = serde_json::from_str(&execute_json(
+            &json!({
+                "command": "lsp.startServer",
+                "payload": {
+                    "providerId": "go",
+                    "executablePath": "/usr/bin/gopls",
+                    "rootUri": "file:///tmp/project",
+                    "workingDirectory": "/tmp/project",
+                    "locale": "zh_CN"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(invalid_locale["ok"], false);
+        assert_eq!(invalid_locale["error"]["code"], "invalid_request");
+        assert_eq!(invalid_locale["error"]["details"], "locale");
+
+        let stop_with_wait: Value = serde_json::from_str(&execute_json(
+            &json!({
+                "command": "lsp.stopServer",
+                "payload": {
+                    "sessionId": unknown_session,
+                    "waitMilliseconds": 250
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(stop_with_wait["ok"], false);
+        assert_eq!(stop_with_wait["error"]["code"], "invalid_request");
+        assert_eq!(stop_with_wait["error"]["details"], unknown_session);
+
+        let stop_unknown_field: Value = serde_json::from_str(&execute_json(
+            &json!({
+                "command": "lsp.stopServer",
+                "payload": {
+                    "sessionId": unknown_session,
+                    "unexpected": true
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(stop_unknown_field["ok"], false);
+        assert_eq!(stop_unknown_field["error"]["code"], "invalid_request");
+    }
+
+    #[test]
+    fn preserve_committed_outcome_keeps_success_after_mid_flight_cancellation() {
+        use super::{preserves_committed_outcome, reconcile_post_dispatch_cancellation};
+        use crate::protocol::{CoreCommand, CoreResponse, ErrorCode, GitCommand, LspCommand};
+
+        let _scope = crate::protocol::cancellation::Scope::begin(
+            Some("preserve-committed-outcome".to_string()),
+            None,
+        );
+        assert!(crate::protocol::cancellation::cancel(
+            "preserve-committed-outcome"
+        ));
+
+        for command in [
+            CoreCommand::Git(GitCommand::WorkspaceCommitStep),
+            CoreCommand::Workspace(crate::protocol::WorkspaceCommand::PublishPluginSettings),
+            CoreCommand::Lsp(LspCommand::DestroyServer),
+            CoreCommand::Lsp(LspCommand::StopServer),
+            CoreCommand::Lsp(LspCommand::WaitEvents),
+            CoreCommand::Lsp(LspCommand::PollEvents),
+        ] {
+            let committed =
+                CoreResponse::success(Some("req-1".into()), json!({ "committed": true }));
+            let reconciled = reconcile_post_dispatch_cancellation(
+                preserves_committed_outcome(&command),
+                Some("req-1".into()),
+                committed,
+            );
+            assert!(
+                reconciled.is_success(),
+                "{command:?} should preserve committed success after cancellation"
+            );
+            let encoded = serde_json::to_value(&reconciled).unwrap();
+            assert_eq!(encoded["ok"], true);
+            assert_eq!(encoded["data"]["committed"], true);
+        }
+
+        for command in [
+            CoreCommand::Ping,
+            CoreCommand::Lsp(LspCommand::Request),
+            CoreCommand::Lsp(LspCommand::StartServer),
+        ] {
+            let committed =
+                CoreResponse::success(Some("req-2".into()), json!({ "committed": true }));
+            let reconciled = reconcile_post_dispatch_cancellation(
+                preserves_committed_outcome(&command),
+                Some("req-2".into()),
+                committed,
+            );
+            assert!(
+                !reconciled.is_success(),
+                "{command:?} should still surface cancellation"
+            );
+            let encoded = serde_json::to_value(&reconciled).unwrap();
+            assert_eq!(encoded["ok"], false);
+            assert_eq!(
+                encoded["error"]["code"],
+                serde_json::to_value(ErrorCode::Cancelled).unwrap()
+            );
+        }
     }
 }

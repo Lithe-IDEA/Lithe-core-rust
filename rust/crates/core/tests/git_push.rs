@@ -1554,3 +1554,697 @@ fn workspace_push_preview_rejects_requests_discovery_cannot_produce() {
         );
     }
 }
+
+/// Clones `remote` next to the repository and pushes one commit that changes
+/// `file` to `contents`, so the repository's next push is refused.
+fn push_from_another_clone(fixture: &GitFixture, remote: &Path, file: &str, contents: &str) {
+    let other = fixture.root.join("other");
+    if !other.exists() {
+        let remote_path = remote.to_string_lossy().into_owned();
+        let other_path = other.to_string_lossy().into_owned();
+        require_git(
+            &fixture.root,
+            &["clone", "-q", "-b", "main", &remote_path, &other_path],
+        );
+        require_git(&other, &["config", "user.email", "other@lithe.local"]);
+        require_git(&other, &["config", "user.name", "Other Clone"]);
+    } else {
+        require_git(&other, &["pull", "-q", "--ff-only"]);
+    }
+    fs::write(other.join(file), contents).expect("other clone should be writable");
+    require_git(&other, &["add", file]);
+    require_git(
+        &other,
+        &["commit", "-q", "-m", &format!("other changes {file}")],
+    );
+    require_git(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn commit_contents(repository: &Path, file: &str, contents: &str) {
+    fs::write(repository.join(file), contents).expect("fixture should be writable");
+    require_git(repository, &["add", file]);
+    require_git(
+        repository,
+        &["commit", "-q", "-m", &format!("local changes {file}")],
+    );
+}
+
+fn push_update(repository: &Path, mode: &str, extra: Value) -> Value {
+    let mut payload = json!({
+        "operation": "pushUpdate",
+        "gitReference": { "fullName": "refs/heads/main", "shortName": "main", "kind": "local" },
+        "mode": mode,
+    });
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().cloned().unwrap_or_default());
+    core("git.write", repository, payload)
+}
+
+#[test]
+fn rejected_push_reports_why_the_remote_refused_it() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "other.txt", "theirs\n");
+    commit_contents(&repository, "mine.txt", "mine\n");
+
+    let preview = core("git.pushPreview", &repository, json!({}));
+    assert_eq!(preview["ok"], true, "response: {preview}");
+    let pushed = core(
+        "git.write",
+        &repository,
+        json!({ "operation": "push", "expectedPush": push_expectation(&preview) }),
+    );
+    assert_eq!(pushed["ok"], true, "response: {pushed}");
+    assert_eq!(
+        pushed["data"]["operationError"]["code"],
+        "git_push_rejected"
+    );
+    assert_eq!(pushed["data"]["pushRejection"]["reason"], "fetchFirst");
+    assert_eq!(pushed["data"]["pushRejection"]["updatable"], true);
+    assert!(
+        pushed["data"]["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|argument| argument == "--porcelain"),
+        "response: {pushed}"
+    );
+}
+
+#[test]
+fn push_update_merges_the_remote_commits_and_pushes() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "other.txt", "theirs\n");
+    commit_contents(&repository, "mine.txt", "mine\n");
+
+    let updated = push_update(&repository, "merge", json!({}));
+    assert_eq!(updated["ok"], true, "response: {updated}");
+    assert_eq!(
+        updated["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {updated}"
+    );
+    assert!(
+        updated["data"].get("operationError").is_none(),
+        "response: {updated}"
+    );
+    assert!(
+        updated["data"]["invocations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|invocation| invocation["arguments"][0] == "fetch"),
+        "the remote branch is fetched: {updated}"
+    );
+    assert_eq!(
+        rev_parse(&remote, "refs/heads/main"),
+        rev_parse(&repository, "HEAD")
+    );
+    // A merge keeps the local commit as it was, beside the remote one.
+    let parents = git(&repository, &["rev-list", "--parents", "-n", "1", "HEAD"]);
+    assert_eq!(
+        String::from_utf8_lossy(&parents.stdout)
+            .split_whitespace()
+            .count(),
+        3
+    );
+    let subject = git(&repository, &["log", "-1", "--format=%s"]);
+    assert_eq!(
+        String::from_utf8_lossy(&subject.stdout).trim(),
+        "Merge remote-tracking branch 'origin/main'"
+    );
+    assert!(repository.join("other.txt").exists());
+}
+
+#[test]
+fn push_update_rebases_only_after_local_changes_may_be_stashed() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "other.txt", "theirs\n");
+    commit_contents(&repository, "mine.txt", "mine\n");
+    fs::write(repository.join("tracked.txt"), "initial\nuncommitted\n")
+        .expect("fixture should be writable");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+
+    let refused = push_update(&repository, "rebase", json!({}));
+    assert_eq!(refused["ok"], true, "response: {refused}");
+    assert_eq!(
+        refused["data"]["operationError"]["message"],
+        "Commit or stash the local changes before updating"
+    );
+    assert_ne!(
+        rev_parse(&remote, "refs/heads/main"),
+        rev_parse(&repository, "HEAD")
+    );
+
+    let updated = push_update(&repository, "rebase", json!({ "autoStash": true }));
+    assert_eq!(
+        updated["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {updated}"
+    );
+    assert_eq!(
+        rev_parse(&remote, "refs/heads/main"),
+        rev_parse(&repository, "HEAD")
+    );
+    // The local commit was replayed on top of the remote one, and the
+    // uncommitted change came back.
+    assert_eq!(rev_parse(&repository, "HEAD~1"), remote_before);
+    assert_eq!(
+        fs::read_to_string(repository.join("tracked.txt")).unwrap(),
+        "initial\nuncommitted\n"
+    );
+}
+
+#[test]
+fn push_update_stops_on_conflicts_and_pushes_once_they_are_resolved() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "tracked.txt", "theirs\n");
+    commit_contents(&repository, "tracked.txt", "mine\n");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+
+    let stopped = push_update(&repository, "merge", json!({}));
+    assert_eq!(stopped["ok"], true, "response: {stopped}");
+    assert_eq!(
+        stopped["data"]["pushUpdate"]["outcome"], "conflicts",
+        "response: {stopped}"
+    );
+    assert_eq!(stopped["data"]["pushUpdate"]["operation"]["kind"], "merge");
+    assert_eq!(
+        stopped["data"]["pushUpdate"]["operation"]["conflictedPaths"],
+        json!(["tracked.txt"])
+    );
+    let marked = fs::read_to_string(repository.join("tracked.txt")).expect("conflicted file");
+    assert!(
+        marked.contains(">>>>>>> refs/remotes/origin/main"),
+        "conflict markers name the remote branch: {marked}"
+    );
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+
+    let busy = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        busy["data"]["operationError"]["message"],
+        "Finish or abort the Git operation in progress before pushing",
+        "response: {busy}"
+    );
+
+    fs::write(repository.join("tracked.txt"), "resolved\n").expect("fixture should be writable");
+    let staged = core(
+        "git.write",
+        &repository,
+        json!({ "operation": "stage", "paths": ["tracked.txt"] }),
+    );
+    assert_eq!(staged["data"]["exitCode"], 0, "response: {staged}");
+    let continued = core(
+        "git.write",
+        &repository,
+        json!({ "operation": "operationContinue" }),
+    );
+    assert_eq!(continued["data"]["exitCode"], 0, "response: {continued}");
+
+    // The branch already contains the fetched commit, so this only pushes.
+    let resumed = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        resumed["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {resumed}"
+    );
+    assert!(!resumed["data"]["invocations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|invocation| invocation["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|argument| argument == "merge")));
+    assert_eq!(
+        rev_parse(&remote, "refs/heads/main"),
+        rev_parse(&repository, "HEAD")
+    );
+}
+
+#[test]
+fn push_update_refuses_requests_it_cannot_carry_out_safely() {
+    let fixture = GitFixture::new();
+    let (repository, _) = initialize_repository(&fixture);
+    let recorded = push_update(&repository, "rebase", json!({ "keepLocalCommits": true }));
+    assert_eq!(recorded["ok"], false, "response: {recorded}");
+    assert_eq!(
+        recorded["error"]["message"],
+        "Local commits recorded by another repository cannot be rebased"
+    );
+    let unknown = push_update(&repository, "ffOnly", json!({}));
+    assert_eq!(
+        unknown["error"]["code"], "invalid_request",
+        "response: {unknown}"
+    );
+
+    require_git(&repository, &["branch", "topic"]);
+    let elsewhere = core(
+        "git.write",
+        &repository,
+        json!({
+            "operation": "pushUpdate",
+            "gitReference": { "fullName": "refs/heads/topic", "shortName": "topic", "kind": "local" },
+            "mode": "merge",
+        }),
+    );
+    assert_eq!(
+        elsewhere["data"]["operationError"]["message"],
+        "Only the checked-out branch can be updated before a push",
+        "response: {elsewhere}"
+    );
+}
+
+#[test]
+fn pull_preflight_prefers_the_branch_rebase_setting_and_reads_changes_without_upstream() {
+    let fixture = GitFixture::new();
+    let (repository, _) = initialize_repository(&fixture);
+    require_git(&repository, &["config", "pull.rebase", "true"]);
+    require_git(&repository, &["config", "branch.main.rebase", "false"]);
+    let preflight = core("git.pullPreflight", &repository, json!({}));
+    assert_eq!(
+        preflight["data"]["configuredStrategy"], "merge",
+        "response: {preflight}"
+    );
+
+    require_git(&repository, &["switch", "-q", "-c", "local-only"]);
+    fs::write(repository.join("tracked.txt"), "changed\n").expect("fixture should be writable");
+    let preflight = core("git.pullPreflight", &repository, json!({}));
+    assert_eq!(
+        preflight["data"]["upstream"],
+        Value::Null,
+        "response: {preflight}"
+    );
+    assert_eq!(preflight["data"]["hasLocalChanges"], true);
+    assert_eq!(preflight["data"]["configuredStrategy"], "rebase");
+}
+
+#[test]
+fn push_update_reports_rebase_conflicts_without_pushing() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "added.txt", "theirs\n");
+    commit_contents(&repository, "added.txt", "mine\n");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+
+    let stopped = push_update(&repository, "rebase", json!({}));
+    assert_eq!(
+        stopped["data"]["pushUpdate"]["outcome"], "conflicts",
+        "response: {stopped}"
+    );
+    assert_eq!(stopped["data"]["pushUpdate"]["operation"]["kind"], "rebase");
+    assert_eq!(
+        stopped["data"]["pushUpdate"]["operation"]["conflictedPaths"],
+        json!(["added.txt"])
+    );
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+}
+
+/// Git can refuse an integration before any conflict exists, here to protect an
+/// untracked file the remote commits would replace. Its own nonzero result is
+/// the answer: the conflict probe that follows must not turn it into success.
+#[test]
+fn push_update_reports_a_refused_integration_as_failed() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "notes.txt", "theirs\n");
+    commit_contents(&repository, "mine.txt", "mine\n");
+    fs::write(repository.join("notes.txt"), "untracked\n").expect("fixture should be writable");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+
+    let refused = push_update(&repository, "merge", json!({}));
+    assert_eq!(refused["ok"], true, "response: {refused}");
+    assert_ne!(refused["data"]["exitCode"], 0, "response: {refused}");
+    assert!(
+        refused["data"]["pushUpdate"].is_null(),
+        "response: {refused}"
+    );
+    assert!(
+        refused["data"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("would be overwritten"),
+        "response: {refused}"
+    );
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+    assert_eq!(
+        fs::read_to_string(repository.join("notes.txt")).unwrap(),
+        "untracked\n"
+    );
+}
+
+/// Git's merge silently replaces ignored files, and rebase has no option to
+/// stop it, while autostash never saves them. A remote commit that starts
+/// tracking a path the user keeps as an ignored file is refused up front.
+#[test]
+fn push_update_never_overwrites_ignored_files() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    commit_contents(&repository, ".gitignore", "local.env\n");
+    require_git(&repository, &["push", "-q", "origin", "main"]);
+    let other = fixture.root.join("other");
+    require_git(
+        &fixture.root,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "main",
+            &remote.to_string_lossy(),
+            &other.to_string_lossy(),
+        ],
+    );
+    require_git(&other, &["config", "user.email", "other@lithe.local"]);
+    require_git(&other, &["config", "user.name", "Other Clone"]);
+    fs::write(other.join("local.env"), "theirs\n").expect("other clone should be writable");
+    require_git(&other, &["add", "-f", "local.env"]);
+    require_git(&other, &["commit", "-q", "-m", "track local.env"]);
+    require_git(&other, &["push", "-q", "origin", "main"]);
+    commit_contents(&repository, "mine.txt", "mine\n");
+    fs::write(repository.join("local.env"), "mine\n").expect("fixture should be writable");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+    let head_before = rev_parse(&repository, "HEAD");
+
+    for (mode, extra) in [
+        ("merge", json!({})),
+        ("rebase", json!({ "autoStash": true })),
+    ] {
+        let refused = push_update(&repository, mode, extra);
+        assert_eq!(
+            refused["data"]["operationError"]["code"], "invalid_request",
+            "{mode}: {refused}"
+        );
+        assert!(
+            refused["data"]["operationError"]["details"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("local.env"),
+            "{mode}: {refused}"
+        );
+        assert_eq!(
+            fs::read_to_string(repository.join("local.env")).unwrap(),
+            "mine\n",
+            "{mode}"
+        );
+        assert_eq!(rev_parse(&repository, "HEAD"), head_before, "{mode}");
+        assert_eq!(
+            rev_parse(&remote, "refs/heads/main"),
+            remote_before,
+            "{mode}"
+        );
+    }
+}
+
+/// A branch can stop tracking a file and keep it as an ignored local copy (a
+/// `.env`, say). A merge leaves that copy alone unless the remote changed the
+/// file too, so only that merge is refused. A rebase checks out the remote
+/// branch, file included, before it replays the commit that stopped tracking
+/// it, so it is refused either way.
+#[test]
+fn push_update_keeps_a_file_the_branch_stopped_tracking() {
+    let scenario = |remote_file: &str| {
+        let fixture = GitFixture::new();
+        let (repository, remote) = initialize_repository(&fixture);
+        push_from_another_clone(&fixture, &remote, remote_file, "theirs\n");
+        require_git(&repository, &["rm", "-q", "--cached", "tracked.txt"]);
+        commit_contents(&repository, ".gitignore", "tracked.txt\n");
+        fs::write(repository.join("tracked.txt"), "private\n").expect("fixture should be writable");
+        (fixture, repository, remote)
+    };
+
+    let (_fixture, repository, remote) = scenario("other.txt");
+    let merged = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        merged["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {merged}"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.join("tracked.txt")).unwrap(),
+        "private\n"
+    );
+    let pushed = git(&remote, &["ls-tree", "--name-only", "refs/heads/main"]);
+    let pushed = String::from_utf8_lossy(&pushed.stdout);
+    assert!(
+        pushed.lines().any(|path| path == "other.txt")
+            && !pushed.lines().any(|path| path == "tracked.txt"),
+        "pushed tree: {pushed}"
+    );
+
+    for (mode, remote_file) in [("rebase", "other.txt"), ("merge", "tracked.txt")] {
+        let (_fixture, repository, remote) = scenario(remote_file);
+        let remote_before = rev_parse(&remote, "refs/heads/main");
+        let head_before = rev_parse(&repository, "HEAD");
+        let refused = push_update(&repository, mode, json!({}));
+        assert_eq!(
+            refused["data"]["operationError"]["code"], "invalid_request",
+            "{mode} with {remote_file}: {refused}"
+        );
+        assert!(
+            refused["data"]["operationError"]["details"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("tracked.txt"),
+            "{mode} with {remote_file}: {refused}"
+        );
+        assert_eq!(
+            fs::read_to_string(repository.join("tracked.txt")).unwrap(),
+            "private\n",
+            "{mode} with {remote_file}"
+        );
+        assert_eq!(rev_parse(&repository, "HEAD"), head_before);
+        assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+    }
+}
+
+/// `git merge` reads `branch.<name>.mergeOptions`, which `merge-tree` does not,
+/// so a preview of the merge can place a remote file somewhere other than the
+/// merge will. Here the local branch renamed `old/` to `new/`: the preview
+/// follows the directory rename, but `-Xno-renames` makes the merge write the
+/// remote file at `old/local.conf`, over the ignored copy kept there.
+#[test]
+fn push_update_does_not_trust_a_preview_the_branch_merge_options_change() {
+    let scenario = |merge_options: Option<&str>| {
+        let fixture = GitFixture::new();
+        let (repository, remote) = initialize_repository(&fixture);
+        fs::create_dir_all(repository.join("old")).expect("fixture should be writable");
+        commit_contents(&repository, "old/app.conf", "app\n");
+        require_git(&repository, &["push", "-q", "origin", "main"]);
+        push_from_another_clone(&fixture, &remote, "old/local.conf", "theirs\n");
+        fs::create_dir_all(repository.join("new")).expect("fixture should be writable");
+        require_git(&repository, &["mv", "old/app.conf", "new/app.conf"]);
+        commit_contents(&repository, ".gitignore", "old/local.conf\n");
+        fs::create_dir_all(repository.join("old")).expect("fixture should be writable");
+        fs::write(repository.join("old/local.conf"), "private\n")
+            .expect("fixture should be writable");
+        require_git(&repository, &["config", "merge.directoryRenames", "true"]);
+        if let Some(options) = merge_options {
+            require_git(
+                &repository,
+                &["config", "branch.main.mergeOptions", options],
+            );
+        }
+        (fixture, repository, remote)
+    };
+
+    // Without branch options the preview is the merge: the file lands in `new/`.
+    let (_fixture, repository, remote) = scenario(None);
+    let merged = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        merged["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {merged}"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.join("old/local.conf")).unwrap(),
+        "private\n"
+    );
+    let pushed = git(
+        &remote,
+        &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+    );
+    assert!(
+        String::from_utf8_lossy(&pushed.stdout)
+            .lines()
+            .any(|path| path == "new/local.conf"),
+        "pushed tree: {}",
+        String::from_utf8_lossy(&pushed.stdout)
+    );
+
+    let (_fixture, repository, remote) = scenario(Some("-Xno-renames"));
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+    let head_before = rev_parse(&repository, "HEAD");
+    let refused = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        refused["data"]["operationError"]["code"], "invalid_request",
+        "response: {refused}"
+    );
+    assert!(
+        refused["data"]["operationError"]["details"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("old/local.conf"),
+        "response: {refused}"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.join("old/local.conf")).unwrap(),
+        "private\n"
+    );
+    assert_eq!(rev_parse(&repository, "HEAD"), head_before);
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+}
+
+/// The targeted Fetch updates the one remote-tracking ref and no other: it
+/// neither follows the remote's tags into the repository nor prunes local ones,
+/// whatever `fetch.prune`, `fetch.pruneTags` or the Git version would do.
+#[test]
+fn push_update_fetches_the_branch_without_touching_tags() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    require_git(&repository, &["tag", "release-candidate"]);
+    require_git(&repository, &["config", "fetch.prune", "true"]);
+    require_git(&repository, &["config", "fetch.pruneTags", "true"]);
+    push_from_another_clone(&fixture, &remote, "other.txt", "theirs\n");
+    let other = fixture.root.join("other");
+    require_git(&other, &["tag", "theirs-v1"]);
+    require_git(&other, &["push", "-q", "origin", "theirs-v1"]);
+    commit_contents(&repository, "mine.txt", "mine\n");
+
+    let updated = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        updated["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {updated}"
+    );
+    assert!(
+        git(
+            &repository,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/tags/release-candidate"
+            ]
+        )
+        .status
+        .success(),
+        "the local-only tag survives the update"
+    );
+    assert!(
+        !git(
+            &repository,
+            &["rev-parse", "--verify", "--quiet", "refs/tags/theirs-v1"]
+        )
+        .status
+        .success(),
+        "the remote's tag is not followed into the repository"
+    );
+}
+
+/// Lithe's write lease does not stop Git in a terminal. A checkout that moves
+/// to another branch while the Fetch waits on the network must not receive the
+/// remote commits meant for the rejected branch.
+#[cfg(unix)]
+#[test]
+fn push_update_refuses_when_the_checkout_changes_during_the_fetch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    require_git(&repository, &["branch", "topic"]);
+    push_from_another_clone(&fixture, &remote, "other.txt", "theirs\n");
+    commit_contents(&repository, "mine.txt", "mine\n");
+    // The local transport runs this program as the remote side of the Fetch,
+    // which lets the test switch branches exactly while the Fetch is running.
+    let upload_pack = fixture.root.join("upload-pack.sh");
+    fs::write(
+        &upload_pack,
+        format!(
+            "#!/bin/sh\ngit -C '{}' checkout -q topic\nexec git-upload-pack \"$@\"\n",
+            repository.display()
+        ),
+    )
+    .expect("upload-pack wrapper should be writable");
+    fs::set_permissions(&upload_pack, fs::Permissions::from_mode(0o755))
+        .expect("upload-pack wrapper should be executable");
+    require_git(
+        &repository,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            &upload_pack.to_string_lossy(),
+        ],
+    );
+    let main_before = rev_parse(&repository, "refs/heads/main");
+    let topic_before = rev_parse(&repository, "refs/heads/topic");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+
+    let refused = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        refused["data"]["operationError"]["message"],
+        "The checked-out branch changed during the update; review and retry",
+        "response: {refused}"
+    );
+    assert_eq!(rev_parse(&repository, "refs/heads/topic"), topic_before);
+    assert_eq!(rev_parse(&repository, "refs/heads/main"), main_before);
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+}
+
+/// Git finishes a merge and then may fail to restore the autostash, exiting
+/// zero with the user's uncommitted edits left conflicted and kept in the
+/// stash. Nothing is pushed while paths are unmerged, also on a later retry.
+#[test]
+fn push_update_stops_before_pushing_while_restored_changes_conflict() {
+    let fixture = GitFixture::new();
+    let (repository, remote) = initialize_repository(&fixture);
+    push_from_another_clone(&fixture, &remote, "tracked.txt", "theirs\n");
+    commit_contents(&repository, "mine.txt", "mine\n");
+    fs::write(repository.join("tracked.txt"), "uncommitted\n").expect("fixture should be writable");
+    let remote_before = rev_parse(&remote, "refs/heads/main");
+
+    let stopped = push_update(&repository, "merge", json!({ "autoStash": true }));
+    assert_eq!(stopped["ok"], true, "response: {stopped}");
+    assert_ne!(stopped["data"]["exitCode"], 0, "response: {stopped}");
+    assert_eq!(
+        stopped["data"]["pushUpdate"]["outcome"], "unresolvedConflicts",
+        "response: {stopped}"
+    );
+    assert_eq!(
+        stopped["data"]["pushUpdate"]["operation"]["conflictedPaths"],
+        json!(["tracked.txt"])
+    );
+    assert_eq!(
+        stopped["data"]["stashRestore"]["stashReference"],
+        "stash@{0}"
+    );
+    assert_eq!(
+        stopped["data"]["stashRestore"]["conflictedPaths"],
+        json!(["tracked.txt"])
+    );
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+    // The merge itself completed.
+    assert_eq!(rev_parse(&repository, "HEAD^2"), remote_before);
+
+    let retried = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        retried["data"]["pushUpdate"]["outcome"], "unresolvedConflicts",
+        "response: {retried}"
+    );
+    assert!(
+        retried["data"]["stashRestore"].is_null(),
+        "response: {retried}"
+    );
+    assert_eq!(rev_parse(&remote, "refs/heads/main"), remote_before);
+
+    fs::write(repository.join("tracked.txt"), "resolved\n").expect("fixture should be writable");
+    require_git(&repository, &["add", "tracked.txt"]);
+    let pushed = push_update(&repository, "merge", json!({}));
+    assert_eq!(
+        pushed["data"]["pushUpdate"]["outcome"], "pushed",
+        "response: {pushed}"
+    );
+    assert_eq!(
+        rev_parse(&remote, "refs/heads/main"),
+        rev_parse(&repository, "HEAD")
+    );
+}

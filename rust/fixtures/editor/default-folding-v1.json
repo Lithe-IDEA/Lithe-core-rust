@@ -1,0 +1,701 @@
+{
+  "version": 1,
+  "command": "editor.folding.defaultCollapsed",
+  "maxRanges": 50000,
+  "maxSymbols": 50000,
+  "maxVisibleLines": 10000,
+  "documents": {
+    "java-outer": {
+      "description": "A Java-shaped file: package, three imports, a top-level class with a Javadoc-annotated method holding an anonymous class argument and a local class, a constructor with a multi-line signature, a member class and a one-line method. A case naming this document gets its ranges and symbols unless its payload sets them.",
+      "ranges": [
+        {"startLine": 2, "endLine": 4, "kind": "imports"},
+        {"startLine": 6, "endLine": 38},
+        {"startLine": 8, "endLine": 10, "kind": "comment"},
+        {"startLine": 7, "endLine": 37},
+        {"startLine": 12, "endLine": 22},
+        {"startLine": 13, "endLine": 16},
+        {"startLine": 14, "endLine": 15},
+        {"startLine": 18, "endLine": 21},
+        {"startLine": 19, "endLine": 20},
+        {"startLine": 25, "endLine": 28},
+        {"startLine": 31, "endLine": 34},
+        {"startLine": 32, "endLine": 33}
+      ],
+      "symbols": [
+        {
+          "name": "demo",
+          "kind": 4,
+          "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 0, "utf16Column": 13}}
+        },
+        {
+          "name": "Outer",
+          "kind": 5,
+          "range": {"start": {"line": 6, "utf16Column": 0}, "end": {"line": 38, "utf16Column": 1}},
+          "children": [
+            {
+              "name": "run()",
+              "kind": 6,
+              "range": {"start": {"line": 8, "utf16Column": 0}, "end": {"line": 23, "utf16Column": 1}},
+              "children": [
+                {
+                  "name": "new Runnable() {...}",
+                  "kind": 5,
+                  "range": {"start": {"line": 13, "utf16Column": 15}, "end": {"line": 17, "utf16Column": 1}},
+                  "children": [
+                    {
+                      "name": "run()",
+                      "kind": 6,
+                      "range": {
+                        "start": {"line": 14, "utf16Column": 0},
+                        "end": {"line": 16, "utf16Column": 1}
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Local",
+                  "kind": 5,
+                  "range": {"start": {"line": 18, "utf16Column": 0}, "end": {"line": 22, "utf16Column": 1}},
+                  "children": [
+                    {
+                      "name": "go()",
+                      "kind": 6,
+                      "range": {
+                        "start": {"line": 19, "utf16Column": 0},
+                        "end": {"line": 21, "utf16Column": 1}
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "Outer(int, int)",
+              "kind": 9,
+              "range": {"start": {"line": 25, "utf16Column": 0}, "end": {"line": 29, "utf16Column": 1}}
+            },
+            {
+              "name": "Inner",
+              "kind": 5,
+              "range": {"start": {"line": 31, "utf16Column": 0}, "end": {"line": 35, "utf16Column": 1}},
+              "children": [
+                {
+                  "name": "inner()",
+                  "kind": 6,
+                  "range": {"start": {"line": 32, "utf16Column": 0}, "end": {"line": 34, "utf16Column": 1}}
+                }
+              ]
+            },
+            {
+              "name": "single()",
+              "kind": 6,
+              "range": {"start": {"line": 37, "utf16Column": 0}, "end": {"line": 37, "utf16Column": 30}}
+            }
+          ]
+        }
+      ]
+    },
+    "java-anonymous-on-method-line": {
+      "description": "A method whose first line also opens an anonymous class: line 1 is `    void setup() { register(new Handler() {`, the anonymous class closes with `    });` on line 5 and the method closes on line 6. The server reports start columns just after each opening brace, so setup()'s range (line 1 to 5) and the anonymous class (line 1 to 5) share both boundary lines but the range starts before the class.",
+      "ranges": [
+        {"startLine": 0, "startUtf16Column": 9, "endLine": 6},
+        {"startLine": 1, "startUtf16Column": 18, "endLine": 5},
+        {"startLine": 1, "startUtf16Column": 43, "endLine": 4},
+        {"startLine": 2, "startUtf16Column": 30, "endLine": 3}
+      ],
+      "symbols": [
+        {
+          "name": "T",
+          "kind": 5,
+          "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 7, "utf16Column": 1}},
+          "children": [
+            {
+              "name": "setup()",
+              "kind": 6,
+              "range": {"start": {"line": 1, "utf16Column": 4}, "end": {"line": 6, "utf16Column": 5}},
+              "children": [
+                {
+                  "name": "new Handler() {...}",
+                  "kind": 5,
+                  "range": {"start": {"line": 1, "utf16Column": 28}, "end": {"line": 5, "utf16Column": 5}},
+                  "children": [
+                    {
+                      "name": "handle()",
+                      "kind": 6,
+                      "range": {"start": {"line": 2, "utf16Column": 8}, "end": {"line": 4, "utf16Column": 9}}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "defaults-fold-imports-only",
+      "description": "The default choices: the import block folds, the Javadoc range is not an import, and no symbol is folded.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 2, "endLine": 4}]}
+    },
+    {
+      "name": "methods",
+      "description": "Methods, constructors and methods inside nested, anonymous and local classes fold. The Javadoc and annotation above run() are inside its symbol but the comment range is never a body; the constructor's multi-line signature folds from its first line; single() has no range and is skipped.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {
+        "folds": [
+          {"startLine": 12, "endLine": 22},
+          {"startLine": 14, "endLine": 15},
+          {"startLine": 19, "endLine": 20},
+          {"startLine": 25, "endLine": 28},
+          {"startLine": 32, "endLine": 33}
+        ]
+      }
+    },
+    {
+      "name": "nested-types",
+      "description": "Only the member class folds: the top-level class has no type or function ancestor, and the anonymous and local classes sit inside a method.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 31, "endLine": 34}]}
+    },
+    {
+      "name": "types-in-functions",
+      "description": "The anonymous class passed as an argument and the local class fold; the member class does not.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": true
+        }
+      },
+      "expected": {"folds": [{"startLine": 13, "endLine": 16}, {"startLine": 18, "endLine": 21}]}
+    },
+    {
+      "name": "all-categories",
+      "description": "Every category at once; nested picks stay separate folds, ordered by first line.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": true
+        }
+      },
+      "expected": {
+        "folds": [
+          {"startLine": 2, "endLine": 4},
+          {"startLine": 12, "endLine": 22},
+          {"startLine": 13, "endLine": 16},
+          {"startLine": 14, "endLine": 15},
+          {"startLine": 18, "endLine": 21},
+          {"startLine": 19, "endLine": 20},
+          {"startLine": 25, "endLine": 28},
+          {"startLine": 31, "endLine": 34},
+          {"startLine": 32, "endLine": 33}
+        ]
+      }
+    },
+    {
+      "name": "no-categories",
+      "description": "With every choice off nothing folds.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": []}
+    },
+    {
+      "name": "visible-lines-stay-shown",
+      "description": "Line 15 (a caret) is hidden by run(), the anonymous class and its run(), so all three stay open while their siblings fold. Line 25 is the constructor's first line, which a collapsed range keeps shown, so the constructor still folds. Duplicate visible lines are allowed.",
+      "document": "java-outer",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": true
+        },
+        "visibleLines": [25, 15, 15]
+      },
+      "expected": {
+        "folds": [
+          {"startLine": 2, "endLine": 4},
+          {"startLine": 18, "endLine": 21},
+          {"startLine": 19, "endLine": 20},
+          {"startLine": 25, "endLine": 28},
+          {"startLine": 31, "endLine": 34},
+          {"startLine": 32, "endLine": 33}
+        ]
+      }
+    },
+    {
+      "name": "symbols-null-keeps-imports",
+      "description": "Without document symbols only imports can fold, even when the symbol categories are on.",
+      "document": "java-outer",
+      "payload": {
+        "symbols": null,
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": true
+        }
+      },
+      "expected": {"folds": [{"startLine": 2, "endLine": 4}]}
+    },
+    {
+      "name": "symbols-absent-keeps-imports",
+      "description": "An omitted symbol tree behaves like null.",
+      "payload": {
+        "ranges": [
+          {"startLine": 2, "endLine": 4, "kind": "imports"},
+          {"startLine": 6, "endLine": 38},
+          {"startLine": 8, "endLine": 10, "kind": "comment"},
+          {"startLine": 7, "endLine": 37},
+          {"startLine": 12, "endLine": 22},
+          {"startLine": 13, "endLine": 16},
+          {"startLine": 14, "endLine": 15},
+          {"startLine": 18, "endLine": 21},
+          {"startLine": 19, "endLine": 20},
+          {"startLine": 25, "endLine": 28},
+          {"startLine": 31, "endLine": 34},
+          {"startLine": 32, "endLine": 33}
+        ],
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": true
+        }
+      },
+      "expected": {"folds": [{"startLine": 2, "endLine": 4}]}
+    },
+    {
+      "name": "closing-line-included",
+      "description": "A server that folds the closing brace line too: the range ending on the symbol's last line wins over one ending on the line before, and an inner block that also ends there loses to the earlier first line.",
+      "payload": {
+        "ranges": [
+          {"startLine": 2, "endLine": 4},
+          {"startLine": 2, "endLine": 5},
+          {"startLine": 3, "endLine": 5},
+          {"startLine": 3, "endLine": 4}
+        ],
+        "symbols": [
+          {
+            "name": "T",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 6, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "f()",
+                "kind": 12,
+                "range": {"start": {"line": 2, "utf16Column": 0}, "end": {"line": 5, "utf16Column": 1}}
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 2, "endLine": 5}]}
+    },
+    {
+      "name": "end-at-column-zero-belongs-to-previous-line",
+      "description": "An exclusive end at column zero means the symbol's last line is the line before.",
+      "payload": {
+        "ranges": [{"startLine": 2, "endLine": 4}],
+        "symbols": [
+          {
+            "name": "T",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 9, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "f()",
+                "kind": 6,
+                "range": {"start": {"line": 2, "utf16Column": 0}, "end": {"line": 6, "utf16Column": 0}}
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 2, "endLine": 4}]}
+    },
+    {
+      "name": "unmatched-and-reversed-symbols-are-skipped",
+      "description": "A method whose only range ends two lines early, a reversed symbol range and a one-line range are skipped without an error; children of the reversed symbol are still classified.",
+      "payload": {
+        "ranges": [
+          {"startLine": 2, "endLine": 3},
+          {"startLine": 8, "endLine": 8},
+          {"startLine": 11, "endLine": 12}
+        ],
+        "symbols": [
+          {
+            "name": "T",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 20, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "early()",
+                "kind": 6,
+                "range": {"start": {"line": 2, "utf16Column": 0}, "end": {"line": 5, "utf16Column": 1}}
+              },
+              {
+                "name": "oneLine()",
+                "kind": 6,
+                "range": {"start": {"line": 8, "utf16Column": 0}, "end": {"line": 9, "utf16Column": 1}}
+              },
+              {
+                "name": "broken",
+                "kind": 5,
+                "range": {"start": {"line": 15, "utf16Column": 0}, "end": {"line": 10, "utf16Column": 0}},
+                "children": [
+                  {
+                    "name": "g()",
+                    "kind": 6,
+                    "range": {"start": {"line": 11, "utf16Column": 0}, "end": {"line": 13, "utf16Column": 1}}
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 11, "endLine": 12}]}
+    },
+    {
+      "name": "non-type-ancestors-are-transparent",
+      "description": "A namespace or field between symbols does not change the context: a class inside a namespace is top level, and a class under a field of a class is nested. Interfaces, enums and structs count as types.",
+      "payload": {
+        "ranges": [
+          {"startLine": 1, "endLine": 20},
+          {"startLine": 3, "endLine": 6},
+          {"startLine": 8, "endLine": 10},
+          {"startLine": 12, "endLine": 14},
+          {"startLine": 16, "endLine": 18}
+        ],
+        "symbols": [
+          {
+            "name": "ns",
+            "kind": 3,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 21, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "Top",
+                "kind": 11,
+                "range": {"start": {"line": 1, "utf16Column": 0}, "end": {"line": 21, "utf16Column": 1}},
+                "children": [
+                  {
+                    "name": "field",
+                    "kind": 8,
+                    "range": {"start": {"line": 2, "utf16Column": 0}, "end": {"line": 7, "utf16Column": 1}},
+                    "children": [
+                      {
+                        "name": "new Object() {...}",
+                        "kind": 5,
+                        "range": {
+                          "start": {"line": 3, "utf16Column": 0},
+                          "end": {"line": 7, "utf16Column": 1}
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "name": "E",
+                    "kind": 10,
+                    "range": {"start": {"line": 8, "utf16Column": 0}, "end": {"line": 11, "utf16Column": 1}}
+                  },
+                  {
+                    "name": "S",
+                    "kind": 23,
+                    "range": {"start": {"line": 12, "utf16Column": 0}, "end": {"line": 15, "utf16Column": 1}}
+                  },
+                  {
+                    "name": "v",
+                    "kind": 13,
+                    "range": {"start": {"line": 16, "utf16Column": 0}, "end": {"line": 19, "utf16Column": 1}}
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {
+        "folds": [
+          {"startLine": 3, "endLine": 6},
+          {"startLine": 8, "endLine": 10},
+          {"startLine": 12, "endLine": 14}
+        ]
+      }
+    },
+    {
+      "name": "a-childs-range-is-not-the-parents",
+      "description": "A range that lies wholly inside a child symbol belongs to that child: a nested class without a range of its own does not take its last method's range, even though that range ends on the line before the class's last line.",
+      "payload": {
+        "ranges": [{"startLine": 15, "endLine": 19}],
+        "symbols": [
+          {
+            "name": "Outer",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 22, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "Inner",
+                "kind": 5,
+                "range": {"start": {"line": 10, "utf16Column": 0}, "end": {"line": 20, "utf16Column": 1}},
+                "children": [
+                  {
+                    "name": "last",
+                    "kind": 6,
+                    "range": {"start": {"line": 15, "utf16Column": 0}, "end": {"line": 19, "utf16Column": 1}}
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": []}
+    },
+    {
+      "name": "a-childs-range-still-folds-for-the-child",
+      "description": "The same range folds when the child's own category is on.",
+      "payload": {
+        "ranges": [{"startLine": 15, "endLine": 19}],
+        "symbols": [
+          {
+            "name": "Outer",
+            "kind": 5,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 22, "utf16Column": 1}},
+            "children": [
+              {
+                "name": "Inner",
+                "kind": 5,
+                "range": {"start": {"line": 10, "utf16Column": 0}, "end": {"line": 20, "utf16Column": 1}},
+                "children": [
+                  {
+                    "name": "last",
+                    "kind": 6,
+                    "range": {"start": {"line": 15, "utf16Column": 0}, "end": {"line": 19, "utf16Column": 1}}
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": true,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 15, "endLine": 19}]}
+    },
+    {
+      "name": "a-range-starting-before-a-child-on-its-line-is-the-parents",
+      "description": "Start columns place a range relative to a child that begins on the same line: setup()'s range starts at column 18, before the anonymous class at column 28, so it is not inside the class even though it lies within the class's lines, and setup() folds with only methods on.",
+      "document": "java-anonymous-on-method-line",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 1, "endLine": 5}, {"startLine": 2, "endLine": 3}]}
+    },
+    {
+      "name": "a-range-starting-before-a-symbol-on-its-line-is-not-the-symbols",
+      "description": "The same columns keep the anonymous class from taking setup()'s range, which starts on the class's first line but before the class: the class folds its own range, starting at column 43.",
+      "document": "java-anonymous-on-method-line",
+      "payload": {
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": true
+        }
+      },
+      "expected": {"folds": [{"startLine": 1, "endLine": 4}]}
+    },
+    {
+      "name": "without-start-columns-a-shared-first-line-goes-to-the-child",
+      "description": "LSP puts a range without a start column at the end of its first line, after any symbol that begins there. Without columns setup()'s range is therefore inside the anonymous class, and setup() keeps no fold; only handle() folds.",
+      "document": "java-anonymous-on-method-line",
+      "payload": {
+        "ranges": [
+          {"startLine": 0, "startUtf16Column": null, "endLine": 6},
+          {"startLine": 1, "startUtf16Column": null, "endLine": 5},
+          {"startLine": 1, "startUtf16Column": null, "endLine": 4},
+          {"startLine": 2, "startUtf16Column": null, "endLine": 3}
+        ],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 2, "endLine": 3}]}
+    },
+    {
+      "name": "shared-first-line-keeps-longest",
+      "description": "Two picked ranges starting on one line collapse as one: the longest.",
+      "payload": {
+        "ranges": [
+          {"startLine": 0, "endLine": 2, "kind": "imports"},
+          {"startLine": 0, "endLine": 4, "kind": "imports"}
+        ],
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 0, "endLine": 4}]}
+    },
+    {
+      "name": "extra-range-and-symbol-fields-are-ignored",
+      "description": "Hosts may forward server fields such as collapsedText, startCharacter, detail and selectionRange unchanged.",
+      "payload": {
+        "ranges": [
+          {
+            "startLine": 1,
+            "endLine": 3,
+            "kind": "imports",
+            "collapsedText": "...",
+            "startCharacter": 0
+          }
+        ],
+        "symbols": [
+          {
+            "name": "T",
+            "detail": "",
+            "kind": 5,
+            "tags": [],
+            "deprecated": false,
+            "range": {"start": {"line": 0, "utf16Column": 0}, "end": {"line": 9, "utf16Column": 1}},
+            "selectionRange": {"start": {"line": 0, "utf16Column": 6}, "end": {"line": 0, "utf16Column": 7}},
+            "containerName": null,
+            "children": null
+          }
+        ],
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": true,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expected": {"folds": [{"startLine": 1, "endLine": 3}]}
+    },
+    {"name": "missing-preferences", "payload": {"ranges": []}, "expectedError": "invalid_request"},
+    {
+      "name": "unknown-request-field",
+      "payload": {
+        "ranges": [],
+        "preferences": {
+          "foldImportsByDefault": false,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        },
+        "caret": 3
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "negative-line",
+      "payload": {
+        "ranges": [{"startLine": -1, "endLine": 2}],
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "negative-start-column",
+      "payload": {
+        "ranges": [{"startLine": 0, "startUtf16Column": -1, "endLine": 2}],
+        "preferences": {
+          "foldImportsByDefault": true,
+          "foldMethodsByDefault": false,
+          "foldNestedTypesByDefault": false,
+          "foldTypesInFunctionsByDefault": false
+        }
+      },
+      "expectedError": "invalid_request"
+    }
+  ]
+}

@@ -69,6 +69,27 @@ pub(super) fn dispatch(
             })?;
             lithe_workspace::host::native_settings(operation)
         }),
+        WorkspaceCommand::FindFiles => {
+            plugin_response(id, payload, project::workspace_find::find_files_command)
+        }
+        WorkspaceCommand::FindText => {
+            plugin_response(id, payload, project::workspace_find::find_text_command)
+        }
+        WorkspaceCommand::WatchPlan => {
+            plugin_response(id, payload, project::workspace_watch::plan_command)
+        }
+        WorkspaceCommand::WatchEvents => {
+            plugin_response(id, payload, project::workspace_watch::events_command)
+        }
+        WorkspaceCommand::ReadDirectory => {
+            plugin_response(id, payload, project::workspace_read::read_directory_command)
+        }
+        WorkspaceCommand::Stat => {
+            plugin_response(id, payload, project::workspace_read::stat_command)
+        }
+        WorkspaceCommand::ReadFile => {
+            plugin_response(id, payload, project::workspace_read::read_file_command)
+        }
         WorkspaceCommand::SearchPresentation => match serde_json::from_value::<
             project::SearchPresentationRequest,
         >(payload)
@@ -207,6 +228,11 @@ pub(super) fn dispatch(
             payload,
             crate::project::name_ranking::rank_names_command,
         ),
+        WorkspaceCommand::SymbolQuery => plugin_response(
+            id,
+            payload,
+            crate::project::name_ranking::symbol_query_command,
+        ),
         WorkspaceCommand::PlanDuplicate => plugin_response(
             id,
             payload,
@@ -216,6 +242,26 @@ pub(super) fn dispatch(
             id,
             payload,
             crate::project::file_operations::plan_paste_command,
+        ),
+        WorkspaceCommand::CreateEntry => plugin_response(
+            id,
+            payload,
+            crate::project::file_changes::create_entry_command,
+        ),
+        WorkspaceCommand::RenameEntry => plugin_response(
+            id,
+            payload,
+            crate::project::file_changes::rename_entry_command,
+        ),
+        WorkspaceCommand::CopyEntry => plugin_response(
+            id,
+            payload,
+            crate::project::file_changes::copy_entry_command,
+        ),
+        WorkspaceCommand::ResolveEntry => plugin_response(
+            id,
+            payload,
+            crate::project::file_changes::resolve_entry_command,
         ),
         WorkspaceCommand::ReduceDirectoryAction => plugin_response(
             id,
@@ -227,6 +273,11 @@ pub(super) fn dispatch(
             payload,
             crate::project::directory_actions::relocate_command,
         ),
+        WorkspaceCommand::ResolveDirectoryPresentation => plugin_response(
+            id,
+            payload,
+            crate::project::directory_actions::resolve_presentation_command,
+        ),
         WorkspaceCommand::Repositories => {
             match serde_json::from_value::<WorkspaceRepositoriesRequest>(payload)
                 .map_err(|error| {
@@ -236,8 +287,22 @@ pub(super) fn dispatch(
                     )
                     .with_details(error.to_string())
                 })
-                .and_then(git::workspace_repositories)
-            {
+                .and_then(|mut request| {
+                    if let Some(policy) =
+                        project::indexing::repository_discovery_policy(&request.root)
+                    {
+                        if request.respect_git_ignore.is_none() {
+                            request.respect_git_ignore = Some(policy.respect_git_ignore);
+                            request.included_directories = policy.included_directories;
+                        }
+                        for dir in policy.excluded_directories {
+                            if !request.excluded_directories.contains(&dir) {
+                                request.excluded_directories.push(dir);
+                            }
+                        }
+                    }
+                    git::workspace_repositories(request)
+                }) {
                 Ok(data) => CoreResponse::success(
                     id,
                     serde_json::to_value(data).expect("workspace repositories should encode"),

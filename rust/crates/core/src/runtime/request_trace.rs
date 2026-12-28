@@ -77,14 +77,21 @@ impl Request {
 
     /// Records the terminal event for the response the host will receive.
     pub(crate) fn finish(&self, response: &CoreResponse) {
-        if self.hot || token(&self.method).is_none() {
+        self.finish_outcome(response.error.as_ref());
+    }
+
+    /// A pre-encoded success has no structured response to borrow, only its outcome.
+    pub(super) fn finish_outcome(&self, error: Option<&crate::protocol::CoreError>) {
+        // Composer reads run per keystroke: only refusals need a terminal trace.
+        let composer_failure = matches!(
+            self.method.as_str(),
+            "agents.composerAnalyze" | "agents.composerSuggest" | "agents.composerReconcile"
+        ) && error.is_some();
+        if (self.hot && !composer_failure) || token(&self.method).is_none() {
             return;
         }
-        let cancelled = response
-            .error
-            .as_ref()
-            .is_some_and(|error| matches!(error.code, ErrorCode::Cancelled));
-        let (event, level) = match (&response.error, cancelled) {
+        let cancelled = error.is_some_and(|error| matches!(error.code, ErrorCode::Cancelled));
+        let (event, level) = match (error, cancelled) {
             (Some(_), false) => ("app.core.request.failed", LogLevel::Warn),
             _ if self.source == Source::User => ("app.core.request.finished", LogLevel::Info),
             _ => ("app.core.request.traced", LogLevel::Debug),
@@ -112,9 +119,30 @@ impl Request {
         if self.remote {
             fields.insert("remote".into(), json!(true));
         }
-        match &response.error {
+        match error {
             Some(error) if !cancelled => {
-                let code = serde_json::to_value(&error.code).expect("Core error codes encode");
+                // Only closed composer reason codes may replace the broad category;
+                // never copy arbitrary details containing draft or reference data.
+                let composer_code = (composer_failure || self.method == "agents.prompt")
+                    .then_some(error.details.as_deref())
+                    .flatten()
+                    .filter(|code| {
+                        matches!(
+                            *code,
+                            "agents.invalidPayload"
+                                | "agents.unknownAgent"
+                                | "agents.unknownSession"
+                                | "agents.tooManyReferences"
+                                | "agents.invalidReferences"
+                                | "agents.invalidComposerText"
+                                | "agents.invalidComposerCursor"
+                                | "agents.invalidComposerLimit"
+                        )
+                    });
+                let code = composer_code.map_or_else(
+                    || serde_json::to_value(&error.code).expect("Core error codes encode"),
+                    |code| json!(code),
+                );
                 fields.insert(
                     "error".into(),
                     json!(lithe_request_context::events::redact(&error.message)),
@@ -141,7 +169,8 @@ impl Drop for Request {
 
 /// Methods called per keystroke, per frame, per poll tick or per watcher batch.
 /// Tracing them would bury user operations and fill the Core queue, so they
-/// record nothing; add every new high-frequency method here.
+/// omit routine traces; composer refusals retain a terminal trace. Add every
+/// new high-frequency method here.
 pub(crate) fn is_hot(method: &str) -> bool {
     // The logging system must never trace its own drain, query or encode calls.
     method == "core.ping"
@@ -153,8 +182,10 @@ pub(crate) fn is_hot(method: &str) -> bool {
             method,
             "document.classifyText"
                 | "document.lifecycle"
+                | "plugins.workflow"
                 | "markdown.render"
                 | "markdown.outline"
+                | "markdown.editPlan"
                 | "markdown.resolveReference"
                 | "htmlPreview.resolveRequest"
                 | "workspace.classifyVisibility"
@@ -174,6 +205,10 @@ pub(crate) fn is_hot(method: &str) -> bool {
         || matches!(
             method,
             "search.actions"
+                | "agents.composerAnalyze"
+                | "agents.composerSuggest"
+                | "agents.composerReconcile"
+                | "plugins.searchProviders.decode"
                 | "workspace.search"
                 | "workspace.searchEverywhere"
                 | "workspace.searchPresentation"
@@ -195,7 +230,12 @@ pub(crate) fn is_hot(method: &str) -> bool {
         // File watchers forward one batch per debounce window.
         || matches!(
             method,
-            "workspace.filterChanges" | "lsp.workspaceFilesChanged" | "git.classifyMetadataChanges"
+            "workspace.watchEvents"
+                | "workspace.filterChanges"
+                | "lsp.workspaceFilesChanged"
+                | "git.classifyMetadataChanges"
+                | "git.classifyMetadataEffects"
+                | "git.classifyWorkspacePaths"
         )
         // The status bar sums the instance's memory every few seconds while it is shown,
         // and active runs probe their process tree's listening ports periodically.

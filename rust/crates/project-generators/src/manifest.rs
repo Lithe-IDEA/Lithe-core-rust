@@ -20,7 +20,7 @@ const MAX_STEPS: usize = 16;
 const MAX_OPEN_FILES: usize = 8;
 /// Most choices of one enum field, and of one multiSelect field (a
 /// dependency list is longer than a choice of build tools).
-const MAX_ENUM_OPTIONS: usize = 16;
+pub(crate) const MAX_ENUM_OPTIONS: usize = 16;
 const MAX_MULTI_SELECT_OPTIONS: usize = 128;
 /// Longest ID, title, option value, and short label.
 const MAX_LABEL: usize = 120;
@@ -55,6 +55,9 @@ pub struct ProjectGeneratorDeclaration {
     pub(crate) order: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) fields: Vec<GeneratorField>,
+    /// Optional version and feature catalog for a single archive generator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) option_source: Option<super::choices::OptionSource>,
     /// Languages and build systems the created project needs. The host
     /// tells the user which plugin provides each and offers to enable it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -158,6 +161,18 @@ pub(crate) struct FieldOption {
     /// Heading a multiSelect option is listed under, such as "Web".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+}
+
+impl FieldOption {
+    pub(crate) fn check_labels(&self, field: &str) -> Validation<()> {
+        check_label(&self.title, &format!("{field}.title"))?;
+        if let Some(group) = &self.group {
+            check_label(group, &format!("{field}.group"))?;
+        }
+        check_description(self.description.as_deref(), &format!("{field}.description"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -439,6 +454,26 @@ pub fn validate_declarations(generators: &[ProjectGeneratorDeclaration]) -> Vali
 }
 
 impl ProjectGeneratorDeclaration {
+    /// Whether the host needs a packaged backend to decode the option catalog.
+    pub fn has_option_source(&self) -> bool {
+        self.option_source.is_some()
+    }
+
+    /// Plugin-local generator ID.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Name shown in the New Project window.
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    /// Optional one-line description shown under the name.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
     fn validate(&self, field: &str) -> Validation<()> {
         if !is_generator_id(&self.id) {
             return Err(invalid(
@@ -481,6 +516,10 @@ impl ProjectGeneratorDeclaration {
                     "A field is declared more than once.",
                 ));
             }
+        }
+
+        if let Some(source) = &self.option_source {
+            source.validate(self, &format!("{field}.optionSource"))?;
         }
 
         for (index, requirement) in self.requirements.iter().enumerate() {
@@ -639,10 +678,7 @@ impl GeneratorField {
                             "Option values are unique and use letters, digits, dots, underscores, and hyphens.",
                         ));
                     }
-                    check_label(&option.title, &format!("{option_field}.title"))?;
-                    if let Some(group) = &option.group {
-                        check_label(group, &format!("{option_field}.group"))?;
-                    }
+                    option.check_labels(&option_field)?;
                 }
                 let default_ok = match (&self.default, kind) {
                     (None, _) => true,
@@ -925,7 +961,7 @@ pub(crate) fn variable_is_known<'a>(
     }
 }
 
-fn check_label(text: &str, field: &str) -> Validation<()> {
+pub(crate) fn check_label(text: &str, field: &str) -> Validation<()> {
     if text.trim().is_empty()
         || text.chars().count() > MAX_LABEL
         || text.chars().any(char::is_control)
@@ -935,7 +971,7 @@ fn check_label(text: &str, field: &str) -> Validation<()> {
     Ok(())
 }
 
-fn check_description(text: Option<&str>, field: &str) -> Validation<()> {
+pub(crate) fn check_description(text: Option<&str>, field: &str) -> Validation<()> {
     if text.is_some_and(|text| text.trim().is_empty() || text.chars().count() > MAX_DESCRIPTION) {
         return Err(invalid(field, "The description is empty or too long."));
     }
@@ -949,7 +985,7 @@ pub(crate) fn is_generator_id(value: &str) -> bool {
         && chars.all(|rest| rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '-')
 }
 
-fn is_option_value(value: &str) -> bool {
+pub(crate) fn is_option_value(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_LABEL
         && value.chars().all(|character| {

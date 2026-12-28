@@ -1,6 +1,12 @@
 //! Push previews, push target resolution and expectation checks, and publishing a branch.
 
+mod directory_moves;
+mod local_files;
+
+pub(super) use local_files::LocalFiles;
+
 use super::*;
+use crate::contracts::{GitOperationStateResponse, GitPushUpdateOutcome, GitPushUpdateResponse};
 
 #[derive(Clone)]
 struct PushTarget {
@@ -146,6 +152,12 @@ pub(crate) fn push(
             target.upstream.as_deref().unwrap_or_default(),
         ));
     }
+    // The destination remote is only known now; its tracking refs join the lease.
+    let _remote_lease = operation_lease::OperationLease::acquire(
+        root,
+        "push",
+        &[operation_lease::Claim::Remote(target.remote.clone())],
+    )?;
     if let Some(expected_push) = expected_push {
         validate_push_expectation(root, &target, tag_scope, expected_push)?;
     }
@@ -157,7 +169,9 @@ pub(crate) fn push(
         PushTargetKind::Publish => target.upstream.is_none(),
         PushTargetKind::Divergent => push_target == Some(PushTargetChoiceRequest::Publish),
     };
-    let mut arguments = vec!["push".to_string()];
+    // `--porcelain` adds a machine-readable status line per ref, which is how a
+    // refused branch is told apart from every other failure (push_rejection.rs).
+    let mut arguments = vec!["push".to_string(), "--porcelain".to_string()];
     if check_submodules {
         arguments.push("--recurse-submodules=check".into());
     }
@@ -195,11 +209,30 @@ pub(crate) fn push(
                 .map(|tag| format!("{}:{}", tag.object_id, tag.full_name)),
         );
     }
-    let pushed = execute_git(root, &arguments, None)?;
+    let mut pushed = execute_git(root, &arguments, None)?;
+    push_rejection::classify(&mut pushed, &remote_branch);
     if pushed.exit_code != 0 || !should_set_upstream {
         return Ok(pushed);
     }
 
+    // Configuration is claimed only for the final upstream write, so pushes
+    // run alongside unrelated configuration writers until then. The remote
+    // branch is already updated, so a lease timeout or cancellation downgrades
+    // to the same upstream warning instead of reporting that nothing changed.
+    let _config_lease = match operation_lease::OperationLease::acquire(
+        root,
+        "push",
+        &[operation_lease::Claim::Config],
+    ) {
+        Ok(lease) => lease,
+        Err(error) => {
+            let details = match error.details {
+                Some(details) if !details.is_empty() => format!("{}: {details}", error.message),
+                _ => error.message,
+            };
+            return Ok(push_with_upstream_warning_details(pushed, Some(details)));
+        }
+    };
     if let Some(configuration) =
         configure_branch_upstream(root, &local_branch, &remote, &remote_branch)?
     {
@@ -208,14 +241,593 @@ pub(crate) fn push(
     Ok(pushed)
 }
 
+/// Updates the checked-out branch with the remote branch that refused its push,
+/// then pushes it again (`git.write` `pushUpdate`).
+///
+/// It runs under the caller's checkout lease plus the destination remote: Fetch of the push
+/// destination alone, a merge or rebase of exactly the fetched commit, then the
+/// push. The integration is skipped when the branch already contains that
+/// commit, which is how the same request resumes once the user resolved the
+/// conflicts of an earlier attempt and the operation completed.
+///
+/// The lease only orders Lithe's own writers, so Git in a terminal can still
+/// switch branches meanwhile; the checkout is checked again right before the
+/// integration. Nothing is pushed while paths are unmerged, which also covers
+/// an autostash Git could not restore cleanly after a successful integration.
+pub(crate) fn push_update(
+    root: &str,
+    request: &GitWriteRequest,
+) -> Result<GitCommandResponse, CoreError> {
+    let strategy = match request.mode.as_deref() {
+        Some("merge") => "merge",
+        // Rebasing would replace commits another repository's unpushed commit
+        // records, and that repository's push would then be refused.
+        Some("rebase") if request.keep_local_commits => {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Local commits recorded by another repository cannot be rebased",
+            ))
+        }
+        Some("rebase") => "rebase",
+        _ => {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Updating before a push requires the merge or rebase strategy",
+            ))
+        }
+    };
+    let reference = optional_write_request_reference(root, request)?.ok_or_else(|| {
+        CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Updating before a push requires the local branch",
+        )
+    })?;
+    // Read silently: these guards are not commands the user asked for, so they
+    // stay out of the console and a refusal comes back as a plain error.
+    let branch = local_branch_name(&reference)?;
+    if optional_current_branch(root)?.as_deref() != Some(branch.as_str()) {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Only the checked-out branch can be updated before a push",
+        ));
+    }
+    if !current_operation(root)?.kind.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Finish or abort the Git operation in progress before pushing",
+        ));
+    }
+    let target = resolve_push_target(root, Some(&reference), request.push_target)?;
+    if target.target_kind == PushTargetKind::Divergent && request.push_target.is_none() {
+        return Err(push_destination_needs_confirmation(
+            &target.local_branch,
+            &target.remote,
+            target.upstream.as_deref().unwrap_or_default(),
+        ));
+    }
+
+    // Only the branch the push targets is fetched, into the remote-tracking ref
+    // the preview compares against; the forced refspec follows a remote that
+    // was rewound, as the default refspec does. No other ref may change: the
+    // flags stop tag following and any pruning `fetch.prune` or
+    // `fetch.pruneTags` would ask for, so local-only tags stay.
+    let _remote_lease = operation_lease::OperationLease::acquire(
+        root,
+        "pushUpdate",
+        &[operation_lease::Claim::Remote(target.remote.clone())],
+    )?;
+    let tracking = format!("refs/remotes/{}/{}", target.remote, target.remote_branch);
+    let fetched = execute_git(
+        root,
+        &[
+            "fetch".into(),
+            "--no-tags".into(),
+            "--no-prune".into(),
+            "--no-prune-tags".into(),
+            "--no-write-fetch-head".into(),
+            target.remote.clone(),
+            format!("+refs/heads/{}:{tracking}", target.remote_branch),
+        ],
+        None,
+    )?;
+    if fetched.exit_code != 0 {
+        return Ok(fetched);
+    }
+    let source = resolve_commit_revision(root, &tracking)?;
+    let contained = execute_git_readonly(
+        root,
+        &[
+            "merge-base".into(),
+            "--is-ancestor".into(),
+            source.clone(),
+            "HEAD".into(),
+        ],
+        None,
+    )?;
+    if contained.exit_code > 1 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not compare the branch with the fetched remote branch",
+        )
+        .with_details(contained.output));
+    }
+    // An autostash Git leaves behind as a new entry is the one it failed to
+    // restore; the stash tip before integrating tells it apart.
+    let mut stash_before = None;
+    let mut integrated = None;
+    if contained.exit_code == 1 {
+        if !request.auto_stash && has_tracked_changes(root)? {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Commit or stash the local changes before updating",
+            ));
+        }
+        let replay = (strategy == "rebase").then_some(Replay {
+            boundary: &tracking,
+            head: "HEAD",
+            recursive: false,
+        });
+        check_update_paths(root, &branch, &tracking, replay)?;
+        if request.auto_stash {
+            stash_before = Some(stash_tip(root)?);
+        }
+        ensure_checkout_unchanged(root, &branch)?;
+        // Git's own autostash keeps the stash through a conflict and restores it
+        // when the operation is continued or aborted, so no Lithe state has to
+        // survive the conflict.
+        let mut arguments = vec![strategy.to_string()];
+        if strategy == "merge" {
+            // Git would title the merge after the full ref; name the remote
+            // branch the way `git merge <remote>/<branch>` does, since this
+            // commit is pushed for everyone to read. Git honours
+            // `--no-overwrite-ignore` only when the merge fast-forwards, so
+            // the check above is what keeps a merge commit off ignored files.
+            arguments.extend([
+                "--no-edit".into(),
+                "--no-overwrite-ignore".into(),
+                "-m".into(),
+                format!(
+                    "Merge remote-tracking branch '{}/{}'",
+                    target.remote, target.remote_branch
+                ),
+            ]);
+        }
+        if request.auto_stash {
+            arguments.push("--autostash".into());
+        }
+        // The tracking ref, not its commit, is what Git names in the conflict
+        // markers, so the user resolves against the remote branch rather than a
+        // hash. Only a fetch can move it in between, and that brings commits
+        // the update should take anyway.
+        arguments.push(tracking.clone());
+        let mut result = execute_git(root, &arguments, None)?;
+        if result.exit_code != 0 {
+            let operation = current_operation(root)?;
+            if !operation.kind.is_empty() && !operation.conflicted_paths.is_empty() {
+                result.push_update = Some(GitPushUpdateResponse {
+                    outcome: GitPushUpdateOutcome::Conflicts,
+                    operation: Some(operation),
+                });
+            }
+            // The merge or rebase is the result, also when Git refused it
+            // before any conflict (to protect an untracked file, say); the
+            // state probe above must not replace it.
+            result.outcome_authoritative = true;
+            return Ok(result);
+        }
+        integrated = Some(result);
+    } else {
+        ensure_checkout_unchanged(root, &branch)?;
+    }
+
+    let operation = current_operation(root)?;
+    if !operation.conflicted_paths.is_empty() {
+        let mut stopped = integrated.unwrap_or_else(successful_git_result);
+        if let Some(before) = stash_before {
+            let after = stash_tip(root)?;
+            if let Some(oid) = after.filter(|after| Some(after) != before.as_ref()) {
+                stopped.stash_restore = Some(GitStashRestoreResponse {
+                    stash_reference: stash_reference_for_oid(root, &oid)?.unwrap_or(oid),
+                    conflicted_paths: operation.conflicted_paths.clone(),
+                });
+            }
+        }
+        stopped.exit_code = 1;
+        stopped.push_update = Some(GitPushUpdateResponse {
+            outcome: GitPushUpdateOutcome::UnresolvedConflicts,
+            operation: Some(operation),
+        });
+        stopped.outcome_authoritative = true;
+        return Ok(stopped);
+    }
+
+    let mut pushed = push(
+        root,
+        Some(&reference),
+        false,
+        request.push_tags.as_deref(),
+        None,
+        request.check_submodules,
+        request.push_target,
+    )?;
+    if pushed.exit_code == 0 {
+        pushed.push_update = Some(GitPushUpdateResponse {
+            outcome: GitPushUpdateOutcome::Pushed,
+            operation: None,
+        });
+    }
+    Ok(pushed)
+}
+
+pub(super) fn current_operation(root: &str) -> Result<GitOperationStateResponse, CoreError> {
+    operation_state(GitOperationStateRequest {
+        root: root.to_string(),
+    })
+}
+
+/// Refuses when Git in a terminal switched branches or started an operation
+/// after the request was checked, for example during the Fetch, so the remote
+/// commits never land on a branch other than the one being pushed.
+fn ensure_checkout_unchanged(root: &str, branch: &str) -> Result<(), CoreError> {
+    if optional_current_branch(root)?.as_deref() != Some(branch)
+        || !current_operation(root)?.kind.is_empty()
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "The checked-out branch changed during the update; review and retry",
+        ));
+    }
+    Ok(())
+}
+
+/// The stash entry on top, `None` without any.
+fn stash_tip(root: &str) -> Result<Option<String>, CoreError> {
+    let tip = execute_git_readonly(
+        root,
+        &[
+            "rev-parse".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            "refs/stash".into(),
+        ],
+        None,
+    )?;
+    Ok((tip.exit_code == 0).then(|| tip.stdout.trim().to_string()))
+}
+
+/// With rename detection off, every raw diff record starts with the
+/// old and new modes and names exactly one path.
+fn raw_modes(header: &str) -> Result<(&str, &str), CoreError> {
+    let failed = || CoreError::new(ErrorCode::ParseFailed, "Invalid Git update diff");
+    let mut fields = header
+        .strip_prefix(':')
+        .ok_or_else(failed)?
+        .split_whitespace();
+    fields.next().zip(fields.next()).ok_or_else(failed)
+}
+
+/// The local commits an integration may replay after checking out the target.
+pub(super) struct Replay<'a> {
+    pub(super) boundary: &'a str,
+    pub(super) head: &'a str,
+    pub(super) recursive: bool,
+}
+
+/// A commit can write a path a later commit removes. Check every replayed
+/// destination, even if neither endpoint tracks it. The capture limit bounds
+/// the byte count. One extra commit detects overflow without truncating a
+/// safety check, including a range of empty commits.
+fn check_replay_paths(
+    root: &str,
+    replay: Replay<'_>,
+    onto: &str,
+    checkout: &local_files::Destinations<'_>,
+) -> Result<bool, CoreError> {
+    let failure = || CoreError::new(ErrorCode::ProcessFailed, "Could not inspect rebase paths");
+    // Every merge parent can predate the common fork. Read each edge
+    // even if Git will drop the merge rather than recreate it.
+    let recreate_merges = !matches!(
+        command_config_value(
+            root,
+            &["--type=bool-or-str", "--get", "rebase.rebaseMerges"]
+        )?
+        .as_deref(),
+        None | Some("false")
+    );
+    let log = capture_git_with_options(
+        root,
+        &[
+            "log".into(),
+            "--format=tformat:commit %H %P".into(),
+            "--topo-order".into(),
+            "--root".into(),
+            "--no-relative".into(),
+            "--no-notes".into(),
+            "--raw".into(),
+            "-r".into(),
+            "-t".into(),
+            "-z".into(),
+            "--no-renames".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--ignore-submodules=none".into(),
+            "--diff-merges=separate".into(),
+            format!("--max-count={}", history::MAX_LOG_COMMITS + 1),
+            format!("{}..{}", replay.boundary, replay.head),
+            "--".into(),
+        ],
+        None,
+        true,
+    )?;
+    if log.exit_code != 0 {
+        return Err(failure().with_details(String::from_utf8_lossy(&log.stderr).into_owned()));
+    }
+    let raw = std::str::from_utf8(&log.stdout).map_err(|_| failure())?;
+    let mut entries = raw.split_terminator('\0');
+    let mut paths = checkout.for_replay();
+    let mut changes = directory_moves::Patches::default();
+    let mut patch = directory_moves::Changes::default();
+    let mut skipped = directory_moves::Changes::default();
+    let mut has_merges = false;
+    let mut merge = false;
+    let mut last = None;
+    let mut count = 0;
+    while let Some(header) = entries.next() {
+        let header = header.trim_start_matches(['\r', '\n']);
+        if header.is_empty() {
+            continue;
+        }
+        if let Some(ids) = header.strip_prefix("commit ") {
+            changes.append(std::mem::take(&mut patch));
+            let mut ids = ids.split_ascii_whitespace();
+            let id = ids.next().ok_or_else(failure)?;
+            merge = ids.nth(1).is_some();
+            has_merges |= merge;
+            // --diff-merges=separate can emit one header per parent.
+            if last.replace(id) != Some(id) {
+                count += 1;
+            }
+            if count > history::MAX_LOG_COMMITS {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Too many commits to check before rebasing",
+                ));
+            }
+            continue;
+        }
+        // Never trim the path or interpret it as a commit marker.
+        let (before, mode) = raw_modes(header)?;
+        let path = entries
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(failure)?;
+        // Git can skip a patch already applied and then reverted upstream.
+        // Relative to the next patch's original parent this looks like the
+        // inverse of the skipped change, even when the tip trees agree.
+        // In newest-first order the tip needs no inverse unless its
+        // parent edges connect otherwise independent histories.
+        if count > 1 || merge {
+            skipped.record(mode, before, path, count);
+        }
+        if merge && !recreate_merges {
+            // This edge relates the merge parents but does not itself
+            // write files or gitlinks during a flattened replay.
+            skipped.record(before, mode, path, count);
+            continue;
+        }
+        if replay.recursive && mode == "160000" {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Cannot rebase with locally recorded submodule modifications",
+            ));
+        }
+        // Keep per-commit tree deletions even when a later patch restores
+        // the old directory. Tree records are not file writes themselves.
+        patch.record(before, mode, path, count);
+        paths.record(before, mode, path);
+    }
+    changes.append(patch);
+    directory_moves::check(
+        root,
+        replay,
+        onto,
+        changes,
+        skipped,
+        has_merges,
+        &paths.removed_links,
+    )?;
+    let paths = paths.checked(root)?;
+    let registrations = paths.contains(".gitmodules");
+    LocalFiles::Untracked.check(root, paths)?;
+    Ok(registrations)
+}
+
+/// The same destinations must protect both the parent and its checkouts.
+pub(super) struct UpdateTrees {
+    pub(super) candidates: Vec<String>,
+    pub(super) replays_registrations: bool,
+}
+
+/// Protect ignored files wherever the integration may write a path.
+/// A merge commit ignores `--no-overwrite-ignore`, a rebase has no such
+/// option, and autostash never saves ignored files.
+///
+/// A rebase first checks out the remote branch, so every path that branch
+/// tracks counts, including one a local commit stopped tracking. A merge only
+/// writes what its result adds, which leaves such a path alone unless the
+/// remote changed it too.
+///
+/// A merge preview must also account for strategy options: a directory
+/// rename can place a new file at a path in neither input tree.
+pub(super) fn check_update_paths(
+    root: &str,
+    branch: &str,
+    tracking: &str,
+    replay: Option<Replay<'_>>,
+) -> Result<UpdateTrees, CoreError> {
+    let mut candidates = Vec::new();
+    let mut replays_registrations = false;
+    if let Some(replay) = replay {
+        replays_registrations = check_tree_paths(root, tracking, Some(replay))?;
+        candidates.push(tracking.to_string());
+    } else {
+        let options =
+            command_config_value(root, &["--get", &format!("branch.{branch}.mergeOptions")])?
+                .unwrap_or_default();
+        let preview = merge_result_tree(root, tracking, &options)?;
+        if preview.is_none() {
+            // Older Git and custom strategies may offer no faithful tree.
+            // The incoming tree alone cannot predict relocated additions.
+            let top = repository_root(root)?;
+            let local = LocalFiles::Ignored.list(&top.to_string_lossy())?;
+            if !local.is_empty()
+                || command_config_bool(root, "submodule.recurse")?.unwrap_or_default()
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Cannot preview this merge over ignored files or recursive submodules",
+                )
+                .with_details(local.replace('\0', "\n")));
+            }
+        }
+        if preview.is_none() || !options.trim().is_empty() {
+            candidates.push(tracking.to_string());
+        }
+        candidates.extend(preview);
+        for tree in &candidates {
+            check_tree_paths(root, tree, None)?;
+        }
+    }
+    Ok(UpdateTrees {
+        candidates,
+        replays_registrations,
+    })
+}
+
+/// Check the initial tree and any patches applied on top of it. Report
+/// whether replay can change the submodule registrations.
+pub(super) fn check_tree_paths(
+    root: &str,
+    tree: &str,
+    replay: Option<Replay<'_>>,
+) -> Result<bool, CoreError> {
+    let added = capture_git_with_options(
+        root,
+        &[
+            "diff-tree".into(),
+            "--no-relative".into(),
+            "-r".into(),
+            "-z".into(),
+            "--raw".into(),
+            "--abbrev=1".into(),
+            "--ignore-submodules=none".into(),
+            "--no-renames".into(),
+            "--diff-filter=ADT".into(),
+            "HEAD".into(),
+            tree.to_owned(),
+        ],
+        None,
+        true,
+    )?;
+    if added.exit_code != 0 {
+        return Err(CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not list the files the remote branch adds",
+        )
+        .with_details(String::from_utf8_lossy(&added.stderr).into_owned()));
+    }
+    let decode_error = |_| {
+        CoreError::new(
+            ErrorCode::ProcessFailed,
+            "Could not decode paths in the update",
+        )
+    };
+    let mut entries = added.stdout.split_inclusive(|&byte| byte == 0);
+    let mut destinations = local_files::Destinations::default();
+    while let Some(header) = entries.next() {
+        let (before, after) = raw_modes(std::str::from_utf8(header).map_err(decode_error)?)?;
+        let path = entries
+            .next()
+            .and_then(|entry| entry.strip_suffix(b"\0"))
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| CoreError::new(ErrorCode::ParseFailed, "Missing path in Git update"))?;
+        // Ordinary deletions add no destination. Only a deleted gitlink
+        // requires the old name to protect a populated checkout.
+        if after == "000000" && before != "160000" {
+            continue;
+        }
+        destinations.record(
+            before,
+            after,
+            std::str::from_utf8(path).map_err(decode_error)?,
+        );
+    }
+    let registrations = match replay {
+        Some(replay) => check_replay_paths(root, replay, tree, &destinations)?,
+        None => false,
+    };
+    LocalFiles::Ignored.check(root, destinations.checked(root)?)?;
+    Ok(registrations)
+}
+
+/// Pass simple strategy options to merge-tree as individual arguments.
+/// If the selected strategy is different or the value requires Git's
+/// shell-style quoting, the default preview is not trustworthy.
+fn merge_result_tree(
+    root: &str,
+    tracking: &str,
+    options: &str,
+) -> Result<Option<String>, CoreError> {
+    let strategy = command_config_value(root, &["--get", "pull.twohead"])?;
+    if !matches!(strategy.as_deref(), None | Some("ort")) || options.contains(['\\', '\'', '"']) {
+        return Ok(None);
+    }
+    let mut arguments = vec!["merge-tree".into(), "--write-tree".into()];
+    for option in options.split_ascii_whitespace() {
+        match option {
+            "--ff" | "--no-ff" | "--ff-only" | "--edit" | "--no-edit" | "--stat" | "--no-stat"
+            | "-q" | "--quiet" | "-v" | "--verbose" | "--log" | "--no-log" | "--signoff"
+            | "--no-signoff" => {}
+            value
+                if (value.starts_with("-X") && value.len() > 2)
+                    || value.starts_with("--strategy-option=") =>
+            {
+                arguments.push(value.to_owned());
+            }
+            _ => return Ok(None),
+        }
+    }
+    arguments.extend(["HEAD".into(), tracking.to_owned()]);
+    let merged = execute_git_readonly(root, &arguments, None)?;
+    // Exit 1 is a merge with conflicts, whose tree comes first all the same;
+    // errors exit with other codes or print no tree.
+    if merged.exit_code > 1 {
+        return Ok(None);
+    }
+    Ok(merged
+        .stdout
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|tree| !tree.is_empty() && tree.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(String::from))
+}
+
 fn push_with_upstream_warning(
-    mut pushed: GitCommandResponse,
+    pushed: GitCommandResponse,
     configuration: GitCommandResponse,
+) -> GitCommandResponse {
+    push_with_upstream_warning_details(pushed, Some(configuration.output))
+}
+
+fn push_with_upstream_warning_details(
+    mut pushed: GitCommandResponse,
+    details: Option<String>,
 ) -> GitCommandResponse {
     pushed.warnings.push(GitOperationWarning::new(
         "git_upstream_configuration_failed",
         "The push succeeded, but the branch upstream could not be configured",
-        Some(configuration.output),
+        details,
     ));
     pushed
 }

@@ -37,6 +37,11 @@ pub(crate) fn automatic_set(
                 }
             }
             Err(code) => {
+                // An existing shared scan root (such as `~/.local` or `/usr/local`) without
+                // this tool's executable is simply empty for this tool, not a broken candidate.
+                if code == "notFound" && provider == SYSTEM_PROVIDER {
+                    continue;
+                }
                 set.failure = Some(code);
                 let checked = snapshot.checked(home, None).ok();
                 let canonical = checked

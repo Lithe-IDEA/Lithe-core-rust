@@ -121,6 +121,18 @@
       "expected": {"status": "rejected", "field": "result.view[0]"}
     },
     {
+      "name": "a settings region's tool row can be the tool's picker",
+      "surface": {"settingRegionID": "overview"},
+      "result": {"view": [{"type": "tool", "tool": "node", "choose": true}]},
+      "expected": {"status": "ok", "changed": true, "view": "result.view"}
+    },
+    {
+      "name": "choose on a tool row is a boolean",
+      "surface": {"settingRegionID": "overview"},
+      "result": {"view": [{"type": "tool", "tool": "node", "choose": "yes"}]},
+      "expected": {"status": "rejected", "field": "result.view[0].choose"}
+    },
+    {
       "name": "a patch that misses refuses the whole result",
       "surface": {"toolWindowID": "dev.lithe.fixture.view-panel.explorer"},
       "view": [{"type": "label", "id": "count", "text": "2 modules"}],
@@ -135,6 +147,33 @@
       "surface": {"toolWindowID": "dev.lithe.fixture.view-panel.missing"},
       "result": {"view": []},
       "expected": {"status": "rejected", "field": "surface.toolWindowID"}
+    },
+    {
+      "name": "lazy trees retain opaque continuation and unloaded branch hints",
+      "surface": {
+        "toolWindowID": "dev.lithe.fixture.view-panel.explorer"
+      },
+      "result": {
+        "view": [
+          {
+            "type": "tree",
+            "id": "entries",
+            "cursor": "page-2",
+            "items": [
+              {
+                "id": "branch",
+                "label": "Branch",
+                "hasChildren": true
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "changed": true,
+        "view": "result.view"
+      }
     }
   ]
 }

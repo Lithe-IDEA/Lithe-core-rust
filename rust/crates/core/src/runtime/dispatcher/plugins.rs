@@ -12,6 +12,9 @@ pub(super) fn dispatch(
     payload: Value,
 ) -> CoreResponse {
     match command {
+        PluginsCommand::Workflow => {
+            plugin_response(id, payload, lithe_plugin_rpc::workflow::command)
+        }
         PluginsCommand::UIApplyResult => {
             plugin_response(id, payload, lithe_plugin_manifest::apply_result_command)
         }
@@ -93,15 +96,27 @@ pub(super) fn dispatch(
             payload,
             lithe_plugin_content_providers::decode_content_command,
         ),
+        PluginsCommand::SearchProvidersDecode => plugin_response(
+            id,
+            payload,
+            lithe_project::plugin_search::decode_search_provider_results_command,
+        ),
         PluginsCommand::DeclarativeResolveSettings => {
             plugin_response(id, payload, lithe_plugin_manifest::resolve_settings_command)
         }
-        PluginsCommand::InstalledSelect => {
-            plugin_response(id, payload, lithe_plugin_model::installed::select_command)
-        }
+        PluginsCommand::InstalledSelect => plugin_response(
+            id,
+            payload,
+            lithe_plugin_lifecycle::selection::select_command,
+        ),
         PluginsCommand::InstalledLifecycle => {
             plugin_response(id, payload, lithe_plugin_lifecycle::command)
         }
+        PluginsCommand::InstalledContributions => plugin_response(
+            id,
+            payload,
+            lithe_plugin_manifest::installed_contributions_command,
+        ),
         PluginsCommand::SettingsCatalog => {
             plugin_response(id, payload, lithe_plugin_manifest::settings_catalog_command)
         }
@@ -152,6 +167,14 @@ pub(super) fn dispatch(
         PluginsCommand::EditorActionsDecode => {
             plugin_response(id, payload, lithe_plugin_editor::actions::decode_command)
         }
+        PluginsCommand::NewItemsDecode => {
+            plugin_response(id, payload, lithe_plugin_manifest::new_item_decode_command)
+        }
+        PluginsCommand::CommitActionsDecode => plugin_response(
+            id,
+            payload,
+            lithe_plugin_manifest::commit_action_decode_command,
+        ),
         PluginsCommand::HostApiDescribe => {
             plugin_response(id, payload, lithe_plugin_rpc::host_api::describe_command)
         }
@@ -166,6 +189,12 @@ pub(super) fn dispatch(
             payload,
             lithe_plugin_marketplace::validate_index_command,
         ),
+        PluginsCommand::MarketplaceSelectDelta => {
+            plugin_response(id, payload, lithe_plugin_marketplace::select_delta_command)
+        }
+        PluginsCommand::MarketplaceApplyDelta => {
+            plugin_response(id, payload, lithe_plugin_marketplace::apply_delta_command)
+        }
         PluginsCommand::MarketplaceResolveSource => plugin_response(
             id,
             payload,

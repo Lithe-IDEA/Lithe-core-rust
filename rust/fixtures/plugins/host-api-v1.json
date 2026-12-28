@@ -1,5 +1,49 @@
 {
   "authorization": [
+    {"name":"settings watches need their own grant","input":{"method":"lithe/host/settings/watch","service":"settings","grants":["workspace"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"settings watches with a grant","input":{"method":"lithe/host/settings/watch","service":"settings","grants":["lithe/host/settings/watch"]},"expected":{"allowed":true}},
+    {"name":"workspace/requestTrust refuses an unrelated grant","input":{"method":"lithe/host/workspace/requestTrust","service":"workspace","grants":["workspace"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"workspace/requestTrust with its own grant","input":{"method":"lithe/host/workspace/requestTrust","service":"workspace","grants":["lithe/host/workspace/requestTrust"]},"expected":{"allowed":true}},
+    {"name":"workspace/openFolder refuses an unrelated grant","input":{"method":"lithe/host/workspace/openFolder","service":"workspace","grants":["workspace"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"workspace/openFolder with its own grant","input":{"method":"lithe/host/workspace/openFolder","service":"workspace","grants":["lithe/host/workspace/openFolder"]},"expected":{"allowed":true}},
+    {"name":"window/openSettings refuses an unrelated grant","input":{"method":"lithe/host/window/openSettings","service":"window","grants":["lithe/host/window/showView"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"window/openSettings with its own grant","input":{"method":"lithe/host/window/openSettings","service":"window","grants":["lithe/host/window/openSettings"]},"expected":{"allowed":true}},
+    {"name":"editor/showWorkspaceChanges refuses an unrelated grant","input":{"method":"lithe/host/editor/showWorkspaceChanges","service":"editor","grants":["lithe/host/window/showView"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"editor/showWorkspaceChanges with its own grant","input":{"method":"lithe/host/editor/showWorkspaceChanges","service":"editor","grants":["lithe/host/editor/showWorkspaceChanges"]},"expected":{"allowed":true}},
+    {"name":"window/setViewBadge refuses an unrelated grant","input":{"method":"lithe/host/window/setViewBadge","service":"window","grants":["lithe/host/window/showView"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"window/setViewBadge with its own grant","input":{"method":"lithe/host/window/setViewBadge","service":"window","grants":["lithe/host/window/setViewBadge"]},"expected":{"allowed":true}},
+    {"name":"window/showQuickPick requires its own grant","input":{"method":"lithe/host/window/showQuickPick","service":"window","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"window/showInputBox requires its own grant","input":{"method":"lithe/host/window/showInputBox","service":"window","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"window/showView requires its own grant","input":{"method":"lithe/host/window/showView","service":"window","grants":["lithe/host/window/showQuickPick"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the show-view grant admits window/showView","input":{"method":"lithe/host/window/showView","service":"window","grants":["lithe/host/window/showView"]},"expected":{"allowed":true}},
+    {"name":"preview/openMarkdown requires its own grant","input":{"method":"lithe/host/preview/openMarkdown","service":"preview","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"editor/showDiff requires its own grant","input":{"method":"lithe/host/editor/showDiff","service":"editor","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"editor/openView requires its own grant","input":{"method":"lithe/host/editor/openView","service":"editor","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the open-view grant admits editor/openView","input":{"method":"lithe/host/editor/openView","service":"editor","grants":["lithe/host/editor/openView"]},"expected":{"allowed":true}},
+    {"name":"ai/generate requires its own grant","input":{"method":"lithe/host/ai/generate","service":"ai","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the ai generate grant admits ai/generate","input":{"method":"lithe/host/ai/generate","service":"ai","grants":["lithe/host/ai/generate"]},"expected":{"allowed":true}},
+    {"name":"the ai service name alone grants no method","input":{"method":"lithe/host/ai/generate","service":"ai","grants":["ai"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"git/stagedChanges requires its own grant","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["git"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the staged-changes grant admits git/stagedChanges","input":{"method":"lithe/host/git/stagedChanges","service":"git","grants":["lithe/host/git/stagedChanges"]},"expected":{"allowed":true}},
+    {"name":"the staged-changes grant does not admit git/repositories","input":{"method":"lithe/host/git/repositories","service":"git","grants":["git","lithe/host/git/stagedChanges"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the repositories grant admits git/repositories","input":{"method":"lithe/host/git/repositories","service":"git","grants":["lithe/host/git/repositories"]},"expected":{"allowed":true}},
+    {"name":"views/refresh requires its own grant","input":{"method":"lithe/host/views/refresh","service":"views","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"views/notify requires its own grant","input":{"method":"lithe/host/views/notify","service":"views","grants":["lithe/host/views/refresh"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"the notify grant admits views/notify","input":{"method":"lithe/host/views/notify","service":"views","grants":["lithe/host/views/notify"]},"expected":{"allowed":true}},
+    {"name":"output/create requires its own grant","input":{"method":"lithe/host/output/create","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"output/append requires its own grant","input":{"method":"lithe/host/output/append","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"output/clear requires its own grant","input":{"method":"lithe/host/output/clear","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"output/show requires its own grant","input":{"method":"lithe/host/output/show","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"output/dispose requires its own grant","input":{"method":"lithe/host/output/dispose","service":"output","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"progress/create requires its own grant","input":{"method":"lithe/host/progress/create","service":"progress","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"progress/report requires its own grant","input":{"method":"lithe/host/progress/report","service":"progress","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"progress/end requires its own grant","input":{"method":"lithe/host/progress/end","service":"progress","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"statusBar/setItem requires its own grant","input":{"method":"lithe/host/statusBar/setItem","service":"statusBar","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"statusBar/removeItem requires its own grant","input":{"method":"lithe/host/statusBar/removeItem","service":"statusBar","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"clipboard/readText requires its own grant","input":{"method":"lithe/host/clipboard/readText","service":"clipboard","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"clipboard/writeText requires its own grant","input":{"method":"lithe/host/clipboard/writeText","service":"clipboard","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"workspace/reveal requires its own grant","input":{"method":"lithe/host/workspace/reveal","service":"workspace","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"network/request requires its own grant","input":{"method":"lithe/host/network/request","service":"network","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {
       "name": "metadata grant allows context listing",
       "input": { "method": "lithe/host/workspace/listContexts", "service": "workspace", "grants": ["workspace"] },
@@ -18,6 +62,26 @@
     {
       "name": "the host-paths grant admits host paths",
       "input": { "method": "lithe/host/workspace/getHostPaths", "service": "workspace", "grants": ["workspace", "lithe/host/workspace/getHostPaths"] },
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "a read grant does not grant file changes",
+      "input": { "method": "lithe/host/workspace/create", "service": "workspace", "grants": ["workspace", "lithe/host/workspace/readFile"] },
+      "expected": { "allowed": false, "code": "plugin.host.permissionDenied" }
+    },
+    {
+      "name": "the file-change grant admits its own method",
+      "input": { "method": "lithe/host/workspace/trash", "service": "workspace", "grants": ["lithe/host/workspace/trash"] },
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "a document read grant does not grant saving",
+      "input": { "method": "lithe/host/documents/save", "service": "documents", "grants": ["lithe/host/documents/getSnapshot"] },
+      "expected": { "allowed": false, "code": "plugin.host.permissionDenied" }
+    },
+    {
+      "name": "the save grant admits saving",
+      "input": { "method": "lithe/host/documents/save", "service": "documents", "grants": ["lithe/host/documents/save"] },
       "expected": { "allowed": true }
     },
     {

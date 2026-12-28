@@ -10,7 +10,7 @@
 //!
 //! Hosts never merge values themselves. They send the stored layers and Core
 //! answers with the effective value of every setting and the layer it came
-//! from, so both products show and launch with the same value.
+//! from, so every host shows and launches with the same value.
 //!
 //! Note: the decision is recorded in .agents/notes/implemented/architecture/2026-10-21-plugin-settings-surfaces.md
 
@@ -404,7 +404,7 @@ struct SettingOption {
 /// Setting IDs a template may name, with the restrictions their kinds carry.
 #[derive(Debug, Clone, Default)]
 pub struct DeclaredSettings {
-    /// Global paths that may explicitly select a build executable.
+    /// Global paths that may explicitly select an executable.
     executables: BTreeSet<String>,
     /// Settings a launch reads when it starts.
     launch: BTreeSet<String>,
@@ -418,7 +418,7 @@ pub struct DeclaredSettings {
 }
 
 impl DeclaredSettings {
-    /// Whether the global file setting may select the build executable.
+    /// Whether the global file setting may select an executable.
     pub fn is_executable(&self, id: &str) -> bool {
         self.executables.contains(id)
     }

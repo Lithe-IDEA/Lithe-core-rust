@@ -7,7 +7,12 @@
 //! Contract: `contract/v1/README.md` ("Plugin backend", "Plugin functions",
 //! and "Host services").
 
+use crate::agents::{
+    is_agent_notification, AgentFactory, AgentSession, AgentSessionHandle, AgentSessionStart,
+    AgentWorkers,
+};
 use crate::build::{self, BuildContext};
+use crate::channels::{self, Inboxes, PluginChannel};
 use crate::diagnostics::{Diagnostics, OPERATIONS};
 use crate::error::{
     cancelled_response, internal_response, response_error, sdk_codes, Cancelled, FunctionError,
@@ -20,8 +25,10 @@ use crate::protocol::{
     bounded_text, error_codes, is_command_id, is_function_id, is_parent_operation_id, methods,
     offers, BUILD_VERSION, FUNCTIONS_VERSION, KEYMAP_IMPORT_VERSION, LOGGING_VERSION,
     MAX_BUILD_RESULT_BYTES, MAX_FUNCTIONS, MAX_MESSAGE_BYTES, MAX_RESULT_BYTES,
+    MAX_VCS_RESULT_BYTES, VCS_VERSION,
 };
 use crate::toolchains::{self, ToolchainQuery, ToolchainQueryError, ToolchainQueryResult};
+use crate::vcs::{self, VcsContext, VcsHandler, VcsProvider, VcsRegistration};
 use crate::view::{ViewEvent, ViewResult};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Map, Value};
@@ -38,10 +45,13 @@ use std::time::{Duration, Instant};
 type Handler = Arc<dyn Fn(Value, &Context) -> Result<Value, FunctionError> + Send + Sync>;
 type BuildHandler = Arc<dyn Fn(Value, &BuildContext) -> Result<Value, FunctionError> + Send + Sync>;
 type InitializeHook = Box<dyn FnMut(&mut Initialize) -> Result<(), FunctionError> + Send>;
+type ReadyHook = Box<dyn FnOnce() -> Result<(), FunctionError> + Send>;
 type ShutdownHook = Box<dyn FnMut() + Send>;
 type CommandHandler =
     Arc<dyn Fn(&str, Option<WorkspaceContext>) -> Result<(), FunctionError> + Send + Sync>;
 type NotificationHandler = Arc<dyn Fn(Value) -> Result<(), FunctionError> + Send + Sync>;
+type ChannelHandler = Arc<dyn Fn(PluginChannel) -> Result<(), FunctionError> + Send + Sync>;
+type PeersHandler = Arc<dyn Fn(&str) -> Result<(), FunctionError> + Send + Sync>;
 type ToolchainHandler = Arc<
     dyn Fn(&ToolchainQuery, &Cancellation) -> Result<ToolchainQueryResult, ToolchainQueryError>
         + Send
@@ -74,11 +84,17 @@ pub(crate) struct State {
     selected_keymap_providers: BTreeSet<String>,
     toolchain_providers: BTreeMap<String, ToolchainHandler>,
     selected_toolchain_providers: BTreeSet<String>,
+    /// The manifest's toolchain capability version; never upgraded by an offer.
+    toolchain_provider_version: toolchains::ToolchainProviderVersion,
     /// Build-provider handlers, by wire method.
     build_handlers: BTreeMap<&'static str, BuildHandler>,
     /// The negotiated `litheBuild` version, when the backend has build
     /// handlers and the host offered one it speaks.
     build_version: Option<u64>,
+    /// The one VCS provider, declared before the session starts.
+    vcs: Option<VcsRegistration>,
+    /// Whether the host offered the `litheVcs` version the SDK speaks.
+    vcs_negotiated: bool,
     pub(crate) logging: bool,
     pub(crate) logging_ready: bool,
     pub(crate) early_diagnostics: Vec<Value>,
@@ -86,6 +102,8 @@ pub(crate) struct State {
     /// The negotiated plugin-function protocol version: `Some(0)` when the
     /// host offered it.
     functions_version: Option<u64>,
+    /// Host UI language from `initialize.locale` once initialization commits.
+    locale: Option<String>,
     /// Host requests being handled, by JSON-RPC ID.
     incoming: HashMap<String, Running>,
     /// Requests this backend sent to the host, by JSON-RPC ID.
@@ -113,6 +131,8 @@ pub(crate) struct Shared {
     pub(crate) slots: Condvar,
     /// The session's `getCapabilities` answer.
     pub(crate) capabilities: Mutex<Option<Value>>,
+    /// Channels to other plugins. Never held while another lock is taken.
+    pub(crate) channels: Mutex<Inboxes>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -151,10 +171,15 @@ pub struct Backend {
     shared: Arc<Shared>,
     version: Option<String>,
     initialize_hooks: Vec<InitializeHook>,
+    ready_hooks: Vec<ReadyHook>,
     shutdown_hooks: Vec<ShutdownHook>,
     commands: HashMap<String, CommandHandler>,
     contexts_changed: Option<NotificationHandler>,
     host_notifications: HashMap<String, NotificationHandler>,
+    agent_sessions: Option<AgentFactory>,
+    agent_workers: AgentWorkers,
+    channel_opened: Option<ChannelHandler>,
+    peers_changed: Option<PeersHandler>,
 }
 
 impl Backend {
@@ -170,13 +195,17 @@ impl Backend {
                     selected_keymap_providers: BTreeSet::new(),
                     toolchain_providers: BTreeMap::new(),
                     selected_toolchain_providers: BTreeSet::new(),
+                    toolchain_provider_version: toolchains::ToolchainProviderVersion::V0,
                     build_handlers: BTreeMap::new(),
                     build_version: None,
+                    vcs: None,
+                    vcs_negotiated: false,
                     logging: false,
                     logging_ready: false,
                     early_diagnostics: Vec::new(),
                     quiet_success: std::collections::HashSet::new(),
                     functions_version: None,
+                    locale: None,
                     incoming: HashMap::new(),
                     outgoing: HashMap::new(),
                     channel: Channel::default(),
@@ -186,13 +215,19 @@ impl Backend {
                 next_request: AtomicU64::new(1),
                 slots: Condvar::new(),
                 capabilities: Mutex::new(None),
+                channels: Mutex::default(),
             }),
             version: None,
             initialize_hooks: Vec::new(),
+            ready_hooks: Vec::new(),
             shutdown_hooks: Vec::new(),
             commands: HashMap::new(),
             contexts_changed: None,
             host_notifications: HashMap::new(),
+            agent_sessions: None,
+            agent_workers: AgentWorkers::default(),
+            channel_opened: None,
+            peers_changed: None,
         }
     }
 
@@ -291,6 +326,15 @@ impl Backend {
         Ok(self)
     }
 
+    /// Selects the manifest's `requires.toolchainProviders` version before listening.
+    /// The default is [`toolchains::ToolchainProviderVersion::V0`]. A backend only
+    /// negotiates this version; it does not downgrade or upgrade its error codes
+    /// when a host offers a different version.
+    pub fn toolchain_provider_version(self, version: toolchains::ToolchainProviderVersion) -> Self {
+        lock(&self.shared.state).toolchain_provider_version = version;
+        self
+    }
+
     /// Registers a provider ID declared in the plugin manifest. The handler
     /// receives typed inputs and a cancellation token. The SDK echoes the
     /// query identity in the reply, while Core validates the returned facts.
@@ -383,6 +427,8 @@ impl Backend {
     /// `{ executable: { kind, value }, arguments, workingDirectory,
     /// environment, placement? }`. Use [`crate::ProcessPlacement`] for the
     /// optional placement value.
+    /// Named editor fields arrive in `params["launchOptions"]["environment"]`.
+    /// Forward these values without including them in logs.
     pub fn build_prepare_run<F>(&mut self, handler: F) -> &mut Self
     where
         F: Fn(Value, &BuildContext) -> Result<Value, FunctionError> + Send + Sync + 'static,
@@ -410,6 +456,29 @@ impl Backend {
         self
     }
 
+    /// Declares the backend's one VCS provider (`litheVcs`). Core sends its
+    /// `lithe/vcs/*` requests only when the manifest declares the same VCS
+    /// ID under `vcsProviders` with this process as its launch. Declare it
+    /// before [`listen`](Self::listen).
+    pub fn vcs(&mut self, provider: VcsProvider) -> Result<&mut Self, SdkError> {
+        let mut state = lock(&self.shared.state);
+        if state.phase != Phase::Idle {
+            return Err(SdkError::new(
+                "sdk.vcs.lateDeclaration",
+                "Declare the VCS provider before listen().",
+            ));
+        }
+        if state.vcs.is_some() {
+            return Err(SdkError::new(
+                "sdk.vcs.duplicate",
+                "A backend provides one VCS.",
+            ));
+        }
+        state.vcs = Some(vcs::register(provider)?);
+        drop(state);
+        Ok(self)
+    }
+
     /// Runs before the `initialize` answer. A hook may read the host's
     /// params and add functions; an error refuses `initialize`, mapped like
     /// a handler's.
@@ -418,6 +487,16 @@ impl Backend {
         F: FnMut(&mut Initialize) -> Result<(), FunctionError> + Send + 'static,
     {
         self.initialize_hooks.push(Box::new(hook));
+        self
+    }
+
+    /// Runs once off the reader thread after the initialize answer and early logs.
+    /// The hook can call negotiated host services through a captured backend handle.
+    pub fn on_ready<F>(&mut self, hook: F) -> &mut Self
+    where
+        F: FnOnce() -> Result<(), FunctionError> + Send + 'static,
+    {
+        self.ready_hooks.push(Box::new(hook));
         self
     }
 
@@ -453,6 +532,14 @@ impl Backend {
         Ok(self)
     }
 
+    /// Receives `{context, revision, values}` after `Workspace::watch_settings`.
+    pub fn on_settings_changed<F>(&mut self, handler: F) -> Result<&mut Self, SdkError>
+    where
+        F: Fn(Value) -> Result<(), FunctionError> + Send + Sync + 'static,
+    {
+        self.on_host_notification(methods::SETTINGS_DID_CHANGE, handler)
+    }
+
     /// Handles `lithe/host/workspace/didChangeContexts` with
     /// `{ revision }`; call `host().workspace().list_contexts()` for the
     /// contexts.
@@ -464,8 +551,54 @@ impl Backend {
         self
     }
 
+    /// Translates the native sessions of the plugin's agents (plan API-45).
+    /// For each `lithe/host/agents/didStart`, `start` makes the session's
+    /// [`AgentSession`] on a thread of the session's own, which then gets the
+    /// session's `didOutput`, `didPrompt`, `didCancel`,
+    /// `didDecidePermission`, `didSetConfigOption` and `didExit` one at a
+    /// time, in the order Core
+    /// sent them. When `start` fails, or a prompt fails, the SDK reports
+    /// `turnEnded` with reason `failed` for the turn. A later registration
+    /// replaces the earlier one.
+    pub fn on_agent_sessions<F>(&mut self, start: F) -> &mut Self
+    where
+        F: Fn(
+                AgentSessionStart,
+                AgentSessionHandle,
+            ) -> Result<Box<dyn AgentSession>, FunctionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.agent_sessions = Some(Arc::new(start));
+        self
+    }
+
+    /// Serves the channels other plugins open to this one. Each runs `handler`
+    /// on a thread of its own; the channel closes when the handler has dropped
+    /// it. Without a handler the SDK closes every channel at once.
+    pub fn on_channel<F>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(PluginChannel) -> Result<(), FunctionError> + Send + Sync + 'static,
+    {
+        self.channel_opened = Some(Arc::new(handler));
+        self
+    }
+
+    /// Runs when the plugins at the other side of one of this plugin's
+    /// extension points changed, with the point; `host().channels().peers()`
+    /// lists them.
+    pub fn on_channel_peers_changed<F>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(&str) -> Result<(), FunctionError> + Send + Sync + 'static,
+    {
+        self.peers_changed = Some(Arc::new(handler));
+        self
+    }
+
     /// Handles a `lithe/host/*` notification a later host adds. Commands,
-    /// context changes, and subscription events have their own APIs.
+    /// context changes, subscription events, agent sessions and channels have
+    /// their own APIs.
     pub fn on_host_notification<F>(
         &mut self,
         method: &str,
@@ -490,6 +623,20 @@ impl Backend {
             return Err(SdkError::new(
                 "sdk.method.reserved",
                 format!("{method} is routed by the SDK; use on_command, on_contexts_changed, or Host::subscribe."),
+            ));
+        }
+        if is_agent_notification(method) {
+            return Err(SdkError::new(
+                "sdk.method.reserved",
+                format!("{method} is routed by the SDK; use on_agent_sessions."),
+            ));
+        }
+        if channels::is_channel_notification(method) {
+            return Err(SdkError::new(
+                "sdk.method.reserved",
+                format!(
+                    "{method} is routed by the SDK; use on_channel or on_channel_peers_changed."
+                ),
             ));
         }
         self.host_notifications
@@ -519,7 +666,11 @@ impl Backend {
     /// Serves the host on the given streams; [`listen`](Self::listen) uses
     /// stdin and stdout.
     pub fn serve(mut self, input: impl Read, output: impl Write + Send + 'static) -> i32 {
-        lock(&self.shared.state).phase = Phase::Listening;
+        {
+            let mut state = lock(&self.shared.state);
+            state.phase = Phase::Listening;
+            state.locale = None;
+        }
         *lock(&self.shared.output) = Some(Box::new(output));
         let mut reader = BufReader::new(input);
         loop {
@@ -595,6 +746,20 @@ impl Backend {
                 Phase::Ready if method == toolchains::METHOD => {
                     Shared::invoke_toolchain(&self.shared, id, params)
                 }
+                Phase::Ready if method.starts_with(methods::VCS_PREFIX) => {
+                    match self.shared.vcs_handler(method) {
+                        Some(handler) => {
+                            Shared::invoke_vcs(&self.shared, id, method, params, handler)
+                        }
+                        None => self.shared.respond(
+                            &id,
+                            Err(rpc_error(
+                                error_codes::METHOD_NOT_FOUND,
+                                "Unsupported method.",
+                            )),
+                        ),
+                    }
+                }
                 Phase::Ready => match self.shared.build_handler(method) {
                     Some(handler) => {
                         Shared::invoke_build(&self.shared, id, method, params, handler)
@@ -656,6 +821,20 @@ impl Backend {
         }
         match method {
             methods::SUBSCRIPTION_NOTIFY => self.shared.deliver(params),
+            method if is_agent_notification(method) => {
+                self.agent_workers
+                    .route(&self.shared, self.agent_sessions.as_ref(), method, params)
+            }
+            methods::CHANNELS_DID_RECEIVE | methods::CHANNELS_DID_CLOSE => {
+                channels::route(&self.shared, method, params)
+            }
+            methods::CHANNELS_DID_OPEN => self.channel_opened(method, params),
+            methods::CHANNELS_DID_CHANGE_PEERS => {
+                if let Some(handler) = self.peers_changed.clone() {
+                    let point = params["point"].as_str().unwrap_or_default().to_string();
+                    self.shared.notify_handler(method, move || handler(&point));
+                }
+            }
             methods::COMMAND_DID_RUN => {
                 let command_id = params["commandID"].as_str().unwrap_or_default();
                 let Some(handler) = self.commands.get(command_id).cloned() else {
@@ -677,6 +856,19 @@ impl Backend {
                     self.shared.notify_handler(method, move || handler(params));
                 }
             }
+        }
+    }
+
+    /// Hands a channel to its handler. The channel is claimed here, on the
+    /// reader thread, so its first text cannot overtake it.
+    fn channel_opened(&self, method: &str, params: &Value) {
+        let Some(channel) = channels::opened(&self.shared, params) else {
+            return;
+        };
+        match self.channel_opened.clone() {
+            Some(handler) => self.shared.notify_handler(method, move || handler(channel)),
+            // Dropping the channel closes it.
+            None => self.shared.failed("notification", "channel_unhandled"),
         }
     }
 
@@ -732,8 +924,20 @@ impl Backend {
                     .find(|version| offers(build_offer, *version))
             })
             .flatten();
+        let has_vcs = lock(&self.shared.state).vcs.is_some();
+        let vcs_negotiated = has_vcs
+            && offers(
+                params.pointer("/capabilities/experimental/litheVcs"),
+                VCS_VERSION,
+            );
+        let locale = params
+            .get("locale")
+            .and_then(Value::as_str)
+            .filter(|locale| !locale.is_empty())
+            .map(str::to_owned);
         let mut initialize = Initialize {
             params,
+            locale,
             functions_version,
             build_version,
             existing: lock(&self.shared.state).functions.keys().cloned().collect(),
@@ -756,10 +960,29 @@ impl Backend {
         state.functions.extend(initialize.added);
         state.functions_version = functions_version;
         state.build_version = build_version;
+        state.vcs_negotiated = vcs_negotiated;
         let mut experimental = Map::new();
         experimental.insert("litheLogging".into(), json!({ "version": LOGGING_VERSION }));
         if let Some(version) = build_version {
             experimental.insert("litheBuild".into(), json!({ "version": version }));
+        }
+        if let Some(registration) = state.vcs.as_ref().filter(|_| vcs_negotiated) {
+            experimental.insert(
+                "litheVcs".into(),
+                json!({
+                    "version": VCS_VERSION,
+                    "vcs": registration.id,
+                    "capabilities": registration.capabilities,
+                }),
+            );
+        } else if has_vcs && state.early_diagnostics.len() < 8 {
+            // The answer is not written yet, so the fact waits like any
+            // early diagnostic.
+            state.early_diagnostics.push(json!({
+                "kind": "degraded",
+                "operation": "initialize",
+                "code": "vcs_unavailable",
+            }));
         }
         if let Some(offer) = keymap_offer {
             if offers(Some(&offer), KEYMAP_IMPORT_VERSION) {
@@ -786,8 +1009,8 @@ impl Backend {
                 }
             }
         }
-        if let Some(offer) =
-            toolchain_offer.filter(|offer| offers(Some(offer), toolchains::VERSION))
+        if let Some(offer) = toolchain_offer
+            .filter(|offer| offers(Some(offer), state.toolchain_provider_version.number()))
         {
             if let Some(providers) = offer["providers"]
                 .as_array()
@@ -802,7 +1025,7 @@ impl Backend {
                 if !state.selected_toolchain_providers.is_empty() {
                     experimental.insert(
                         toolchains::CAPABILITY.into(),
-                        json!({"version": toolchains::VERSION, "providers": state.selected_toolchain_providers}),
+                        json!({"version": state.toolchain_provider_version.number(), "providers": state.selected_toolchain_providers}),
                     );
                 }
             }
@@ -827,6 +1050,7 @@ impl Backend {
             server_info["version"] = json!(version);
         }
         state.phase = Phase::Ready;
+        state.locale = initialize.locale;
         self.shared.respond(
             &id,
             Ok(json!({ "capabilities": { "experimental": experimental }, "serverInfo": server_info })),
@@ -837,6 +1061,15 @@ impl Backend {
         for params in early {
             self.shared
                 .write(&json!({"jsonrpc":"2.0", "method":"lithe/log", "params":params}));
+        }
+        for hook in self.ready_hooks.drain(..) {
+            let shared = Arc::clone(&self.shared);
+            self.shared.notify_handler("ready", move || {
+                if shared.phase() == Phase::Ready && lock(&shared.output).is_some() {
+                    hook()?;
+                }
+                Ok(())
+            });
         }
     }
 
@@ -915,10 +1148,12 @@ impl Shared {
         let running = {
             let mut state = lock(&self.state);
             state.phase = Phase::Exited;
+            state.locale = None;
             self.close_channel(&mut state);
             state.running_cancellations()
         };
         running.iter().for_each(Cancellation::cancel);
+        lock(&self.channels).end_all();
         *lock(&self.output) = None;
         code
     }
@@ -1063,6 +1298,7 @@ impl Shared {
     }
 
     fn invoke_toolchain(shared: &Arc<Self>, id: Value, params: Value) {
+        let version = lock(&shared.state).toolchain_provider_version;
         let query = match ToolchainQuery::parse(&params) {
             Ok(query) => query,
             Err(error) => {
@@ -1071,6 +1307,7 @@ impl Shared {
                     Err(error.response(
                         params["operationID"].as_str().unwrap_or_default(),
                         params["providerID"].as_str().unwrap_or_default(),
+                        version,
                     )),
                 );
             }
@@ -1114,7 +1351,7 @@ impl Shared {
             Err(error) => {
                 return shared.respond(
                     &id,
-                    Err(error.response(&query.operation_id, &query.provider_id)),
+                    Err(error.response(&query.operation_id, &query.provider_id, version)),
                 )
             }
         };
@@ -1150,7 +1387,7 @@ impl Shared {
                     Ok(response) => worker.write(&response),
                     Err(error) => worker.respond(
                         &thread_id,
-                        Err(error.response(&query.operation_id, &query.provider_id)),
+                        Err(error.response(&query.operation_id, &query.provider_id, version)),
                     ),
                 }
             });
@@ -1158,7 +1395,8 @@ impl Shared {
             lock(&shared.state).incoming.remove(&key);
             shared.respond(
                 &id,
-                Err(ToolchainQueryError::ProviderUnavailable.response(&operation, &provider)),
+                Err(ToolchainQueryError::ProviderUnavailable
+                    .response(&operation, &provider, version)),
             );
         }
     }
@@ -1266,6 +1504,93 @@ impl Shared {
         (version >= build::introduced_in(method))
             .then(|| state.build_handlers.get(method).cloned())
             .flatten()
+    }
+
+    /// The handler for a VCS request, when the session negotiated `litheVcs`.
+    fn vcs_handler(&self, method: &str) -> Option<VcsHandler> {
+        let state = lock(&self.state);
+        if !state.vcs_negotiated {
+            return None;
+        }
+        state.vcs.as_ref()?.handlers.get(method).cloned()
+    }
+
+    /// One `lithe/vcs/*` request, on a thread of its own, answered like a
+    /// function call: its terminal fact names the wire method.
+    fn invoke_vcs(shared: &Arc<Self>, id: Value, method: &str, params: Value, handler: VcsHandler) {
+        if !params.is_object() {
+            return shared.respond(
+                &id,
+                Err(rpc_error(
+                    error_codes::INVALID_PARAMS,
+                    "A VCS request needs object params.",
+                )),
+            );
+        }
+        let method = method.to_string();
+        let key = request_key(&id);
+        let cancellation = Cancellation::new();
+        lock(&shared.state).incoming.insert(
+            key.clone(),
+            Running {
+                function_id: method.clone(),
+                cancellation: cancellation.clone(),
+            },
+        );
+        let worker = Arc::clone(shared);
+        let thread_key = key.clone();
+        let thread_id = id.clone();
+        let thread_method = method.clone();
+        let spawned = thread::Builder::new()
+            .name(format!(
+                "lithe-vcs-{}",
+                method.trim_start_matches(methods::VCS_PREFIX)
+            ))
+            .spawn(move || {
+                let method = thread_method;
+                let ended = Cancellation::new();
+                let diagnostic_operation_id =
+                    crate::diagnostics::request_operation_id(&Value::Null, &thread_id);
+                let context = VcsContext::new(Context {
+                    shared: Arc::clone(&worker),
+                    function_id: method.clone(),
+                    operation_id: Value::Null,
+                    diagnostic_operation_id,
+                    host: Host::new(
+                        Arc::clone(&worker),
+                        vec![cancellation.clone(), ended.clone()],
+                    ),
+                    cancellation,
+                    workspace_context: None,
+                    caller: None,
+                    reporting: AtomicBool::new(true),
+                    quiet_success: AtomicBool::new(false),
+                });
+                let started = Instant::now();
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(|| handler(params, &context))).map(|answer| {
+                        answer.and_then(|value| {
+                            vcs::result(value)
+                                .ok_or_else(|| FunctionError::internal("invalid_vcs_result"))
+                        })
+                    });
+                context.context.reporting.store(false, Ordering::SeqCst);
+                ended.cancel();
+                let answer = worker.function_answer(
+                    &context.context,
+                    &method,
+                    outcome,
+                    started,
+                    MAX_VCS_RESULT_BYTES,
+                );
+                lock(&worker.state).incoming.remove(&thread_key);
+                worker.respond(&thread_id, answer);
+            });
+        if spawned.is_err() {
+            lock(&shared.state).incoming.remove(&key);
+            shared.failed(&method, "worker_start_failed");
+            shared.respond(&id, Err(internal_response()));
+        }
     }
 
     /// One `lithe/build/*` request, on a thread of its own, answered like a
@@ -1444,7 +1769,7 @@ fn check_new_function(id: &str, functions: &BTreeMap<String, Handler>) -> Result
 
 // Failure values can contain user data. Never format their messages or panic payloads
 // into diagnostics; preserve the existing response contract separately.
-fn failure_kind(error: &FunctionError) -> &'static str {
+pub(crate) fn failure_kind(error: &FunctionError) -> &'static str {
     match error {
         FunctionError::Plugin(_) => "plugin_error",
         FunctionError::Internal(_) => "internal_error",
@@ -1455,6 +1780,7 @@ fn failure_kind(error: &FunctionError) -> &'static str {
 /// What a hook sees of `initialize`, before the backend answers it.
 pub struct Initialize {
     params: Value,
+    locale: Option<String>,
     functions_version: Option<u64>,
     build_version: Option<u64>,
     existing: Vec<String>,
@@ -1465,6 +1791,12 @@ impl Initialize {
     /// The host's `initialize` params.
     pub fn params(&self) -> &Value {
         &self.params
+    }
+
+    /// The host UI language as a BCP 47 tag from `initialize.locale`, or
+    /// `None` when omitted, empty, or not a string.
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
     }
 
     /// The plugin-function protocol version the backend will answer (0), or
@@ -1640,7 +1972,8 @@ impl Context {
     }
 
     /// The `{ contextID, generation }` of the window the call came from;
-    /// `None` for calls without one, such as from the plugin's own UI.
+    /// `None` for calls from no workspace, such as a view or page shown
+    /// without one.
     pub fn workspace_context(&self) -> Option<&WorkspaceContext> {
         self.workspace_context.as_ref()
     }
@@ -1812,6 +2145,12 @@ impl BackendHandle {
     /// version it speaks.
     pub fn build_version(&self) -> Option<u64> {
         lock(&self.shared.state).build_version
+    }
+
+    /// The host UI language from the completed `initialize` request, or `None`
+    /// before `initialize` completes, when omitted, or after the session ends.
+    pub fn locale(&self) -> Option<String> {
+        lock(&self.shared.state).locale.clone()
     }
 
     /// IDs of the functions the backend currently serves, sorted.

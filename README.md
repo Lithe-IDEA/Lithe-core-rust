@@ -8,7 +8,7 @@ Lithe 的跨平台应用内核，以及插件契约、插件开发资料和官�
 | [`rust/contracts/`](rust/contracts) | Core 命令的接口契约和 schema |
 | [`rust/fixtures/`](rust/fixtures) | Core 命令的测试数据，Core 测试和桌面端测试共用 |
 | [`rust/logging/`](rust/logging) | 日志事件目录 |
-| [`shared/plugins/`](shared/plugins) | 插件契约 `contract/v1/`、开发指南 `guides/`、参考 `reference/`、官方 SDK `sdk/{node,java,rust}` 和它们的端到端测试 |
+| [`shared/plugins/`](shared/plugins) | 插件契约 `contract/v1/`、开发指南 `guides/`、参考 `reference/`、官方 SDK `sdk/{rust,go,node,java}` 和它们的端到端测试 |
 | [`scripts/rust-core/`](scripts/rust-core) | Rust Core 的 CI 脚本：选择受影响的 crate、平台测试放置检查、注释规范检查（模块文档、英文注释、`unsafe` 安全说明、导出项 Rustdoc） |
 | [`scripts/logging/`](scripts/logging) | 日志事件目录生成器，从 `rust/logging/events/` 生成 `rust/crates/diagnostics/src/catalog_generated.rs` |
 
@@ -43,7 +43,7 @@ Lithe's cross-platform application core, and the single source of the plugin con
 | [`rust/contracts/`](rust/contracts) | Interface contracts and schemas for Core commands |
 | [`rust/fixtures/`](rust/fixtures) | Test data for Core commands, shared by the Core and desktop tests |
 | [`rust/logging/`](rust/logging) | The logging event catalog |
-| [`shared/plugins/`](shared/plugins) | The plugin contract `contract/v1/`, guides `guides/`, reference `reference/`, the official SDKs `sdk/{node,java,rust}` and their end-to-end tests |
+| [`shared/plugins/`](shared/plugins) | The plugin contract `contract/v1/`, guides `guides/`, reference `reference/`, the official SDKs `sdk/{rust,go,node,java}` and their end-to-end tests |
 | [`scripts/rust-core/`](scripts/rust-core) | The Rust Core CI scripts: affected crate selection, the platform test placement check, and the comment rules check (module docs, English comments, `unsafe` safety sections, Rustdoc on exported items) |
 | [`scripts/logging/`](scripts/logging) | The logging event catalog generator, which turns `rust/logging/events/` into `rust/crates/diagnostics/src/catalog_generated.rs` |
 

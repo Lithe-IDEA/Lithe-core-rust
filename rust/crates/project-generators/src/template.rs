@@ -4,7 +4,8 @@
 //! uses. Template files in the package use `{{ ... }}` instead, because build
 //! scripts and property files of many tools already contain `${...}` that
 //! must reach the project unchanged. In files, only `{{` followed by
-//! `project.` or `field.` is a variable; any other `{{` is copied as text.
+//! `project.` or `field.` is a variable. `#field.` and `/field.` delimit
+//! optional regions. Other braces are copied as text.
 
 use lithe_plugin_model::{parse_template_with, TemplatePart};
 use std::collections::BTreeMap;
@@ -159,21 +160,31 @@ impl Values<'_> {
             .collect()
     }
 
-    /// Expands a template file. Fails with the offending text when a
-    /// `{{ project.… }}` or `{{ field.… }}` variable cannot be read.
+    /// Expand one file in a single pass. Conditions only test declared field
+    /// choices. Inserted values are never parsed as new template syntax.
     pub(crate) fn expand_file(
         &self,
         contents: &str,
         known_field: impl Fn(&Variable) -> bool,
+        known_choice: impl Fn(&str, &str) -> bool,
     ) -> Result<String, String> {
         let mut output = String::with_capacity(contents.len());
         let mut rest = contents;
+        let mut region = None;
+        let mut emit = true;
         while let Some(start) = rest.find("{{") {
-            output.push_str(&rest[..start]);
+            if emit {
+                output.push_str(&rest[..start]);
+            }
             let after = &rest[start + 2..];
             let inner_start = after.trim_start();
-            if !(inner_start.starts_with("project.") || inner_start.starts_with("field.")) {
-                output.push_str("{{");
+            if !["project.", "field.", "#field.", "/field."]
+                .iter()
+                .any(|prefix| inner_start.starts_with(prefix))
+            {
+                if emit {
+                    output.push_str("{{");
+                }
                 rest = after;
                 continue;
             }
@@ -181,11 +192,35 @@ impl Values<'_> {
                 return Err(format!("{{{{{}", first_line(after)));
             };
             let inner = &after[..end];
-            match Variable::parse(inner).filter(|variable| known_field(variable)) {
-                Some(variable) => output.push_str(&self.read(&variable)),
-                None => return Err(format!("{{{{{inner}}}}}")),
+            let invalid = || format!("{{{{{inner}}}}}");
+            if let Some(condition) = inner.trim().strip_prefix("#field.") {
+                let (id, choice) = condition.split_once('=').ok_or_else(invalid)?;
+                if region.is_some() || !known_choice(id, choice) {
+                    return Err(invalid());
+                }
+                region = Some(id);
+                emit = match self.fields.get(id) {
+                    Some(FieldValue::Text(item)) => item == choice,
+                    Some(FieldValue::List(items)) => items.iter().any(|item| item == choice),
+                    _ => false,
+                };
+            } else if let Some(id) = inner.trim().strip_prefix("/field.") {
+                if region.take() != Some(id) {
+                    return Err(invalid());
+                }
+                emit = true;
+            } else {
+                let variable = Variable::parse(inner)
+                    .filter(&known_field)
+                    .ok_or_else(invalid)?;
+                if emit {
+                    output.push_str(&self.read(&variable));
+                }
             }
             rest = &after[end + 2..];
+        }
+        if let Some(id) = region {
+            return Err(format!("missing {{{{/field.{id}}}}}"));
         }
         output.push_str(rest);
         Ok(output)
@@ -319,6 +354,56 @@ mod tests {
     }
 
     #[test]
+    fn optional_file_regions_expand_only_explicit_selections() {
+        let fields = values(&[
+            ("libs", FieldValue::List(vec!["table".to_owned()])),
+            ("edition", FieldValue::Text("current".into())),
+            ("value", FieldValue::Text("{{#field.libs=other}}".into())),
+        ]);
+        let data = Values {
+            project_name: "demo",
+            fields: &fields,
+        };
+        let render = |text| {
+            data.expand_file(
+                text,
+                |variable| variable.field() != Some("missing"),
+                |id, choice| match id {
+                    "libs" => matches!(choice, "table" | "other"),
+                    "edition" | "hidden" => matches!(choice, "legacy" | "current"),
+                    _ => false,
+                },
+            )
+        };
+        assert_eq!(
+            render(concat!(
+                "{{#field.edition=current}}new{{/field.edition}}",
+                "{{#field.edition=legacy}}old{{/field.edition}}",
+                "{{#field.hidden=current}}hidden{{/field.hidden}}"
+            )),
+            Ok("new".to_owned())
+        );
+        assert_eq!(render("a{{#field.libs=table}}{{project.name}} {{field.value}}{{/field.libs}}b{{#field.libs=other}}hidden{{/field.libs}}c"),
+            Ok("ademo {{#field.libs=other}}bc".to_owned()));
+        assert_eq!(
+            render("{{#other}} {{ .Value }}"),
+            Ok("{{#other}} {{ .Value }}".into())
+        );
+        for invalid in [
+            "{{#field.edition=none}}x{{/field.edition}}",
+            "{{#field.value=other}}x{{/field.value}}",
+            "{{#field.libs=table}}",
+            "{{/field.libs}}",
+            "{{#field.libs=missing}}x{{/field.libs}}",
+            "{{#field.libs=other}}{{field.missing}}{{/field.libs}}",
+            "{{#field.libs=table}}{{/field.wrong}}",
+            "{{#field.libs=table}}{{#field.libs=other}}{{/field.libs}}{{/field.libs}}",
+        ] {
+            assert!(render(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn files_only_expand_project_and_field_variables() {
         let fields = values(&[("groupId", FieldValue::Text("com.example".into()))]);
         let values = Values {
@@ -328,7 +413,7 @@ mod tests {
         let expanded = values
             .expand_file(
                 "<groupId>{{ field.groupId }}</groupId>${project.version} {{other}} {{project.name}}",
-                |_| true,
+                |_| true, |_,_| false,
             )
             .unwrap();
         assert_eq!(
@@ -336,8 +421,11 @@ mod tests {
             "<groupId>com.example</groupId>${project.version} {{other}} demo"
         );
         assert_eq!(
-            values.expand_file("{{ field.missing }}", |variable| variable.field()
-                != Some("missing")),
+            values.expand_file(
+                "{{ field.missing }}",
+                |variable| variable.field() != Some("missing"),
+                |_, _| false
+            ),
             Err("{{ field.missing }}".into())
         );
     }

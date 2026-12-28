@@ -1,0 +1,10 @@
+{
+  "description": "A whole-line recorded conversation window. Before reads end at the cursor; after reads start there; exhausted edges make no progress.",
+  "cases": [
+    {"direction": "after", "cursor": 0, "start": 0, "end": 100},
+    {"direction": "before", "cursor": 100, "start": 0, "end": 100},
+    {"direction": "after", "cursor": 100, "start": 100, "end": 100},
+    {"direction": "before", "cursor": 0, "start": 0, "end": 0}
+  ],
+  "responseFields": ["changed", "tooLong", "start", "end", "messages"]
+}

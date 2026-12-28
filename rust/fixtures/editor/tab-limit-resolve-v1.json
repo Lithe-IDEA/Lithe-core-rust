@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "command": "editor.tabLimit.resolve",
+  "defaultLimit": 30,
+  "cases": [
+    {
+      "name": "nothing-stored-is-the-default",
+      "payload": {},
+      "expected": { "limit": 30, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "null-limit-is-the-default",
+      "payload": { "limit": null, "policy": null },
+      "expected": { "limit": 30, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "negative-limit-clamps-to-no-limit",
+      "payload": { "limit": -5 },
+      "expected": { "limit": 0, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "zero-means-no-limit",
+      "payload": { "limit": 0 },
+      "expected": { "limit": 0, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "positive-limit-stays-exact",
+      "payload": { "limit": 3 },
+      "expected": { "limit": 3, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "custom-limit-outside-the-offered-choices-stays-exact",
+      "payload": { "limit": 12, "policy": "oldest" },
+      "expected": { "limit": 12, "policy": "oldest", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "empty-policy-is-the-default",
+      "payload": { "limit": 30, "policy": "" },
+      "expected": { "limit": 30, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "recent-policy-by-name",
+      "payload": { "policy": "recent" },
+      "expected": { "limit": 30, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "unknown-policy-from-a-newer-client-is-the-default",
+      "payload": { "policy": "future-policy" },
+      "expected": { "limit": 30, "policy": "recent", "defaultLimit": 30, "defaultPolicy": "recent" }
+    },
+    {
+      "name": "fractional-limit-is-rejected",
+      "payload": { "limit": 2.5 },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "string-limit-is-rejected",
+      "payload": { "limit": "30" },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "unknown-field-is-rejected",
+      "payload": { "limit": 3, "maxTabs": 3 },
+      "expectedError": "invalid_request"
+    }
+  ]
+}

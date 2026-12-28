@@ -175,7 +175,15 @@ impl Snapshot<'_> {
         provider: &str,
         layer: &str,
     ) -> Result<Value, &'static str> {
-        let checked = self.checked(home, layout).map_err(|_| "unsafePath")?;
+        let checked = query::validate_installation_reason(
+            home,
+            self.definition,
+            self.facts,
+            &self.roots,
+            self.platform,
+            self.case_sensitive,
+            layout,
+        )?;
         let executable = checked["executable"].as_str().ok_or("unsafePath")?;
         let version = self.version(executable)?;
         self.environment_selection(

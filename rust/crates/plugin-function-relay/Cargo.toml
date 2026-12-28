@@ -6,6 +6,7 @@ license = "Apache-2.0"
 description = "Cross-plugin function relay rules: who may call which exported function, and the calls in flight"
 
 [dependencies]
+lithe-plugin-extensions = { path = "../plugin-extensions" }
 lithe-plugin-functions = { path = "../plugin-functions" }
 lithe-plugin-model = { path = "../plugin-model" }
 lithe-plugin-rpc = { path = "../plugin-rpc" }

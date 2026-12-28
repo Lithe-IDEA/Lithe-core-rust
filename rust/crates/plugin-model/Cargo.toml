@@ -6,6 +6,7 @@ license = "Apache-2.0"
 description = "Shared vocabulary of declarative Lithe plugin manifests: rejections, identifiers, versions, templates, icons, executables, settings and the processes a plugin declares"
 
 [dependencies]
+lithe-platform = { path = "../platform" }
 lithe-protocol = { path = "../protocol" }
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }

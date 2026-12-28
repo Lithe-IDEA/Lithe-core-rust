@@ -1,0 +1,6 @@
+{
+  "language": "zh-Hans",
+  "localizations": {
+    "l10n/zh-Hans.json": "{\"ui\": {\"newItems\": {\"dev.lithe.fixture.new-items.type\": {\"title\": \"新建类型\"}, \"dev.lithe.fixture.new-items.type.record\": {\"title\": \"记录\"}}}}"
+  }
+}

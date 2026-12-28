@@ -43,6 +43,8 @@ pub(crate) enum TitleConfiguration {
     ModelNotLoaded { failed: bool },
     /// The instance's model is loaded; `debuggable` says the run declares a debug adapter.
     ModelLoaded { debuggable: bool },
+    /// An enabled plugin plans this application directly, without a build model.
+    Application { debuggable: bool },
     /// A built-in process run, such as a shell script or a program; it needs
     /// no model and has no debug adapter.
     Process,
@@ -118,7 +120,8 @@ pub fn decide_title_action(request: TitleActionRequest) -> TitleDecision {
             TitleDecision::ModelFailed
         }
         TitleConfiguration::ModelNotLoaded { .. } => TitleDecision::LoadModel,
-        TitleConfiguration::ModelLoaded { debuggable } => match request.action {
+        TitleConfiguration::ModelLoaded { debuggable }
+        | TitleConfiguration::Application { debuggable } => match request.action {
             TitleAction::Run => TitleDecision::Run,
             TitleAction::Debug if debuggable => TitleDecision::Debug,
             TitleAction::Debug => TitleDecision::NotDebuggable,
