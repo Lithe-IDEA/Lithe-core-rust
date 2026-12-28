@@ -203,19 +203,20 @@ fn remote_toolchain_resolves_and_probes_in_the_host_directory() {
     let resolved = host.request("toolchains.resolveRemote", request.clone());
     let selection = &resolved["resolution"]["outcome"]["selection"];
     assert_eq!(selection["version"], "2.1.0", "{resolved}");
-    assert!(
-        selection["executable"]
-            .as_str()
-            .unwrap()
-            .ends_with("/bin/pwd"),
+    // The in-process host may find bin/pwd through a symlink into a
+    // platform-specific coreutils directory. Selection returns its real path.
+    let home = std::path::Path::new(selection["home"].as_str().unwrap());
+    assert!(home.is_absolute(), "{resolved}");
+    let bin = home.join("bin");
+    let expected = bin.join("pwd").canonicalize().unwrap();
+    assert_eq!(
+        std::path::Path::new(selection["executable"].as_str().unwrap()),
+        expected,
         "{resolved}"
     );
     assert_eq!(
         selection["pathPrepend"][0],
-        format!(
-            "{}/bin",
-            selection["home"].as_str().unwrap().trim_end_matches('/')
-        ),
+        bin.to_str().unwrap(),
         "{resolved}"
     );
 
