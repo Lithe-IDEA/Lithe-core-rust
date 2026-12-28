@@ -366,7 +366,8 @@ impl ProcessTree {
     /// Ends every process of the tree and waits until none is left.
     ///
     /// Returns `ErrorKind::TimedOut` when processes are still alive after
-    /// `timeout`. On Unix a root that its owner has not reaped yet still
+    /// `timeout`, or the observation error if exit could not be verified.
+    /// On Unix a root that its owner has not reaped yet still
     /// counts, so the owner must keep waiting on its `Child` concurrently.
     pub fn terminate(&self, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
@@ -374,16 +375,24 @@ impl ProcessTree {
             // Asked again each time: a Unix member can start a process while
             // the session is being read.
             self.group.kill()?;
-            if !self.group.has_live_processes()? {
-                return Ok(());
+            let observation_error = match self.group.has_live_processes() {
+                Ok(false) => return Ok(()),
+                Ok(true) => None,
+                // Windows can deny reopening a helper even after the job
+                // was terminated. The next pass rechecks its pinned PID.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Some(error),
+                Err(error) => return Err(error),
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(observation_error.unwrap_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Processes of the tree are still running after they were told to end",
+                    )
+                }));
             }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Processes of the tree are still running after they were told to end",
-                ));
-            }
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL.min(remaining));
         }
     }
 }
