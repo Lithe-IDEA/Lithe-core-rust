@@ -4,6 +4,8 @@
 
 ## 中文
 
+> Core 不再运行 Agent。会话、记录、用量、资源库和供应商都由 Agent Manager 模块负责，Agent 插件按它的[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)连接，字段和消息沿用本页。本页写“Core”的地方，现在由该模块完成。清单里直接声明 `agents` 的插件仍会通过校验，但 Lithe 不会运行它的 Agent。
+
 插件可以把用户自己安装、自己登录的 Agent 命令行工具接进 Lithe。插件只声明这个 CLI 是哪个工具、可以用哪几种形式运行、会话文件放在哪里；Core 启动和回收 CLI 进程，插件后端只在 CLI 自己的协议和 Lithe 的会话事件之间翻译。插件拿不到 CLI 的凭据，启动结果不能带环境变量；只有用户的操作能开始会话、发送提示、回答权限请求和修改会话设置。
 
 | 项目 | 内容 |
@@ -59,7 +61,7 @@ Core 区分三种输入：默认 `send` 在空闲且队列为空时开始新轮�
 
 支持提问的插件用 `questionRequested` 报告普通文本问题及不透明选项 ID，最多 8 批、每批 8 题、每题 16 选项。`agents.respondQuestion` 校验单选、多选、允许的文字及取消操作，然后通过 `didAnswerQuestion` 发给插件。四语 SDK 在处理器真正交付后报告 `questionAnswered`，失败保留请求和用户草稿供重试；插件不要重复确认。秘密输入不得转成普通文本提问。
 
-本次扩展仍是 API-45 / `agents` 0 / `litheFunctions` 0。插件不能仅凭能力版本 0 推断宿主支持这些交互。字段、失败分类与日志归属见[正式契约](../../contract/v1/README.md#native-sessions)。四语 SDK 读取[同一组通知用例](../../contract/v1/fixtures/agents/native-session.json)，Core 和宿主读取[同一组应用交互用例](../../../../rust/fixtures/agents/turn-interaction-v1.json)。
+本次扩展仍是 API-45 / `agents` 0 / `litheFunctions` 0。插件不能仅凭能力版本 0 推断宿主支持这些交互。字段、失败分类与日志归属见[正式契约](../../contract/v1/README.md#native-sessions)。四语 SDK 读取[同一组通知用例](../../contract/v1/fixtures/agents/native-session.json)，Core 和宿主读取[同一组应用交互用例](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/testdata/turn-interaction.json)。
 
 ### 输入触发、候选和引用
 
@@ -315,12 +317,14 @@ Core 替换 Agent 的任何一个文件之前，都先把它备份到资源库�
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | 以这两个清单为基础的拒绝用例 |
 | [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | `agents.cliVersions` 怎样比较装的版本和最新版本，以及 `latestVersion` 函数的回答哪些收、哪些拒 |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | 原生会话通知和每个会话的处理器依次收到的调用、启动或提示失败时报告的 `turnEnded`、`agents` 宿主方法的请求；四个 SDK 的测试都用它 |
-| [`agent-composer.schema.json`](../../contract/v1/agent-composer.schema.json) / [`composer-v1.json`](../../../../rust/fixtures/agents/composer-v1.json) | 候选与引用 schema，以及 Core 触发、UTF-8 字节位置、替换和引用核对用例 |
-| [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json) | 会话目录分组 `category` 的用例：macOS、Linux 和 Windows 三种路径形式的根目录、临时目录和隐藏文件夹 |
+| [`agent-composer.schema.json`](../../contract/v1/agent-composer.schema.json) / [`composer-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/testdata/composer.json) | 候选与引用 schema，以及 Core 触发、UTF-8 字节位置、替换和引用核对用例 |
+| [`folder-categories-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/internal/sessions/testdata/folder-categories.json) | 会话目录分组 `category` 的用例：macOS、Linux 和 Windows 三种路径形式的根目录、临时目录和隐藏文件夹 |
 
 ---
 
 ## English
+
+> Core no longer runs agents. The Agent Manager module handles sessions, records, usage, the library and providers. An agent plugin connects through the module's [adapter protocol](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md), which reuses the fields and messages of this page. Where this page says Core, the module does it now. A plugin that declares `agents` in its manifest is still validated, but Lithe does not run its agents.
 
 A plugin can connect an agent command-line tool that the user installed and signed in to themselves. The plugin declares only which tool the CLI is, the forms it can run in, and where it keeps its session files. Core starts and reaps the CLI process; the plugin backend only translates between the CLI's own protocol and Lithe's session events. The plugin never gets the CLI's credentials, and a launch answer cannot carry environment variables. Only the user's actions start a session, send a prompt, answer a permission request, or change a session setting.
 
@@ -397,7 +401,7 @@ This extends API-45 / `agents` 0 / `litheFunctions` 0 without new versions.
 Capability 0 alone does not establish that a host supports these
 interactions. See the [contract](../../contract/v1/README.md#native-sessions),
 the [four-SDK notification fixture](../../contract/v1/fixtures/agents/native-session.json),
-and the [shared Core/desktop fixture](../../../../rust/fixtures/agents/turn-interaction-v1.json).
+and the [shared Core/desktop fixture](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/testdata/turn-interaction.json).
 
 ### Composer triggers, candidates and references
 
@@ -652,8 +656,8 @@ Before Core replaces any of an agent's files, it backs the file up under `backup
 | [`manifest/invalid-manifests.json`](../../contract/v1/fixtures/manifest/invalid-manifests.json) | Rejection cases built on these two manifests |
 | [`agents/cli-versions.json`](../../contract/v1/fixtures/agents/cli-versions.json) | How `agents.cliVersions` compares an installed version with the newest one, and which `latestVersion` answers it takes and refuses |
 | [`agents/native-session.json`](../../contract/v1/fixtures/agents/native-session.json) | Native-session notifications with the calls each session's handler receives, the `turnEnded` reports of failed starts and prompts, and the `agents` host method requests; all four SDKs test against it |
-| [`agent-composer.schema.json`](../../contract/v1/agent-composer.schema.json) / [`composer-v1.json`](../../../../rust/fixtures/agents/composer-v1.json) | Candidate/reference schema and Core cases for triggers, UTF-8 byte offsets, replacement and reference reconciliation |
-| [`folder-categories-v1.json`](../../../../rust/fixtures/agents/folder-categories-v1.json) | Cases of the `category` of a session directory group: roots, temporary directories and hidden folders in macOS, Linux and Windows path forms |
+| [`agent-composer.schema.json`](../../contract/v1/agent-composer.schema.json) / [`composer-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/testdata/composer.json) | Candidate/reference schema and Core cases for triggers, UTF-8 byte offsets, replacement and reference reconciliation |
+| [`folder-categories-v1.json`](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/internal/sessions/testdata/folder-categories.json) | Cases of the `category` of a session directory group: roots, temporary directories and hidden folders in macOS, Linux and Windows path forms |
 
 ### 停止竞争和事件恢复
 

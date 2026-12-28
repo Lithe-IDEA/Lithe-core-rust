@@ -7,7 +7,6 @@ mod askpass;
 mod entries;
 mod git_executable;
 mod lsp_process;
-mod mcp;
 mod paths;
 mod permissions;
 mod process_tree;

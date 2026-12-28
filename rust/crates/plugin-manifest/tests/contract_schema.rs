@@ -338,7 +338,7 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
 }
 
 #[test]
-fn composer_schema_checks_references_capability_and_shared_rule_fixtures() {
+fn composer_schema_checks_references_and_capability() {
     let document = read_json(&contract_dir().join("agent-composer.schema.json"));
     let definition = |name: &str| {
         let mut document = document.clone();
@@ -358,19 +358,6 @@ fn composer_schema_checks_references_capability_and_shared_rule_fixtures() {
             }
             _ => {}
         }
-    }
-    let rules = read_json(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agents/composer-v1.json"),
-    );
-    let analyze = definition("analyzeRequest");
-    let analysis = definition("analysis");
-    for case in rules["analyze"].as_array().unwrap() {
-        assert!(analyze.is_valid(&case["request"]));
-        assert!(analysis.is_valid(&case["expected"]));
-    }
-    let reconcile = definition("reconcileRequest");
-    for case in rules["reconcile"].as_array().unwrap() {
-        assert!(reconcile.is_valid(&case["request"]));
     }
     let report = schema("agent-composer.schema.json");
     for invalid in [

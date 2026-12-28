@@ -1,7 +1,3 @@
-#[cfg(feature = "builtin-ai")]
-mod ai_completion;
-#[cfg(feature = "builtin-ai")]
-mod ai_provider_library;
 mod before_launch_steps;
 mod before_launch_tasks;
 mod build_configuration;
@@ -9,8 +5,6 @@ mod build_model_tree;
 mod build_project_options;
 mod build_runtime_versions;
 mod build_systems;
-#[cfg(feature = "builtin-ai")]
-mod composer_commands;
 mod core_request_traces;
 mod declarative_plugins;
 mod diagnostics_dispatch;
