@@ -1296,6 +1296,7 @@ impl HistorySession {
     /// EOF only ends stdout. The child may still run, or a descendant may
     /// hold stderr. Keep the caller's cancellation scope on this thread.
     fn wait_for_exit(&mut self, deadline: Instant) -> Result<(), CoreError> {
+        let mut pause = exit_backoff(deadline);
         loop {
             self.check_page(deadline)?;
             let Some(local) = &mut self.local else {
@@ -1308,10 +1309,7 @@ impl HistorySession {
                     return Ok(());
                 }
             }
-            thread::sleep(
-                HISTORY_STREAM_POLL_INTERVAL
-                    .min(deadline.saturating_duration_since(Instant::now())),
-            );
+            pause();
         }
     }
 
@@ -1364,11 +1362,9 @@ impl HistorySession {
         let Some(wait_result) = wait_result else {
             return Ok(());
         };
+        let mut pause = exit_backoff(cleanup_end);
         while !self.readers_finished() && Instant::now() < cleanup_end {
-            thread::sleep(
-                HISTORY_STREAM_POLL_INTERVAL
-                    .min(cleanup_end.saturating_duration_since(Instant::now())),
-            );
+            pause();
         }
         if let Some(reader) = self.stdout_reader.take() {
             join_reader(reader, "stdout-reader");
@@ -1473,6 +1469,16 @@ fn closed_cursor() -> CoreError {
     CoreError::new(ErrorCode::Cancelled, "Git history cursor closed")
 }
 
+/// Git and its readers usually finish just after EOF or a stop signal. Only
+/// a slow exit should pay the full cancellation polling interval.
+fn exit_backoff(deadline: Instant) -> impl FnMut() {
+    let mut delay = Duration::from_micros(100);
+    move || {
+        thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+        delay = (delay * 2).min(HISTORY_STREAM_POLL_INTERVAL);
+    }
+}
+
 /// Own both readers' shutdown signal and the entire tree, including writers
 /// that outlive the Git process.
 struct HistoryProcess {
@@ -1491,15 +1497,18 @@ impl HistoryProcess {
             cleanup_result("kill", self.tree.kill());
         }
         cleanup_result("pipes", self.output.close());
-        let mut status = observed;
+        // The process may already have exited while the pipes were closing.
+        let mut status = match observed {
+            Ok(None) => self.child.try_wait(),
+            other => other,
+        };
+        let mut pause = exit_backoff(end);
         while matches!(status, Ok(None)) {
             if Instant::now() >= end {
                 status = Err(std::io::ErrorKind::TimedOut.into());
                 break;
             }
-            thread::sleep(
-                HISTORY_STREAM_POLL_INTERVAL.min(end.saturating_duration_since(Instant::now())),
-            );
+            pause();
             status = self.child.try_wait();
         }
         // Reap the root first: on Unix even a zombie counts as a live member.
