@@ -238,7 +238,11 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             };
         }
         "publishBranch" => {
-            return publish_branch(&root, request.name.as_deref());
+            return publish_branch(
+                &root,
+                request.name.as_deref(),
+                &request.branch_protection_rules,
+            );
         }
         "renameBranch" => {
             let name = validated_branch_name(&root, request.name.as_deref())?;
@@ -282,6 +286,13 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
                     ErrorCode::InvalidRequest,
                     "The current branch cannot be deleted",
                 ));
+            }
+            if let Some(blocked) = branch_protection::check_write(
+                &branch,
+                BranchProtectionAction::DeleteLocal,
+                &request.branch_protection_rules,
+            )? {
+                return Ok(blocked);
             }
             return delete_branch(
                 &root,
@@ -472,6 +483,13 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             }
             let (remote, branch) =
                 mutations::remote_branch_components(&root, &reference.full_name)?;
+            if let Some(blocked) = branch_protection::check_write(
+                &branch,
+                BranchProtectionAction::DeleteRemote,
+                &request.branch_protection_rules,
+            )? {
+                return Ok(blocked);
+            }
             _resolved_lease = operation_lease::OperationLease::acquire(
                 &root,
                 &request.operation,
@@ -497,12 +515,15 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             let reference = optional_write_request_reference(&root, &request)?;
             return push(
                 &root,
-                reference.as_deref(),
-                request.force,
-                request.push_tags.as_deref(),
-                request.expected_push.as_ref(),
-                request.check_submodules,
-                request.push_target,
+                PushOptions {
+                    reference: reference.as_deref(),
+                    force: request.force,
+                    push_tags: request.push_tags.as_deref(),
+                    expected_push: request.expected_push.as_ref(),
+                    check_submodules: request.check_submodules,
+                    push_target: request.push_target,
+                    branch_protection_rules: &request.branch_protection_rules,
+                },
             );
         }
         "pushUpdate" => return push_update(&root, &request),

@@ -18,6 +18,7 @@
 //! execution options, such as the operation's cancellation, are thread-local.
 
 use super::{
+    branch_protection::{self, BranchProtectionRule},
     commit_state, execute_git_readonly, push_preview, validate_root, GitCommitState,
     GitPushPreviewRequest, GitPushPreviewResponse, GitPushTargetKind, PushTargetChoiceRequest,
 };
@@ -46,6 +47,14 @@ pub struct PreviewRequest {
     /// Destinations the user picked for divergent upstreams, by repository ID.
     #[serde(default)]
     pub push_targets: BTreeMap<String, PushTargetChoiceRequest>,
+    /// Global branch protection rules applied when a repository has no entry in
+    /// `repositoryBranchProtectionRules`.
+    #[serde(default)]
+    pub branch_protection_rules: Vec<BranchProtectionRule>,
+    /// Optional per-repository branch protection rule overrides keyed by
+    /// repository binding ID. An explicit empty list clears global rules.
+    #[serde(default)]
+    pub repository_branch_protection_rules: BTreeMap<String, Vec<BranchProtectionRule>>,
 }
 
 fn default_limit() -> usize {
@@ -157,6 +166,24 @@ pub fn preview(request: PreviewRequest) -> Result<PreviewResponse, CoreError> {
             "Push target names a repository that is not listed: {id}"
         )));
     }
+    if let Some(id) = request
+        .repository_branch_protection_rules
+        .keys()
+        .find(|id| {
+            !request
+                .repositories
+                .iter()
+                .any(|binding| &binding.id == *id)
+        })
+    {
+        return Err(invalid(&format!(
+            "Branch protection rules name a repository that is not listed: {id}"
+        )));
+    }
+    branch_protection::validate_rules(&request.branch_protection_rules)?;
+    for rules in request.repository_branch_protection_rules.values() {
+        branch_protection::validate_rules(rules)?;
+    }
 
     let mut reviews = BTreeMap::new();
     let mut read = Vec::new();
@@ -255,6 +282,10 @@ fn has_remote(root: &str) -> Result<bool, CoreError> {
 
 fn preview_branch(id: &str, root: &str, request: &PreviewRequest) -> RepositoryPush {
     let target = request.push_targets.get(id).copied();
+    let rules = request
+        .repository_branch_protection_rules
+        .get(id)
+        .unwrap_or(&request.branch_protection_rules);
     let preview = push_preview(GitPushPreviewRequest {
         root: root.into(),
         reference: None,
@@ -262,6 +293,7 @@ fn preview_branch(id: &str, root: &str, request: &PreviewRequest) -> RepositoryP
         limit: request.limit,
         push_tags: request.push_tags.clone(),
         push_target: target,
+        branch_protection_rules: rules.clone(),
     });
     match preview {
         Ok(preview) => {
