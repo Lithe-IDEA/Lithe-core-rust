@@ -35,6 +35,7 @@ mod archives;
 mod command_installers;
 mod commands;
 mod commit_actions;
+mod custom_editors;
 mod declarations;
 mod first_line;
 mod installed_contributions;
@@ -62,6 +63,7 @@ pub use command_installers::{
 };
 pub use commands::*;
 pub use commit_actions::commit_action_decode_command;
+pub use custom_editors::{custom_editors_choose_command, custom_editors_resolve_command};
 pub use first_line::match_first_line;
 pub use installed_contributions::installed_contributions_command;
 pub use launch::*;

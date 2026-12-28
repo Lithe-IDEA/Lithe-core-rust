@@ -29,7 +29,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-01 | 能力发现、激活与订阅 | 已公开 | [`getCapabilities`](../contract/v1/README.md#workspace-contexts-and-capability-discovery)、`backend` 的 `onWorkspaceOpen` 激活、`subscriptions/dispose` | 新安装的后端仍需重启后才能启动 | [插件后端](domains/backend.md) |
 | API-02 | 命令 | 部分完成 | [`ui` 不打开工具窗口的命令](../contract/v1/README.md#backend-only-commands)和 `commands/didRun` 通知 | 运行期动态注册命令、带返回结果的执行 | [界面](domains/ui.md) |
 | API-03 | 菜单、快捷键、上下文键、状态栏 | 部分完成 | 已有的命令放置位置（`ui.commands`）、[新建菜单](../contract/v1/README.md#new-files-and-directories)；`statusBar/setItem`、`removeItem` | 通用菜单、快捷键贡献、上下文键 | [界面](domains/ui.md) |
-| API-04 | 工作区与文档事件 | 部分完成 | `workspace/didChangeContexts`、`workspace/watch` 的文件事件 | 文档、选区、活动编辑器的变化事件 | [插件后端](domains/backend.md) |
+| API-04 | 工作区与文档事件 | 部分完成 | `workspace/didChangeContexts`、`workspace/watch` 的文件事件、[`documents/watch`](../contract/v1/README.md#custom-editors) 的文档变化事件 | 选区、活动编辑器的变化事件 | [插件后端](domains/backend.md) |
 | API-05 | 工作区上下文 | 已公开 | [`workspace/requestTrust`, `workspace/openFolder`](../contract/v1/README.md#workspace-actions-and-live-plugin-settings)；[`workspace/listContexts`、`getContext`、`getFolders`](../contract/v1/README.md#workspace-contexts-and-capability-discovery)，带 `contextID`/`generation` 与 `rootID`；[`recentProjects.list`、`edit`、`setCapacity`](domains/recent-projects.md) 读取与管理最近项目列表及保留上限 | — | [插件后端](domains/backend.md)、[最近项目导入](domains/recent-projects.md) |
 | API-06 | 文件读取 | 已公开 | [`workspace/readDirectory`、`stat`、`readFile`](../contract/v1/README.md#public-document-file-and-window-methods)；每次最多读 128 KiB；Core 执行有界分页和逐段拒绝链接的磁盘读取 | 远程工作区不支持；桌面端需包含 API-06 Core 与桌面改动的构建，Windows 原生行为待验收 | [插件后端](domains/backend.md) |
 | API-07 | 文件监听 | 已公开 | `workspace/watch` 加 `subscriptions/notify`、`dispose`；上下文或会话结束时回收，溢出时要求重扫 | 远程工作区不支持；需包含 API-07 Core 与桌面改动的构建，macOS 原生事件已验证，Windows 原生验证未执行 | [插件后端](domains/backend.md) |
@@ -69,7 +69,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | ID | 名称 | 状态 | 计划提供 |
 | --- | --- | --- | --- |
 | API-26 | 诊断集合 | 未做 | 后端推送的诊断集合，带文档版本；现有的 LSP 诊断不属于这个 API |
-| API-28 | 自定义编辑器 | 部分完成 | [在编辑器标签里打开本插件的工具窗口视图 `editor/openView`](../contract/v1/README.md#editor-views-of-a-plugin-window)：复用已声明的 `ui.toolWindows`，不新增清单字段 | 插件自有文档的编辑器，含保存、撤销、恢复 | [编辑器](domains/editor.md) |
+| API-28 | 自定义编辑器 | 部分完成 | [为某类文件提供编辑器 `ui.customEditors`](../contract/v1/README.md#custom-editors)：按文件名或路径匹配，由用户选用；文本、撤销、未保存状态和保存归宿主，改动经 `editor/applyEdits` 写回，经 `documents/watch` 得知变化。[在编辑器标签里打开本插件的工具窗口视图 `editor/openView`](../contract/v1/README.md#editor-views-of-a-plugin-window) | 不能当作文本读取的文件（如二进制文件）的编辑器；`view`、`web` 主体 | [编辑器](domains/editor.md) |
 | API-32 | 服务 | 未做 | 通用服务提供者（仍是提案） |
 | API-34 | IDE/AI/MCP | 部分完成 | [一次性文本生成 `ai/generate`](../contract/v1/README.md#one-shot-text-generation)：用用户已配置的 AI 供应商生成文本，权限 `ai.generate`，插件拿不到供应商、模型和密钥 | 其余 IDE、AI、MCP 能力与授权 | [AI 文本生成](domains/ai.md) |
 | API-36 | WASM | 未做 | WASM/WASI 运行时 |
@@ -90,9 +90,10 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API | 方法 | 用途 | 权限 | 协议 |
 | --- | --- | --- | --- | --- |
 | API-01、API-37 | `getCapabilities` | 查询协商的协议版本、后端运行位置（`backendAuthority`）、当前可用的服务和限制；由 Core 直接回答 | 每个插件会话都有 | 0 |
-| API-01 | `subscriptions/dispose` | 取消一个订阅，即 `workspace/watch`、`editor/registerActions`、`terminal/onExit` 返回的 `subscriptionID`；未知或已取消的 ID 也返回 `null` | 每个插件会话都有 | 0 |
+| API-01 | `subscriptions/dispose` | 取消一个订阅，即 `workspace/watch`、`documents/watch`、`editor/registerActions`、`terminal/onExit` 返回的 `subscriptionID`；未知或已取消的 ID 也返回 `null` | 每个插件会话都有 | 0 |
 | API-03 | `statusBar/setItem` | 创建或替换状态项；命令须属于本插件清单 | `statusBar.write` | 0 |
 | API-03 | `statusBar/removeItem` | 移除自己的状态项 | `statusBar.write` | 0 |
+| API-04 | `documents/watch` | 订阅一个已打开文档的变化：内容、未保存状态、路径等变化时收到最新摘要，关闭时收到 `{closed:true}`；事件经 `subscriptions/notify` 送达，正文用 `documents/getSnapshot` 读取 | `documents.read` | 0 |
 | API-05 | `workspace/listContexts` | 列出当前的工作区上下文，带变化序号 `revision` | `workspace.metadata` | 0 |
 | API-05 | `workspace/getContext` | 读取一个工作区上下文，`trusted` 表示用户是否信任它 | `workspace.metadata` | 0 |
 | API-05 | `workspace/requestTrust` | 请宿主向用户确认信任，插件不能传入决定 | `workspace.requestTrust` | 0 |
@@ -201,7 +202,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | --- | --- | --- | --- |
 | API-02 | `commands/didRun` | 用户运行了本插件的命令；只是事件，不表示命令的业务操作已经成功 | 每个插件会话都有 |
 | API-04、API-05 | `workspace/didChangeContexts` | 工作区上下文有变化，带新的 `revision`；后端再调用 `listContexts` 读取 | `workspace.metadata` |
-| API-07、API-24 | `subscriptions/notify` | 送达一个订阅的事件，例如文件变化（`workspace/watch`）、终端退出（`terminal/onExit`） | 每个插件会话都有 |
+| API-04、API-07、API-24 | `subscriptions/notify` | 送达一个订阅的事件，例如文件变化（`workspace/watch`）、文档变化（`documents/watch`）、终端退出（`terminal/onExit`） | 每个插件会话都有 |
 | API-19 | `settings/didChange` | 推送本插件生效值 `{context,revision,values}` | `settings.watch` |
 | API-23 | `run/didExit` | 后端用 `run/start` 启动的运行结束，带 `exitCode` 或 `signal`（宿主丢失进程时两者都没有）；每次运行只发一次 | `run.start` |
 | API-25 | `languageServer/didChangeState` | 本插件某个语言服务器的状态变化（`starting`、`running`、`stopped`、`crashed`），带 `generation` | `languageServer.request` |
@@ -281,7 +282,7 @@ Status meanings:
 | API-01 | Capability discovery, activation, subscriptions | Public | [`getCapabilities`](../contract/v1/README.md#workspace-contexts-and-capability-discovery), `onWorkspaceOpen` activation of `backend`, `subscriptions/dispose` | A newly installed backend still needs a restart before it can start | [Plugin backend](domains/backend.md) |
 | API-02 | Commands | Partial | [`ui` commands without a tool window](../contract/v1/README.md#backend-only-commands) and the `commands/didRun` notification | Registering commands at runtime, result-bearing execution | [UI](domains/ui.md) |
 | API-03 | Menus, keybindings, context keys, status bar | Partial | Existing command placements (`ui.commands`), [New menu](../contract/v1/README.md#new-files-and-directories); `statusBar/setItem`, `removeItem` | General menus, keybinding contributions, context keys | [UI](domains/ui.md) |
-| API-04 | Workspace and document events | Partial | `workspace/didChangeContexts`, file events from `workspace/watch` | Document, selection, and active editor change events | [Plugin backend](domains/backend.md) |
+| API-04 | Workspace and document events | Partial | `workspace/didChangeContexts`, file events from `workspace/watch`, document changes from [`documents/watch`](../contract/v1/README.md#custom-editors) | Selection and active editor change events | [Plugin backend](domains/backend.md) |
 | API-05 | Workspace contexts | Public | [`workspace/requestTrust`, `workspace/openFolder`](../contract/v1/README.md#workspace-actions-and-live-plugin-settings); [`workspace/listContexts`, `getContext`, `getFolders`](../contract/v1/README.md#workspace-contexts-and-capability-discovery) with `contextID`/`generation` and `rootID`; [`recentProjects.list`, `edit`, `setCapacity`](domains/recent-projects.md) read and manage the recent projects list and retention capacity | — | [Plugin backend](domains/backend.md), [Recent projects import](domains/recent-projects.md) |
 | API-06 | File reads | Public | [`workspace/readDirectory`, `stat`, `readFile`](../contract/v1/README.md#public-document-file-and-window-methods); at most 128 KiB per read; Core executes bounded paging and disk reads that refuse link traversal | Remote workspaces are unsupported; the desktop needs both API-06 Core and desktop changes, and native Windows verification is pending | [Plugin backend](domains/backend.md) |
 | API-07 | File watching | Public | `workspace/watch` with `subscriptions/notify` and `dispose`; reclaimed when the context or session ends, with a rescan request on overflow | Remote workspaces are unsupported; requires both API-07 Core and desktop changes. Native macOS events are verified; native Windows verification was not run | [Plugin backend](domains/backend.md) |
@@ -321,7 +322,7 @@ Status meanings:
 | ID | Name | Status | Planned |
 | --- | --- | --- | --- |
 | API-26 | Diagnostics collections | Not started | Diagnostics collections pushed by a backend, with document versions; existing LSP diagnostics are not this API |
-| API-28 | Custom editors | Partial | [Open one of the plugin's own tool window views in an editor tab, `editor/openView`](../contract/v1/README.md#editor-views-of-a-plugin-window): it reuses the declared `ui.toolWindows` and adds no manifest field | Editors for plugin-owned documents, with save, undo, and restore | [Editor](domains/editor.md) |
+| API-28 | Custom editors | Partial | [Offer an editor for files, `ui.customEditors`](../contract/v1/README.md#custom-editors): matched by name or path and chosen by the user; the text, undo history, unsaved state and saving are the host's, edits go through `editor/applyEdits`, and `documents/watch` reports changes. [Open one of the plugin's own tool window views in an editor tab, `editor/openView`](../contract/v1/README.md#editor-views-of-a-plugin-window) | Editors for files that are not text, such as binary files; `view` and `web` bodies | [Editor](domains/editor.md) |
 | API-32 | Services | Not started | General service providers (still a proposal) |
 | API-34 | IDE, AI, MCP | Partial | [One-shot text generation `ai/generate`](../contract/v1/README.md#one-shot-text-generation): generate text with the AI provider the user configured, permission `ai.generate`; the plugin learns neither the provider, the model nor the credential | The remaining IDE, AI and MCP capabilities and grants | [AI text generation](domains/ai.md) |
 | API-36 | WASM | Not started | A WASM/WASI runtime |
@@ -342,9 +343,10 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API | Method | Purpose | Permission | Protocol |
 | --- | --- | --- | --- | --- |
 | API-01, API-37 | `getCapabilities` | Reports the negotiated protocol version, where the backend runs (`backendAuthority`), and the services and limits available now; Core answers it itself | Every plugin-owned session | 0 |
-| API-01 | `subscriptions/dispose` | Cancels a subscription, that is, a `subscriptionID` returned by `workspace/watch`, `editor/registerActions`, or `terminal/onExit`; an unknown or already disposed ID also returns `null` | Every plugin-owned session | 0 |
+| API-01 | `subscriptions/dispose` | Cancels a subscription, that is, a `subscriptionID` returned by `workspace/watch`, `documents/watch`, `editor/registerActions`, or `terminal/onExit`; an unknown or already disposed ID also returns `null` | Every plugin-owned session | 0 |
 | API-03 | `statusBar/setItem` | Create or replace a status item; commands must belong to the plugin manifest | `statusBar.write` | 0 |
 | API-03 | `statusBar/removeItem` | Remove an owned status item | `statusBar.write` | 0 |
+| API-04 | `documents/watch` | Follows one open document: the newest summary when its text, unsaved state, path or another member changes, and `{closed:true}` when it closes; events arrive through `subscriptions/notify`, and `documents/getSnapshot` reads the text | `documents.read` | 0 |
 | API-05 | `workspace/listContexts` | Lists the current workspace contexts with the change counter `revision` | `workspace.metadata` | 0 |
 | API-05 | `workspace/getContext` | Reads one workspace context; `trusted` says whether the user trusts it | `workspace.metadata` | 0 |
 | API-05 | `workspace/requestTrust` | Ask the host to confirm trust with the user; the plugin cannot supply a decision | `workspace.requestTrust` | 0 |
@@ -453,7 +455,7 @@ Notifications the host sends to a backend (the backend answers none), also prefi
 | --- | --- | --- | --- |
 | API-02 | `commands/didRun` | The user ran one of this plugin's commands; it is an event only and does not mean the command's business action succeeded | Every plugin-owned session |
 | API-04, API-05 | `workspace/didChangeContexts` | The workspace contexts changed, with the new `revision`; the backend then calls `listContexts` to read them | `workspace.metadata` |
-| API-07, API-24 | `subscriptions/notify` | Delivers an event of one subscription, such as a file change (`workspace/watch`) or a terminal exit (`terminal/onExit`) | Every plugin-owned session |
+| API-04, API-07, API-24 | `subscriptions/notify` | Delivers an event of one subscription, such as a file change (`workspace/watch`), a document change (`documents/watch`) or a terminal exit (`terminal/onExit`) | Every plugin-owned session |
 | API-19 | `settings/didChange` | Deliver effective settings as `{context,revision,values}` | `settings.watch` |
 | API-23 | `run/didExit` | A run the backend started with `run/start` ended, with `exitCode` or `signal` (neither when the host lost the process); sent once per run | `run.start` |
 | API-25 | `languageServer/didChangeState` | The state of one of this plugin's language servers changed (`starting`, `running`, `stopped`, `crashed`), with `generation` | `languageServer.request` |

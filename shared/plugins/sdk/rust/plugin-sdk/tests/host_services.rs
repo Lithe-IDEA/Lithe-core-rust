@@ -572,6 +572,34 @@ fn at_most_sixteen_host_requests_are_unanswered_later_ones_wait_for_a_free_slot(
 }
 
 #[test]
+fn watching_a_document_delivers_its_changes() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let watching = {
+        let host = host.clone();
+        background(move || {
+            host.documents()
+                .watch(&context(), json!({ "documentID": "d1" }))
+        })
+    };
+    let request = session.take("lithe/host/documents/watch");
+    assert_eq!(
+        request["params"],
+        json!({ "documentID": "d1", "context": context().to_value() })
+    );
+    session.reply(&request, json!({ "subscriptionID": "s1" }));
+    let subscription = done(&watching).unwrap();
+    let change = json!({ "document": { "documentID": "d1", "version": 4, "isDirty": true } });
+    session.host.notify(
+        "lithe/host/subscriptions/notify",
+        json!({ "subscriptionID": "s1", "sequence": 1, "event": change }),
+    );
+    let event = subscription.recv_timeout(WAIT).expect("an event");
+    assert_eq!(event.event(), &change);
+}
+
+#[test]
 fn subscription_events_arrive_in_order_also_when_sent_before_the_answer() {
     let backend = Backend::new("test-backend");
     let host = backend.handle().host();

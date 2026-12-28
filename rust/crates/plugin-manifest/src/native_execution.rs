@@ -21,6 +21,7 @@ pub(crate) enum SurfaceKind {
     /// A terminal provider's sessions and its settings page.
     TerminalProvider,
     SettingRegion,
+    CustomEditor,
 }
 
 #[derive(Deserialize)]
@@ -296,6 +297,10 @@ impl DeclarativePluginManifest {
             .chain(self.setting_regions.iter().filter_map(|region| {
                 let view = region.native_view.as_ref()?;
                 Some((SurfaceKind::SettingRegion, region.id.as_str(), view))
+            }))
+            .chain(ui().flat_map(|ui| &ui.custom_editors).filter_map(|editor| {
+                let view = editor.native_view.as_ref()?;
+                Some((SurfaceKind::CustomEditor, editor.id.as_str(), view))
             }))
     }
 }

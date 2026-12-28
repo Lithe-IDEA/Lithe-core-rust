@@ -34,6 +34,8 @@
 - —：市场索引 `schemaVersion` 0 内的补充（不升版，索引 schema 不变）：市场来源可以在索引旁边附带[依赖列表](../contract/v1/README.md#listed-dependencies) `lithe-plugin-dependencies.json`（[`plugin-dependency-index.schema.json`](../contract/v1/plugin-dependency-index.schema.json)），写明插件最新版本依赖哪些插件。`plugins.marketplace.resolveSource` 新增 `dependenciesURL`（`pinned` 里也有）；`plugins.marketplace.validateIndex` 新增可选输入 `dependencies`，输出的每个插件新增 `dependencies: [{id, name}]`，没有时为空数组。列表或条目损坏只记入 `rejected`，沿用 `plugin.index.*` 错误码。没有新增宿主方法、通知或错误码，四语 SDK 不变。
 
 
+- API-04、API-28：新增可选清单字段 [`ui.customEditors[]`](../contract/v1/README.md#custom-editors)（最多 16 个）：插件用 `files` 为文件名或工作区相对路径声明编辑器，主体是 `processView` 或 `nativeView`，需要 `backend`、`documents.read` 和 `onView:<编辑器 ID>`。安装插件不改变打开方式，由用户选用；缓冲区、撤销、未保存状态和保存归宿主。新增宿主方法 `documents/watch`（权限 `documents.read`），事件经 `subscriptions/notify` 送达；`processView` 的 `surface` 新增 `{customEditorID, document}`，原生库新增可选导出 `lithe_native_editor_document`；包内翻译支持 `ui.customEditors.<id>.title`。四语 SDK 同步，`ui`、`nativeUI`、`litheFunctions` 仍为 0，没有新增权限或错误码。旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。
+
 ## 按协议查首次出现
 
 所有版本都从 `0` 开始。以后一个 PR 给某个能力加版本 `1` 时，在对应的表里为它加一行。

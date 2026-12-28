@@ -139,6 +139,9 @@ pub(crate) struct UIContributions {
     /// Buttons beside the commit message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) commit_actions: Vec<commit_actions::UICommitAction>,
+    /// Editors offered for the files their patterns name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) custom_editors: Vec<custom_editors::UICustomEditor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) terminal_providers: Vec<TerminalProvider>,
 }

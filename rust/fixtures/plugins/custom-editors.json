@@ -1,0 +1,103 @@
+{
+  "editors": [
+    { "id": "dev.lithe.test.prose.page", "files": ["*.md", "*.markdown"] },
+    { "id": "dev.lithe.test.docs.site", "files": ["docs/**/*.md"] },
+    { "id": "dev.lithe.test.outline.tree", "files": ["*.md", "OUTLINE"] }
+  ],
+  "resolve": [
+    {
+      "name": "nothing is chosen until the user chooses, and the closest pattern comes first",
+      "payload": { "path": "docs/guide/start.md" },
+      "result": {
+        "editors": [
+          { "id": "dev.lithe.test.docs.site", "pattern": "docs/**/*.md" },
+          { "id": "dev.lithe.test.prose.page", "pattern": "*.md" },
+          { "id": "dev.lithe.test.outline.tree", "pattern": "*.md" }
+        ],
+        "editorID": null
+      }
+    },
+    {
+      "name": "names match in any directory without regard to case",
+      "payload": { "path": "src/README.MD", "choices": [{ "pattern": "*.md", "editorID": "dev.lithe.test.outline.tree" }] },
+      "result": {
+        "editors": [
+          { "id": "dev.lithe.test.prose.page", "pattern": "*.md" },
+          { "id": "dev.lithe.test.outline.tree", "pattern": "*.md" }
+        ],
+        "editorID": "dev.lithe.test.outline.tree"
+      }
+    },
+    {
+      "name": "the closest choice wins, whatever the order",
+      "payload": {
+        "path": "docs/a.md",
+        "choices": [
+          { "pattern": "docs/**/*.md", "editorID": "dev.lithe.test.docs.site" },
+          { "pattern": "*.md", "editorID": "dev.lithe.test.prose.page" }
+        ]
+      },
+      "result": {
+        "editors": [
+          { "id": "dev.lithe.test.docs.site", "pattern": "docs/**/*.md" },
+          { "id": "dev.lithe.test.prose.page", "pattern": "*.md" },
+          { "id": "dev.lithe.test.outline.tree", "pattern": "*.md" }
+        ],
+        "editorID": "dev.lithe.test.docs.site"
+      }
+    },
+    {
+      "name": "a choice of an editor that is gone, or a broken one, is passed over",
+      "payload": {
+        "path": "a.markdown",
+        "choices": [
+          { "pattern": "*.markdown", "editorID": "dev.lithe.test.removed.page" },
+          { "pattern": "/", "editorID": "dev.lithe.test.prose.page" }
+        ]
+      },
+      "result": { "editors": [{ "id": "dev.lithe.test.prose.page", "pattern": "*.markdown" }], "editorID": null }
+    },
+    {
+      "name": "a file no pattern names has no editor",
+      "payload": { "path": "src/main.rs", "choices": [{ "pattern": "*.md", "editorID": "dev.lithe.test.prose.page" }] },
+      "result": { "editors": [], "editorID": null }
+    },
+    {
+      "name": "a path that names no file has no editor",
+      "payload": { "path": "" },
+      "result": { "editors": [], "editorID": null }
+    }
+  ],
+  "choose": [
+    {
+      "name": "a pick replaces what decided about the file and leaves the rest",
+      "payload": {
+        "path": "docs/a.md",
+        "choices": [
+          { "pattern": "docs/**/*.md", "editorID": "dev.lithe.test.docs.site" },
+          { "pattern": "OUTLINE", "editorID": "dev.lithe.test.outline.tree" }
+        ],
+        "editorID": "dev.lithe.test.prose.page"
+      },
+      "result": {
+        "choices": [
+          { "pattern": "OUTLINE", "editorID": "dev.lithe.test.outline.tree" },
+          { "pattern": "*.md", "editorID": "dev.lithe.test.prose.page" }
+        ]
+      }
+    },
+    {
+      "name": "the text editor is the absence of a choice",
+      "payload": {
+        "path": "a.md",
+        "choices": [{ "pattern": "*.md", "editorID": "dev.lithe.test.prose.page" }],
+        "editorID": null
+      },
+      "result": { "choices": [] }
+    },
+    {
+      "name": "an editor that does not offer the file cannot be picked",
+      "payload": { "path": "a.md", "editorID": "dev.lithe.test.docs.site" }
+    }
+  ]
+}

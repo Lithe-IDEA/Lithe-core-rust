@@ -54,6 +54,7 @@ const (
 	methodCopy                            = "lithe/host/workspace/copy"
 	methodTrash                           = "lithe/host/workspace/trash"
 	methodDocumentsList                   = "lithe/host/documents/list"
+	methodDocumentsWatch                  = "lithe/host/documents/watch"
 	methodDocumentsSnap                   = "lithe/host/documents/getSnapshot"
 	methodDocumentsSave                   = "lithe/host/documents/save"
 	methodDocumentsAs                     = "lithe/host/documents/saveAs"

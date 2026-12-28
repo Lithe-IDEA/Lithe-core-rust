@@ -6241,6 +6241,172 @@
       }
     },
     {
+      "name": "custom editors are listed on their own, ordered within their plugin",
+      "request": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.custom-editor",
+            "manifest": {
+              "schemaVersion": 0,
+              "id": "dev.lithe.fixture.custom-editor",
+              "displayName": "Outline Editor",
+              "version": "1.0.0",
+              "pluginAPIVersion": 0,
+              "requires": {
+                "backend": 0,
+                "ui": 0,
+                "nativeUI": 0
+              },
+              "vendor": {
+                "id": "org.example",
+                "displayName": "Example",
+                "signatureRequirement": "publisherPackage"
+              },
+              "permissions": [
+                "backend.launch",
+                "documents.read",
+                "editor.edit",
+                "ui.contribute",
+                "workspace.metadata"
+              ],
+              "activationEvents": [
+                "onView:dev.lithe.fixture.custom-editor.outline",
+                "onView:dev.lithe.fixture.custom-editor.board"
+              ],
+              "languages": [],
+              "ui": {
+                "customEditors": [
+                  {
+                    "id": "dev.lithe.fixture.custom-editor.outline",
+                    "title": "Outline",
+                    "files": [
+                      "*.outline",
+                      "docs/**/*.md"
+                    ],
+                    "processView": {
+                      "function": "outline.open",
+                      "protocol": 1
+                    },
+                    "order": 20
+                  },
+                  {
+                    "id": "dev.lithe.fixture.custom-editor.board",
+                    "title": "Board",
+                    "files": [
+                      "board.json"
+                    ],
+                    "order": 10,
+                    "icon": {
+                      "host": "database"
+                    },
+                    "nativeView": {
+                      "library": "lib/board.so",
+                      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                  }
+                ]
+              },
+              "backend": {
+                "launch": {
+                  "kind": "packaged",
+                  "path": "bin/backend"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "plugins": [
+          {
+            "pluginID": "dev.lithe.fixture.custom-editor",
+            "identity": {
+              "id": "dev.lithe.fixture.custom-editor",
+              "displayName": "Outline Editor",
+              "version": "1.0.0"
+            },
+            "hasBackend": true,
+            "activationEvents": [
+              "onView:dev.lithe.fixture.custom-editor.board",
+              "onView:dev.lithe.fixture.custom-editor.outline"
+            ]
+          }
+        ],
+        "toolWindows": [],
+        "toolCommands": [],
+        "customEditors": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.custom-editor",
+            "pluginName": "Outline Editor",
+            "id": "dev.lithe.fixture.custom-editor.board",
+            "title": "Board",
+            "files": [
+              "board.json"
+            ],
+            "order": 10,
+            "icon": {
+              "host": "database",
+              "mode": "template"
+            },
+            "nativeView": {
+              "library": "lib/board.so",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          },
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.custom-editor",
+            "pluginName": "Outline Editor",
+            "id": "dev.lithe.fixture.custom-editor.outline",
+            "title": "Outline",
+            "files": [
+              "*.outline",
+              "docs/**/*.md"
+            ],
+            "processView": {
+              "function": "outline.open",
+              "protocol": 1
+            },
+            "order": 20
+          }
+        ],
+        "agentPlugins": [],
+        "summaries": [
+          {
+            "pluginIndex": 0,
+            "pluginID": "dev.lithe.fixture.custom-editor",
+            "name": "Outline Editor",
+            "vendor": "Example",
+            "permissions": [
+              "backend.launch",
+              "documents.read",
+              "editor.edit",
+              "ui.contribute",
+              "workspace.metadata"
+            ],
+            "capabilities": [
+              {
+                "kind": "customEditor",
+                "id": "dev.lithe.fixture.custom-editor.board",
+                "title": "Board"
+              },
+              {
+                "kind": "customEditor",
+                "id": "dev.lithe.fixture.custom-editor.outline",
+                "title": "Outline"
+              }
+            ],
+            "interfaces": [
+              "nativeView",
+              "processView"
+            ]
+          }
+        ],
+        "rejected": []
+      }
+    },
+    {
       "name": "vcs providers, output links, cross-plugin functions and agent plugins",
       "request": {
         "plugins": [

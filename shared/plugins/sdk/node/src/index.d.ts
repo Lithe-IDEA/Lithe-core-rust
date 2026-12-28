@@ -534,6 +534,17 @@ export interface Host {
     list: ScopedOptional<JsonObject, { documents: DocumentSummary[] }>;
     getSnapshot: Scoped<{ documentID: string }, { document: DocumentSummary; text: string }>;
     /**
+     * Follows an open document, whoever changes it. Every event is
+     * `{ document }`, its summary; the last one is `{ closed: true }`. Read the
+     * text of a new version with `getSnapshot`.
+     */
+    watch(
+      context: ContextReference,
+      params: { documentID: string },
+      onEvent: SubscriptionHandler,
+      options?: HostRequestOptions,
+    ): Promise<Subscription>;
+    /**
      * Writes the document's current text. A file changed on disk is
      * `plugin.host.diskChanged`, and nothing is written.
      */
@@ -1478,7 +1489,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'workspaceReadDirectory'
   | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText' | 'workspaceRegisterSearchProvider'
   | 'workspaceCreate' | 'workspaceRename' | 'workspaceCopy' | 'workspaceTrash'
-  | 'documentsList' | 'documentsGetSnapshot' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
+  | 'documentsList' | 'documentsGetSnapshot' | 'documentsWatch' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
   | 'testsStart' | 'testsResults'
   | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'

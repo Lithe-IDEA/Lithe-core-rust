@@ -95,6 +95,8 @@ backend.onCommand('db.refresh', async ({ commandID, workspaceContext }) => {
       },
     );
     await subscription.dispose();
+    const document: Subscription = await backend.host.documents.watch(workspaceContext, { documentID: 'd1' }, () => {});
+    await document.dispose();
   }
 });
 

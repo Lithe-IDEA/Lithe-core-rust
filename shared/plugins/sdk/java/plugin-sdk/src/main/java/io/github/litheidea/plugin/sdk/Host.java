@@ -815,6 +815,20 @@ public final class Host {
         }
 
         /**
+         * Follows the open document {@code documentID}, whoever changes it. Every event is {@code { document }}, its
+         * summary; the last one is {@code { closed: true }}. Read the text of a new version with {@link #getSnapshot}.
+         */
+        public CompletableFuture<Subscription> watch(Map<String, ?> context, Map<String, ?> params, Listener listener) {
+            Map<String, Object> message;
+            try {
+                message = withContext(context, params);
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_DOCUMENTS_WATCH, message, listener, scope);
+        }
+
+        /**
          * Permission {@code documents.save}. {@code params}: {@code documentID, expectedVersion?}; answers
          * {@code { document }}. A file changed on disk fails with {@code plugin.host.diskChanged}, and nothing is
          * written.

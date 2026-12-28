@@ -608,6 +608,28 @@ func TestAtMostSixteenHostRequestsAreUnansweredLaterOnesWaitForAFreeSlot(t *test
 	}
 }
 
+func TestWatchingADocumentDeliversItsChanges(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	watching := background(func() (*lithe.Subscription, error) {
+		return host.Documents().Watch(testContext(), map[string]any{"documentID": "d1"})
+	})
+	request := s.take("lithe/host/documents/watch")
+	eq(t, request["params"], `{"documentID": "d1", "context": {"contextID": "w1", "generation": 2}}`)
+	s.reply(request, map[string]any{"subscriptionID": "s1"})
+	answered := done(t, watching)
+	must(t, answered.err)
+	s.notify("lithe/host/subscriptions/notify", map[string]any{
+		"subscriptionID": "s1", "sequence": 1,
+		"event": map[string]any{"document": map[string]any{"documentID": "d1", "version": 4, "isDirty": true}},
+	})
+	event, err := answered.value.RecvTimeout(wait)
+	must(t, err)
+	eq(t, j(t, string(event.Event())), `{"document": {"documentID": "d1", "version": 4, "isDirty": true}}`)
+	s.close()
+}
+
 func TestSubscriptionEventsArriveInOrderAlsoWhenSentBeforeTheAnswer(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	host := backend.Handle().Host()

@@ -1578,6 +1578,18 @@ impl Documents {
             .scoped(methods::DOCUMENTS_GET_SNAPSHOT, context, params)
     }
 
+    /// Follows the open document `documentID`, whoever changes it. Every event
+    /// is `{ document }`, its summary; the last one is `{ closed: true }`. Read
+    /// the text of a new version with [`Documents::get_snapshot`].
+    pub fn watch(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host
+            .subscribe(methods::DOCUMENTS_WATCH, with_context(context, params)?)
+    }
+
     /// `params`: `documentID, expectedVersion?`; answers `{ document }` after
     /// the write. A file changed on disk is `plugin.host.diskChanged`, and
     /// nothing is written.

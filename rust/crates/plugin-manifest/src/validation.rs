@@ -374,6 +374,7 @@ impl DeclarativePluginManifest {
                 has_web_window: self.ui.as_ref().is_some_and(|ui| {
                     !ui.terminal_providers.is_empty()
                         || !ui.windows.is_empty()
+                        || !ui.custom_editors.is_empty()
                         || ui.tool_windows.iter().any(|window| {
                             window.web.is_some()
                                 || window.view.is_some()
@@ -673,6 +674,9 @@ impl DeclarativePluginManifest {
             }
             for window in &ui.windows {
                 expected.insert(format!("onView:{}", window.id));
+            }
+            for editor in &ui.custom_editors {
+                expected.insert(format!("onView:{}", editor.id));
             }
             for command in &ui.commands {
                 expected.insert(format!("onCommand:{}", command.id));

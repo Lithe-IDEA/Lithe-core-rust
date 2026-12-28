@@ -9,6 +9,7 @@ description = "Declarative plugin manifests: validation, normalization and the r
 lithe-terminal = { path = "../terminal" }
 lithe-theme = { path = "../theme" }
 lithe-build = { path = "../build" }
+lithe-core-rules = { path = "../core-rules" }
 lithe-debug = { path = "../debug" }
 lithe-platform = { path = "../platform" }
 lithe-plugin-agents = { path = "../plugin-agents" }

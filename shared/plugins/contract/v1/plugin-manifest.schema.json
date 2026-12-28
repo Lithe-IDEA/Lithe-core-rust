@@ -56,6 +56,7 @@
       "if": {"anyOf": [
         {"required":["ui"],"properties":{"ui":{"required":["terminalProviders"]}}},
         {"required":["ui"],"properties":{"ui":{"required":["toolWindows"],"properties":{"toolWindows":{"contains":{"required":["nativeView"]}}}}}},
+        {"required":["ui"],"properties":{"ui":{"required":["customEditors"],"properties":{"customEditors":{"contains":{"required":["nativeView"]}}}}}},
         {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}
       ]},
       "then": {"required": ["permissions"], "properties": {"requires": {"required": ["ui", "nativeUI"]}, "permissions": {"contains": {"const": "ui.contribute"}}}},
@@ -75,6 +76,7 @@
         "activationEvents": {"not": {"contains": {"pattern": "^onTerminalProvider:"}}}
       }}
     },
+    {"if": {"required":["ui"],"properties":{"ui":{"required":["customEditors"],"properties":{"customEditors":{"minItems":1}}}}}, "then": {"required": ["backend", "permissions"], "properties": {"permissions": {"contains": {"const": "documents.read"}}}}},
     {"if": {"required":["settingRegions"],"properties":{"settingRegions":{"contains":{"required":["nativeView"]}}}}, "then": {"properties": {"requires": {"required": ["settings"]}}}},
     {"if": {"required": ["settingRegions"], "properties": {"settingRegions": {"contains": {"required": ["view"]}}}}, "then": {"required": ["backend", "permissions"], "properties": {"requires": {"required": ["backend", "ui"]}, "permissions": {"contains": {"const": "ui.contribute"}}}}}
   ],
@@ -295,7 +297,7 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
-      "description": "requires.ui: tool windows, application windows, terminal providers, commands and commit actions. A command may be backend-only, without toolWindowID, windowID or any window.",
+      "description": "requires.ui: tool windows, application windows, terminal providers, commands, commit actions and custom editors. A command may be backend-only, without toolWindowID, windowID or any window.",
       "properties": {
         "terminalProviders": {
           "type": "array", "minItems": 1, "maxItems": 16,
@@ -470,6 +472,33 @@
                 "description": "Keeps the button disabled, with a reason, while nothing is staged.",
                 "type": "boolean"
               }
+            }
+          }
+        },
+        "customEditors": {
+          "description": "Editors offered for the files their patterns name. A file opens in one only when the user chose it; the document, its undo history and its saving stay the host's. Needs a backend and documents.read.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "files"],
+            "oneOf": [{ "required": ["nativeView"] }, { "required": ["processView"] }],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "files": {
+                "description": "File names, matched in any directory, or paths relative to the workspace when they contain '/'. '*' and '?' stay within one segment and '**' is any number of segments; at most 4 wildcards. ASCII case is ignored.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?!(?:[^*?]*(?:\\*\\*?(?!\\*)|\\?)){5})(?!.*[^/]\\*\\*)(?!.*\\*\\*[^/])(?!.*//)(?!(?:.*/)?\\.\\.?(?:/|(?![\\s\\S])))[^/\\\\\\s](?:[^\\\\\\r\\n]*[^/\\\\\\s])?(?![\\s\\S])" }
+              },
+              "order": { "type": "integer" },
+              "icon": { "$ref": "#/$defs/uiIcon" },
+              "nativeView": { "$ref": "#/$defs/nativeView" },
+              "processView": { "$ref": "#/$defs/processView" }
             }
           }
         },

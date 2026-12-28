@@ -570,6 +570,8 @@ or removing a command fails until the table changes in the same commit.
 | `plugins.editorActions.decode` | Validate independent action registration, collection or click results |
 | `plugins.newItems.decode` | Validate a plugin proposal for a single file or directory under the selected folder |
 | `plugins.commitActions.decode` | Read the commit message a plugin's commit action returned |
+| `plugins.customEditors.resolve` | List the custom editors a file can open in and the one the user chose |
+| `plugins.customEditors.choose` | Remember the editor the user picked for files like one file |
 | `plugins.hostApi.describe` | Describe backend host methods and their required grants from Core's method table |
 | `plugins.hostApi.authorize` | Check a method, service and current session grants using Core's capability rules; the host still checks session and resource ownership |
 | `plugins.workflow` | Validate workflow requests and project native preview, input, output, progress, status and network plans |
@@ -6443,8 +6445,8 @@ installation starts as a first one. Shared cases are in
 decides where the library behind one native surface runs and accepts
 `{ manifest, surface: { kind, id }, isolable, trial?, preferences?: { plugin?,
 default? }, crashes? }`. `kind` is `toolWindow`, `terminalProvider` (its sessions
-and its settings page) or `settingRegion`, and `id` the identifier the manifest
-declares.
+and its settings page), `settingRegion` or `customEditor`, and `id` the
+identifier the manifest declares.
 `isolable` lists the kinds this host can run in a helper process on this
 platform, `[]` for none. A preference is `auto`, `inProcess` or `isolated`. The
 manifest only says which surfaces share a library, never which mode the plugin
@@ -6588,6 +6590,9 @@ ordered by plugin ID, then ID, as `{ pluginIndex, pluginID, pluginName, id, titl
 processView, size?, minimumSize? }`. `commitActions[]`, absent when no plugin
 declares one, is ordered by plugin ID, then order, then ID, as `{ pluginIndex,
 pluginID, pluginName, id, title, function, order, icon?, needsStagedChanges? }`.
+`customEditors[]`, absent when no plugin declares one, has the same order and is
+`{ pluginIndex, pluginID, pluginName, id, title, files, order, icon?, nativeView?,
+processView? }` with one of the two bodies.
 `agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
 `{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
@@ -6598,9 +6603,10 @@ compared after lowercasing, then by plugin ID, where a plugin without a valid
 manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
 permissions?, settings?, capabilities?, interfaces? }`. `settings` counts settings and
 setting actions. `interfaces` names the ways the plugin draws its own interface,
-each once and in this order: `nativeView` when a tool window, a settings region
-or a terminal provider has a native library body, `processView` when a tool
-window has a body its own process draws or an application window is declared,
+each once and in this order: `nativeView` when a tool window, a settings region,
+a terminal provider or a custom editor has a native library body, `processView`
+when a tool window or a custom editor has a body its own process draws or an
+application window is declared,
 `web` when a tool window has a page, and `view` when a tool window or a settings region has a plugin view. Text
 windows, keyword-only regions and commands add nothing to it. `capabilities[]` is `{ kind, id, title, extensions?, commands?,
 packaged?, tasks?, description? }` in this order: each `language` with its
@@ -6609,7 +6615,7 @@ with `commands` for a `systemCommand` launch and `packaged: true` otherwise;
 each execution provider's `run` and `test`; each `buildSystem` with its `tasks`
 count, followed by its `run` when it declares runs and its `test` when it
 declares one; each `debugger`; each `projectTemplate` with its `description`;
-each `terminalProvider`; each `toolWindow`; each `command`; each `commitAction`; each `versionControl` provider; each `agent`.
+each `terminalProvider`; each `toolWindow`; each `command`; each `commitAction`; each `customEditor`; each `versionControl` provider; each `agent`.
 Shared cases are in `rust/fixtures/plugins/installed-contributions.json`.
 
 `languages.matchFirstLine` accepts `{firstLine, candidates:[{languageID,
@@ -6670,6 +6676,23 @@ returned, and answers `{ status: "ok", result: { message?, token? } }`. The
 message has `\n` line ends and no blank lines around it. An unknown member, a
 blank or oversized message, control characters and a malformed or stray token
 are `{ status: "rejected", error }` with `plugin.ui.invalidCommitResult`.
+
+`plugins.customEditors.resolve` tells a host which
+[custom editors](../../shared/plugins/contract/v1/README.md#custom-editors) a file
+has. It takes `{ path, editors, choices? }`: `path` is relative to the workspace,
+or the file name alone for a file outside it; `editors` are `{ id, files }` of the
+enabled plugins in the order of `customEditors[]` above; `choices` is what the
+host stored. It answers `{ editors: [{ id, pattern }], editorID }` with the
+closest pattern first. `editorID` is the editor the user chose for the file, or
+null for the text editor. A choice of an editor that is not in `editors` is
+passed over, so it applies again once its plugin is back.
+
+`plugins.customEditors.choose` takes the same and `editorID`, null for the text
+editor, and answers `{ choices: [{ pattern, editorID }] }` for the host to store
+as one global setting. The pick replaces every choice that matched the file;
+other choices stay, at most 256 with the oldest dropped first. An editor that
+does not offer to open the file is `invalid_request`. Both commands do no I/O.
+Shared cases are in `rust/fixtures/plugins/custom-editors.json`.
 
 `plugins.editorActions.decode` accepts `{version,kind:"registration",value}` or
 `{version,kind:"actions",value,text}` and returns `{registration}` or `{actions}`.

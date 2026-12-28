@@ -96,7 +96,7 @@ pub(crate) fn check_host_params(
         HostParams::ContentProvider => &["context", "scheme", "function"],
         HostParams::DocumentSave => &["context", "documentID", "expectedVersion"],
         HostParams::DocumentSaveAs => &["context", "documentID", "target"],
-        HostParams::DocumentClose => &["context", "documentID"],
+        HostParams::DocumentClose | HostParams::DocumentWatch => &["context", "documentID"],
         HostParams::WorkspaceCreate => &["context", "resource", "kind", "text", "linkTarget"],
         HostParams::WorkspaceMove => &["context", "resource", "target"],
         HostParams::WorkspaceTrash | HostParams::WorkspaceStat => &["context", "resource"],
@@ -438,6 +438,7 @@ pub(crate) fn check_host_params(
         HostParams::DocumentSave
         | HostParams::DocumentSaveAs
         | HostParams::DocumentClose
+        | HostParams::DocumentWatch
         | HostParams::WorkspaceCreate
         | HostParams::WorkspaceMove
         | HostParams::WorkspaceTrash => check_file_change_params(rule, params, &invalid)?,
@@ -542,7 +543,10 @@ fn check_file_change_params(
     }
     if matches!(
         rule,
-        HostParams::DocumentSave | HostParams::DocumentSaveAs | HostParams::DocumentClose
+        HostParams::DocumentSave
+            | HostParams::DocumentSaveAs
+            | HostParams::DocumentClose
+            | HostParams::DocumentWatch
     ) {
         if !params
             .get("documentID")

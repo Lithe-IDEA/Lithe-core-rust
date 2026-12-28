@@ -478,6 +478,9 @@ export function createHost(channel, callSignal, parentOperationId) {
     documents: Object.freeze({
       list: scoped(HOST_METHODS.documentsList),
       getSnapshot: scoped(HOST_METHODS.documentsGetSnapshot),
+      /** Follows an open document, whoever changes it; events are `{ document }`, the last one `{ closed: true }`. */
+      watch: async (context, params, onEvent, options) =>
+        subscribe(HOST_METHODS.documentsWatch, { ...params, context: contextReference(context) }, onEvent, options),
       save: scoped(HOST_METHODS.documentsSave),
       saveAs: scoped(HOST_METHODS.documentsSaveAs),
       close: scoped(HOST_METHODS.documentsClose),
