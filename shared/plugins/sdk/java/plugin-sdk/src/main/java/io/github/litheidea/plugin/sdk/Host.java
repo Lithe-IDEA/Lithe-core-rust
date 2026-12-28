@@ -809,7 +809,12 @@ public final class Host {
             return scoped(Protocol.HOST_DOCUMENTS_LIST, context, null);
         }
 
-        /** {@code params}: {@code documentID}; answers {@code { document, text }}. */
+        /**
+         * {@code params}: {@code documentID, offset?, expectedVersion?}; answers {@code { document, text }}. A text
+         * over 128 KiB is read in parts: with {@code offset}, in UTF-8 bytes from 0, the answer adds
+         * {@code byteCount} and {@code nextOffset}, null after the last part. Later parts also take
+         * {@code expectedVersion}, the version of the first; a changed text is {@code plugin.host.versionConflict}.
+         */
         public CompletableFuture<Map<String, Object>> getSnapshot(Map<String, ?> context, Map<String, ?> params) {
             return scoped(Protocol.HOST_DOCUMENTS_GET_SNAPSHOT, context, params);
         }

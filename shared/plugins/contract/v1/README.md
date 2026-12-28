@@ -8908,7 +8908,7 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | Methods (prefix `lithe/host/`) | Permission | Params in addition to `context` | Result |
 | --- | --- | --- | --- |
 | `documents/list` | `documents.read` | none | `{documents:[<summary>]}` |
-| `documents/getSnapshot` | `documents.read` | `documentID` | `{document:<summary>, text}` from the dirty live buffer |
+| `documents/getSnapshot` | `documents.read` | `documentID,offset?,expectedVersion?` | `{document:<summary>, text}` from the dirty live buffer; with `offset` also `nextOffset,byteCount`, see [Reading a long document](#reading-a-long-document) |
 | `documents/watch` | `documents.read` | `documentID` | `{subscriptionID}`; events contain `{document:<summary>}`, or `{closed:true}` as the last one; see [Custom editors](#custom-editors) |
 | `documents/save` | `documents.save` | `documentID,expectedVersion?` | `{document:<summary>}` after the write, `isDirty:false`; see [Saving documents and changing files](#saving-documents-and-changing-files) |
 | `documents/saveAs` | `documents.save` | `documentID,target` (a `{rootID,path}` that does not exist) | `{document:<summary>}` of the new file, opened and selected |
@@ -8951,7 +8951,8 @@ blindly. `editor.open/reveal` currently applies a range's start as a caret and
 reports `{kind:"caret",line,column}`, not a fabricated full selection.
 
 Limits: snapshots and file reads expose at most 128 KiB of source text/bytes per
-call; oversized snapshots return `limitExceeded`, file reads report truncation.
+call; an oversized snapshot without `offset` returns `limitExceeded`, file reads
+report truncation.
 This leaves room for worst-case JSON escaping under the 1 MiB serialized host
 request/result budget. Batches contain at most 1,000 edits/selections. Directory
 pages default to 200 and cap at 1,000; search pages default to 100 and cap at 200,
@@ -8966,6 +8967,31 @@ most 4096 UTF-8 bytes, uses `/`, and has no empty, `.` or `..` component,
 backslash, absolute prefix or NUL. On Windows, reserved device names, alternate
 data streams, trailing dots/spaces and other non-storable names are refused.
 `path:""` names the root for `readDirectory` and `stat`, but not `readFile`.
+
+#### Reading a long document
+
+`documents/getSnapshot` answers the whole text while it is at most 128 KiB of
+UTF-8, and `limitExceeded` otherwise. With `offset` it answers a part instead,
+however long the text is:
+
+- `offset` is a position in the text, in UTF-8 bytes. Start with `0`.
+- The answer adds `byteCount`, the length of the whole text, and `nextOffset`,
+  where the next part starts, or `null` after the last one. A part holds at most
+  128 KiB and never ends inside a character. Joined, the parts are the text.
+- `expectedVersion` is required with an `offset` above `0`: pass the `version` of
+  the first part's `document`. If the text has changed since, the answer is
+  `versionConflict`, and the plugin starts again from `0`. Parts of two versions
+  are never mixed.
+- An `offset` past the end or inside a character is `invalidParams`.
+
+`expectedVersion` also works without `offset`. A host that does not know these
+options answers `unsupportedOption` or `invalidParams`; the whole text is then
+the only way to read. To support both, ask for the whole text first, and read in
+parts after `limitExceeded`.
+
+```json
+{"context": {"contextID": "w1", "generation": 1}, "documentID": "d1", "offset": 131072, "expectedVersion": 7}
+```
 
 #### Custom search providers (`workspace/registerSearchProvider`, API-08)
 
@@ -10961,14 +10987,16 @@ can choose it for all files of the pattern that matched. The closest pattern
 comes first: a path before a name, one without wildcards before one with, then
 the longer one. The user can always go back to the text. The host does so by
 itself, keeping the choice, while the editor is unavailable: the plugin is
-disabled or gone, its body fails to load, or the file is too large for
-`documents/getSnapshot`.
+disabled or gone, its body fails to load, or the file is one the host opens only
+as text because of its size. A file over 128 KiB still opens in the editor, which
+reads it [in parts](#reading-a-long-document).
 
 **The document stays the host's.** The custom editor and the text editor show
 one buffer, with one undo history, one unsaved state and one tab. The plugin
 never writes the file:
 
-- It reads the text with `documents/getSnapshot`, which includes unsaved changes.
+- It reads the text with `documents/getSnapshot`, which includes unsaved changes;
+  a text over 128 KiB [in parts](#reading-a-long-document).
 - It changes the text with `editor/applyEdits` and the `version` it has read. The
   change is one undo step, marks the document unsaved, and reaches everything
   else that shows the document. `plugin.host.versionConflict` means the text has

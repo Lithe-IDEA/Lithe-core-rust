@@ -112,7 +112,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-08 | `workspace/findText` | 在磁盘内容中搜索文本，按行返回匹配，分页；执行/校验补充见 [#190](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/190) | `workspace.search` | 0 |
 | API-08 | `workspace/registerSearchProvider` | 为本地工作区注册自定义 Search Everywhere 搜索提供者（绑定插件函数，Core 统一校验、去重与排序，支持 `file` 与同插件 `function` 目标），返回 `subscriptionID` | `workspace.searchProviders` | 0 |
 | API-09 | `documents/list` | 列出已打开文档的摘要 | `documents.read` | 0 |
-| API-09 | `documents/getSnapshot` | 读取文档当前缓冲区的全文，包含未保存的修改 | `documents.read` | 0 |
+| API-09 | `documents/getSnapshot` | 读取文档当前缓冲区的全文，包含未保存的修改；超过 128 KiB 时用 `offset` 分段读取 | `documents.read` | 0 |
 | API-09 | `editor/getActive` | 读取前台文本标签的文档摘要，没有时为 `null` | `documents.read` | 0 |
 | API-09 | `editor/getSelections` | 读取文档的全部选区和主选区 | `documents.read` | 0 |
 | API-10 | `editor/applyEdits` | 按范围批量编辑，先校验 `expectedVersion` | `editor.edit` | 0 |
@@ -365,7 +365,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-08 | `workspace/findText` | Searches disk content for text and returns matching lines, page by page; execution/validation details in [#190](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/190) | `workspace.search` | 0 |
 | API-08 | `workspace/registerSearchProvider` | Registers a custom Search Everywhere provider for a local workspace context backed by a plugin function (Core validates, deduplicates, and ranks `file` or same-plugin `function` targets); returns `subscriptionID` | `workspace.searchProviders` | 0 |
 | API-09 | `documents/list` | Lists summaries of the open documents | `documents.read` | 0 |
-| API-09 | `documents/getSnapshot` | Reads the full text of a document's current buffer, unsaved changes included | `documents.read` | 0 |
+| API-09 | `documents/getSnapshot` | Reads the full text of a document's current buffer, unsaved changes included; over 128 KiB, `offset` reads it in parts | `documents.read` | 0 |
 | API-09 | `editor/getActive` | Reads the document summary of the foreground text tab, or `null` | `documents.read` | 0 |
 | API-09 | `editor/getSelections` | Reads all of a document's selections and the primary one | `documents.read` | 0 |
 | API-10 | `editor/applyEdits` | Applies a batch of range edits after checking `expectedVersion` | `editor.edit` | 0 |

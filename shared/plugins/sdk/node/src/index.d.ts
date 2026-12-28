@@ -532,7 +532,17 @@ export interface Host {
   /** Permission `documents.read`, and `documents.save` for `save`, `saveAs` and `close`. */
   readonly documents: {
     list: ScopedOptional<JsonObject, { documents: DocumentSummary[] }>;
-    getSnapshot: Scoped<{ documentID: string }, { document: DocumentSummary; text: string }>;
+    /**
+     * The document's text, unsaved changes included. A text over 128 KiB is
+     * read in parts: with `offset`, in UTF-8 bytes from 0, the answer adds
+     * `byteCount` and `nextOffset`, null after the last part. Later parts also
+     * take `expectedVersion`, the version of the first; a changed text is
+     * `plugin.host.versionConflict`.
+     */
+    getSnapshot: Scoped<
+      { documentID: string; offset?: number; expectedVersion?: number },
+      { document: DocumentSummary; text: string; byteCount?: number; nextOffset?: number | null }
+    >;
     /**
      * Follows an open document, whoever changes it. Every event is
      * `{ document }`, its summary; the last one is `{ closed: true }`. Read the
