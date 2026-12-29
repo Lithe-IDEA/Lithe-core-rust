@@ -493,6 +493,48 @@ test('at most 16 host requests are unanswered; later ones wait for a free slot',
   assert.ok(outcomes.slice(1).every((outcome) => outcome.status === 'rejected' && outcome.reason.code === 'sdk.session.closed'));
 });
 
+test('watching a document delivers its changes', async () => {
+  const { backend, host } = await session();
+  const events = [];
+  const received = gate();
+  const watching = backend.host.documents.watch(CONTEXT, { documentID: 'd1' }, (event) => {
+    events.push(event);
+    received.open();
+  });
+  const request = await nextRequest(host, 'lithe/host/documents/watch');
+  assert.deepEqual(request.params, { documentID: 'd1', context: CONTEXT });
+  host.send({ id: request.id, result: { subscriptionID: 's1' } });
+  await watching;
+  const change = { document: { documentID: 'd1', version: 4, isDirty: true } };
+  host.notify('lithe/host/subscriptions/notify', { subscriptionID: 's1', sequence: 1, event: change });
+  await withTimeout(received.opened, 'a change');
+  assert.deepEqual(events, [change]);
+});
+
+test('run.ensureConfiguration sends a scoped request and returns configurationID and created', async () => {
+  const { backend, host } = await session();
+  const calling = backend.host.run.ensureConfiguration(CONTEXT, {
+    type: 'script',
+    name: 'sample',
+    values: { entry: 'pkg/sample.py' },
+    matchFields: ['entry'],
+    select: true,
+    start: 'run',
+  });
+  const request = await nextRequest(host, 'lithe/host/run/ensureConfiguration');
+  assert.deepEqual(request.params, {
+    context: CONTEXT,
+    type: 'script',
+    name: 'sample',
+    values: { entry: 'pkg/sample.py' },
+    matchFields: ['entry'],
+    select: true,
+    start: 'run',
+  });
+  host.send({ id: request.id, result: { configurationID: 'user:sample', created: true } });
+  assert.deepEqual(await calling, { configurationID: 'user:sample', created: true });
+});
+
 test('subscription events reach their handler in order, also when sent before the answer', async () => {
   const { backend, host } = await session();
   const events = [];

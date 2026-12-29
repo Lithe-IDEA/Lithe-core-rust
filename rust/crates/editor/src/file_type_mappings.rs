@@ -4,6 +4,7 @@
 //! and `bun.lock`. User-configured `global` and `project` rules are validated, normalized,
 //! and resolved here so all desktop targets share identical matching and precedence semantics.
 
+use lithe_core_rules::file_patterns::{FilePattern, FileTarget, Specificity};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,12 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Maximum number of custom mapping entries allowed in one scope (`global` or `project`).
 pub const MAX_MAPPINGS_PER_SCOPE: usize = 256;
-/// Maximum UTF-8 byte length of a normalized pattern.
-pub const MAX_PATTERN_BYTES: usize = 256;
 /// Maximum UTF-8 byte length of a language identifier.
 pub const MAX_LANGUAGE_ID_BYTES: usize = 64;
-/// Maximum wildcard tokens (`*`, `**`, or `?`) permitted in a single pattern.
-pub const MAX_WILDCARDS_PER_PATTERN: usize = 4;
 
 /// Built-in unambiguous file name to language ID mappings.
 pub const BUILTIN_FILE_TYPE_MAPPINGS: &[(&str, &str)] = &[
@@ -230,7 +227,7 @@ fn normalize_scope(
             });
             continue;
         }
-        let Some(pattern) = normalize_pattern(&entry.pattern) else {
+        let Some(pattern) = FilePattern::parse(&entry.pattern).map(FilePattern::into_string) else {
             issues.push(FileTypeMappingIssue {
                 scope: scope.to_owned(),
                 index,
@@ -276,42 +273,6 @@ fn normalize_scope(
     valid.into_iter().flatten().collect()
 }
 
-fn normalize_pattern(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PATTERN_BYTES {
-        return None;
-    }
-    if trimmed.contains(['\0', '\r', '\n']) {
-        return None;
-    }
-    let normalized = trimmed.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.ends_with('/') {
-        return None;
-    }
-    let mut wildcard_count = 0usize;
-    for segment in normalized.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return None;
-        }
-        if segment == "**" {
-            wildcard_count += 1;
-        } else {
-            if segment.contains("**") {
-                return None;
-            }
-            for byte in segment.bytes() {
-                if byte == b'*' || byte == b'?' {
-                    wildcard_count += 1;
-                }
-            }
-        }
-        if wildcard_count > MAX_WILDCARDS_PER_PATTERN {
-            return None;
-        }
-    }
-    Some(normalized)
-}
-
 fn normalize_language_id(raw: &str) -> Option<String> {
     let normalized = raw.trim().to_ascii_lowercase();
     if normalized.is_empty() || normalized.len() > MAX_LANGUAGE_ID_BYTES {
@@ -336,7 +297,7 @@ fn resolve_path(
     project: &[FileTypeMapping],
     include_builtins: bool,
 ) -> ResolveResponse {
-    let Some(target) = normalize_target_path(raw_path) else {
+    let Some(target) = FileTarget::parse(raw_path) else {
         return ResolveResponse {
             language_id: None,
             source: None,
@@ -374,87 +335,22 @@ fn resolve_path(
     }
 }
 
-struct NormalizedTarget {
-    segments: Vec<String>,
-}
-
-impl NormalizedTarget {
-    fn basename(&self) -> &str {
-        self.segments.last().map(String::as_str).unwrap_or("")
-    }
-}
-
-fn normalize_target_path(raw: &str) -> Option<NormalizedTarget> {
-    let mut trimmed = raw.trim().replace('\\', "/");
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return None;
-    }
-    // Strip optional Windows drive prefix (e.g. `C:/repo/uv.lock`) when a full path is supplied.
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        trimmed = trimmed[2..].to_owned();
-    }
-    while let Some(rest) = trimmed.strip_prefix("./") {
-        trimmed = rest.to_owned();
-    }
-    let trimmed = trimmed.trim_start_matches('/');
-    if trimmed.is_empty() || trimmed.ends_with('/') {
-        return None;
-    }
-    let segments: Vec<String> = trimmed
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    if segments.is_empty() {
-        return None;
-    }
-    Some(NormalizedTarget { segments })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Specificity {
-    tier: u8,
-    literal_bytes: usize,
-    pattern_bytes: usize,
-}
-
-fn rule_specificity(normalized_pattern: &str) -> Specificity {
-    let has_slash = normalized_pattern.contains('/');
-    let has_glob = normalized_pattern.contains(['*', '?']);
-    let tier = match (has_slash, has_glob) {
-        (true, false) => 4,
-        (false, false) => 3,
-        (true, true) => 2,
-        (false, true) => 1,
-    };
-    let literal_bytes = normalized_pattern
-        .bytes()
-        .filter(|b| !matches!(b, b'*' | b'?' | b'/'))
-        .count();
-    Specificity {
-        tier,
-        literal_bytes,
-        pattern_bytes: normalized_pattern.len(),
-    }
-}
-
 fn best_match_in_scope(
-    target: &NormalizedTarget,
+    target: &FileTarget,
     entries: &[FileTypeMapping],
 ) -> Option<(String, String)> {
-    let mut best: Option<(Specificity, String, String)> = None;
+    let mut best: Option<(Specificity, FilePattern, String)> = None;
     for entry in entries.iter().take(MAX_MAPPINGS_PER_SCOPE) {
-        let Some(pattern) = normalize_pattern(&entry.pattern) else {
+        let Some(pattern) = FilePattern::parse(&entry.pattern) else {
             continue;
         };
         let Some(language_id) = normalize_language_id(&entry.language_id) else {
             continue;
         };
-        if !matches_pattern(target, &pattern) {
+        if !pattern.matches(target) {
             continue;
         }
-        let spec = rule_specificity(&pattern);
+        let spec = pattern.specificity();
         if best
             .as_ref()
             .is_none_or(|(best_spec, _, _)| spec > *best_spec)
@@ -462,80 +358,17 @@ fn best_match_in_scope(
             best = Some((spec, pattern, language_id));
         }
     }
-    best.map(|(_, pattern, language_id)| (pattern, language_id))
+    best.map(|(_, pattern, language_id)| (pattern.into_string(), language_id))
 }
 
-fn best_match_in_builtins(target: &NormalizedTarget) -> Option<(String, String)> {
-    let basename = target.basename();
+fn best_match_in_builtins(target: &FileTarget) -> Option<(String, String)> {
+    let basename = target.file_name();
     for &(pattern, language_id) in BUILTIN_FILE_TYPE_MAPPINGS {
         if pattern.eq_ignore_ascii_case(basename) {
             return Some((pattern.to_owned(), language_id.to_owned()));
         }
     }
     None
-}
-
-fn matches_pattern(target: &NormalizedTarget, normalized_pattern: &str) -> bool {
-    let lower_pattern = normalized_pattern.to_ascii_lowercase();
-    let pat_segments: Vec<&str> = lower_pattern.split('/').collect();
-    if pat_segments.len() == 1 && pat_segments[0] != "**" {
-        return match_glob_segment(pat_segments[0].as_bytes(), target.basename().as_bytes());
-    }
-    match_segments(&pat_segments, &target.segments)
-}
-
-fn match_segments(pat: &[&str], path: &[String]) -> bool {
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-
-    while ti < path.len() {
-        if pi < pat.len() && pat[pi] == "**" {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if pi < pat.len() && match_glob_segment(pat[pi].as_bytes(), path[ti].as_bytes()) {
-            pi += 1;
-            ti += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < pat.len() && pat[pi] == "**" {
-        pi += 1;
-    }
-    pi == pat.len()
-}
-
-fn match_glob_segment(pat: &[u8], text: &[u8]) -> bool {
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-
-    while ti < text.len() {
-        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pat.len() && pat[pi] == b'*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < pat.len() && pat[pi] == b'*' {
-        pi += 1;
-    }
-    pi == pat.len()
 }
 
 #[cfg(test)]

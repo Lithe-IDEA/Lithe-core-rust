@@ -306,6 +306,14 @@ pub enum PluginsCommand {
     EditorActionsDecode,
     /// Reads what a plugin's commit panel button returned (`plugins.commitActions.decode`).
     CommitActionsDecode,
+    /// Lists the custom editors a file can open in and the one the user chose
+    /// (`plugins.customEditors.resolve`).
+    CustomEditorsResolve,
+    /// Remembers the editor for files like one (`plugins.customEditors.choose`).
+    CustomEditorsChoose,
+    /// Lists the plugin entries in the context menu of a file
+    /// (`plugins.fileMenus.resolve`).
+    FileMenusResolve,
     /// Reads a new file or directory proposal from a plugin.
     NewItemsDecode,
     /// Validates editor provider registrations and provider results.
@@ -868,6 +876,8 @@ pub enum RunConfigCommand {
     EditorForm,
     /// Checks and saves a built-in process run or declared type editor (`runConfig.saveConfiguration`).
     SaveConfiguration,
+    /// Reuses or creates a local configuration of a plugin's own declared type (`runConfig.ensurePluginConfiguration`).
+    EnsurePluginConfiguration,
     /// Removes a user-authored run configuration (`runConfig.deleteConfiguration`).
     DeleteConfiguration,
     /// Saves a copy of a configuration under a new name (`runConfig.copyConfiguration`).
@@ -1368,6 +1378,13 @@ impl CoreCommand {
             "plugins.commitActions.decode" => {
                 Some(Self::Plugins(PluginsCommand::CommitActionsDecode))
             }
+            "plugins.customEditors.resolve" => {
+                Some(Self::Plugins(PluginsCommand::CustomEditorsResolve))
+            }
+            "plugins.customEditors.choose" => {
+                Some(Self::Plugins(PluginsCommand::CustomEditorsChoose))
+            }
+            "plugins.fileMenus.resolve" => Some(Self::Plugins(PluginsCommand::FileMenusResolve)),
             "plugins.hostApi.describe" => Some(Self::Plugins(PluginsCommand::HostApiDescribe)),
             "plugins.hostApi.authorize" => Some(Self::Plugins(PluginsCommand::HostApiAuthorize)),
             "plugins.editorProviders.decode" => {
@@ -1778,6 +1795,9 @@ impl CoreCommand {
             "runConfig.editorForm" => Some(Self::RunConfig(RunConfigCommand::EditorForm)),
             "runConfig.saveConfiguration" => {
                 Some(Self::RunConfig(RunConfigCommand::SaveConfiguration))
+            }
+            "runConfig.ensurePluginConfiguration" => {
+                Some(Self::RunConfig(RunConfigCommand::EnsurePluginConfiguration))
             }
             "runConfig.deleteConfiguration" => {
                 Some(Self::RunConfig(RunConfigCommand::DeleteConfiguration))
@@ -2201,6 +2221,7 @@ mod tests {
             "toolchains.instantiateLaunch",
             "run.decodeStart",
             "run.decodeApplication",
+            "runConfig.ensurePluginConfiguration",
             "debug.decodeBackendConfiguration",
             "languages.matchFirstLine",
             "outputLinks.match",

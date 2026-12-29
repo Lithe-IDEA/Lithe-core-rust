@@ -95,6 +95,8 @@ backend.onCommand('db.refresh', async ({ commandID, workspaceContext }) => {
       },
     );
     await subscription.dispose();
+    const document: Subscription = await backend.host.documents.watch(workspaceContext, { documentID: 'd1' }, () => {});
+    await document.dispose();
   }
 });
 
@@ -301,4 +303,21 @@ async function channels() {
   void ended;
 }
 void channels;
+async function runConfigs(context: WorkspaceContext) {
+  const { configurationID, created }: { configurationID: string; created: boolean } =
+    await backend.host.run.ensureConfiguration(context, {
+      type: 'script',
+      buildSystemID: '@plugin',
+      name: 'sample',
+      cwd: '.',
+      values: { entry: 'pkg/sample.py', args: ['--fast'], watch: true },
+      matchFields: ['entry'],
+      select: true,
+      start: 'run',
+    });
+  // @ts-expect-error type is required.
+  await backend.host.run.ensureConfiguration(context, {});
+  return { configurationID, created };
+}
+void runConfigs;
 void remoteRoots;

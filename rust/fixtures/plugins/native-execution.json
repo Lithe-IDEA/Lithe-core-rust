@@ -82,6 +82,24 @@
       }]
     }
   },
+  "customEditorManifest": {
+    "schemaVersion": 0,
+    "id": "dev.lithe.test.editor",
+    "displayName": "Test Editor",
+    "version": "1.0.0",
+    "pluginAPIVersion": 0,
+    "requires": { "ui": 0, "nativeUI": 0, "backend": 0 },
+    "vendor": { "id": "org.example", "displayName": "Example", "signatureRequirement": "publisherPackage" },
+    "permissions": ["backend.launch", "documents.read", "ui.contribute"],
+    "activationEvents": ["onView:dev.lithe.test.editor.main"],
+    "ui": {
+      "customEditors": [{
+        "id": "dev.lithe.test.editor.main", "title": "Board", "files": ["*.board"],
+        "nativeView": { "library": "lib/editor.dylib", "sha256": "6666666666666666666666666666666666666666666666666666666666666666" }
+      }]
+    },
+    "backend": { "launch": { "kind": "packaged", "path": "bin/backend" } }
+  },
   "plainManifest": {
     "schemaVersion": 0,
     "id": "dev.lithe.test.plain",
@@ -322,6 +340,18 @@
       "manifest": "toolWindowManifest",
       "request": { "isolable": ["terminalProvider", "toolWindow"] },
       "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "inProcess" } }
+    },
+    {
+      "name": "a custom editor is a surface of its own kind",
+      "manifest": "customEditorManifest",
+      "request": { "isolable": ["customEditor"], "trial": ["customEditor"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess", "isolated"], "automatic": "isolated" } }
+    },
+    {
+      "name": "a custom editor is not isolated as a tool window",
+      "manifest": "customEditorManifest",
+      "request": { "isolable": ["toolWindow"] },
+      "response": { "status": "ok", "options": { "modes": ["inProcess"], "automatic": "inProcess" } }
     },
     {
       "name": "the trial changes what auto gives, not the choice",

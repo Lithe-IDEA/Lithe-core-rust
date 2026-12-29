@@ -94,9 +94,10 @@ pub(crate) fn check_host_params(
             &["context", "serverID", "state", "message", "percentage"]
         }
         HostParams::ContentProvider => &["context", "scheme", "function"],
+        HostParams::DocumentSnapshot => &["context", "documentID", "offset", "expectedVersion"],
         HostParams::DocumentSave => &["context", "documentID", "expectedVersion"],
         HostParams::DocumentSaveAs => &["context", "documentID", "target"],
-        HostParams::DocumentClose => &["context", "documentID"],
+        HostParams::DocumentClose | HostParams::DocumentWatch => &["context", "documentID"],
         HostParams::WorkspaceCreate => &["context", "resource", "kind", "text", "linkTarget"],
         HostParams::WorkspaceMove => &["context", "resource", "target"],
         HostParams::WorkspaceTrash | HostParams::WorkspaceStat => &["context", "resource"],
@@ -120,6 +121,17 @@ pub(crate) fn check_host_params(
         HostParams::WorkspaceSearchProvider => {
             &["context", "id", "title", "function", "icon", "includeInAll"]
         }
+        HostParams::RunEnsureConfiguration => &[
+            "context",
+            "buildSystemID",
+            "type",
+            "name",
+            "cwd",
+            "values",
+            "matchFields",
+            "select",
+            "start",
+        ],
         HostParams::Object => {
             return match params.get("context") {
                 Some(context) if !is_context_reference(context) => {
@@ -435,9 +447,11 @@ pub(crate) fn check_host_params(
                 ));
             }
         }
-        HostParams::DocumentSave
+        HostParams::DocumentSnapshot
+        | HostParams::DocumentSave
         | HostParams::DocumentSaveAs
         | HostParams::DocumentClose
+        | HostParams::DocumentWatch
         | HostParams::WorkspaceCreate
         | HostParams::WorkspaceMove
         | HostParams::WorkspaceTrash => check_file_change_params(rule, params, &invalid)?,
@@ -494,6 +508,9 @@ pub(crate) fn check_host_params(
                 return Err(invalid("`includeInAll`, when present, must be a boolean."));
             }
         }
+        HostParams::RunEnsureConfiguration => {
+            check_run_ensure_configuration_params(params, &invalid)?
+        }
         HostParams::Empty | HostParams::Object | HostParams::Workflow => {}
     }
     Ok(())
@@ -542,7 +559,11 @@ fn check_file_change_params(
     }
     if matches!(
         rule,
-        HostParams::DocumentSave | HostParams::DocumentSaveAs | HostParams::DocumentClose
+        HostParams::DocumentSnapshot
+            | HostParams::DocumentSave
+            | HostParams::DocumentSaveAs
+            | HostParams::DocumentClose
+            | HostParams::DocumentWatch
     ) {
         if !params
             .get("documentID")
@@ -556,6 +577,17 @@ fn check_file_change_params(
             .is_some_and(|version| version.as_u64().is_none())
         {
             return Err(invalid("expectedVersion is a whole number."));
+        }
+        if let Some(offset) = params.get("offset") {
+            let Some(offset) = offset.as_u64() else {
+                return Err(invalid("offset is a whole number of UTF-8 bytes."));
+            };
+            // Parts of two versions would join into a text that never was.
+            if offset > 0 && !params.contains_key("expectedVersion") {
+                return Err(invalid(
+                    "A part after the first needs the expectedVersion of the first.",
+                ));
+            }
         }
         if rule == HostParams::DocumentSaveAs && entry_resource(params, "target").is_none() {
             return Err(invalid(RESOURCE_MESSAGE));
@@ -695,6 +727,109 @@ fn check_language_server_params(
         return Err(invalid(
             "timeoutMilliseconds is a whole number from 1 to 300000.",
         ));
+    }
+    Ok(())
+}
+
+/// Checks the request shape of `lithe/host/run/ensureConfiguration` (API-29).
+/// Manifest ownership and declared field schemas are checked by Core's
+/// `runConfig.ensurePluginConfiguration` command.
+fn check_run_ensure_configuration_params(
+    params: &serde_json::Map<String, Value>,
+    invalid: &dyn Fn(&'static str) -> HostRequestRefusal,
+) -> Result<(), HostRequestRefusal> {
+    const MAX_IDENTIFIER_BYTES: usize = 200;
+    const MAX_VALUES: usize = 16;
+    const MAX_NAME_CHARS: usize = 256;
+    const MAX_CWD_BYTES: usize = 4096;
+
+    let is_identifier = |value: &str| {
+        !value.is_empty()
+            && value.len() <= MAX_IDENTIFIER_BYTES
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+
+    if !params.get("context").is_some_and(is_context_reference) {
+        return Err(invalid(CONTEXT_REFERENCE_MESSAGE));
+    }
+    if !params
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(is_identifier)
+    {
+        return Err(invalid(
+            "`type` must be a declared run configuration type ID (1-200 ASCII letters, digits, '.', '_' or '-').",
+        ));
+    }
+    if let Some(build_system) = params.get("buildSystemID") {
+        if !build_system
+            .as_str()
+            .is_some_and(|value| value == "@plugin" || is_identifier(value))
+        {
+            return Err(invalid(
+                "`buildSystemID` must be `@plugin` or a declared build system ID.",
+            ));
+        }
+    }
+    if let Some(name) = params.get("name") {
+        if !name.as_str().is_some_and(|value| {
+            value.chars().count() <= MAX_NAME_CHARS && !value.chars().any(char::is_control)
+        }) {
+            return Err(invalid(
+                "`name` must be at most 256 characters without control characters.",
+            ));
+        }
+    }
+    if let Some(cwd) = params.get("cwd") {
+        if !cwd
+            .as_str()
+            .is_some_and(|value| value.len() <= MAX_CWD_BYTES && !value.contains('\0'))
+        {
+            return Err(invalid(
+                "`cwd` must be a string of at most 4096 bytes without NUL.",
+            ));
+        }
+    }
+    if let Some(values) = params.get("values") {
+        let Some(object) = values.as_object() else {
+            return Err(invalid("`values` must be a JSON object."));
+        };
+        if object.len() > MAX_VALUES || !object.keys().all(|key| is_identifier(key)) {
+            return Err(invalid(
+                "`values` holds at most 16 entries keyed by declared field IDs.",
+            ));
+        }
+    }
+    if let Some(match_fields) = params.get("matchFields") {
+        let Some(items) = match_fields.as_array() else {
+            return Err(invalid(
+                "`matchFields` must be a non-empty array of field IDs.",
+            ));
+        };
+        let mut seen = BTreeSet::new();
+        if items.is_empty()
+            || items.len() > MAX_VALUES
+            || !items.iter().all(|item| {
+                item.as_str()
+                    .is_some_and(|id| is_identifier(id) && seen.insert(id))
+            })
+        {
+            return Err(invalid(
+                "`matchFields` must be 1-16 distinct declared field IDs.",
+            ));
+        }
+    }
+    if !optional_bool(params, "select") {
+        return Err(invalid("`select`, when present, must be a boolean."));
+    }
+    if let Some(start) = params.get("start") {
+        if !matches!(start.as_str(), Some("none" | "run" | "debug")) {
+            return Err(invalid(
+                "`start`, when present, must be `none`, `run` or `debug`.",
+            ));
+        }
     }
     Ok(())
 }

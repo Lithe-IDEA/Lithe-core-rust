@@ -97,8 +97,8 @@ fn installed_contributions_localizes_ui_titles_in_two_passes_and_falls_back_on_i
         "pluginAPIVersion": 0,
         "requires": { "ui": 0, "backend": 0 },
         "vendor": { "id": "dev.lithe", "displayName": "Lithe", "signatureRequirement": "publisherPackage" },
-        "permissions": ["ui.contribute", "backend.launch"],
-        "activationEvents": ["onView:dev.lithe.test.uil10n.panel", "onView:dev.lithe.test.uil10n.window", "onCommand:dev.lithe.test.uil10n.open"],
+        "permissions": ["ui.contribute", "backend.launch", "documents.read"],
+        "activationEvents": ["onView:dev.lithe.test.uil10n.editor", "onView:dev.lithe.test.uil10n.panel", "onView:dev.lithe.test.uil10n.window", "onCommand:dev.lithe.test.uil10n.open"],
         "ui": {
             "toolWindows": [{
                 "id": "dev.lithe.test.uil10n.panel",
@@ -121,6 +121,12 @@ fn installed_contributions_localizes_ui_titles_in_two_passes_and_falls_back_on_i
                 "id": "dev.lithe.test.uil10n.commit",
                 "title": "Generate Commit",
                 "function": "commit.generate"
+            }],
+            "customEditors": [{
+                "id": "dev.lithe.test.uil10n.editor",
+                "title": "Sample Editor",
+                "files": ["*.sample"],
+                "processView": { "function": "editor.open", "protocol": 1 }
             }]
         },
         "backend": { "launch": { "kind": "packaged", "path": "bin/backend" } }
@@ -154,7 +160,8 @@ fn installed_contributions_localizes_ui_titles_in_two_passes_and_falls_back_on_i
             "toolWindows": { "dev.lithe.test.uil10n.panel": { "title": "示例面板" } },
             "windows": { "dev.lithe.test.uil10n.window": { "title": "示例窗口" } },
             "commands": { "dev.lithe.test.uil10n.open": { "title": "打开示例窗口" } },
-            "commitActions": { "dev.lithe.test.uil10n.commit": { "title": "生成提交" } }
+            "commitActions": { "dev.lithe.test.uil10n.commit": { "title": "生成提交" } },
+            "customEditors": { "dev.lithe.test.uil10n.editor": { "title": "示例编辑器" } }
         }
     })
     .to_string();
@@ -177,6 +184,7 @@ fn installed_contributions_localizes_ui_titles_in_two_passes_and_falls_back_on_i
         "打开示例窗口"
     );
     assert_eq!(localized["data"]["commitActions"][0]["title"], "生成提交");
+    assert_eq!(localized["data"]["customEditors"][0]["title"], "示例编辑器");
     assert_eq!(
         localized["data"]["localizations"][0]["applied"],
         "l10n/zh-Hans.json"

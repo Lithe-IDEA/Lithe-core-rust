@@ -567,6 +567,11 @@ impl Host {
         Tests { host: self.clone() }
     }
 
+    /// Host-owned run configuration management (`run.start` permission, API-29).
+    pub fn run(&self) -> Run {
+        Run { host: self.clone() }
+    }
+
     pub fn window(&self) -> Window {
         Window { host: self.clone() }
     }
@@ -1568,7 +1573,12 @@ impl Documents {
             .scoped(methods::DOCUMENTS_LIST, context, Value::Null)
     }
 
-    /// `params`: `documentID`; answers `{ document, text }`.
+    /// `params`: `documentID, offset?, expectedVersion?`; answers
+    /// `{ document, text }`. A text over 128 KiB is read in parts: with
+    /// `offset`, in UTF-8 bytes from 0, the answer adds `byteCount` and
+    /// `nextOffset`, null after the last part. Later parts also take
+    /// `expectedVersion`, the version of the first; a changed text is
+    /// `plugin.host.versionConflict`.
     pub fn get_snapshot(
         &self,
         context: &WorkspaceContext,
@@ -1576,6 +1586,18 @@ impl Documents {
     ) -> Result<Value, SdkError> {
         self.host
             .scoped(methods::DOCUMENTS_GET_SNAPSHOT, context, params)
+    }
+
+    /// Follows the open document `documentID`, whoever changes it. Every event
+    /// is `{ document }`, its summary; the last one is `{ closed: true }`. Read
+    /// the text of a new version with [`Documents::get_snapshot`].
+    pub fn watch(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host
+            .subscribe(methods::DOCUMENTS_WATCH, with_context(context, params)?)
     }
 
     /// `params`: `documentID, expectedVersion?`; answers `{ document }` after
@@ -1765,6 +1787,24 @@ impl Tests {
     /// Reads one page of exact case identities and statuses from a completed run.
     pub fn results(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::TESTS_RESULTS, context, params)
+    }
+}
+
+/// Host-owned run configuration helpers (`run.start` permission, API-29).
+pub struct Run {
+    host: Host,
+}
+
+impl Run {
+    /// Reuses or creates a local configuration of one of this plugin's own
+    /// declared `runConfigurationTypes`, optionally selecting and starting it.
+    pub fn ensure_configuration(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::RUN_ENSURE_CONFIGURATION, context, params)
     }
 }
 

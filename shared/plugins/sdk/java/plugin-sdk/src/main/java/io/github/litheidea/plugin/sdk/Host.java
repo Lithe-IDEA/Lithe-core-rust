@@ -457,6 +457,11 @@ public final class Host {
         return tests;
     }
 
+    /** Host-owned run configuration management ({@code run.start} permission, API-29). */
+    public Run run() {
+        return new Run();
+    }
+
     public Window window() {
         return window;
     }
@@ -809,9 +814,28 @@ public final class Host {
             return scoped(Protocol.HOST_DOCUMENTS_LIST, context, null);
         }
 
-        /** {@code params}: {@code documentID}; answers {@code { document, text }}. */
+        /**
+         * {@code params}: {@code documentID, offset?, expectedVersion?}; answers {@code { document, text }}. A text
+         * over 128 KiB is read in parts: with {@code offset}, in UTF-8 bytes from 0, the answer adds
+         * {@code byteCount} and {@code nextOffset}, null after the last part. Later parts also take
+         * {@code expectedVersion}, the version of the first; a changed text is {@code plugin.host.versionConflict}.
+         */
         public CompletableFuture<Map<String, Object>> getSnapshot(Map<String, ?> context, Map<String, ?> params) {
             return scoped(Protocol.HOST_DOCUMENTS_GET_SNAPSHOT, context, params);
+        }
+
+        /**
+         * Follows the open document {@code documentID}, whoever changes it. Every event is {@code { document }}, its
+         * summary; the last one is {@code { closed: true }}. Read the text of a new version with {@link #getSnapshot}.
+         */
+        public CompletableFuture<Subscription> watch(Map<String, ?> context, Map<String, ?> params, Listener listener) {
+            Map<String, Object> message;
+            try {
+                message = withContext(context, params);
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_DOCUMENTS_WATCH, message, listener, scope);
         }
 
         /**
@@ -996,6 +1020,19 @@ public final class Host {
         }
 
         private Tests() {}
+    }
+
+    /** Host-owned run configuration helpers ({@code run.start} permission, API-29). */
+    public final class Run {
+        /**
+         * Reuses or creates a local configuration of one of this plugin's own
+         * declared {@code runConfigurationTypes}, optionally selecting and starting it.
+         */
+        public CompletableFuture<Map<String, Object>> ensureConfiguration(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_RUN_ENSURE_CONFIGURATION, context, params);
+        }
+
+        private Run() {}
     }
 
     /**

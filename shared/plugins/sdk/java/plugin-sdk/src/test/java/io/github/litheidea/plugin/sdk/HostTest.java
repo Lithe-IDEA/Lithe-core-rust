@@ -534,6 +534,27 @@ class HostTest {
     }
 
     @Test
+    void watchingADocumentDeliversItsChanges() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        List<Host.Event> events = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch received = new CountDownLatch(1);
+        CompletableFuture<Host.Subscription> watching =
+                backend.host().documents().watch(CONTEXT, map("documentID", "d1"), event -> {
+                    events.add(event);
+                    received.countDown();
+                });
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_DOCUMENTS_WATCH);
+        assertEquals(map("documentID", "d1", "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("subscriptionID", "s1")));
+        value(watching);
+        Map<String, Object> change = map("document", map("documentID", "d1", "version", 4L, "isDirty", true));
+        host.notify(Protocol.HOST_SUBSCRIPTION_NOTIFY, map("subscriptionID", "s1", "sequence", 1L, "event", change));
+        Fixtures.await(received, "a change");
+        assertEquals(change, events.get(0).event());
+    }
+
+    @Test
     void subscriptionEventsReachTheirListenerInOrderAlsoWhenSentBeforeTheAnswer() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);
@@ -1303,6 +1324,25 @@ class HostTest {
             assertEquals(map("subscriptionID", "sp-1"), dispose.get("params"));
             host.send(map("id", dispose.get("id"), "result", null));
             value(disposing);
+        } finally {
+            host.close();
+        }
+    }
+
+    @Test
+    void runEnsureConfigurationSendsScopedRequest() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            CompletableFuture<Map<String, Object>> calling = backend.host().run().ensureConfiguration(
+                    CONTEXT, map("type", "script", "name", "sample", "values", map("entry", "pkg/sample.py"),
+                            "matchFields", Collections.singletonList("entry"), "select", true, "start", "run"));
+            Map<String, Object> req = nextRequest(host, Protocol.HOST_RUN_ENSURE_CONFIGURATION);
+            assertEquals(map("context", CONTEXT, "type", "script", "name", "sample",
+                    "values", map("entry", "pkg/sample.py"), "matchFields", Collections.singletonList("entry"),
+                    "select", true, "start", "run"), req.get("params"));
+            host.send(map("id", req.get("id"), "result", map("configurationID", "user:sample", "created", true)));
+            assertEquals(map("configurationID", "user:sample", "created", true), value(calling));
         } finally {
             host.close();
         }

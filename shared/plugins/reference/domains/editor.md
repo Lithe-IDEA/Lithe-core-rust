@@ -24,7 +24,7 @@
 
 | 方法 | 权限 | API | 说明 |
 | --- | --- | --- | --- |
-| `documents/list`、`documents/getSnapshot`、`editor/getActive`、`editor/getSelections` | `documents.read` | API-09 | 包含未保存状态、版本、编码、换行符；快照最多 128 KiB |
+| `documents/list`、`documents/getSnapshot`、`editor/getActive`、`editor/getSelections` | `documents.read` | API-09 | 包含未保存状态、版本、编码、换行符；一次最多 128 KiB，更长的文档用 `offset` 分段读取 |
 | `editor/applyEdits`、`editor/replaceSelections`、`editor/insertText` | `editor.edit` | API-10 | 校验文档版本；输入法组字中和只读文档会被拒绝；一批编辑是一次撤销 |
 | `documents/save`、`documents/saveAs`、`documents/close` | `documents.save` | API-11 | 经文档所有者保存，版本、撤销记录和语言会话不变；关闭前先保存，从不丢弃修改；另存为的目标必须不存在；文件在磁盘上变了时返回 `diskChanged`，不写入；不弹任何询问，见[契约](../../contract/v1/README.md#saving-documents-and-changing-files) |
 | `editor/showWorkspaceChanges` | `editor.open` | API-12 | 打开[整个工作区改动](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings)，不向插件返回路径或差异 |
@@ -33,6 +33,7 @@
 | `browser/openExternal` | `browser.open` | API-16 | HTTP(S) 地址或已保存的 HTML |
 | `editor/registerActions` | `editor.actions` + `documents.read` | API-27 | 先用 `getCapabilities` 发现，再按工作区上下文注册；动作绑定普通函数和文件范围，不依赖 LSP、构建或运行。动作可以带多个图标、最多 4 个 `alternatives` 和点击结果 `reveal`，可用图标由宿主在 `services.editor.options.actionIcons` 中声明 |
 | `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | 先用 `getCapabilities` 发现方法和 `services.editor.options.providerTypes`，再按工作区上下文注册；把 `definition`、`hover`、`completion`、`codeLens`、`foldingRange`、`semanticTokens`、`colorDecorations`、`documentLink` 这 8 种类型绑定到普通函数；颜色范围通过单独的 `colorLegend` 定义明暗色并可与语义标记叠加；不在 `providerTypes` 中的类型返回 `unsupportedOption`；语言服务器的语言功能结果优先，插件结果只补充；预算由宿主决定 |
+| `documents/watch` | `documents.read` | API-04 | 订阅一个已打开文档的变化；给出最新摘要，正文用 `documents/getSnapshot` 读取，关闭时发 `{closed:true}` |
 | `editor/openView` | `editor.open` | API-28 | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`processView` 可以用可选的 `key` 同时开几个标签，同一个 `key` 选中原来的标签；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则在宿主看到请求前就以 `plugin.host.invalidParams` 拒绝；不需要新的清单字段，见[契约](../../contract/v1/README.md#editor-views-of-a-plugin-window) |
 
 所有方法都要带 `context: {contextID, generation}`；除 `documents/registerContentProvider` 外，远程工作区上下文返回 `plugin.host.authorityUnsupported`。`documents/registerContentProvider` 见下一节。
@@ -48,6 +49,18 @@
 | Provider 合并 | 语言服务器的结果在先：悬浮段落和补全项跟在语言服务器之后，定义把插件位置加到服务器的位置上，代码镜头、折叠范围和链接直接加入，语义标记只用于语言服务器没有语义标记的文件；颜色范围不取代语义标记。Core 命令 `plugins.editorProviders.decode` 的 `kind: "mergeColorDecorations"` 按 `<pluginID>/<registrationID>` 的字典序合并颜色来源，较早来源在重叠位置优先，后续范围裁切为未覆盖部分 |
 | 预算 | 悬浮和补全 400 ms，定义 1500 ms，其余 2000 ms；迟到的或属于旧文档版本的答案被无声丢弃；注册不能自定预算 |
 | 没有这些方法的宿主 | `getCapabilities` 没有列出 `editor/registerActions` 或 `editor/registerProviders` 时宿主不呈现对应功能，插件仍保留自己的命令和窗口入口；不认识 `editor.actions` 或 `editor.providers` 权限的宿主拒绝安装该包，不会悄悄授予 |
+
+### 自定义编辑器（API-28）
+
+插件可以用 [`ui.customEditors`](../../contract/v1/README.md#custom-editors) 为某类文件提供自己的编辑器，例如把 `*.md` 显示成实时渲染的页面。示例清单是 [`custom-editor.plugin.json`](../../contract/v1/fixtures/ui/custom-editor.plugin.json)。
+
+| 项目 | 规则 |
+| --- | --- |
+| 匹配 | `files` 是 1–32 个文件名或工作区相对路径的模式，支持 `*`、`?`、`**`，忽略 ASCII 大小写；几个编辑器都匹配时，最具体的模式在前 |
+| 选用 | 安装插件不改变打开方式；用户在文件的标签里切换，也可以设为这类文件的默认编辑器，随时可以回到文本 |
+| 主体 | `processView` 或 `nativeView`，恰好一个，画在该文件自己的标签里 |
+| 文档 | 归宿主：和文本编辑器共用缓冲区、撤销、未保存状态和保存。插件用 `editor/applyEdits` 改，用 `documents/watch` 得知别处的改动 |
+| 权限 | `ui.contribute`、`documents.read` 和 `backend`；要修改文档还需要 `editor.edit` |
 
 ### 内容 Provider（API-12）
 
@@ -122,7 +135,7 @@ Through the plugin-function protocol, a plugin backend reads open documents and 
 
 | Method | Permission | API | Notes |
 | --- | --- | --- | --- |
-| `documents/list`, `documents/getSnapshot`, `editor/getActive`, `editor/getSelections` | `documents.read` | API-09 | Includes unsaved state, version, encoding, line endings; snapshots up to 128 KiB |
+| `documents/list`, `documents/getSnapshot`, `editor/getActive`, `editor/getSelections` | `documents.read` | API-09 | Includes unsaved state, version, encoding, line endings; at most 128 KiB per call, longer documents in parts with `offset` |
 | `editor/applyEdits`, `editor/replaceSelections`, `editor/insertText` | `editor.edit` | API-10 | Checks the document version; refused during IME composition and on read-only documents; one batch is one undo step |
 | `documents/save`, `documents/saveAs`, `documents/close` | `documents.save` | API-11 | Saves through the document's owner, keeping its version, undo history and language session; a close saves first and never discards edits; a save-as target must not exist; a file changed on disk returns `diskChanged` with nothing written; nothing asks the user, see the [contract](../../contract/v1/README.md#saving-documents-and-changing-files) |
 | `editor/showWorkspaceChanges` | `editor.open` | API-12 | Open [workspace-wide changes](../../contract/v1/README.md#workspace-actions-and-live-plugin-settings) without returning paths or diffs |
@@ -131,6 +144,7 @@ Through the plugin-function protocol, a plugin backend reads open documents and 
 | `browser/openExternal` | `browser.open` | API-16 | An HTTP(S) URL or saved HTML |
 | `editor/registerActions` | `editor.actions` + `documents.read` | API-27 | Discover it with `getCapabilities`, then register per workspace context; actions bind ordinary functions and file scopes, independent of LSP, build, or run. An action can carry multiple icons, up to 4 `alternatives`, and a click result `reveal`; the host declares the usable icons in `services.editor.options.actionIcons` |
 | `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | Discover the method and `services.editor.options.providerTypes` with `getCapabilities`, then register per workspace context; binds the 8 types `definition`, `hover`, `completion`, `codeLens`, `foldingRange`, `semanticTokens`, `colorDecorations`, and `documentLink` to ordinary functions; color ranges use a separate `colorLegend` for light and dark appearances and can layer over semantic tokens; a type outside `providerTypes` returns `unsupportedOption`; language-server language-feature results come first and plugin results only add to them; the host sets the budgets |
+| `documents/watch` | `documents.read` | API-04 | Follows one open document: events carry the newest summary, `documents/getSnapshot` reads the text, and `{closed:true}` comes when it closes |
 | `editor/openView` | `editor.open` | API-28 | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; with the optional `key` a `processView` has several tabs, and a key that has one selects it; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise Core refuses it with `plugin.host.invalidParams` before the host sees the request; it needs no new manifest field, see the [contract](../../contract/v1/README.md#editor-views-of-a-plugin-window) |
 
 Every method takes `context: {contextID, generation}`; except for `documents/registerContentProvider`, a remote workspace context returns `plugin.host.authorityUnsupported`. `documents/registerContentProvider` is described in the next section.
@@ -146,6 +160,18 @@ Every method takes `context: {contextID, generation}`; except for `documents/reg
 | Provider merging | Language-server results come first: hover sections and completion items follow the server's, definitions add plugin locations to the server's, code lenses, folding ranges, and links are added, and semantic tokens apply only to files whose language server has none; color ranges do not replace semantic tokens. The Core command `plugins.editorProviders.decode` with `kind: "mergeColorDecorations"` merges colors by `<pluginID>/<registrationID>` in lexical order; the earlier source wins at overlapping positions and later ranges are clipped to uncovered portions |
 | Budgets | Hover and completion 400 ms, definition 1500 ms, the rest 2000 ms; a late answer, or one for an older document version, is dropped without an error; a registration cannot set its own budget |
 | A host without these methods | A host whose `getCapabilities` does not list `editor/registerActions` or `editor/registerProviders` presents no such feature, and the plugin keeps its own command and window entry points; a host that does not recognize the `editor.actions` or `editor.providers` permission refuses the package instead of granting it silently |
+
+### Custom editors (API-28)
+
+With [`ui.customEditors`](../../contract/v1/README.md#custom-editors) a plugin offers its own editor for some files, such as a live-rendered page for `*.md`. The example manifest is [`custom-editor.plugin.json`](../../contract/v1/fixtures/ui/custom-editor.plugin.json).
+
+| Item | Rule |
+| --- | --- |
+| Matching | `files` holds 1–32 patterns of file names or workspace-relative paths with `*`, `?` and `**`; ASCII case is ignored. When several editors match, the closest pattern comes first |
+| Choosing | Installing a plugin changes nothing. The user switches in the tab of the file, can make the editor the default for such files, and can always go back to the text |
+| Body | Exactly one of `processView` and `nativeView`, drawn in the tab of the file |
+| Document | The host's: one buffer, undo history, unsaved state and saving with the text editor. The plugin edits with `editor/applyEdits` and learns of other changes with `documents/watch` |
+| Permissions | `ui.contribute`, `documents.read` and `backend`; also `editor.edit` to change the document |
 
 ### Content providers (API-12)
 

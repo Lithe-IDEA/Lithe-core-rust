@@ -1,12 +1,14 @@
 //! Plugin-supplied translations of declared UI contribution titles.
 //!
 //! A package may carry `l10n/<language>.json` with a `ui` section translating
-//! the titles of its `ui.toolWindows`, `ui.windows`, `ui.commands` and
-//! `ui.newItems`, `ui.commitActions` entries by ID. Core validates every file against the
-//! plugin's validated manifest and applies the most specific valid file in
-//! `plugins.installed.contributions`; an invalid file is refused whole with
-//! `plugin.ui.invalidLocalization` and reported alongside the catalog so the
-//! host falls back to the next candidate or the manifest text.
+//! the titles of its `ui.toolWindows`, `ui.windows`, `ui.commands`,
+//! `ui.newItems`, `ui.commitActions` and `ui.customEditors` entries, and of the
+//! items of its `ui.fileMenus`, by ID.
+//! Core validates every file against the plugin's validated manifest and
+//! applies the most specific valid file in `plugins.installed.contributions`;
+//! an invalid file is refused whole with `plugin.ui.invalidLocalization` and
+//! reported alongside the catalog so the host falls back to the next candidate
+//! or the manifest text.
 
 use super::UIContributions;
 use lithe_plugin_model::settings::{parse_localization_file, present};
@@ -44,6 +46,10 @@ struct UiLocalizationFile {
     commit_actions: UniqueMap<UiTitleText>,
     #[serde(default)]
     new_items: UniqueMap<UiTitleText>,
+    #[serde(default)]
+    custom_editors: UniqueMap<UiTitleText>,
+    #[serde(default)]
+    file_menus: UniqueMap<UiTitleText>,
 }
 
 /// Translated text of one UI contribution entry.
@@ -62,6 +68,8 @@ pub(crate) struct UiLocalization {
     commands: BTreeMap<String, String>,
     commit_actions: BTreeMap<String, String>,
     new_items: BTreeMap<String, String>,
+    custom_editors: BTreeMap<String, String>,
+    file_menus: BTreeMap<String, String>,
 }
 
 impl UiLocalization {
@@ -89,6 +97,16 @@ impl UiLocalization {
     pub(crate) fn commit_action_title(&self, id: &str) -> Option<&str> {
         self.commit_actions.get(id).map(String::as_str)
     }
+
+    /// Translated title for custom editor `id`, when the file supplied one.
+    pub(crate) fn custom_editor_title(&self, id: &str) -> Option<&str> {
+        self.custom_editors.get(id).map(String::as_str)
+    }
+
+    /// Translated title for the file-menu item `id`, when the file supplied one.
+    pub(crate) fn file_menu_item_title(&self, id: &str) -> Option<&str> {
+        self.file_menus.get(id).map(String::as_str)
+    }
 }
 
 /// Reports whether `ui` declares at least one contribution whose title can be
@@ -99,6 +117,8 @@ pub(crate) fn has_localizable_ui(ui: &UIContributions) -> bool {
         || !ui.commands.is_empty()
         || !ui.commit_actions.is_empty()
         || !ui.new_items.is_empty()
+        || !ui.custom_editors.is_empty()
+        || !ui.file_menus.is_empty()
 }
 
 /// Parses one translation file and validates its `ui` section against `ui`.
@@ -136,6 +156,23 @@ pub(crate) fn decode_ui_localization(
         "ui.commitActions",
         |id| ui.commit_actions.iter().any(|entry| entry.id == id),
         &mut localized.commit_actions,
+    )?;
+    collect_titles(
+        section.custom_editors,
+        "ui.customEditors",
+        |id| ui.custom_editors.iter().any(|entry| entry.id == id),
+        &mut localized.custom_editors,
+    )?;
+    collect_titles(
+        section.file_menus,
+        "ui.fileMenus",
+        |id| {
+            ui.file_menus
+                .iter()
+                .flat_map(|menu| menu.all_items())
+                .any(|item| item.id == id)
+        },
+        &mut localized.file_menus,
     )?;
     collect_titles(
         section.new_items,
@@ -210,8 +247,8 @@ mod tests {
             "pluginAPIVersion": 0,
             "requires": { "ui": 0, "backend": 0 },
             "vendor": { "id": "dev.lithe", "displayName": "Lithe", "signatureRequirement": "publisherPackage" },
-            "permissions": ["ui.contribute", "backend.launch"],
-            "activationEvents": ["onView:dev.lithe.test.uil10n.panel", "onView:dev.lithe.test.uil10n.window", "onCommand:dev.lithe.test.uil10n.open"],
+            "permissions": ["ui.contribute", "backend.launch", "documents.read"],
+            "activationEvents": ["onView:dev.lithe.test.uil10n.editor", "onView:dev.lithe.test.uil10n.panel", "onView:dev.lithe.test.uil10n.window", "onCommand:dev.lithe.test.uil10n.open"],
             "ui": {
                 "toolWindows": [{
                     "id": "dev.lithe.test.uil10n.panel",
@@ -234,6 +271,22 @@ mod tests {
                     "id": "dev.lithe.test.uil10n.commit",
                     "title": "Generate Commit",
                     "function": "commit.generate"
+                }],
+                "customEditors": [{
+                    "id": "dev.lithe.test.uil10n.editor",
+                    "title": "Sample Editor",
+                    "files": ["*.sample"],
+                    "processView": { "function": "editor.open", "protocol": 1 }
+                }],
+                "fileMenus": [{
+                    "id": "dev.lithe.test.uil10n.menu",
+                    "files": ["*.sample"],
+                    "places": ["editor"],
+                    "items": [{
+                        "id": "dev.lithe.test.uil10n.insert",
+                        "title": "Insert",
+                        "items": [{ "id": "dev.lithe.test.uil10n.table", "title": "Table", "function": "insert.table" }]
+                    }]
                 }]
             },
             "backend": { "launch": { "kind": "packaged", "path": "bin/backend" } }
@@ -251,7 +304,12 @@ mod tests {
                 "toolWindows": { "dev.lithe.test.uil10n.panel": { "title": "示例面板" } },
                 "windows": { "dev.lithe.test.uil10n.window": { "title": "示例窗口" } },
                 "commands": { "dev.lithe.test.uil10n.open": { "title": "打开示例窗口" } },
-                "commitActions": { "dev.lithe.test.uil10n.commit": { "title": "生成提交" } }
+                "commitActions": { "dev.lithe.test.uil10n.commit": { "title": "生成提交" } },
+                "customEditors": { "dev.lithe.test.uil10n.editor": { "title": "示例编辑器" } },
+                "fileMenus": {
+                    "dev.lithe.test.uil10n.insert": { "title": "插入" },
+                    "dev.lithe.test.uil10n.table": { "title": "表格" }
+                }
             }
         })
         .to_string();
@@ -271,6 +329,18 @@ mod tests {
         assert_eq!(
             localized.commit_action_title("dev.lithe.test.uil10n.commit"),
             Some("生成提交")
+        );
+        assert_eq!(
+            localized.custom_editor_title("dev.lithe.test.uil10n.editor"),
+            Some("示例编辑器")
+        );
+        assert_eq!(
+            localized.file_menu_item_title("dev.lithe.test.uil10n.insert"),
+            Some("插入")
+        );
+        assert_eq!(
+            localized.file_menu_item_title("dev.lithe.test.uil10n.table"),
+            Some("表格")
         );
     }
 

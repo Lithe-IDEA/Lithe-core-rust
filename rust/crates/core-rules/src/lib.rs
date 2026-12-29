@@ -19,6 +19,7 @@ pub mod editor;
 mod error;
 pub mod file_associations;
 pub mod file_names;
+pub mod file_patterns;
 pub mod keymap;
 pub mod visibility;
 pub mod workbench;

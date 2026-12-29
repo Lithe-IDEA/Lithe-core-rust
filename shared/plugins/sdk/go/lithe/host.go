@@ -471,6 +471,18 @@ func (t *Tests) Results(context WorkspaceContext, params any) (json.RawMessage, 
 	return t.host.scoped(methodTestsResults, context, params)
 }
 
+// Run is host-owned run configuration management (`run.start` permission, API-29).
+func (h *Host) Run() *Run { return &Run{host: h} }
+
+// Run manages saved configurations of this plugin's own runConfigurationTypes.
+type Run struct{ host *Host }
+
+// EnsureConfiguration reuses or creates a local configuration of one of this
+// plugin's declared runConfigurationTypes, optionally selecting and starting it.
+func (r *Run) EnsureConfiguration(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return r.host.scoped(methodRunEnsureConfiguration, context, params)
+}
+
 // Window is messages in the window.
 func (h *Host) Window() *Window { return &Window{host: h} }
 
@@ -1281,9 +1293,27 @@ func (d *Documents) List(context WorkspaceContext) (json.RawMessage, error) {
 	return d.host.scoped(methodDocumentsList, context, nil)
 }
 
-// GetSnapshot takes documentID and answers { document, text }.
+// GetSnapshot takes documentID and answers { document, text }. A text over
+// 128 KiB is read in parts: with offset, in UTF-8 bytes from 0, the answer adds
+// byteCount and nextOffset, null after the last part. Later parts also take
+// expectedVersion, the version of the first; a changed text is
+// plugin.host.versionConflict.
 func (d *Documents) GetSnapshot(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return d.host.scoped(methodDocumentsSnap, context, params)
+}
+
+// Watch takes documentID and follows the open document, whoever changes it.
+// Every event has { document }, its summary; the last one { closed: true }.
+// Read the text of a new version with GetSnapshot.
+func (d *Documents) Watch(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return d.host.subscribe(methodDocumentsWatch, value)
 }
 
 // Save takes documentID, expectedVersion? and answers { document } after the

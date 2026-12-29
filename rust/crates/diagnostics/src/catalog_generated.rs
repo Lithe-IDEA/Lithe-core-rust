@@ -1789,7 +1789,8 @@ pub static EVENTS: &[EventMetadata] = &[
         message: "Git {command} traced",
         fields: &[
             FieldMetadata { name: "arguments", field_type: FieldType::Text, required: true, description: "Full Git argument list after git, joined by spaces and quoted where needed", reason: Some("Redacted by Core before recording: commit message values become <message>, credential-bearing -c values and URL userinfo are removed, and the text is capped at 1 KiB") },
-            FieldMetadata { name: "cancelled", field_type: FieldType::Bool, required: false, description: "Present and true when the Git process ended because its request was cancelled", reason: None },
+            FieldMetadata { name: "cancelled", field_type: FieldType::Bool, required: false, description: "Present and true when the owner stopped a running command, including an unfinished history cursor", reason: None },
+            FieldMetadata { name: "close_reason", field_type: FieldType::Token, required: false, description: "Reason the owner closed a history stream, independent of the native exit status", reason: None },
             FieldMetadata { name: "command", field_type: FieldType::Token, required: true, description: "Git subcommand after global options, e.g. fetch, commit or rev-parse; unknown when absent", reason: None },
             FieldMetadata { name: "duration", field_type: FieldType::Duration, required: true, description: "Wall time from spawning the Git process until its exit status was collected", reason: None },
             FieldMetadata { name: "exit_code", field_type: FieldType::Int, required: false, description: "Native exit status of the Git process; absent when it never started or ended by signal", reason: None },

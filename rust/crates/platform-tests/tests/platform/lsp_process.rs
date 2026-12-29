@@ -219,6 +219,17 @@ fn disable_debug_privilege_for_test_thread() -> impl Drop {
 #[cfg(windows)]
 #[test]
 fn disposal_recovers_after_a_helper_denies_reopening_its_handle() {
+    check_restricted_helper_disposal(Mode::Parent);
+}
+
+#[cfg(windows)]
+#[test]
+fn disposal_rechecks_a_restricted_helper_after_its_parent_exits() {
+    check_restricted_helper_disposal(Mode::Abandon);
+}
+
+#[cfg(windows)]
+fn check_restricted_helper_disposal(mode: Mode) {
     use std::mem::size_of;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
@@ -237,7 +248,7 @@ fn disposal_recovers_after_a_helper_denies_reopening_its_handle() {
     let directory = TempDir::new("lithe lsp restricted helper");
     let server = launch(
         PathBuf::from(FIXTURE),
-        &[Mode::Parent.name()],
+        &[mode.name()],
         &directory,
         BTreeMap::new(),
     );
@@ -292,7 +303,18 @@ fn disposal_recovers_after_a_helper_denies_reopening_its_handle() {
             Some(ERROR_ACCESS_DENIED as i32)
         );
     }
-    server.handle.terminate();
+    if mode == Mode::Abandon {
+        // Reap the launcher first so dispose must observe the restricted
+        // helper itself, without an earlier terminate call to prime the job.
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while server.handle.exit_status().is_none() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(server.handle.exit_status(), Some(Some(0)));
+        server.handle.dispose(DEADLINE).expect("dispose the helper");
+    } else {
+        server.handle.terminate();
+    }
     // SAFETY: helper remains open with SYNCHRONIZE access throughout this bounded wait.
     assert_eq!(
         unsafe { WaitForSingleObject(helper.as_raw_handle(), DEADLINE.as_millis() as u32) },
