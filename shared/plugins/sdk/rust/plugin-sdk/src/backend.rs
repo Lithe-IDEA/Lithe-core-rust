@@ -29,7 +29,7 @@ use crate::protocol::{
 };
 use crate::toolchains::{self, ToolchainQuery, ToolchainQueryError, ToolchainQueryResult};
 use crate::vcs::{self, VcsContext, VcsHandler, VcsProvider, VcsRegistration};
-use crate::view::{ViewEvent, ViewResult};
+use crate::view::{ScopedViewResult, ViewEvent, ViewResult};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Map, Value};
 use std::any::Any;
@@ -278,6 +278,29 @@ impl Backend {
         self.function(id, move |params, context| {
             let event = ViewEvent::parse(&params)?;
             Ok(handler(event, context)?.into())
+        })
+    }
+
+    /// Registers a view that decides on each tool-window close whether its
+    /// backend may stop. Return [`ScopedViewResult::ReleaseBackend`] only after
+    /// cleanup. The host may keep the backend running. A release hint on any
+    /// other event or surface is ignored.
+    pub fn scoped_view<F>(&mut self, id: &str, handler: F) -> Result<&mut Self, SdkError>
+    where
+        F: Fn(ViewEvent, &Context) -> Result<ScopedViewResult, FunctionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.function(id, move |params, context| {
+            let event = ViewEvent::parse(&params)?;
+            let closing = event.kind == crate::view::ViewEventKind::Close
+                && matches!(&event.surface, crate::view::ViewSurface::ToolWindow(_));
+            match handler(event, context)? {
+                ScopedViewResult::Keep(result) => Ok(result.into()),
+                ScopedViewResult::ReleaseBackend if closing => Ok(json!({"releaseBackend": true})),
+                ScopedViewResult::ReleaseBackend => Ok(ViewResult::Unchanged.into()),
+            }
         })
     }
 

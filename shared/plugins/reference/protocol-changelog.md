@@ -18,6 +18,8 @@
 
 - API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。
 
+- API-13（[#329](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/329)，[@Mucheen](https://github.com/Mucheen)）同版增加 [原生参与者选择](../contract/v1/README.md#native-agent-picker)（`agentPicker`、`agentPair`、`agentTarget`、`agentDraft.recipient`、`agentPreview`、按钮填满宽度及分组样式）。新增可选 [agentRelay](../contract/v1/README.md#bounded-agent-relays) 提案和 `agentRelayStart`、`agentRelayReply`、`agentRelayStop` 视图事件。需 `agentRelays`、读取文档权限和原生单次授权。工具窗口收到 `agentWorkspaceRelays` 后还可显式选择 `scope: "workspace"`，与文档和版本互斥，授权后不得切换。新增校验与四语 SDK 支持，无新增宿主方法。工具窗口可在宿主声明 `agentDrafts` 时提供普通文本草稿按钮。用户在原生 Agent 界面自行发送，明确选择分享后才向来源视图交付 `agentReply`。专用于原生视图的后端可在最后一份视图关闭时通过 `releaseBackend` 允许宿主释放空闲进程。不增加宿主 RPC 方法，不改变 API-45 的授权。
+
 - [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-30、API-40）：工作区进程可声明 `placement: "workspace" | "ui"`，默认在工作区所在主机运行。启动模板的 `${os}`、`${arch}` 和 `${pluginDir}` 随进程执行位置解析。四个 SDK 提供运行位置的值或类型。远端调试复用工作区会话传输 stdio 或转发 TCP，保留既有 attach 的 `connection` 绑定。沿用现有宿主方法和协议版本。
 
 - [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-19、API-40）：**`sourceSettings` 2** 为工具原生设置新增 `settingActions[].sourceEditor.remoteHelper`，运行事先审核的远端包程序。原配置和实际替换内容保留在远端，支持工作区、用户目录和只读主机路径。宿主显示写入目标并请求确认，保存后验证回读。沿用版本 0 的快照和收据格式，没有新增插件后端宿主方法或通知。

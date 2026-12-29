@@ -21,7 +21,7 @@ public final class ViewEvent {
     public enum Kind {
         /** The view became visible; answer a whole view. */
         OPEN("open"),
-        /** The view went away; the result is ignored. */
+        /** The view went away. A scoped handler may offer release after cleanup. */
         CLOSE("close"),
         CLICK("click"),
         CHANGE("change"),
@@ -37,7 +37,12 @@ public final class ViewEvent {
         SETTINGS("settings"),
         REFRESH("refresh"),
         EXPAND("expand"),
-        LOAD_MORE("loadMore");
+        LOAD_MORE("loadMore"),
+        /** The user shared a final reply with the originating button. */
+        AGENT_REPLY("agentReply"),
+        AGENT_RELAY_START("agentRelayStart"),
+        AGENT_RELAY_REPLY("agentRelayReply"),
+        AGENT_RELAY_STOP("agentRelayStop");
 
         private final String wireName;
 
@@ -106,6 +111,10 @@ public final class ViewEvent {
     private final String cursor;
     private final Viewport viewport;
     private final Double width;
+    private final boolean agentDrafts;
+    private final boolean agentPicker;
+    private final boolean agentRelays;
+    private final boolean agentWorkspaceRelays;
 
     private ViewEvent(Map<String, Object> params) {
         kind = Kind.parse(required(params, "event"));
@@ -140,6 +149,46 @@ public final class ViewEvent {
             viewport = new Viewport(number(area, "x"), number(area, "y"), number(area, "width"), number(area, "height"));
         }
         width = params.get("width") == null ? null : number(params, "width");
+        Object flag = params.get("agentDrafts");
+        if (flag != null && !(flag instanceof Boolean)) {
+            throw invalid();
+        }
+        agentDrafts = Boolean.TRUE.equals(flag);
+        if (agentDrafts && toolWindowId == null) {
+            throw invalid();
+        }
+        Object picker = params.get("agentPicker");
+        if (picker != null && !(picker instanceof Boolean)) {
+            throw invalid();
+        }
+        agentPicker = Boolean.TRUE.equals(picker);
+        if (agentPicker && !agentDrafts) {
+            throw invalid();
+        }
+        Object relays = params.get("agentRelays");
+        if (relays != null && !(relays instanceof Boolean)) {
+            throw invalid();
+        }
+        agentRelays = Boolean.TRUE.equals(relays);
+        Object workspace = params.get("agentWorkspaceRelays");
+        agentWorkspaceRelays = Boolean.TRUE.equals(workspace);
+        if ((workspace != null && !(workspace instanceof Boolean)) || (agentWorkspaceRelays && !agentRelays)) {
+            throw invalid();
+        }
+        if (agentRelays && toolWindowId == null) {
+            throw invalid();
+        }
+        if (kind == Kind.AGENT_RELAY_START || kind == Kind.AGENT_RELAY_STOP || kind == Kind.AGENT_RELAY_REPLY) {
+            boolean valid = kind == Kind.AGENT_RELAY_REPLY
+                    ? value instanceof String && !((String) value).trim().isEmpty() : value == null;
+            if (!agentRelays || node == null || node.isEmpty() || !valid) {
+                throw invalid();
+            }
+        }
+        if (kind == Kind.AGENT_REPLY
+                && (!agentDrafts || node == null || node.isEmpty() || !(value instanceof String) || ((String) value).isEmpty())) {
+            throw invalid();
+        }
     }
 
     /**
@@ -156,6 +205,63 @@ public final class ViewEvent {
         @SuppressWarnings("unchecked")
         Map<String, Object> fields = (Map<String, Object>) params;
         return new ViewEvent(fields);
+    }
+
+    /** Whether this tool window may offer an agent draft. */
+    public boolean agentDrafts() {
+        return agentDrafts;
+    }
+
+    /** Button field for a draft the user can inspect and edit before sending. */
+    public static Map<String, String> agentDraft(String thread, String text) {
+        return agentDraft(thread, text, null);
+    }
+
+    /** Whether native participant controls and click-to-preview buttons are available. */
+    public boolean agentPicker() {
+        return agentPicker;
+    }
+
+    /** Bind the draft to the opaque value selected in an agentTarget. */
+    public static Map<String, String> agentDraft(String thread, String text, String recipient) {
+        Map<String, String> draft = new LinkedHashMap<>();
+        draft.put("thread", thread);
+        draft.put("text", text);
+        if (recipient != null) {
+            draft.put("recipient", recipient);
+        }
+        return Collections.unmodifiableMap(draft);
+    }
+
+    /** Whether the host offers paired exchanges in this tool window. */
+    public boolean agentRelays() {
+        return agentRelays;
+    }
+
+    /** Whether proposals without a document binding are supported. */
+    public boolean agentWorkspaceRelays() {
+        return agentWorkspaceRelays;
+    }
+
+    /** An inert workspace proposal. The user still has to grant this run. */
+    public static Map<String, Object> workspaceRelay(String run, int step, String text) {
+        Map<String, Object> proposal = new LinkedHashMap<>();
+        proposal.put("run", run);
+        proposal.put("step", step);
+        proposal.put("scope", "workspace");
+        proposal.put("text", text);
+        return Collections.unmodifiableMap(proposal);
+    }
+
+    /** An inert step. The host owns provider selection and the expiring grant. */
+    public static Map<String, Object> agentRelay(String run, int step, String documentID, long version, String text) {
+        Map<String, Object> proposal = new LinkedHashMap<>();
+        proposal.put("run", run);
+        proposal.put("step", step);
+        proposal.put("documentID", documentID);
+        proposal.put("version", version);
+        proposal.put("text", text);
+        return Collections.unmodifiableMap(proposal);
     }
 
     public Kind kind() {
