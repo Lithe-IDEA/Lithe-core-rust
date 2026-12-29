@@ -559,6 +559,9 @@ export function createHost(channel, callSignal, parentOperationId) {
       start: scoped(HOST_METHODS.testsStart),
       results: scoped(HOST_METHODS.testsResults),
     }),
+    run: Object.freeze({
+      ensureConfiguration: scoped(HOST_METHODS.runEnsureConfiguration),
+    }),
     window: Object.freeze({
       openSettings: scoped(HOST_METHODS.windowOpenSettings),
       setViewBadge: scoped(HOST_METHODS.windowSetViewBadge),

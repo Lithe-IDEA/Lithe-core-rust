@@ -14,6 +14,8 @@
 
 ## 待合入
 
+- API-29：新增宿主方法 [`run/ensureConfiguration`](../contract/v1/README.md#run-and-debug-sessions)（沿用 `run.start` 权限，`pluginAPIVersion`、`runConfigurationTypes` 与 `litheFunctions` 均保持 0，无新权限或错误码）。插件后端可按自己声明的 `runConfigurationTypes`（顶层 `@plugin` 独立应用或构建系统类型）和字段值请求复用或创建本地运行配置（`.lithe/run/plugin/<pluginID>.local.toml`），由 Core 校验字段 schema、按平台路径规则匹配（优先当前标题栏选中项和 `user:` 配置，跳过禁用与不可用项）并生成带 SHA-256 基线检查的原子 `changes`，复用时保留用户编辑过的名称、参数、环境变量、工作目录与执行前步骤；可选 `select` 刷新并在标题栏选中，可选 `start`（`none` / `run` / `debug`）经宿主统一启动器运行或调试。旧宿主不在 `getCapabilities` 列出该方法并返回 `plugin.host.unavailable`。Core 新增命令 `runConfig.ensurePluginConfiguration`，四语官方 SDK（Rust / Go / Node / Java）同步新增 `run.ensureConfiguration`。
+
 - API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。
 
 - API-29 的[独立应用程序](../contract/v1/README.md#workspace-applications)允许有后端的插件直接声明顶层 `runConfigurationTypes`，在没有构建实例时提供入口选择和启动参数。`runConfigurationTypes` 仍为 0，旧宿主会拒绝带有这个顶层字段的包。项目文档仅存类型键和编辑值。
@@ -238,6 +240,7 @@
 | API-28 | `editor/openView` | 0（`processView` 新增可选参数 `key`） | 2026-12-25 | [#416](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/416) |
 | API-29 | `tests/start` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `tests/results` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
+| API-29 | `run/ensureConfiguration` | 0 | 待合入 | 本 PR |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `build/watchConfiguration` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | `litheBuild` 0、1（返回值 `outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |

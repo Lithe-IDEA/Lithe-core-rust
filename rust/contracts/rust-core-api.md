@@ -860,6 +860,7 @@ or removing a command fails until the table changes in the same commit.
 | `runConfig.configurationTypes` | List the run configuration types a user can create, built-in and plugin-declared, with the availability of a kind this platform cannot run |
 | `runConfig.editorForm` | Describe the editor fields and current values of a built-in or plugin-declared run configuration |
 | `runConfig.saveConfiguration` | Validate an editor form's values and return field errors or the file changes that save it |
+| `runConfig.ensurePluginConfiguration` | Validate a plugin's `lithe/host/run/ensureConfiguration` call, reuse a matching runnable configuration of that plugin's own declared type, or return guarded local file changes |
 | `runConfig.deleteConfiguration` | Return the file changes that delete a saved user configuration |
 | `runConfig.copyConfiguration` | Return the file changes that save a copy of any configuration under a new name |
 | `runConfig.arrange` | Return the file changes that move configurations between folders and save the list order |
@@ -5274,6 +5275,23 @@ console for each.
 configurationId?, values, plugins?, runTypePlugins?}`. It replies `{status: "invalid", errors: [{field, code}]}`
 when a value is wrong, else `{status: "saved", id, changes}`. `code` is
 `required`, `conflict`, `notAllowed`, `tooLong`, `invalidCharacter`,
+
+`runConfig.ensurePluginConfiguration` accepts `{root, pluginID, buildSystemID?,
+type, name?, cwd?, values?, matchFields?, preferredConfigurationId?, start?,
+plugins?, runTypePlugins?}` to serve `lithe/host/run/ensureConfiguration`.
+`buildSystemID` defaults to `"@plugin"`, `cwd` defaults to `"."`, and `start`
+defaults to `"none"`. Core verifies that `pluginID` declared `(buildSystemID,
+type)`, validates `values` and `matchFields` against that type's field schema
+(rejecting `start: "debug"` before writing when the type declares no
+`debugConfigurationType`), and looks for an enabled, available configuration
+of the same `(pluginID, buildSystemID, type)` whose values match on
+`matchFields` (or all visible fields when omitted), preferring
+`preferredConfigurationId` and then `user:` configurations over generated ones.
+It replies `{status: "ok", configurationId, created, changes}` (with empty
+`changes` when reused, preserving user-edited options) or
+`{status: "rejected", code, field, fieldCode?, message}` using standard host
+error codes (`plugin.host.notFound`, `plugin.host.preconditionFailed`,
+`plugin.host.invalidParams`).
 `invalidPath`, `notFound`, `outsideProject` (a working directory outside the
 project), `invalidName` (an environment variable name) or `duplicate` (an
 environment variable given twice); hosts show the message for the code beside

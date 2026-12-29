@@ -630,6 +630,37 @@ func TestWatchingADocumentDeliversItsChanges(t *testing.T) {
 	s.close()
 }
 
+func TestRunEnsureConfigurationSendsScopedRequest(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	calling := background(func() (json.RawMessage, error) {
+		return host.Run().EnsureConfiguration(testContext(), map[string]any{
+			"type":        "script",
+			"name":        "sample",
+			"values":      map[string]any{"entry": "pkg/sample.py"},
+			"matchFields": []string{"entry"},
+			"select":      true,
+			"start":       "run",
+		})
+	})
+	request := s.take("lithe/host/run/ensureConfiguration")
+	eq(t, request["params"], `{
+		"context": {"contextID": "w1", "generation": 2},
+		"type": "script",
+		"name": "sample",
+		"values": {"entry": "pkg/sample.py"},
+		"matchFields": ["entry"],
+		"select": true,
+		"start": "run"
+	}`)
+	s.reply(request, map[string]any{"configurationID": "user:sample", "created": true})
+	answered := done(t, calling)
+	must(t, answered.err)
+	eq(t, j(t, string(answered.value)), `{"configurationID": "user:sample", "created": true}`)
+	s.close()
+}
+
 func TestSubscriptionEventsArriveInOrderAlsoWhenSentBeforeTheAnswer(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	host := backend.Handle().Host()

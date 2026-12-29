@@ -69,6 +69,7 @@ const (
 	methodEditorReveal                    = "lithe/host/editor/reveal"
 	methodTestsStart                      = "lithe/host/tests/start"
 	methodTestsResults                    = "lithe/host/tests/results"
+	methodRunEnsureConfiguration          = "lithe/host/run/ensureConfiguration"
 	methodWindowShowQuickPick             = "lithe/host/window/showQuickPick"
 	methodWindowShowInputBox              = "lithe/host/window/showInputBox"
 	methodWorkspaceRequestTrust           = "lithe/host/workspace/requestTrust"

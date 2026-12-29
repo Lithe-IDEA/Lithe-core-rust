@@ -511,6 +511,30 @@ test('watching a document delivers its changes', async () => {
   assert.deepEqual(events, [change]);
 });
 
+test('run.ensureConfiguration sends a scoped request and returns configurationID and created', async () => {
+  const { backend, host } = await session();
+  const calling = backend.host.run.ensureConfiguration(CONTEXT, {
+    type: 'script',
+    name: 'sample',
+    values: { entry: 'pkg/sample.py' },
+    matchFields: ['entry'],
+    select: true,
+    start: 'run',
+  });
+  const request = await nextRequest(host, 'lithe/host/run/ensureConfiguration');
+  assert.deepEqual(request.params, {
+    context: CONTEXT,
+    type: 'script',
+    name: 'sample',
+    values: { entry: 'pkg/sample.py' },
+    matchFields: ['entry'],
+    select: true,
+    start: 'run',
+  });
+  host.send({ id: request.id, result: { configurationID: 'user:sample', created: true } });
+  assert.deepEqual(await calling, { configurationID: 'user:sample', created: true });
+});
+
 test('subscription events reach their handler in order, also when sent before the answer', async () => {
   const { backend, host } = await session();
   const events = [];

@@ -567,6 +567,11 @@ impl Host {
         Tests { host: self.clone() }
     }
 
+    /// Host-owned run configuration management (`run.start` permission, API-29).
+    pub fn run(&self) -> Run {
+        Run { host: self.clone() }
+    }
+
     pub fn window(&self) -> Window {
         Window { host: self.clone() }
     }
@@ -1782,6 +1787,24 @@ impl Tests {
     /// Reads one page of exact case identities and statuses from a completed run.
     pub fn results(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::TESTS_RESULTS, context, params)
+    }
+}
+
+/// Host-owned run configuration helpers (`run.start` permission, API-29).
+pub struct Run {
+    host: Host,
+}
+
+impl Run {
+    /// Reuses or creates a local configuration of one of this plugin's own
+    /// declared `runConfigurationTypes`, optionally selecting and starting it.
+    pub fn ensure_configuration(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::RUN_ENSURE_CONFIGURATION, context, params)
     }
 }
 

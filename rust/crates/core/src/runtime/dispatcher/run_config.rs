@@ -207,6 +207,18 @@ pub(super) fn dispatch(
                 },
             ),
         ),
+        RunConfigCommand::EnsurePluginConfiguration => respond(
+            id,
+            with_run_types(
+                payload,
+                "Invalid ensure plugin run configuration request",
+                false,
+                |mut request: crate::execution::EnsurePluginConfigurationRequest, run_types| {
+                    request.run_types = run_types;
+                    crate::execution::ensure_plugin_configuration(request)
+                },
+            ),
+        ),
         RunConfigCommand::BeforeLaunch => respond(
             id,
             with_run_types(

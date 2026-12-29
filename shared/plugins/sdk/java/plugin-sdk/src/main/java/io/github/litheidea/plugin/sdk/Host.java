@@ -457,6 +457,11 @@ public final class Host {
         return tests;
     }
 
+    /** Host-owned run configuration management ({@code run.start} permission, API-29). */
+    public Run run() {
+        return new Run();
+    }
+
     public Window window() {
         return window;
     }
@@ -1015,6 +1020,19 @@ public final class Host {
         }
 
         private Tests() {}
+    }
+
+    /** Host-owned run configuration helpers ({@code run.start} permission, API-29). */
+    public final class Run {
+        /**
+         * Reuses or creates a local configuration of one of this plugin's own
+         * declared {@code runConfigurationTypes}, optionally selecting and starting it.
+         */
+        public CompletableFuture<Map<String, Object>> ensureConfiguration(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_RUN_ENSURE_CONFIGURATION, context, params);
+        }
+
+        private Run() {}
     }
 
     /**

@@ -119,6 +119,10 @@ pub(crate) enum HostParams {
     /// `{ context, id, title, function, icon?, includeInAll? }`: registers a
     /// custom Search Everywhere provider for a workspace context (plan API-08).
     WorkspaceSearchProvider,
+    /// `{ context, type, buildSystemID?, name?, cwd?, values?, matchFields?, select?, start? }`:
+    /// creates or reuses one of the plugin's own `runConfigurationTypes`
+    /// configurations (plan API-29).
+    RunEnsureConfiguration,
     /// Strict, bounded interactive, presentation and managed-network requests.
     Workflow,
     /// Any object whose `context`, when present, is a well-formed
@@ -383,6 +387,12 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         service: HOST_SERVICE_RUN,
         permission: Some("run.start"),
         params: HostParams::Object,
+    },
+    HostMethod {
+        method: RUN_ENSURE_CONFIGURATION,
+        service: HOST_SERVICE_RUN,
+        permission: Some("run.start"),
+        params: HostParams::RunEnsureConfiguration,
     },
     HostMethod {
         method: "lithe/host/debug/start",

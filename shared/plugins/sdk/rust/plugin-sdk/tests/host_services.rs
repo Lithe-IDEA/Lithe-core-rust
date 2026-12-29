@@ -600,6 +600,50 @@ fn watching_a_document_delivers_its_changes() {
 }
 
 #[test]
+fn run_ensure_configuration_sends_scoped_request_and_returns_result() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let calling = {
+        let host = host.clone();
+        background(move || {
+            host.run().ensure_configuration(
+                &context(),
+                json!({
+                    "type": "script",
+                    "name": "sample",
+                    "values": { "entry": "pkg/sample.py" },
+                    "matchFields": ["entry"],
+                    "select": true,
+                    "start": "run"
+                }),
+            )
+        })
+    };
+    let request = session.take("lithe/host/run/ensureConfiguration");
+    assert_eq!(
+        request["params"],
+        json!({
+            "context": context().to_value(),
+            "type": "script",
+            "name": "sample",
+            "values": { "entry": "pkg/sample.py" },
+            "matchFields": ["entry"],
+            "select": true,
+            "start": "run"
+        })
+    );
+    session.reply(
+        &request,
+        json!({ "configurationID": "user:sample", "created": true }),
+    );
+    assert_eq!(
+        done(&calling).unwrap(),
+        json!({ "configurationID": "user:sample", "created": true })
+    );
+}
+
+#[test]
 fn subscription_events_arrive_in_order_also_when_sent_before_the_answer() {
     let backend = Backend::new("test-backend");
     let host = backend.handle().host();
