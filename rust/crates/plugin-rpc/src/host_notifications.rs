@@ -72,6 +72,10 @@ const COMMANDS_DID_RUN: &str = "lithe/host/commands/didRun";
 /// Starts a host-owned Run session; its grant also admits `RUN_DID_EXIT`.
 pub(crate) const RUN_START: &str = "lithe/host/run/start";
 
+/// Creates or reuses a saved configuration of one of the calling plugin's own
+/// `runConfigurationTypes`, optionally selecting and starting it (plan API-29).
+pub(crate) const RUN_ENSURE_CONFIGURATION: &str = "lithe/host/run/ensureConfiguration";
+
 const RUN_DID_EXIT: &str = "lithe/host/run/didExit";
 
 /// Host-owned Run sessions a backend starts and stops.

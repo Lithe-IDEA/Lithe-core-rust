@@ -175,6 +175,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-28 | `editor/openView` | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`processView` 可以用 `key` 同时开几个标签；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则 `plugin.host.invalidParams` | `editor.open` | 0 |
 | API-29 | `tests/start` | 插件启动原生测试，完成及重跑时回调原会话 | `tests.start` | 0 |
 | API-29 | `tests/results` | 完成回调期间分页读取本次用例结果 | `tests.start` | 0 |
+| API-29 | `run/ensureConfiguration` | 复用或创建本插件声明的 `runConfigurationTypes` 本地运行配置（不覆写用户已编辑选项），可选刷新并选中标题栏或通过宿主启动运行/调试 | `run.start` | 0 |
 | API-29 | `build/getOptions` | 读取本插件构建实例的生效选项 | `build.options.read` | 0 |
 | API-29 | `build/watchConfiguration` | 订阅构建选项与配置文件变更 | `build.configuration.watch` | 0 |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | 准备宿主启动的运行计划，可选 `outputEncoding` 声明进程管道编码；参数、失败码和生命周期见[运行准备](../contract/v1/README.md#provider-run-preparation) | `process.build` | `litheBuild` 0、1 |
@@ -428,6 +429,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-28 | `editor/openView` | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; a `processView` has a tab for each `key`; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise `plugin.host.invalidParams` | `editor.open` | 0 |
 | API-29 | `tests/start` | Starts a native Tests run with session-owned completion and rerun routing | `tests.start` | 0 |
 | API-29 | `tests/results` | Reads a page of per-case statuses during completion | `tests.start` | 0 |
+| API-29 | `run/ensureConfiguration` | Reuses or creates a local configuration of one of this plugin's own declared `runConfigurationTypes` without overwriting user-edited options, optionally selecting it in the title bar or starting Run/Debug through the host | `run.start` | 0 |
 | API-29 | `build/getOptions` | Reads effective options of the calling plugin’s build instance | `build.options.read` | 0 |
 | API-29 | `build/watchConfiguration` | Subscribes to changes to build options and configuration files | `build.configuration.watch` | 0 |
 | API-29 | `lithe/build/prepareRun` (provider method) | Prepares a host-owned launch plan; optional `outputEncoding` declares the process pipe encoding; see [run preparation](../contract/v1/README.md#provider-run-preparation) for params, failures and lifecycle | `process.build` | `litheBuild` 0, 1 |

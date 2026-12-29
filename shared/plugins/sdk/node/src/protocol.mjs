@@ -110,6 +110,7 @@ export const HOST_METHODS = Object.freeze({
   editorInsertText: 'lithe/host/editor/insertText',
   editorOpen: 'lithe/host/editor/open',
   editorReveal: 'lithe/host/editor/reveal',
+  runEnsureConfiguration: 'lithe/host/run/ensureConfiguration',
   previewOpenHTML: 'lithe/host/preview/openHTML',
   browserOpenExternal: 'lithe/host/browser/openExternal',
   windowShowInformation: 'lithe/host/window/showInformation',

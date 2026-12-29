@@ -732,6 +732,22 @@ export interface Host {
     start: Scoped<(({buildSystemID: string; root: string} & ({project?: string; target?: never} | {project: string; target: string})) | {runner: string; project?: string; data?: unknown; filters?: ('suite'|'case')[]}) & {suite?: string; case?: string; onFinish: string}, {runID: string}>;
     results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
   };
+  /** Permission `run.start` (API-29): reuse or create a local configuration of this plugin's own declared `runConfigurationTypes`. */
+  readonly run: {
+    ensureConfiguration: Scoped<{
+      type: string;
+      buildSystemID?: string;
+      name?: string;
+      cwd?: string;
+      values?: Record<string, string | boolean | readonly string[]>;
+      matchFields?: readonly string[];
+      select?: boolean;
+      start?: 'none' | 'run' | 'debug';
+    }, {
+      configurationID: string;
+      created: boolean;
+    }>;
+  };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
   readonly window: {
     openSettings: Scoped<{target: 'settings' | 'marketplace'; pluginID?: never} | {target: 'plugin'; pluginID?: string}, {opened: true}>;

@@ -1329,4 +1329,23 @@ class HostTest {
         }
     }
 
+    @Test
+    void runEnsureConfigurationSendsScopedRequest() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            CompletableFuture<Map<String, Object>> calling = backend.host().run().ensureConfiguration(
+                    CONTEXT, map("type", "script", "name", "sample", "values", map("entry", "pkg/sample.py"),
+                            "matchFields", Collections.singletonList("entry"), "select", true, "start", "run"));
+            Map<String, Object> req = nextRequest(host, Protocol.HOST_RUN_ENSURE_CONFIGURATION);
+            assertEquals(map("context", CONTEXT, "type", "script", "name", "sample",
+                    "values", map("entry", "pkg/sample.py"), "matchFields", Collections.singletonList("entry"),
+                    "select", true, "start", "run"), req.get("params"));
+            host.send(map("id", req.get("id"), "result", map("configurationID", "user:sample", "created", true)));
+            assertEquals(map("configurationID", "user:sample", "created", true), value(calling));
+        } finally {
+            host.close();
+        }
+    }
+
 }

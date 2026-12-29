@@ -9837,6 +9837,7 @@ context it started in has closed.
 | --- | --- | --- | --- |
 | `run/start` | `run.start` | `context, label, process, temporaryFiles?, debug?, rerun?, testRunID?` | `{runID}` |
 | `run/stop` | `run.start` | `{runID}` or `{sessionID}` | `null` |
+| `run/ensureConfiguration` | `run.start` | `context, type, buildSystemID?, name?, cwd?, values?, matchFields?, select?, start?` | `{configurationID, created}` |
 | `debug/start` | `debug.start` | `context, label, adapter, request, configuration` | `{sessionID}` |
 
 `run/start`:
@@ -9896,6 +9897,52 @@ context it started in has closed.
 `run/stop` stops a run by `runID` or a debug session by `sessionID` and answers
 `null`, also when it already ended. Cancelling the host request is the same as
 stopping. A backend can stop only runs and sessions it started.
+
+`run/ensureConfiguration` (plan API-29, additive under `run.start` with no
+capability or protocol version bump) lets a backend reuse or create a persistent
+local configuration of one of its own declared
+[`runConfigurationTypes`](#run-configuration-types) (such as after an editor
+action runs a target) without writing `.lithe/run/plugin/` files directly:
+
+- `context` names a local workspace context; remote contexts return
+  `plugin.host.authorityUnsupported`.
+- `type` is required and names a `runConfigurationTypes[].id` declared by the
+  calling plugin. `buildSystemID` defaults to `"@plugin"` (a top-level
+  [workspace application](#workspace-applications)); otherwise it names one of
+  the calling plugin's declared `buildSystems[].id`. An undeclared or foreign
+  `(buildSystemID, type)` fails with `plugin.host.notFound` before any write.
+- `values` is an optional JSON object (default `{}`) keyed by declared field ID
+  (without any editor prefix): booleans for `checkbox`, declared choice strings
+  for `choice`, string arrays for `arguments`, and strings for `text`, `file`
+  and `directory` (`file` and `directory` paths are normalized workspace-relative
+  and checked on disk like the editor form). Unknown field IDs, wrong value
+  types, missing required visible fields, invalid `name` (optional, 1–256 chars
+  without control characters, defaults to the type's `displayName`) or invalid
+  `cwd` (optional, defaults to `"."`) fail with `plugin.host.invalidParams`.
+- `matchFields` is an optional non-empty array of 1–16 distinct declared field
+  IDs. When omitted, matching compares all visible declared fields of `type`.
+  Core searches enabled, available configurations of the same `(pluginID,
+  buildSystemID, type)`, comparing `file`/`directory` fields with the workspace
+  platform's path rules, preferring the currently selected title-bar
+  configuration and then user-authored configurations over generated ones.
+  Matching reuses the existing configuration (`created: false`) without writing
+  to disk or overwriting the user's edited name, arguments, environment,
+  working directory or before-launch steps. When none matches, Core creates a
+  new local configuration in `.lithe/run/plugin/<pluginID>.local.toml`
+  (`created: true`) and the host applies the guarded changes atomically
+  (`plugin.host.diskChanged` on concurrent modification).
+- `select` (optional boolean, default `false`): when `true`, selects
+  `configurationID` in the title bar and exits Current File / temporary mode
+  once configurations refresh.
+- `start` (optional `"none" | "run" | "debug"`, default `"none"`): when `"run"`
+  or `"debug"`, selects and launches `configurationID` through the host's
+  configured launcher (honoring user-edited options and before-launch steps).
+  `"debug"` on a type without `launcher.debugConfigurationType`, or launching in
+  an untrusted workspace, fails with `plugin.host.preconditionFailed` before
+  creating any file.
+- Unknown top-level options fail with `plugin.host.unsupportedOption`. Older
+  hosts omit `lithe/host/run/ensureConfiguration` from `getCapabilities` and
+  answer `plugin.host.unavailable` (`-32601`).
 
 `debug/start`:
 

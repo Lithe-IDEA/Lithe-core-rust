@@ -471,6 +471,18 @@ func (t *Tests) Results(context WorkspaceContext, params any) (json.RawMessage, 
 	return t.host.scoped(methodTestsResults, context, params)
 }
 
+// Run is host-owned run configuration management (`run.start` permission, API-29).
+func (h *Host) Run() *Run { return &Run{host: h} }
+
+// Run manages saved configurations of this plugin's own runConfigurationTypes.
+type Run struct{ host *Host }
+
+// EnsureConfiguration reuses or creates a local configuration of one of this
+// plugin's declared runConfigurationTypes, optionally selecting and starting it.
+func (r *Run) EnsureConfiguration(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return r.host.scoped(methodRunEnsureConfiguration, context, params)
+}
+
 // Window is messages in the window.
 func (h *Host) Window() *Window { return &Window{host: h} }
 
