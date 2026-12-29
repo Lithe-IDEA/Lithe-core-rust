@@ -107,6 +107,22 @@ pub fn add_execute_bits(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Clears [`EXECUTE_BITS`] from the file at `path`.
+pub fn clear_execute_bits(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(path)?.permissions();
+        permissions.set_mode(permissions.mode() & !EXECUTE_BITS);
+        std::fs::set_permissions(path, permissions)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::mode_is_executable;
