@@ -992,6 +992,10 @@ pub enum GitCommand {
     TestRemote,
     /// Lists where a reference has pointed, marking commits no ref reaches (`git.reflog`).
     Reflog,
+    /// Lists Git hooks in the repository's effective hooks directory (`git.hooks`).
+    Hooks,
+    /// Enables or disables one Git hook in the repository's default hooks directory (`git.setHookEnabled`).
+    SetHookEnabled,
     /// Reads the index stages of one conflicted file (`git.conflictVersions`).
     ConflictVersions,
     /// Lists tags with object and target identities.
@@ -1913,6 +1917,8 @@ impl CoreCommand {
             "git.trackingOverview" => Some(Self::Git(GitCommand::TrackingOverview)),
             "git.testRemote" => Some(Self::Git(GitCommand::TestRemote)),
             "git.reflog" => Some(Self::Git(GitCommand::Reflog)),
+            "git.hooks" => Some(Self::Git(GitCommand::Hooks)),
+            "git.setHookEnabled" => Some(Self::Git(GitCommand::SetHookEnabled)),
             "git.conflictVersions" => Some(Self::Git(GitCommand::ConflictVersions)),
             "git.tags" => Some(Self::Git(GitCommand::Tags)),
             "git.parseCheckoutMetadata" => Some(Self::Git(GitCommand::ParseCheckoutMetadata)),

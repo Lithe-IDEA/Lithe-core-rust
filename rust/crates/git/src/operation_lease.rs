@@ -77,6 +77,8 @@ pub(super) enum Claim {
     FetchHead,
     /// The repository's `info/exclude` file.
     LocalExclude,
+    /// The repository's Git hooks directory.
+    Hooks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +98,7 @@ enum Resource {
     Worktrees,
     FetchHead(PathBuf),
     LocalExclude,
+    Hooks,
 }
 
 impl Resource {
@@ -130,6 +133,7 @@ impl Resource {
             Self::Worktrees => "worktrees".into(),
             Self::FetchHead(_) => "FETCH_HEAD".into(),
             Self::LocalExclude => "local exclude file".into(),
+            Self::Hooks => "hooks".into(),
         }
     }
 }
@@ -346,6 +350,7 @@ impl Location {
                 Claim::Worktrees => Resource::Worktrees,
                 Claim::FetchHead => Resource::FetchHead(self.git_dir.clone()),
                 Claim::LocalExclude => Resource::LocalExclude,
+                Claim::Hooks => Resource::Hooks,
             };
             resources.push((self.common.clone(), resource));
         }

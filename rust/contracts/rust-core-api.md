@@ -955,6 +955,8 @@ or removing a command fails until the table changes in the same commit.
 | `git.testRemote` | Ask a remote URL for its branches to test the connection |
 | `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
 | `git.reflog` | Return where a reference has pointed, newest first, marking commits no branch, tag or remote-tracking branch reaches |
+| `git.hooks` | List Git hooks in the repository's effective hooks directory with provenance, executability, and editability |
+| `git.setHookEnabled` | Enable or disable one hook in the repository's default hooks directory using platform-appropriate semantics |
 | `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
 | `git.parseCheckoutMetadata` | Interpret bounded HEAD text without filesystem access |
@@ -2852,6 +2854,27 @@ subject, `time` is when the reference moved in Unix seconds, and `referenced`
 is false for a commit that only the reflog still keeps. A reference without a
 reflog returns no entries; `truncated` is true when the reflog has more than
 `limit` entries.
+
+`git.hooks` accepts `{root}` and returns `{directory, directoryExists, source,
+configuredPath?, editable, readOnlyReason?, hooks}`. `directory` is resolved via
+`git rev-parse --path-format=absolute --git-path hooks` (respecting
+`core.hooksPath` and linked worktree common directories). `source` is `default`,
+`repositoryConfig`, `globalConfig`, `systemConfig`, `worktreeConfig`, or
+`unknown`. Custom `core.hooksPath` directories and remote workspaces report
+`editable: false` with `readOnlyReason` (`customHooksPath` or
+`remoteWorkspace`). Each entry in `hooks` is `{name, path, status, executable,
+enabled, toggleable, standard, sizeBytes}` where `status` is `active`,
+`disabledByPermission`, `disabledBySuffix`, or `sample`.
+
+`git.setHookEnabled` accepts `{root, name, enabled}` and returns the updated
+hook entry. On Unix it toggles POSIX execute bits; on Windows it renames between
+`<name>` and `<name>.lithe-disabled` and refuses to overwrite an existing
+conflict. Read-only hook directories, `.sample` files, invalid names, and
+symlinks escaping the hooks directory are rejected with `invalid_request`.
+
+`git.write` (`commit`, `push`, `pushUpdate`) and `git.workspaceCommitPrepare`
+optionally accept `noVerify: true` to pass `--no-verify` to Git; other
+`git.write` operations reject `noVerify: true` with `invalid_request`.
 
 `git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
 path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and

@@ -30,7 +30,8 @@ pub fn of_command(command: &str) -> Option<QueryCategory> {
         | "git.pullRequestContext"
         | "git.untrackedDirectory"
         | "git.repositorySetup"
-        | "git.executionInspect" => Panels,
+        | "git.executionInspect"
+        | "git.hooks" => Panels,
         command if command.starts_with("git.") => Checks,
         _ => return None,
     };
