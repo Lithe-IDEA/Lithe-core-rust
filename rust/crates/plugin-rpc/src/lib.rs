@@ -1767,4 +1767,76 @@ mod tests {
             assert_eq!(err.code, codes::HOST_INVALID_PARAMS, "{bad}");
         }
     }
+
+    #[test]
+    fn run_ensure_configuration_requires_run_start_and_validates_params() {
+        assert!(methods_for_permission("run.start").contains(&RUN_ENSURE_CONFIGURATION));
+        let granted: BTreeSet<String> = [RUN_ENSURE_CONFIGURATION.to_string()].into();
+        let capabilities = capabilities_answer(0, &granted);
+        assert_eq!(
+            capabilities["services"][HOST_SERVICE_RUN]["methods"],
+            json!([RUN_ENSURE_CONFIGURATION])
+        );
+
+        let valid = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "buildSystemID": "@plugin",
+            "type": "script",
+            "name": "sample",
+            "cwd": ".",
+            "values": {
+                "targetKind": "script",
+                "script": "pkg/sample.py",
+                "args": ["--verbose"],
+                "flag": true,
+            },
+            "matchFields": ["targetKind", "script"],
+            "select": true,
+            "start": "run",
+        });
+        assert_eq!(
+            host_request(RUN_ENSURE_CONFIGURATION, Some(&valid), Some(0), &granted),
+            Ok(HostRoute::Forward(HOST_SERVICE_RUN))
+        );
+
+        // Minimal params: only context and type are required.
+        let minimal = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "type": "script",
+        });
+        assert_eq!(
+            host_request(RUN_ENSURE_CONFIGURATION, Some(&minimal), Some(0), &granted),
+            Ok(HostRoute::Forward(HOST_SERVICE_RUN))
+        );
+
+        // Unknown top-level field returns unsupportedOption naming the field.
+        let extra = json!({
+            "context": { "contextID": "ctx-1", "generation": 1 },
+            "type": "script",
+            "scope": "project",
+        });
+        let unsupported = host_request(RUN_ENSURE_CONFIGURATION, Some(&extra), Some(0), &granted)
+            .expect_err("unknown field must fail with unsupportedOption");
+        assert_eq!(unsupported.code, codes::HOST_UNSUPPORTED_OPTION);
+        assert_eq!(unsupported.details, Some(json!({ "option": "scope" })));
+
+        // Malformed fields fail with invalidParams.
+        for bad in [
+            json!({ "type": "script" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "bad type" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "buildSystemID": "bad id" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "name": "bad\nname" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "cwd": "a\0b" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "values": [] }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "matchFields": [] }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "matchFields": ["a", "a"] }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "select": "yes" }),
+            json!({ "context": { "contextID": "ctx-1", "generation": 1 }, "type": "script", "start": "test" }),
+        ] {
+            let err = host_request(RUN_ENSURE_CONFIGURATION, Some(&bad), Some(0), &granted)
+                .expect_err("malformed params must be rejected");
+            assert_eq!(err.code, codes::HOST_INVALID_PARAMS, "{bad}");
+        }
+    }
 }

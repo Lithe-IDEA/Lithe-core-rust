@@ -1409,3 +1409,180 @@ fn workspace_launch_results_are_limited_to_user_fields_and_tool_arguments() {
         assert_eq!(reply["data"]["status"], "rejected", "{reply}");
     }
 }
+
+#[test]
+fn ensure_plugin_configuration_creates_reuses_and_preserves_user_edits() {
+    let manifest = workspace_launcher_manifest();
+    let plugin_id = manifest["id"].as_str().unwrap();
+    let plugins = json!({"plugins": [{"manifest": manifest}]});
+    let installed = json!([{
+        "id": plugin_id,
+        "displayName": manifest["displayName"],
+        "version": manifest["version"],
+        "repository": manifest["repository"],
+        "pluginAPIVersion": manifest["pluginAPIVersion"],
+        "requires": manifest["requires"],
+    }]);
+    let root = temporary_root("ensure-plugin-run-config");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+
+    // First call creates a local configuration in .lithe/run/plugin/<pluginID>.local.toml.
+    let created = call(
+        "runConfig.ensurePluginConfiguration",
+        json!({
+            "root": root,
+            "pluginID": plugin_id,
+            "type": "application",
+            "name": "Demo Start",
+            "values": { "entry": "demo.Start", "module": "app" },
+            "matchFields": ["entry"],
+            "plugins": installed,
+            "runTypePlugins": plugins,
+        }),
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(created["data"]["status"], "ok", "{created}");
+    assert_eq!(created["data"]["created"], true, "{created}");
+    let id = created["data"]["configurationId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(id.starts_with("user:"), "{created}");
+    assert_eq!(created["data"]["changes"].as_array().unwrap().len(), 1);
+    apply_run_changes(&root, &created["data"]);
+
+    // Edit user arguments and environment on the saved configuration, then call ensure again.
+    let edited = call(
+        "runConfig.saveConfiguration",
+        json!({
+            "root": root,
+            "provider": "build.run-type",
+            "runType": { "pluginID": plugin_id, "buildSystemID": "@plugin", "type": "application" },
+            "configurationId": id,
+            "plugins": installed,
+            "runTypePlugins": plugins,
+            "values": {
+                "name": "My Custom Name",
+                "workingDirectory": ".",
+                "field:entry": "demo.Start",
+                "field:module": "custom-module",
+                "programArguments": "--port 9090",
+                "environment": [{ "name": "APP_ENV", "value": "dev" }],
+            },
+        }),
+    );
+    assert_eq!(edited["data"]["status"], "saved", "{edited}");
+    apply_run_changes(&root, &edited["data"]);
+
+    // Re-ensuring with the same matchField (`entry`) reuses the edited configuration without writing.
+    let reused = call(
+        "runConfig.ensurePluginConfiguration",
+        json!({
+            "root": root,
+            "pluginID": plugin_id,
+            "type": "application",
+            "name": "Demo Start",
+            "values": { "entry": "demo.Start", "module": "app" },
+            "matchFields": ["entry"],
+            "plugins": installed,
+            "runTypePlugins": plugins,
+        }),
+    );
+    assert_eq!(reused["ok"], true, "{reused}");
+    assert_eq!(reused["data"]["status"], "ok", "{reused}");
+    assert_eq!(reused["data"]["created"], false, "{reused}");
+    assert_eq!(reused["data"]["configurationId"], id, "{reused}");
+    assert_eq!(reused["data"]["changes"], json!([]), "{reused}");
+
+    // Resolved configuration still retains the user's edited name, args, and env.
+    let resolved = call(
+        "runConfig.resolve",
+        json!({ "root": root, "plugins": installed }),
+    );
+    let saved = resolved["data"]["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .expect("saved configuration must resolve");
+    assert_eq!(saved["name"], "My Custom Name");
+    assert_eq!(saved["args"], json!(["--port", "9090"]));
+    assert_eq!(saved["env"]["APP_ENV"], "dev");
+}
+
+#[test]
+fn ensure_plugin_configuration_rejects_undeclared_types_unsupported_debug_and_bad_values() {
+    let manifest = workspace_launcher_manifest();
+    let plugin_id = manifest["id"].as_str().unwrap();
+    let mut no_debug_manifest = manifest.clone();
+    no_debug_manifest["runConfigurationTypes"][0]["launcher"]
+        .as_object_mut()
+        .unwrap()
+        .remove("debugConfigurationType");
+    let root = temporary_root("ensure-plugin-run-config-reject");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+
+    // Foreign or undeclared type -> plugin.host.notFound.
+    let missing_type = call(
+        "runConfig.ensurePluginConfiguration",
+        json!({
+            "root": root,
+            "pluginID": "dev.lithe.test.other",
+            "type": "application",
+            "values": { "entry": "demo.Start" },
+            "runTypePlugins": { "plugins": [{ "manifest": manifest }] },
+        }),
+    );
+    assert_eq!(missing_type["data"]["status"], "rejected", "{missing_type}");
+    assert_eq!(missing_type["data"]["code"], "plugin.host.notFound");
+
+    // start: "debug" on a type without debugConfigurationType -> plugin.host.preconditionFailed.
+    let no_debug = call(
+        "runConfig.ensurePluginConfiguration",
+        json!({
+            "root": root,
+            "pluginID": plugin_id,
+            "type": "application",
+            "values": { "entry": "demo.Start" },
+            "start": "debug",
+            "runTypePlugins": { "plugins": [{ "manifest": no_debug_manifest }] },
+        }),
+    );
+    assert_eq!(no_debug["data"]["status"], "rejected", "{no_debug}");
+    assert_eq!(no_debug["data"]["code"], "plugin.host.preconditionFailed");
+
+    // Unknown field in values, unknown matchField, and missing required field -> plugin.host.invalidParams.
+    for payload in [
+        json!({
+            "root": root,
+            "pluginID": plugin_id,
+            "type": "application",
+            "values": { "entry": "demo.Start", "bogus": "x" },
+            "runTypePlugins": { "plugins": [{ "manifest": manifest }] },
+        }),
+        json!({
+            "root": root,
+            "pluginID": plugin_id,
+            "type": "application",
+            "values": { "entry": "demo.Start" },
+            "matchFields": ["bogus"],
+            "runTypePlugins": { "plugins": [{ "manifest": manifest }] },
+        }),
+        json!({
+            "root": root,
+            "pluginID": plugin_id,
+            "type": "application",
+            "values": {},
+            "runTypePlugins": { "plugins": [{ "manifest": manifest }] },
+        }),
+    ] {
+        let reply = call("runConfig.ensurePluginConfiguration", payload);
+        assert_eq!(reply["data"]["status"], "rejected", "{reply}");
+        assert_eq!(
+            reply["data"]["code"], "plugin.host.invalidParams",
+            "{reply}"
+        );
+    }
+}

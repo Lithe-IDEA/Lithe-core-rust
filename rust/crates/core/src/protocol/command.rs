@@ -876,6 +876,8 @@ pub enum RunConfigCommand {
     EditorForm,
     /// Checks and saves a built-in process run or declared type editor (`runConfig.saveConfiguration`).
     SaveConfiguration,
+    /// Reuses or creates a local configuration of a plugin's own declared type (`runConfig.ensurePluginConfiguration`).
+    EnsurePluginConfiguration,
     /// Removes a user-authored run configuration (`runConfig.deleteConfiguration`).
     DeleteConfiguration,
     /// Saves a copy of a configuration under a new name (`runConfig.copyConfiguration`).
@@ -1794,6 +1796,9 @@ impl CoreCommand {
             "runConfig.saveConfiguration" => {
                 Some(Self::RunConfig(RunConfigCommand::SaveConfiguration))
             }
+            "runConfig.ensurePluginConfiguration" => {
+                Some(Self::RunConfig(RunConfigCommand::EnsurePluginConfiguration))
+            }
             "runConfig.deleteConfiguration" => {
                 Some(Self::RunConfig(RunConfigCommand::DeleteConfiguration))
             }
@@ -2216,6 +2221,7 @@ mod tests {
             "toolchains.instantiateLaunch",
             "run.decodeStart",
             "run.decodeApplication",
+            "runConfig.ensurePluginConfiguration",
             "debug.decodeBackendConfiguration",
             "languages.matchFirstLine",
             "outputLinks.match",
