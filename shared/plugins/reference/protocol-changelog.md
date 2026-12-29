@@ -240,7 +240,7 @@
 | API-28 | `editor/openView` | 0（`processView` 新增可选参数 `key`） | 2026-12-25 | [#416](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/416) |
 | API-29 | `tests/start` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `tests/results` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
-| API-29 | `run/ensureConfiguration` | 0 | 待合入 | 本 PR |
+| API-29 | `run/ensureConfiguration` | 0 | 待合入 | [#445](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/445) |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `build/watchConfiguration` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | `litheBuild` 0、1（返回值 `outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |
